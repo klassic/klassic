@@ -21765,6 +21765,129 @@ fn native_gc_pause_stays_bounded() {
     );
 }
 
+/// A loop that allocates one object larger than a region per iteration must
+/// reuse the regions the sweep returned to the pool. Large runs used to come
+/// from the tail of the reservation only, so every iteration leaked its
+/// regions (`committed` grew by four per iteration) until the 512-region
+/// reservation was gone and the program died with `out of memory` while
+/// holding a single live 131 KiB string.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_gc_reuses_freed_regions_for_large_objects() {
+    let program = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
+         mutable i = 0\n\
+         mutable a = 0\n\
+         while (i < 200) {\n\
+           val s = dbl(\"abcdefgh\", 14) + \"x#{i}\"\n\
+           a = a + length(s)\n\
+           i = i + 1\n\
+         }\n\
+         println(a)\n";
+    for flags in [&["--gc-log"][..], &["--gc-log", "--gc-poison"]] {
+        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        assert_eq!(stdout, "26215090\n", "{flags:?} stderr:\n{stderr}");
+        let committed = stderr
+            .split(" committed=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.parse::<u64>().ok())
+            .expect("stats line should contain committed");
+        assert!(
+            committed < 64,
+            "{flags:?}: large runs are not reused (committed={committed})"
+        );
+    }
+}
+
+/// One live list of 132,000 cells: the mark worklist used to hold 262,144
+/// entries and the program died with `mark worklist overflow`. It now has
+/// one entry per smallest possible block in the reservation.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_gc_marks_a_live_list_longer_than_the_former_worklist() {
+    let program = "enum IL { case INil; case ICons(h: Int, t: IL) }\n\
+         def build(n: Int): IL = {\n\
+           mutable acc = INil\n\
+           mutable j = 0\n\
+           while (j < n) { acc = ICons(j, acc); j = j + 1 }\n\
+           acc\n\
+         }\n\
+         def hd(l: IL): Int = l match { case INil => 0; case ICons(h, t) => h }\n\
+         val big = build(132000)\n\
+         mutable i = 0\n\
+         mutable s = 0\n\
+         while (i < 200000) { s = s + hd(ICons(i, INil)); i = i + 1 }\n\
+         println(s + hd(big))\n";
+    let (stdout, stderr) = build_and_run_gc_program(program, &["--gc-log"]);
+    assert_eq!(stdout, "20000031999\n", "stderr:\n{stderr}");
+}
+
+/// An Int operand evaluated before a heap-string concatenation must survive
+/// it. The concatenation left its two operand slots allocated, between the
+/// raw temporary holding the left operand and its pop, so
+/// `1 + length(f(i) + f(i))` added a heap address instead of 1.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_int_operand_survives_a_heap_string_concat_evaluated_after_it() {
+    let program = "def f(n: Int): String = if (n <= 0) \"z\" else f(n - 1) + \"a\"\n\
+         def g(a: Int, b: Int): Int = a * 10 + b\n\
+         def h(n: Int): Int = n + length(f(n) + \"b\")\n\
+         mutable ti = 0\n\
+         while (ti < 3) {\n\
+           println(1 + length(f(ti) + f(ti)))\n\
+           println(g(1, length(f(ti) + f(ti))))\n\
+           println(1 + (if (f(ti) + f(ti) == \"zz\") 5 else 6))\n\
+           println(h(ti))\n\
+           println(length(f(ti) + \"b\") + 1)\n\
+           println(f(ti) + f(ti) + \"!\" + f(ti))\n\
+           ti = ti + 1\n\
+         }\n";
+    let expected = "3\n12\n6\n2\n3\nzz!z\n5\n14\n7\n4\n4\nzaza!za\n7\n16\n7\n6\n5\nzaazaa!zaa\n";
+    for flags in [
+        &[][..],
+        &["--gc-stress"],
+        &["--gc-poison"],
+        &["--gc=generational"],
+        &["--gc=generational", "--gc-stress"],
+    ] {
+        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        assert_eq!(stdout, expected, "{flags:?} stderr:\n{stderr}");
+    }
+}
+
+/// A closure returned by a lambda that was called with constant arguments
+/// keeps the block-local value it captured. The scope of the call was
+/// popped although the closure still named one of its slots, so the slot
+/// was reused by the next call's parameter: `f(1)` printed 2 instead of 21,
+/// and a captured heap value crashed.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_closure_returned_from_a_lambda_keeps_its_block_local_capture() {
+    let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+         def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+         val adder = (k: Int) => { val t = k * 2; (x: Int) => x + t }\n\
+         val f = adder(10)\n\
+         println(f(1))\n\
+         mutable n = 10\n\
+         val g = adder(n)\n\
+         val h = adder(n + 5)\n\
+         println(g(1) + h(1))\n\
+         val tadder = (k: Int) => { val t = Branch(Leaf(k), Leaf(2)); (x: Int) => x + total(t) }\n\
+         val tf = tadder(10)\n\
+         println(tf(1))\n\
+         println(adder(3)(4))\n";
+    for flags in [
+        &[][..],
+        &["--gc-stress"],
+        &["--gc-poison"],
+        &["--gc=generational"],
+        &["--gc=generational", "--gc-stress"],
+    ] {
+        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        assert_eq!(stdout, "21\n52\n13\n10\n", "{flags:?} stderr:\n{stderr}");
+    }
+}
+
 /// M4: an all-live per-frame allocation graph deeper than the initial
 /// 8-region (1 MiB) budget forces the allocator's stall path -- the
 /// collector frees nothing, so gc_grow_budget doubles the soft budget

@@ -4,6 +4,16 @@ The full performance contract is in `klassic-generational-zgc-instructions.md`
 section 11. No dedicated-machine, three-platform generational latency result
 is available. The default collector is still legacy.
 
+## 2026-12-06 direct-backend `--gc=generational` pauses
+
+`--gc-log` now times every pause of the direct generational path. On one
+shared x86-64 machine, 3370 pauses over five runs of six workloads: none
+above 100 us (largest 75.9 us), 99 % at most 10 us, smallest 620 ns. Method,
+table, the six causes of the earlier 1-157 ms pauses and everything this does
+not show (throughput is several times below the legacy collector's) are in
+[pause-latency-2026-12-06.md](pause-latency-2026-12-06.md). Reproduce with
+`docs/gc/repro/pause-bench.sh`.
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from

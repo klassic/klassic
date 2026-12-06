@@ -1,22 +1,15 @@
-//! M-G1 frame roots (LIFO RootCells) and the `--gc-log` heap walk.
+//! Frame roots (LIFO RootCells, processed lazily by the relocation scan
+//! and guarded by a root load barrier) and the `--gc-log` heap walk.
 use super::{
-    HANDLE_CELL, HANDLE_GENERATION, HANDLE_SCOPE, Labels, REQUEST_VALUE, ROOT_READ_RAW,
-    ROOT_RESERVE, ROOT_STORE, RT_ADOPT_SLOT, RT_CELL_SP, RT_COPY_LOW, RT_FRAME_ROOT, RT_HEAP_BASE,
-    RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED,
-    SEGMENT_SCOPE, d, decode, encode, load_runtime, root_step,
+    HANDLE_CELL, Labels, REQUEST_VALUE, ROOT_RESERVE, RT_ADOPT_SLOT, RT_CELL_SP, RT_COLLECTING,
+    RT_COPY_LOW, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE, RT_MROOTS_PENDING,
+    RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL,
+    RT_ROOT_SCAN, RT_ROOT_SNAP, RT_RY_HI, RT_RY_LO, RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END,
+    RT_VERIFIED, d, decode, encode, load_runtime, root_step,
 };
-use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell, RootSegment};
+use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootSegment};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
-
-/// Fill `frame_root.handle` for the cell pointer in `cell`.
-pub(super) fn frame_handle<E: PortableAsm>(a: &mut E, cell: R, scratch: R) {
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + HANDLE_CELL), cell);
-    a.load_ptr_disp32(scratch, cell, d(offset_of!(RootCell, reuse_generation)));
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + HANDLE_GENERATION), scratch);
-    a.mov_imm64(scratch, SEGMENT_SCOPE);
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + HANDLE_SCOPE), scratch);
-}
 
 const SAVED: [R; 10] = [
     R::V0,
@@ -47,6 +40,67 @@ fn restore_all<E: PortableAsm>(a: &mut E, skip_v0: bool) {
     }
 }
 
+/// `dst = address of frame cell `index`` (clobbers `index`).
+fn cell_at<E: PortableAsm>(a: &mut E, dst: R, index: R) {
+    a.load_ptr_disp32(dst, R::V3, d(RT_SEGMENT));
+    a.load_ptr_disp32(dst, dst, d(offset_of!(RootSegment, cells)));
+    a.shl_reg_imm8(index, 5);
+    a.add_reg_reg(dst, index);
+}
+
+/// Trap unless `cell` addresses a reserved cell of the segment: a frame
+/// slot that still holds a raw address (a store that bypassed the root
+/// routines) fails here instead of being used as a cell. Clobbers V2, V6,
+/// V7.
+fn check_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R) {
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
+    a.load_ptr_disp32(R::V7, R::V2, d(offset_of!(RootSegment, cells)));
+    a.mov_reg_reg(R::V6, cell);
+    a.sub_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::Below, l.fail);
+    a.mov_reg_reg(R::V7, R::V6);
+    a.and_reg_imm32(R::V7, 31);
+    a.jcc_label(C::NotEqual, l.fail);
+    a.load_ptr_disp32(R::V7, R::V2, d(offset_of!(RootSegment, used)));
+    a.shl_reg_imm8(R::V7, 5);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::AboveOrEqual, l.fail);
+}
+
+/// Snapshot-at-the-beginning for frame roots (worker builds): while a mark
+/// cycle is still taking its root snapshot, the reference a cell is about
+/// to lose is marked first, exactly as `field_store` does for heap fields.
+/// `cell` is preserved; clobbers the other caller-saved registers.
+fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R) {
+    let Some(w) = &l.worker else {
+        return;
+    };
+    let skip = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MROOTS_PENDING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, skip);
+    a.atomic_load_acquire(R::V0, cell);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, skip);
+    a.bt_reg_imm8(R::V0, 0);
+    a.jcc_label(C::Below, skip);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, 16);
+    a.push_reg(cell);
+    a.push_reg(cell);
+    a.call_label(w.lock);
+    a.call_label(w.mark_ref);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
+    super::worker::request_work(a);
+    a.call_label(w.unlock);
+    a.pop_reg(cell);
+    a.pop_reg(cell);
+    a.bind_text_label(skip);
+}
+
+/// Frame-root entry points. A cell is one word of reference bits that only
+/// the mutator stores to; the collector reads it and heals it by CAS.
 pub(super) fn emit_roots<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -71,19 +125,18 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, reuse);
     root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
     a.jmp_label(have);
     a.bind_text_label(reuse);
-    a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(RootSegment, cells)));
-    a.shl_reg_imm8(R::V0, 5);
-    a.add_reg_reg(R::V1, R::V0);
-    frame_handle(a, R::V1, R::V2);
+    cell_at(a, R::V1, R::V0);
     a.bind_text_label(have);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_STORE);
+    // A popped (or fresh) cell is null, so nothing is overwritten.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE));
+    a.atomic_store_release(R::V1, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_CELL_SP), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_ADOPT_SLOT));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
     a.store_ptr_disp32(R::V0, 0, R::V1);
     restore_all(a, false);
     a.ret();
@@ -95,14 +148,10 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.fail);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(RootSegment, cells)));
-    a.shl_reg_imm8(R::V0, 5);
-    a.add_reg_reg(R::V1, R::V0);
-    frame_handle(a, R::V1, R::V2);
+    cell_at(a, R::V10, R::V0);
+    satb_root(a, l, R::V10);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE), R::V0);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_STORE);
+    a.atomic_store_release(R::V10, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_CELL_SP), R::V0);
@@ -113,39 +162,114 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(l.root_store);
     save_all(a, false);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V1, R::V1, 0);
-    frame_handle(a, R::V1, R::V2);
+    a.load_ptr_disp32(R::V10, R::V1, 0);
+    check_cell(a, l, R::V10);
     encode(a, R::V0, R::V2);
     a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE), R::V0);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_STORE);
+    satb_root(a, l, R::V10);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE));
+    a.atomic_store_release(R::V10, R::V0);
     restore_all(a, false);
     a.ret();
 
-    // root_load: V0 = cell pointer -> V0 = payload address or null. The
-    // range check runs before the handle is built, so a frame slot that
-    // still holds a raw address (a store that bypassed root_store) traps
-    // here instead of being read as a cell.
+    // root_load: V0 = cell pointer -> V0 = payload address or null. While
+    // a relocation phase is open the cell may still name a from-space
+    // object the scan has not reached: relocate it (or take the winner's
+    // copy) and heal the cell, so the mutator never sees from-space.
+    let decoded = a.create_text_label();
+    let hit = a.create_text_label();
     a.bind_text_label(l.root_load);
     save_all(a, true);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(RootSegment, cells)));
-    a.mov_reg_reg(R::V6, R::V0);
-    a.sub_reg_reg(R::V6, R::V1);
-    a.jcc_label(C::Below, l.fail);
-    a.mov_reg_reg(R::V7, R::V6);
-    a.and_reg_imm32(R::V7, 31);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.load_ptr_disp32(R::V7, R::V2, d(offset_of!(RootSegment, used)));
-    a.shl_reg_imm8(R::V7, 5);
-    a.cmp_reg_reg(R::V6, R::V7);
-    a.jcc_label(C::AboveOrEqual, l.fail);
-    frame_handle(a, R::V0, R::V2);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_READ_RAW);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE));
+    a.mov_reg_reg(R::V10, R::V0);
+    check_cell(a, l, R::V10);
+    a.atomic_load_acquire(R::V0, R::V10);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, decoded);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, decoded);
+    a.bt_reg_imm8(R::V0, 0);
+    a.jcc_label(C::Below, decoded);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 16);
+    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
+        a.mov_reg_reg(R::V2, R::V1);
+        a.load_ptr_disp32(R::V6, R::V3, d(lo));
+        a.sub_reg_reg(R::V2, R::V6);
+        a.load_ptr_disp32(R::V7, R::V3, d(hi));
+        a.sub_reg_reg(R::V7, R::V6);
+        a.cmp_reg_reg(R::V2, R::V7);
+        a.jcc_label(C::Below, hit);
+    }
+    a.jmp_label(decoded);
+    a.bind_text_label(hit);
+    a.push_reg(R::V0);
+    a.push_reg(R::V10);
+    a.mov_imm64(R::V2, 1);
+    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V2);
+    a.call_label(l.forward);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEALED));
+    a.add_reg_imm32(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(RT_HEALED), R::V1);
+    a.pop_reg(R::V10);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.pop_reg(R::V0);
+    if l.worker.is_some() {
+        // Only the scan's heal of the same cell can intervene; it stores
+        // the same copy, so a failed CAS changes nothing.
+        a.atomic_compare_exchange(R::V10, R::V1);
+    } else {
+        a.store_ptr_disp32(R::V10, 0, R::V1);
+    }
+    a.mov_reg_reg(R::V0, R::V1);
+    a.bind_text_label(decoded);
     decode(a, R::V0, R::V1);
     restore_all(a, true);
     a.ret();
+}
+
+/// The frame-root part of a relocation scan pass (V3 = runtime, the scanner
+/// holds the collector lock or is the only thread): the cells that were
+/// live at the pause, from `root_scan` on. A cell that still names a
+/// from-space object is relocated and healed by a CAS, so a store or pop
+/// by the mutator in between simply wins (it only ever stores to-space
+/// references). Cells pushed after the pause need no visit. Jumps to
+/// `paused` when the budget runs out.
+pub(super) fn scan_cells<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    fwd: E::TextLabel,
+    paused: E::TextLabel,
+) {
+    let entry = a.create_text_label();
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(entry);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_ROOT_SCAN));
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_ROOT_SNAP));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Above, done);
+    super::scan::spend(a, paused);
+    cell_at(a, R::V2, R::V0);
+    a.store_ptr_disp32(R::V3, d(RT_ROOT_CELL), R::V2);
+    a.atomic_load_acquire(R::V0, R::V2);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, next);
+    a.bt_reg_imm8(R::V0, 0);
+    a.jcc_label(C::Below, next);
+    super::worker::remember_read(a, l);
+    a.call_label(fwd);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_ROOT_CELL));
+    super::worker::heal(a, l, next);
+    a.bind_text_label(next);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_ROOT_SCAN));
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(RT_ROOT_SCAN), R::V0);
+    a.jmp_label(entry);
+    a.bind_text_label(done);
 }
 
 /// Walk pages [0, next_page) object by object: count objects and headers

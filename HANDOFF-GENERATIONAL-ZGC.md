@@ -437,3 +437,31 @@ harness is gated to Linux x86-64; it cannot execute on macOS or Windows.
   after any change under `worker.rs`/`copy.rs`/`scan.rs`/`mark.rs`.
 - AArch64 has no copy-out print buffer (writes heap bytes to the kernel
   directly) and no full-collection assertion.
+
+---
+
+## Follow-up 2026-12-06: pauses measured and shortened
+
+Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
+(details and numbers: `docs/gc/pause-latency-2026-12-06.md`):
+
+- `--gc-log` prints `pauses`, `max/min/total_pause_ns`, a decade histogram
+  and per-kind maxima. `docs/gc/repro/pause-bench.sh` runs the latency
+  workloads (`latency-*.kl`, with `.expected` files because the evaluator
+  needs minutes for them).
+- `finish` no longer recycles from-space: it opens a reclamation job
+  (`production/reclaim.rs`) that the worker, or allocation quanta, complete.
+- The relocation pause copies nothing but collection-literal cells: frame
+  roots and the previous remembered set are scan regions (`roots::scan_cells`,
+  `remset::scan_entries`), and `root_load` has a load barrier.
+- Mark start records the live cells; the marker takes the snapshot and
+  `roots::satb_root` covers a cell that loses a reference first.
+- The worker parks with a 1 ms timeout; there is no `unpark`. Mark start and
+  phase finish use `try_lock`.
+- New traps: a scan heal that loses its CAS must re-read the field and
+  re-register it (the winner may be the load barrier, which does not);
+  `RT_SURVIVOR.age` must be 1; a wake-up system call from the mutator can cost
+  milliseconds; `pkill -f` patterns match the shell that runs them.
+- Still true: throughput is several times below the legacy collector's, one
+  mutator, no large objects, AArch64 not executed on the last host (no
+  `unicorn`), and `cargo clippy` was not available there either.

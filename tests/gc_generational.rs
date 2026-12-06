@@ -418,8 +418,11 @@ mod linux_x86_64 {
     #[test]
     fn generational_live_data_beyond_a_semispace_is_an_honest_oom() {
         // Recursion keeps every intermediate string live (~36 MB), which
-        // cannot fit one 32 MiB semispace; the legacy heap holds it.
-        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1)\n\
+        // cannot fit one 32 MiB semispace; the legacy heap holds it. Each
+        // frame reads its string again after the call returns: frame roots
+        // are relocated lazily, and one that is popped before the scan
+        // reaches it is never copied, so the strings must stay in use.
+        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
                         println(churn(\"\", k + 6000))\n\
@@ -680,3 +683,11 @@ mod aarch64_macho;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_generational/remset_log.rs"]
 mod remset_log;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "gc_generational/pauses.rs"]
+mod pauses;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "gc_generational/races.rs"]
+mod races;

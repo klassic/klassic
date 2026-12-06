@@ -29,6 +29,8 @@ mod enums;
 mod fields;
 mod mark;
 mod offsets;
+mod pause;
+mod reclaim;
 mod remset;
 mod roots;
 mod scan;
@@ -66,7 +68,6 @@ const PUBLISH_LEASE_TOKEN: u64 = (1 << 32) | 1;
 
 const ROOT_RESERVE: u64 = 0;
 const ROOT_STORE: u64 = 1;
-const ROOT_READ_RAW: u64 = 3;
 const ROOT_FLUSH: i32 = 3;
 const ALLOC_REFILL: i32 = 1;
 const ALLOC_METADATA_REFILL: i32 = 4;
@@ -104,7 +105,6 @@ struct Runtime {
     space_end: u64,
     collecting: u64,
     collections: u64,
-    scan_index: u64,
     scan_old: u64,
     saved_size: u64,
     saved_elements: u64,
@@ -137,6 +137,18 @@ struct Runtime {
     promoted: u64,
     remset_len: u64,
     rs_index: u64,
+    /// The slot of the remembered entry the scan is processing.
+    rs_slot: u64,
+    /// Lazy frame roots (`roots.rs`): the relocation scan's cursor over
+    /// the cells live at the pause and the cell it is healing; the mark
+    /// cycle's cursor over the cells live at mark start, and whether that
+    /// snapshot is still being taken.
+    root_scan: u64,
+    root_snap: u64,
+    root_cell: u64,
+    mroot_scan: u64,
+    mroot_snap: u64,
+    mroots_pending: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in
     /// the *previous* set (non-zero only inside a pause), and counters.
@@ -154,7 +166,6 @@ struct Runtime {
     worker_alive: u64,
     worker_done: u64,
     worker_scanned: u64,
-    wake_pending: u64,
     cs_old: u64,
     /// M-G6 lock-free copying: packed to-space page bounds (next_page in
     /// the low half, the worker's copy_low in the high half), the worker
@@ -163,7 +174,19 @@ struct Runtime {
     bounds: u64,
     copy_low: u64,
     from_copy_low: u64,
-    recycle_end: u64,
+    /// Background reclamation of the evacuated space (`reclaim.rs`): the
+    /// stage in progress (0 = none) and six (cursor, limit) pairs.
+    rc_stage: u64,
+    rc: [u64; 12],
+    /// Progress inside the page being recycled (which part, qwords done),
+    /// the qwords a step may still zero, and the size of the allocation
+    /// that paces a mutator-side step.
+    rc_part: u64,
+    rc_done: u64,
+    rc_budget: u64,
+    rc_pace: u64,
+    /// A mark cycle set bits the next reclamation job must clear.
+    mbits_dirty: u64,
     cb_page: u64,
     cb_off: u64,
     progress: u64,
@@ -196,6 +219,23 @@ struct Runtime {
     unmarked: u64,
     remset_dropped: u64,
     lit_mark: u64,
+    /// `--gc-log` pause accounting (`pause.rs`): the open pause's start,
+    /// totals, a decade histogram and the longest pause of each kind.
+    pause_start: u64,
+    pause_count: u64,
+    pause_total: u64,
+    pause_max: u64,
+    /// Shortest pause, stored as `u64::MAX - ns` so that zero means none.
+    pause_min_inverse: u64,
+    pause_le_1us: u64,
+    pause_le_10us: u64,
+    pause_le_100us: u64,
+    pause_le_1ms: u64,
+    pause_over_1ms: u64,
+    pause_max_mark_start: u64,
+    pause_max_relocate: u64,
+    pause_max_finish: u64,
+    pause_max_quantum: u64,
     /// Shared MarkRecord (age 1) of every worker copy.
     survivor: MarkRecord,
     marks: MarkArena,
@@ -320,9 +360,6 @@ fn imm(value: u64) -> i32 {
 const QUANTUM_OBJECTS: u64 = 64;
 
 const HANDLE_CELL: usize = offset_of!(RootRequest, handle) + offset_of!(RootHandle, cell);
-const HANDLE_GENERATION: usize =
-    offset_of!(RootRequest, handle) + offset_of!(RootHandle, reuse_generation);
-const HANDLE_SCOPE: usize = offset_of!(RootRequest, handle) + offset_of!(RootHandle, scope);
 const REQUEST_VALUE: usize = offset_of!(RootRequest, value);
 /// Every M-G1 segment uses scope 1; it is never retired.
 const SEGMENT_SCOPE: u64 = 1;
@@ -352,6 +389,19 @@ pub(crate) struct StatOffsets {
     pub remset_flips: i32,
     pub remset_flipped: i32,
     pub remset_kept: i32,
+    pub pauses: i32,
+    pub pause_max: i32,
+    pub pause_min_inverse: i32,
+    pub pause_total: i32,
+    pub pause_le_1us: i32,
+    pub pause_le_10us: i32,
+    pub pause_le_100us: i32,
+    pub pause_le_1ms: i32,
+    pub pause_over_1ms: i32,
+    pub pause_max_mark_start: i32,
+    pub pause_max_relocate: i32,
+    pub pause_max_finish: i32,
+    pub pause_max_quantum: i32,
 }
 
 /// Offset of the copy-out buffer inside the runtime block.
@@ -383,6 +433,19 @@ pub(crate) fn stat_offsets() -> StatOffsets {
         remset_flips: d(RT_REMSET_FLIPS),
         remset_flipped: d(RT_REMSET_FLIPPED),
         remset_kept: d(RT_REMSET_KEPT),
+        pauses: d(RT_PAUSE_COUNT),
+        pause_max: d(RT_PAUSE_MAX),
+        pause_min_inverse: d(RT_PAUSE_MIN_INVERSE),
+        pause_total: d(RT_PAUSE_TOTAL),
+        pause_le_1us: d(RT_PAUSE_LE_1US),
+        pause_le_10us: d(RT_PAUSE_LE_10US),
+        pause_le_100us: d(RT_PAUSE_LE_100US),
+        pause_le_1ms: d(RT_PAUSE_LE_1MS),
+        pause_over_1ms: d(RT_PAUSE_OVER_1MS),
+        pause_max_mark_start: d(RT_PAUSE_MAX_MARK_START),
+        pause_max_relocate: d(RT_PAUSE_MAX_RELOCATE),
+        pause_max_finish: d(RT_PAUSE_MAX_FINISH),
+        pause_max_quantum: d(RT_PAUSE_MAX_QUANTUM),
     }
 }
 
@@ -422,7 +485,6 @@ pub(crate) struct Labels<T> {
     alloc_raw: T,
     collect: T,
     forward: T,
-    remset_roots: T,
     cheney: T,
     finish: T,
     quantum: T,
@@ -448,10 +510,15 @@ pub(crate) struct Labels<T> {
     old_full: T,
     /// Recursive body of `deep_equal`.
     deep_equal_body: T,
-    /// Recycle from-space pages [scan_index, recycle_end).
-    recycle: T,
+    /// One bounded step of the open reclamation job: V0 = 1 when none is
+    /// left. The caller holds the collector lock.
+    reclaim_step: T,
+    /// Run the reclamation job to completion (same contract).
+    reclaim_all: T,
     /// M-G6 GC worker thread (None: the single-threaded incremental path).
     worker: Option<worker::WorkerLabels<T>>,
+    /// `--gc-log`: time every pause (`pause.rs`).
+    timing: bool,
 }
 
 /// Labels the backend already calls, bound to M-G routines under the flag.
@@ -490,7 +557,6 @@ impl<T: Copy> Labels<T> {
             alloc_raw: create(),
             collect: create(),
             forward: create(),
-            remset_roots: create(),
             cheney: create(),
             finish: create(),
             quantum: create(),
@@ -506,9 +572,17 @@ impl<T: Copy> Labels<T> {
             too_large: create(),
             old_full: create(),
             deep_equal_body: create(),
-            recycle: create(),
+            reclaim_step: create(),
+            reclaim_all: create(),
             worker: None,
+            timing: false,
         }
+    }
+
+    /// Time every pause for the `--gc-log` report.
+    pub(crate) fn with_timing(mut self, timing: bool) -> Self {
+        self.timing = timing;
+        self
     }
 
     /// Run relocation on a GC worker thread spawned through `hooks`.
@@ -647,6 +721,7 @@ pub(crate) fn emit<E: PortableAsm>(
     startup::emit_startup(a, l, data.runtime);
     alloc::emit_alloc(a, l, data.runtime, stress);
     collect::emit_collect(a, l);
+    reclaim::emit_reclaim(a, l);
     enums::emit_enums(a, l, data.runtime);
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);

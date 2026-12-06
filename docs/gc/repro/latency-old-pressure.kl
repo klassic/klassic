@@ -1,0 +1,23 @@
+// Pause-latency workload with Old-generation pressure: a large tree is
+// replaced every 20000 iterations, after it has been promoted, so Old fills
+// with garbage and full collections (which evacuate Old as well) must run
+// while short-lived strings keep churning through Young.
+enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }
+def bushy(d: Int, seed: Int): Tree = if (d <= 0) Leaf(seed) else Branch(bushy(d - 1, seed + 1), bushy(d - 1, seed + 2))
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+mutable i = 0
+mutable acc = 0
+mutable held = bushy(13, 0)
+mutable sum = 0
+while(i < 1200000) {
+  acc += length(describe("abcdefghij", i / 1200000 + 20))
+  if (i / 20000 * 20000 == i) {
+    sum += total(held) - total(held) + 1
+    held = bushy(13, i / 20000)
+  }
+  i += 1
+}
+println(acc)
+println(sum)
+println(total(held))

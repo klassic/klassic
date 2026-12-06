@@ -14048,7 +14048,13 @@ impl Emitter {
             gc.budget_regions,
             gc.heap_end,
         );
-        pa::emit_gc_alloc_large(asm, gc.l_alloc_large, tables, gc.budget_regions);
+        pa::emit_gc_alloc_large(
+            asm,
+            gc.l_alloc_large,
+            tables,
+            gc.budget_regions,
+            gc.free_region_head,
+        );
         pa::emit_gc_grow_budget(asm, gc.l_grow_budget, gc.committed_count, gc.budget_regions);
         pa::emit_gc_bounds_error(
             asm,

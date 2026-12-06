@@ -52,10 +52,14 @@ pub const GC_RESERVE_BYTES: u64 = GC_REGION_SIZE * GC_RESERVE_REGIONS;
 /// capped at `GC_RESERVE_REGIONS`.
 pub const GC_INITIAL_BUDGET_REGIONS: u64 = 8;
 
-/// The mark worklist holds the breadth-first frontier of the live object
-/// graph; deep recursion with per-frame heap values makes the live set
-/// proportional to recursion depth.
-pub const GC_MARK_WORKLIST_LEN: usize = 262144;
+/// The mark worklist holds the frontier of the live object graph. An object
+/// is pushed at most once per cycle (its mark bit is set first), so one
+/// entry per smallest possible block (16 bytes) in the whole reservation can
+/// never overflow: a single live list of 132,000 cells used to exhaust the
+/// former 262,144 entries. The table is lazily-backed mmap, so the unused
+/// part costs address space only.
+pub const GC_MARK_WORKLIST_LEN: usize = (GC_RESERVE_BYTES / 16) as usize;
+const _: () = assert!(GC_MARK_WORKLIST_LEN == 1 << 22);
 
 /// Maximum number of stack-frame heap-pointer slots tracked at once.
 /// Sized for deep recursion (every live frame with heap-pointer

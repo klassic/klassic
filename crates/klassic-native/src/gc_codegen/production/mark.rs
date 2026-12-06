@@ -1,9 +1,10 @@
 //! M-G6 step 4: concurrent marking (worker builds only).
 //!
-//! A short mark-start pause (the worker stopped) clears the mark bitmap and
-//! marks the referents of every root cell and collection-literal cell: the
-//! snapshot. The worker then traces the heap in budgeted quanta while the
-//! mutator runs. Snapshot-at-the-beginning: objects allocated while
+//! A short mark-start pause (the worker stopped) marks the referents of
+//! the collection-literal cells and records which frame cells are live.
+//! The worker then marks those cells and traces the heap in budgeted quanta
+//! while the mutator runs; the mark bitmap was cleared in the background by
+//! the reclamation job of the previous cycle. Snapshot-at-the-beginning: objects allocated while
 //! marking are marked at allocation (`alloc_black`), and `field_store`
 //! marks the reference it overwrites (SATB pre-barrier, under the
 //! collector lock). The relocation pause finishes whatever the worker left
@@ -13,16 +14,14 @@
 //! and relocation never overlap: marking starts only with no phase open,
 //! and the relocation pause ends it.
 use super::{
-    L, Labels, MARK_TRIGGER_PAGES, MBITS_WORDS, MSTACK_ENTRIES, RT_BUDGET, RT_HEAP_BASE,
-    RT_LIT_MARK, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE,
-    RT_MARK_DRAINS, RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN,
-    RT_SCAN_INDEX, RT_SEGMENT, RT_SPACE_BASE, RT_WORKER_ALIVE,
+    L, Labels, MARK_TRIGGER_PAGES, MSTACK_ENTRIES, RT_BUDGET, RT_HEAP_BASE, RT_LIT_MARK,
+    RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
+    RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE,
+    RT_WORKER_ALIVE,
     copy::{DESCRIPTOR, PAYLOAD, bump},
     d,
 };
-use crate::gc_abi::RootSegment;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
-use std::mem::offset_of;
 
 /// `word` = the bitmap word of payload offset `off`, `bit` = its mask;
 /// then `test word, bit` (NotEqual: marked). Clobbers V1.
@@ -86,7 +85,8 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
-    for flag in [RT_PHASE_OPEN, RT_MARK_ACTIVE] {
+    // The reclamation job clears the mark bitmap: wait for it to end.
+    for flag in [RT_PHASE_OPEN, RT_MARK_ACTIVE, super::RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
@@ -111,9 +111,14 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
+    let work = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, work);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, drained);
+    a.bind_text_label(work);
     bump(a, RT_MARK_DRAINS, R::V0);
     a.mov_imm64(R::V0, u64::MAX);
     a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V0);
@@ -152,7 +157,7 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     emit_mark_loop(a, l, w.mark_loop, w.mark_ref);
-    emit_mark_start(a, l, w.mark_start, w.mark_ref);
+    emit_mark_start(a, l, w.mark_start);
 }
 
 /// mark_loop: pop and trace objects until the stack is empty (V0 = 1) or
@@ -170,8 +175,34 @@ fn emit_mark_loop<E: PortableAsm>(
     let next_field = a.create_text_label();
     let empty = a.create_text_label();
     let paused = a.create_text_label();
+    let stack = a.create_text_label();
+    let snapshot_done = a.create_text_label();
     a.bind_text_label(entry);
     a.bind_text_label(top);
+    // The root snapshot first: one live-at-start cell per budget unit.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, stack);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOT_SCAN));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_MROOT_SNAP));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Above, snapshot_done);
+    super::scan::spend(a, paused);
+    super::collect::cell_ptr(a, R::V1, R::V0);
+    a.atomic_load_acquire(R::V0, R::V1);
+    bump(a, super::RT_MROOT_SCAN, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, top);
+    a.bt_reg_imm8(R::V0, 0);
+    a.jcc_label(C::Below, top);
+    a.shr_reg_imm8(R::V0, 16);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.call_label(mark_ref);
+    a.jmp_label(top);
+    a.bind_text_label(snapshot_done);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_MROOTS_PENDING), R::V0);
+    a.bind_text_label(stack);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
@@ -223,49 +254,35 @@ fn emit_mark_loop<E: PortableAsm>(
 }
 
 /// mark_start (mutator, from `alloc`): the snapshot pause.
-fn emit_mark_start<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    entry: E::TextLabel,
-    mark_ref: E::TextLabel,
-) {
-    let cells = a.create_text_label();
-    let next = a.create_text_label();
-    let roots_done = a.create_text_label();
+fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
+    let busy = a.create_text_label();
     a.bind_text_label(entry);
-    super::worker::lock(a, l);
-    a.mov_reg_reg(R::V7, R::V3);
-    a.add_reg_imm32(R::V7, L.mbits as i32);
-    a.mov_imm64(R::V1, MBITS_WORDS);
-    a.call_label(l.zero);
+    super::pause::begin(a, l);
+    // Nothing is open, so the worker is idle and the lock free; if it is
+    // not (the worker is on its way to park), start at a later allocation.
+    super::worker::try_lock(a, l);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, busy);
+    // The bitmap is already clear: fresh from the mapping, or zeroed by
+    // the reclamation job of the phase that used it.
     a.mov_imm64(R::V0, 0);
     for field in [RT_MSTACK_LEN, RT_MARK_DONE, RT_MARK_VALID] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V0);
     bump(a, RT_MARK_CYCLES, R::V0);
-    // Root cells [1, used): reference bits, or an external tagged pointer.
-    a.bind_text_label(cells);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V1, d(offset_of!(RootSegment, used)));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, roots_done);
-    super::collect::cell_ptr(a, R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, next);
-    a.bt_reg_imm8(R::V0, 0);
-    a.jcc_label(C::Below, next);
-    a.shr_reg_imm8(R::V0, 16);
-    a.mov_reg_reg(R::V2, R::V0);
-    a.call_label(mark_ref);
-    a.bind_text_label(next);
-    bump(a, RT_SCAN_INDEX, R::V0);
-    a.jmp_label(cells);
-    a.bind_text_label(roots_done);
+    // The root snapshot is not taken here: the cells live now, [1,
+    // cell_sp], are marked by `mark_loop` while the mutator runs, and until
+    // it has visited them all a cell that loses a reference marks it first
+    // (`roots::satb_root`). Cells pushed later hold objects that are
+    // reachable from the snapshot or born marked.
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SCAN), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_MROOTS_PENDING), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_SP));
+    a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SNAP), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     a.call_label(l.literals);
@@ -273,5 +290,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     super::worker::request_work(a);
     super::worker::unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
+    a.bind_text_label(busy);
     a.ret();
 }

@@ -26,6 +26,7 @@ pub(crate) enum Counter {
     RemsetFlipped,
     RemsetKept,
     WorkerScanned,
+    Healed,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -43,6 +44,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetFlipped => RT_REMSET_FLIPPED,
         Counter::RemsetKept => RT_REMSET_KEPT,
         Counter::WorkerScanned => RT_WORKER_SCANNED,
+        Counter::Healed => super::RT_HEALED,
     })
 }
 
@@ -93,6 +95,15 @@ pub(crate) fn emit_marked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(unset);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(end);
+}
+
+/// V0 = RootCell pointer -> V0 = the payload address its reference bits
+/// name, read raw (no barrier). The cell must hold a heap reference.
+pub(crate) fn emit_cell_referent<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V0, 0);
+    a.shr_reg_imm8(R::V0, 16);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V1);
 }
 
 /// V0 = payload address -> V0 = 1 if it lies in the Old generation.

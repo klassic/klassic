@@ -10,8 +10,9 @@ D=$(dirname "$0")
 T=$(mktemp -d)
 for f in "$D"/*.kl; do
   b=$(basename "$f" .kl)
-  want=$("$K" "$f" 2>/dev/null)
-  [ -f "${f%.kl}.expected" ] && want=$(cat "${f%.kl}.expected")  # evaluator overflows its stack on deep recursion
+  # A .expected file replaces the evaluator where it overflows its stack
+  # (deep recursion) or takes minutes (the latency workloads).
+  if [ -f "${f%.kl}.expected" ]; then want=$(cat "${f%.kl}.expected"); else want=$("$K" "$f" 2>/dev/null); fi
   "$K" --gc=generational --gc-log "$@" build "$f" -o "$T/$b" >/dev/null 2>&1 || { echo "BUILD FAIL $b"; continue; }
   got=$(timeout 600 "$T/$b" 2>"$T/$b.err")
   [ "$got" == "$want" ] && s=OK || s=DIFF

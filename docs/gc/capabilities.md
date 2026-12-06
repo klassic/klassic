@@ -7,6 +7,11 @@ has not been switched. The sections below the current audit retain historical
 worktree evidence; their test counts, inventory totals and implementation gaps
 are dated snapshots, not assertions about the current tree.
 
+Update 2026-12-06: the direct `--gc=generational` path times its pauses and
+no longer does heap-, remembered-set- or stack-proportional work in them;
+two collector races and a missing age were fixed. No capability becomes
+complete. See [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md).
+
 ## Current contract audit (2026-09-29)
 
 Per-capability status of the production `--gc=generational` path: [g01-g15-status.md](g01-g15-status.md).

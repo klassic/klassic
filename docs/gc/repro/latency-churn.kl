@@ -1,0 +1,25 @@
+// Pause-latency workload: a long-lived tree and list stay reachable while
+// short-lived strings and small trees churn through many Young collections.
+// Build with `--gc=generational --gc-log` and read the pause fields.
+enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }
+def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))
+def bushy(d: Int, seed: Int): Tree = if (d <= 0) Leaf(seed) else Branch(bushy(d - 1, seed + 1), bushy(d - 1, seed + 2))
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+val keep = build(300)
+val wide = bushy(12, 1)
+mutable i = 0
+mutable acc = 0
+mutable held = bushy(4, 0)
+while(i < 600000) {
+  acc += length(describe("abcdefghij", i / 600000 + 20))
+  if (i / 1000 * 1000 == i) {
+    held = bushy(6, i)
+  }
+  acc += total(bushy(3, i)) - total(bushy(3, i))
+  i += 1
+}
+println(acc)
+println(total(keep))
+println(total(wide))
+println(total(held))

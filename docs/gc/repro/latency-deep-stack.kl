@@ -1,0 +1,20 @@
+// Pause-latency workload with a deep stack: every frame of a 5000-deep
+// recursion keeps a heap string alive while the innermost frame churns
+// through Young collections, so each pause has thousands of frame roots.
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+def churn(rounds: Int): Int = {
+  mutable i = 0
+  mutable acc = 0
+  while(i < rounds) {
+    acc += length(describe("abcdefghij", i / rounds + 20))
+    i += 1
+  }
+  acc
+}
+def deep(n: Int, tag: String): Int =
+  if (n <= 0) churn(200000) else {
+    val mine = tag + "y"
+    val below = deep(n - 1, "t")
+    below + length(mine)
+  }
+println(deep(5000, "t"))

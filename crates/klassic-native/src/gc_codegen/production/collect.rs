@@ -7,35 +7,20 @@
 //! evacuated pages and their metadata for the next flip. Shared referents are
 //! copied once: the dead source header is turned into a forwarding record.
 use super::{
-    CELLS_PER_PAGE, HALF, L, Labels, PAGES, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT,
-    RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_COLLECTING, RT_COLLECTIONS, RT_CTX, RT_FRAME_ROOT,
-    RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE, RT_MARKS, RT_NEXT_PAGE, RT_PAGES,
-    RT_REQUEST, RT_SAVED_DESCRIPTOR, RT_SAVED_ELEMENTS, RT_SAVED_SIZE, RT_SAVED_TAG, RT_SCAN_INDEX,
-    RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END, STARTS_WORDS, d, imm, lea_rt, root_step,
-    roots::frame_handle,
+    CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_ALLOC_SIZE,
+    RT_ALLOC_TAG, RT_COLLECTING, RT_COLLECTIONS, RT_CTX, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS,
+    RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SAVED_DESCRIPTOR, RT_SAVED_ELEMENTS, RT_SAVED_SIZE,
+    RT_SAVED_TAG, RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
 };
-use crate::gc_abi::{
-    AllocationPage, AllocationRequest, ForwardTable, MarkArena, MarkRecord, PAGE_READY, RootSegment,
-};
+use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord, RootSegment};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
 /// Bytes of one semispace's mark-record arena.
-const ARENA_BYTES: u64 = HALF * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64;
-
-/// `dst = pages + index * 112`.
-fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
-    a.mov_reg_reg(dst, index);
-    a.shl_reg_imm8(dst, 7);
-    a.mov_reg_reg(scratch, index);
-    a.shl_reg_imm8(scratch, 4);
-    a.sub_reg_reg(dst, scratch);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_PAGES));
-    a.add_reg_reg(dst, scratch);
-}
+pub(super) const ARENA_BYTES: u64 = HALF * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64;
 
 /// `dst = mark arena of the semispace starting at page `base``.
-fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
+pub(super) fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
     let first = a.create_text_label();
     lea_rt(a, dst, L.marks as usize);
     a.test_reg_reg(base, base);
@@ -54,7 +39,6 @@ pub(super) fn cell_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R) {
 
 pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     emit_phase(a, l);
-    emit_recycle(a, l);
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
     let page_field = d(RT_REQUEST + offset_of!(AllocationRequest, page));
@@ -77,6 +61,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // collect: V3 = runtime. Clobbers the caller-saved registers; the
     // interrupted allocation's size and element count are restored.
     a.bind_text_label(l.collect);
+    super::pause::begin(a, l);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
@@ -92,6 +77,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // A relocation phase still open from the previous collection must
     // complete before its spaces can flip again.
     a.call_label(l.finish);
+    // The space about to become to-space must be reclaimed by now; the
+    // mutator completes whatever the background job has not reached.
+    a.call_label(l.reclaim_all);
     // A mark cycle ends here: the mutator finishes what the worker left.
     super::mark::drain(a, l);
     clear_scratch(a, l);
@@ -166,13 +154,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
     // Everything is promoted, so no Young survivor needs a remembered field:
-    // both sets (and the slot bits that dedupe them) are discarded.
+    // both sets are discarded. Their slot bits all lie in the Old half
+    // being abandoned, which nothing stores to from here on; the
+    // reclamation job clears them before that half is used again.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_LEN), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);
-    lea_rt(a, R::V7, L.rbits as usize);
-    a.mov_imm64(R::V1, super::RBITS_WORDS);
-    a.call_label(l.zero);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL_COLLECTIONS), R::V0);
@@ -211,35 +198,17 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
 
-    // Evacuate every referent of cells [1, used); cell 0 is the scratch root.
-    let scan = a.create_text_label();
-    let next = a.create_text_label();
-    let scanned = a.create_text_label();
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
-    a.bind_text_label(scan);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V1, d(offset_of!(RootSegment, used)));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, scanned);
-    cell_ptr(a, R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, next);
-    a.call_label(l.forward);
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    cell_ptr(a, R::V1, R::V0);
-    frame_handle(a, R::V1, R::V2);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_STORE);
-    a.bind_text_label(next);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
-    a.jmp_label(scan);
-    a.bind_text_label(scanned);
-    // Old fields that point into Young are roots of a Young collection.
-    a.call_label(l.remset_roots);
+    // Frame roots are not evacuated here: the relocation scan visits the
+    // cells live now, [1, cell_sp], concurrently with the mutator, and the
+    // root load barrier covers a cell it has not reached (`roots.rs`).
+    // Cell 0 is the scratch root, empty by now.
+    a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SCAN), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_SP));
+    a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SNAP), R::V0);
+    // Old fields that point into Young are roots of a Young collection:
+    // the relocation scan consumes the previous set from its start.
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
     // Collection-literal cells hold payload addresses in native data.
     a.call_label(l.literals);
     // The pause ends here: to-space and promoted objects are scanned by the
@@ -265,6 +234,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_DESCRIPTOR));
     a.store_ptr_disp32(R::V3, descriptor, R::V0);
     super::worker::unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
 }
 
@@ -272,11 +242,14 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
 /// `quantum`: advance it by a bounded number of objects. V3 = runtime.
 fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let closed = a.create_text_label();
+    let reclaim = a.create_text_label();
     a.bind_text_label(l.quantum);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, closed);
+    a.jcc_label(C::Equal, reclaim);
     super::worker::quantum_handoff(a, l);
+    let more = a.create_text_label();
+    super::pause::begin(a, l);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
     a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
@@ -285,8 +258,23 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V1, 0);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
     a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, more);
+    a.call_label(l.finish);
+    a.bind_text_label(more);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.ret();
+    // No phase open: without a live worker the mutator reclaims the
+    // evacuated space one bounded step per allocation.
+    a.bind_text_label(reclaim);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
-    a.jmp_label(l.finish);
+    super::worker::skip_if_alive(a, l, closed);
+    super::pause::begin(a, l);
+    super::reclaim::set_paced_budget(a);
+    a.call_label(l.reclaim_step);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.ret();
 
     a.bind_text_label(l.finish);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
@@ -298,44 +286,18 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
     clear_scratch(a, l);
-    // Recycle from-space: the TLAB's pages [from_base, from_end) and the
-    // worker's pages [from_copy_low, from_base + HALF).
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_END));
-    a.store_ptr_disp32(R::V3, d(super::RT_RECYCLE_END), R::V0);
-    a.call_label(l.recycle);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FROM_COPY_LOW));
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.add_reg_imm32(R::V0, imm(HALF));
-    a.store_ptr_disp32(R::V3, d(super::RT_RECYCLE_END), R::V0);
-    a.call_label(l.recycle);
-    // Zero the used part of from-space's mark arena (168 B = 21 qwords).
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    arena(a, R::V7, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FROM_MARKS));
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 4);
-    a.mov_reg_reg(R::V2, R::V1);
-    a.shl_reg_imm8(R::V2, 2);
-    a.add_reg_reg(R::V1, R::V0);
-    a.add_reg_reg(R::V1, R::V2);
-    a.call_label(l.zero);
-
-    // After a full collection the old Old half is garbage: zero it so the
-    // next flip bump-allocates over clean memory (padding compares equal).
+    // The scan consumed the previous remembered set.
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);
+    // From-space is garbage now. Zeroing it (payload, start bits, forward
+    // cells, mark records, and after a full collection the old Old half)
+    // is not done here: it becomes a reclamation job that the worker, or
+    // allocation quanta, complete before the next flip.
+    super::reclaim::open_job(a, l);
     let no_full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, no_full);
-    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_OLD_FROM));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM_END));
-    a.sub_reg_reg(R::V1, R::V7);
-    a.shr_reg_imm8(R::V1, 3);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V7, R::V0);
-    a.call_label(l.zero);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);
@@ -366,64 +328,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         }
     }
     a.bind_text_label(closed);
-    a.ret();
-}
-
-/// recycle: pages [scan_index, recycle_end) -- zero payload, start bits and
-/// forward cells, then make each READY under a new incarnation.
-fn emit_recycle<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let pages = a.create_text_label();
-    let recycled = a.create_text_label();
-    a.bind_text_label(l.recycle);
-    a.bind_text_label(pages);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RECYCLE_END));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, recycled);
-    page_ptr(a, R::V8, R::V0, R::V1);
-    let field = |f: usize| d(f);
-    a.load_ptr_disp32(R::V7, R::V8, field(offset_of!(AllocationPage, start)));
-    a.load_ptr_disp32(
-        R::V1,
-        R::V8,
-        field(offset_of!(AllocationPage, allocated_top)),
-    );
-    a.sub_reg_reg(R::V1, R::V7);
-    a.shr_reg_imm8(R::V1, 3);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V7, R::V0);
-    a.call_label(l.zero);
-    a.load_ptr_disp32(R::V7, R::V8, field(offset_of!(AllocationPage, starts)));
-    a.mov_imm64(R::V1, STARTS_WORDS);
-    a.call_label(l.zero);
-    a.load_ptr_disp32(
-        R::V9,
-        R::V8,
-        field(offset_of!(AllocationPage, forward_table)),
-    );
-    a.load_ptr_disp32(R::V7, R::V9, d(offset_of!(ForwardTable, cells)));
-    a.load_ptr_disp32(R::V1, R::V9, d(offset_of!(ForwardTable, used)));
-    a.shl_reg_imm8(R::V1, 2);
-    a.call_label(l.zero);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V9, d(offset_of!(ForwardTable, used)), R::V0);
-    a.store_ptr_disp32(R::V8, field(offset_of!(AllocationPage, owner)), R::V0);
-    a.load_ptr_disp32(R::V0, R::V8, field(offset_of!(AllocationPage, start)));
-    a.store_ptr_disp32(
-        R::V8,
-        field(offset_of!(AllocationPage, allocated_top)),
-        R::V0,
-    );
-    a.mov_imm64(R::V0, PAGE_READY);
-    a.store_ptr_disp32(R::V8, field(offset_of!(AllocationPage, state)), R::V0);
-    a.load_ptr_disp32(R::V0, R::V8, field(offset_of!(AllocationPage, incarnation)));
-    a.add_reg_imm32(R::V0, imm(PAGES));
-    a.store_ptr_disp32(R::V8, field(offset_of!(AllocationPage, incarnation)), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SCAN_INDEX));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_SCAN_INDEX), R::V0);
-    a.jmp_label(pages);
-    a.bind_text_label(recycled);
     a.ret();
 }
 

@@ -16,8 +16,7 @@
 //! run as before and nothing marks.
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN,
-    RT_WAKE_PENDING, RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt,
-    load_runtime,
+    RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt, load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -29,12 +28,9 @@ pub(crate) struct WorkerHooks<T> {
     /// `() -> V0 = 1` when a thread now runs `entry` on its own stack,
     /// else 0. Preserves V3.
     pub spawn: T,
-    /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`.
-    /// Clobbers the caller-saved registers.
+    /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
+    /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,
-    /// `(V7 = u32 address)`: wake a parked thread. Clobbers the
-    /// caller-saved registers.
-    pub unpark: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
@@ -44,6 +40,9 @@ pub(super) struct WorkerLabels<T> {
     pub(super) hooks: WorkerHooks<T>,
     pub(super) entry: T,
     pub(super) lock: T,
+    /// `() -> V0 = 1` when the lock was free and is now held, else 0.
+    /// Never waits. Clobbers V1, V2, V8.
+    pub(super) try_lock: T,
     pub(super) unlock: T,
     /// Worker-side copy (private to-space pages) and scan.
     pub(super) wforward: T,
@@ -61,6 +60,7 @@ impl<T: Copy> WorkerLabels<T> {
             hooks,
             entry: create(),
             lock: create(),
+            try_lock: create(),
             unlock: create(),
             wforward: create(),
             wcheney: create(),
@@ -85,34 +85,37 @@ pub(super) fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// Ask the worker to look for work again (it is woken after `alloc`).
+/// V0 = 1 when the collector lock was free and is now held (always 1
+/// without a worker), else 0. Never waits. Clobbers V1, V2, V8.
+pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    match &l.worker {
+        Some(w) => a.call_label(w.try_lock),
+        None => a.mov_imm64(R::V0, 1),
+    }
+}
+
+/// Jump to `target` when a worker thread is running (worker builds only).
+pub(super) fn skip_if_alive<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    target: E::TextLabel,
+) {
+    if l.worker.is_some() {
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, target);
+    }
+}
+
+/// Ask the worker to look for work again. The mutator never wakes it with
+/// a system call: a wake-up can hand the caller's CPU to the woken thread,
+/// which costs the mutator far more than any pause here. The worker parks
+/// with a timeout instead and sees the new sequence number (at once if it
+/// has not gone to sleep yet, else within about a millisecond).
 pub(super) fn request_work<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORK_SEQ));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_WORK_SEQ), R::V0);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WAKE_PENDING), R::V0);
-}
-
-/// After `alloc` released the lock: wake the worker if a pause opened a
-/// phase. Preserves V0 (the allocation result) and V3.
-pub(super) fn wake_if_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let Some(w) = &l.worker else {
-        return;
-    };
-    let none = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WAKE_PENDING));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, none);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(RT_WAKE_PENDING), R::V1);
-    a.push_reg(R::V0);
-    a.push_reg(R::V0);
-    lea_rt(a, R::V7, RT_WORK_SEQ);
-    a.call_label(w.hooks.unpark);
-    a.pop_reg(R::V0);
-    a.pop_reg(R::V0);
-    a.bind_text_label(none);
 }
 
 /// In `collect`, once the pause opened a phase: hand it to the worker.
@@ -141,9 +144,18 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, not_done);
-    lock(a, l);
+    // The worker reported done and is going idle, so the lock is free; if
+    // it is not (the worker is between its last quantum and its park), try
+    // again at the next allocation instead of waiting.
+    super::pause::begin(a, l);
+    try_lock(a, l);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, not_done);
     a.call_label(l.finish);
+    // The reclamation job `finish` opened is the worker's.
+    request_work(a);
     unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
     a.bind_text_label(not_done);
     a.ret();
     a.bind_text_label(mutator);
@@ -228,6 +240,23 @@ pub(super) fn emit_worker<E: PortableAsm>(
     }
     a.ret();
 
+    // try_lock: the lock is free iff next == serving; claim that ticket.
+    let busy = a.create_text_label();
+    a.bind_text_label(w.try_lock);
+    lea_rt(a, R::V1, RT_LOCK_SERVING);
+    a.atomic_load_acquire(R::V8, R::V1);
+    lea_rt(a, R::V1, RT_LOCK_NEXT);
+    a.mov_reg_reg(R::V0, R::V8);
+    a.mov_reg_reg(R::V2, R::V8);
+    a.add_reg_imm32(R::V2, 1);
+    a.atomic_compare_exchange(R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.mov_imm64(R::V0, 0);
+    a.jcc_label(C::NotEqual, busy);
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(busy);
+    a.ret();
+
     // unlock: only the holder writes `serving`. Preserves every register.
     a.bind_text_label(w.unlock);
     a.push_reg(R::V0);
@@ -290,9 +319,21 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(scanned);
     a.call_label(w.unlock);
     a.jmp_label(top);
-    // Nothing to do: read the wake sequence under the lock, then sleep
-    // until a pause bumps it (a bump in between makes park return).
+    // No phase to scan: reclaim the space the last one evacuated, one
+    // bounded step per lock hold, so a pause never waits for more.
+    let parked = a.create_text_label();
     a.bind_text_label(idle);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, parked);
+    super::reclaim::set_budget(a, super::reclaim::WORKER_CHUNK);
+    a.call_label(l.reclaim_step);
+    a.call_label(w.unlock);
+    a.jmp_label(top);
+    // Nothing to do: read the work sequence under the lock, then sleep
+    // until it changes or the park times out (a bump in between makes
+    // park return at once).
+    a.bind_text_label(parked);
     a.load_ptr_disp32(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
     lea_rt(a, R::V7, RT_WORK_SEQ);

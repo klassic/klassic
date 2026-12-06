@@ -1,6 +1,8 @@
 //! The resumable Cheney scan of an open relocation phase.
 //!
-//! Three regions hold objects that may still contain from-space words:
+//! Besides the frame cells live at the pause (`roots.rs`) and the previous
+//! remembered set (Old fields, `remset.rs`), three
+//! regions hold objects that may still contain from-space words:
 //! chain A, the to-space pages the mutator's TLAB binds bottom-up (pause
 //! copies, load-barrier copies and fresh objects); chain B, the worker's
 //! private copy pages taken top-down; and the Old objects promoted during
@@ -89,6 +91,12 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(pass);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_PROGRESS), R::V0);
+
+    // Frame cells live at the pause.
+    super::roots::scan_cells(a, l, fwd, paused);
+
+    // Old fields remembered as pointing into Young.
+    super::remset::scan_entries(a, l, fwd, paused);
 
     // Chain A: pages [cs_page, next_page) bottom-up.
     let a_page = a.create_text_label();
@@ -216,10 +224,21 @@ fn emit_cheney<E: PortableAsm>(
     a.add_reg_reg(R::V0, R::V2);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    super::worker::heal(a, l, old_next_field);
+    let old_lost = a.create_text_label();
+    super::worker::heal(a, l, old_lost);
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
     a.jcc_label(C::AboveOrEqual, old_next_field);
+    super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.jmp_label(old_next_field);
+    // The mutator changed the field since the read. A store registers the
+    // field itself, but the load barrier's heal does not: remember the
+    // field here if it holds a Young address now.
+    a.bind_text_label(old_lost);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    super::enums::young_offset(a, R::V0, R::V1, old_next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(old_next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));

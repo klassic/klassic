@@ -11,8 +11,8 @@
 //! the tests assert. By default no worker thread is started (`spawn` fails),
 //! so every interleaving is deterministic; the worker code is still emitted.
 use crate::gc_codegen::production::test_support::{
-    Counter, HarnessLabels, counter_offset, emit_current_entry, emit_is_old, emit_marked,
-    emit_unbounded_budget, harness_labels,
+    Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry, emit_is_old,
+    emit_marked, emit_unbounded_budget, harness_labels,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use crate::{
@@ -223,6 +223,41 @@ impl<'a> H<'a> {
         self.g.jcc_label(C::Below, top);
     }
 
+    /// V0 = 1 if the RootCell in `slot` names (raw, no barrier) the payload
+    /// address `other`.
+    pub(super) fn cell_names(&mut self, slot: u32, other: Src) {
+        let no = self.g.create_text_label();
+        let end = self.g.create_text_label();
+        self.g.load_rbp_slot(R::V0, slot_offset(slot));
+        emit_cell_referent(self.g);
+        self.g.mov_reg_reg(R::V8, R::V0);
+        self.value(other);
+        self.g.cmp_reg_reg(R::V8, R::V0);
+        self.g.jcc_label(C::NotEqual, no);
+        self.g.mov_imm64(R::V0, 1);
+        self.g.jmp_label(end);
+        self.g.bind_text_label(no);
+        self.g.mov_imm64(R::V0, 0);
+        self.g.bind_text_label(end);
+    }
+
+    /// V0 = 1 if the root in `slot` (through the load barrier) is not the
+    /// payload address `other`.
+    pub(super) fn field_differs(&mut self, slot: u32, other: Src) {
+        let same = self.g.create_text_label();
+        let end = self.g.create_text_label();
+        self.value(Src::Root(slot));
+        self.g.mov_reg_reg(R::V8, R::V0);
+        self.value(other);
+        self.g.cmp_reg_reg(R::V8, R::V0);
+        self.g.jcc_label(C::Equal, same);
+        self.g.mov_imm64(R::V0, 1);
+        self.g.jmp_label(end);
+        self.g.bind_text_label(same);
+        self.g.mov_imm64(R::V0, 0);
+        self.g.bind_text_label(end);
+    }
+
     /// Small allocations until the relocation phase has finished.
     pub(super) fn settle(&mut self) {
         let top = self.g.create_text_label();
@@ -383,4 +418,5 @@ pub(super) fn run(
 }
 
 mod remset;
+mod roots;
 mod satb;

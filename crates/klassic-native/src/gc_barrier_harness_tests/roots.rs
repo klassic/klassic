@@ -1,0 +1,130 @@
+//! G08 on the real emitted runtime: frame roots are processed outside the
+//! pauses. The relocation pause leaves the RootCells alone (the relocation
+//! scan and the root load barrier move their referents), and the mark-start
+//! pause only records which cells are live (the marker visits them, and a
+//! cell that loses a reference before that marks it first).
+use super::{H, Src, run};
+use crate::NativeCodeGenerator;
+use crate::gc_codegen::production::test_support::Counter;
+
+const A: u32 = 0;
+const B: u32 = 1;
+const C: u32 = 2;
+const A_RAW: u32 = 3;
+const B_RAW: u32 = 4;
+const C_RAW: u32 = 5;
+const MAGIC_A: u64 = 0x1a1a;
+
+/// A rooted record with a scalar in field 1; its raw address is kept too.
+fn rooted_record(h: &mut H<'_>, slot: u32, raw: u32, magic: u64) {
+    h.alloc(2, 16, slot);
+    h.set_scalar(Src::Raw(slot), 1, magic);
+    h.value(Src::Raw(slot));
+    h.keep(raw);
+    h.root(slot);
+}
+
+/// One collection with a single rooted object; `arg` 0 reads the root right
+/// after the pause, 1 lets the relocation scan finish first.
+fn relocate_a_root(g: &mut NativeCodeGenerator, arg: u64) {
+    let mut h = H::begin(g);
+    rooted_record(&mut h, A, A_RAW, MAGIC_A);
+    h.gc_until(1);
+    h.report_counter("phase_open_after_pause", Counter::PhaseOpen);
+    h.report("cell_is_stale_after_pause", |h| {
+        h.cell_names(A, Src::Raw(A_RAW))
+    });
+    h.report_counter("healed_after_pause", Counter::Healed);
+    if arg == 1 {
+        h.settle();
+        h.report("cell_is_stale_after_scan", |h| {
+            h.cell_names(A, Src::Raw(A_RAW))
+        });
+        h.report_counter("healed_after_scan", Counter::Healed);
+    }
+    h.report("magic", |h| h.load(Src::Root(A), 1));
+    h.report("cell_is_stale_after_load", |h| {
+        h.cell_names(A, Src::Raw(A_RAW))
+    });
+    h.report_counter("healed_after_load", Counter::Healed);
+    h.report("moved", |h| h.field_differs(A, Src::Raw(A_RAW)));
+    h.settle();
+    h.report("magic_after_phase", |h| h.load(Src::Root(A), 1));
+}
+
+#[test]
+fn the_relocation_pause_leaves_frame_roots_to_the_load_barrier() {
+    let o = run(relocate_a_root, 0, false);
+    assert_eq!(o.get("phase_open_after_pause"), 1, "{}", o.text());
+    // The pause did not copy the root's referent: the cell still names the
+    // from-space object.
+    assert_eq!(o.get("cell_is_stale_after_pause"), 1, "{}", o.text());
+    assert_eq!(o.get("healed_after_pause"), 0, "{}", o.text());
+    // Reading the root relocates the object and heals the cell.
+    assert_eq!(o.get("magic"), MAGIC_A as i64, "{}", o.text());
+    assert_eq!(o.get("cell_is_stale_after_load"), 0, "{}", o.text());
+    assert_eq!(o.get("healed_after_load"), 1, "{}", o.text());
+    assert_eq!(o.get("moved"), 1, "{}", o.text());
+    assert_eq!(o.get("magic_after_phase"), MAGIC_A as i64);
+}
+
+#[test]
+fn the_relocation_scan_moves_a_root_the_mutator_never_reads() {
+    let o = run(relocate_a_root, 1, false);
+    assert_eq!(o.get("cell_is_stale_after_pause"), 1, "{}", o.text());
+    // The scan (allocation quanta here: no worker thread) healed the cell
+    // without any load, so the later read finds nothing to do.
+    assert_eq!(o.get("cell_is_stale_after_scan"), 0, "{}", o.text());
+    assert_eq!(o.get("healed_after_scan"), 0, "{}", o.text());
+    assert_eq!(o.get("magic"), MAGIC_A as i64, "{}", o.text());
+    assert_eq!(o.get("healed_after_load"), 0, "{}", o.text());
+    assert_eq!(o.get("magic_after_phase"), MAGIC_A as i64);
+}
+
+/// A mark cycle starts with A and B rooted. Before the marker has visited
+/// the cells, B's cell is popped and A's cell is overwritten with C.
+fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
+    let mut h = H::begin(g);
+    rooted_record(&mut h, A, A_RAW, 1);
+    rooted_record(&mut h, B, B_RAW, 2);
+    h.alloc(2, 16, C);
+    h.value(Src::Raw(C));
+    h.keep(C_RAW);
+    h.mark_start();
+    h.report_counter("marked_at_start", Counter::Marked);
+    h.report("a_marked_at_start", |h| h.marked(Src::Raw(A_RAW)));
+    // Pop B's cell: the reference it loses is marked first.
+    h.pop_root();
+    h.report("b_marked_after_pop", |h| h.marked(Src::Raw(B_RAW)));
+    // Overwrite A's cell with C: A is marked first; C is not (a new value
+    // is marked when the marker visits the cell).
+    h.value(Src::Raw(C_RAW));
+    h.set_root(A);
+    h.report("a_marked_after_store", |h| h.marked(Src::Raw(A_RAW)));
+    h.report("c_marked_after_store", |h| h.marked(Src::Raw(C_RAW)));
+    h.report_counter("marked_after_store", Counter::Marked);
+    h.drain_marks();
+    h.report("c_marked_after_drain", |h| h.marked(Src::Raw(C_RAW)));
+    h.report_counter("marked_after_drain", Counter::Marked);
+    // The snapshot is complete: a cell that loses a reference now marks
+    // nothing (C is marked already, and nothing else is).
+    h.value(Src::Null);
+    h.set_root(A);
+    h.report_counter("marked_after_late_store", Counter::Marked);
+}
+
+#[test]
+fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
+    let o = run(lose_roots_while_marking, 0, false);
+    // Mark start is constant work: no root is marked in the pause.
+    assert_eq!(o.get("marked_at_start"), 0, "{}", o.text());
+    assert_eq!(o.get("a_marked_at_start"), 0, "{}", o.text());
+    assert_eq!(o.get("b_marked_after_pop"), 1, "{}", o.text());
+    assert_eq!(o.get("a_marked_after_store"), 1, "{}", o.text());
+    assert_eq!(o.get("c_marked_after_store"), 0, "{}", o.text());
+    assert_eq!(o.get("marked_after_store"), 2, "{}", o.text());
+    // The marker visits A's cell, which now holds C.
+    assert_eq!(o.get("c_marked_after_drain"), 1, "{}", o.text());
+    assert_eq!(o.get("marked_after_drain"), 3, "{}", o.text());
+    assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
+}

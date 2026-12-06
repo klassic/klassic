@@ -16,6 +16,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     // worker, finish one it scanned); maybe start a mark cycle.
     a.push_reg(R::V7);
     a.push_reg(R::V6);
+    a.store_ptr_disp32(R::V3, d(RT_RC_PACE), R::V7);
     a.call_label(l.quantum);
     mark::trigger(a, l);
     a.pop_reg(R::V6);
@@ -29,7 +30,6 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         a.call_label(l.collect);
     }
     a.call_label(l.alloc_raw);
-    worker::wake_if_pending(a, l);
     a.pop_reg(R::V3);
     a.ret();
 

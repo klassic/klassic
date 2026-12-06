@@ -1,0 +1,159 @@
+//! Pause accounting of `--gc=generational` (`--gc-log`): every interval in
+//! which the mutator does collector work is timed, and none of them contains
+//! work proportional to the heap, the remembered set or the stack depth.
+//! Reclaiming the evacuated space, consuming the remembered set, relocating
+//! frame roots and taking the mark root snapshot all happen outside pauses
+//! (`production/{reclaim,remset,roots,mark}.rs`).
+//!
+//! Wall-clock bounds here are tripwires far above the measured values (a
+//! few microseconds; see `docs/gc/benchmarks.md`) so a loaded CI machine
+//! does not trip them; before this work the same programs paused for 70 to
+//! 160 ms at every phase finish.
+use super::linux_x86_64::build_and_run;
+use super::*;
+
+/// No single pause may reach this (50 ms).
+const TRIPWIRE_NS: u64 = 50_000_000;
+
+const CHURN: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+    def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+    def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
+    def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
+    val keep = build(200)\n\
+    mutable i = 0\n\
+    mutable acc = 0\n\
+    while(i < 120000) {\n\
+      acc += length(describe(\"abcdefghij\", i / 120000 + 20))\n\
+      i += 1\n\
+    }\n\
+    println(acc)\n\
+    println(total(keep))\n";
+
+/// Every frame of a `depth`-deep recursion keeps a heap string alive while
+/// the innermost frame allocates `rounds` batches of garbage.
+fn deep_stack_program(depth: u64, rounds: u64) -> String {
+    format!(
+        "def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
+         def churn(rounds: Int): Int = {{\n\
+           mutable i = 0\n\
+           mutable acc = 0\n\
+           while(i < rounds) {{\n\
+             acc += length(describe(\"abcdefghij\", i / rounds + 20))\n\
+             i += 1\n\
+           }}\n\
+           acc\n\
+         }}\n\
+         def deep(n: Int, tag: String): Int =\n\
+           if (n <= 0) churn({rounds}) else {{\n\
+             val mine = tag + \"y\"\n\
+             val below = deep(n - 1, \"t\")\n\
+             below + length(mine)\n\
+           }}\n\
+         println(deep({depth}, \"t\"))\n"
+    )
+}
+
+fn deep_stack_expected(depth: u64, rounds: u64) -> String {
+    format!("{}\n", rounds * 30 + depth * 2)
+}
+
+fn run_logged(tag: &str, flags: &[&str], source: &str) -> (String, HashMap<String, u64>) {
+    let run = build_and_run(tag, flags, source);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
+    (
+        String::from_utf8_lossy(&run.stdout).into_owned(),
+        gc_stats(&stderr),
+    )
+}
+
+use std::collections::HashMap;
+
+#[test]
+fn every_pause_is_timed_and_the_histogram_accounts_for_all_of_them() {
+    let (stdout, stats) = run_logged("pause_log", &["--gc=generational", "--gc-log"], CHURN);
+    assert_eq!(stdout, "3600000\n20101\n");
+    assert!(stats["collections"] >= 3, "stats: {stats:?}");
+    // One relocation pause per collection, plus mark starts and finishes.
+    assert!(stats["pauses"] >= stats["collections"], "stats: {stats:?}");
+    let buckets = [
+        "pause_le_1us",
+        "pause_le_10us",
+        "pause_le_100us",
+        "pause_le_1ms",
+        "pause_over_1ms",
+    ];
+    let counted: u64 = buckets.iter().map(|name| stats[*name]).sum();
+    assert_eq!(counted, stats["pauses"], "stats: {stats:?}");
+    assert!(stats["min_pause_ns"] > 0, "stats: {stats:?}");
+    assert!(stats["min_pause_ns"] <= stats["max_pause_ns"], "{stats:?}");
+    assert!(
+        stats["max_pause_ns"] <= stats["total_pause_ns"],
+        "{stats:?}"
+    );
+    for kind in ["max_mark_start_ns", "max_relocate_ns", "max_finish_ns"] {
+        assert!(stats[kind] <= stats["max_pause_ns"], "{kind}: {stats:?}");
+    }
+    assert!(stats["max_relocate_ns"] > 0, "stats: {stats:?}");
+    assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+}
+
+#[test]
+fn finishing_a_phase_does_not_reclaim_the_evacuated_space_in_a_pause() {
+    // The phase finish used to zero the whole evacuated semispace and its
+    // metadata on the mutator: 70-160 ms per collection for this program.
+    for round in 0..3 {
+        let (stdout, stats) = run_logged("pause_bound", &["--gc=generational", "--gc-log"], CHURN);
+        assert_eq!(stdout, "3600000\n20101\n", "round {round}");
+        assert!(stats["collections"] >= 3, "stats: {stats:?}");
+        assert!(
+            stats["max_pause_ns"] < TRIPWIRE_NS,
+            "a pause reached the {TRIPWIRE_NS} ns tripwire: {stats:?}"
+        );
+        // The collections after the first reuse space the background job
+        // reclaimed; a page left dirty would corrupt the heap walk.
+        assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+        assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
+    }
+}
+
+#[test]
+fn a_deep_stack_does_not_stretch_pauses_and_its_roots_are_relocated_lazily() {
+    // 6000 live frame cells at every collection. They are neither copied in
+    // the relocation pause nor marked in the mark-start pause: the scan and
+    // the root load barrier relocate them, the worker marks them.
+    let (depth, rounds) = (3000, 200_000);
+    let source = deep_stack_program(depth, rounds);
+    let (stdout, stats) = run_logged("pause_deep", &["--gc=generational", "--gc-log"], &source);
+    assert_eq!(stdout, deep_stack_expected(depth, rounds));
+    assert!(stats["collections"] >= 3, "stats: {stats:?}");
+    assert!(stats["mark_cycles"] >= 1, "stats: {stats:?}");
+    assert!(
+        stats["marked"] >= depth,
+        "the frame roots are marked: {stats:?}"
+    );
+    assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
+    assert!(stats["healed"] >= 1, "the root load barrier ran: {stats:?}");
+    assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+    assert!(
+        stats["max_pause_ns"] < TRIPWIRE_NS,
+        "a pause reached the {TRIPWIRE_NS} ns tripwire: {stats:?}"
+    );
+}
+
+#[test]
+fn lazily_relocated_frame_roots_survive_a_collection_at_every_allocation() {
+    // Under stress every allocation flips the spaces while hundreds of
+    // frame cells still name from-space objects; each must be healed (by
+    // the scan or by the load barrier) before the frame reads it again.
+    let (depth, rounds) = (300, 2000);
+    let source = deep_stack_program(depth, rounds);
+    let (stdout, stats) = run_logged(
+        "pause_deep_stress",
+        &["--gc=generational", "--gc-log", "--gc-stress"],
+        &source,
+    );
+    assert_eq!(stdout, deep_stack_expected(depth, rounds));
+    assert!(stats["collections"] >= rounds, "stats: {stats:?}");
+    assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+}

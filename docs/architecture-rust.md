@@ -3133,3 +3133,15 @@ the Win64 wrapper on SysV x86-64 hosts.
 `KLASSIC_GC_WINDOWS_ATOMIC_HEADER` can export that fixture for independent
 cross-build execution. Scope-retirement fixtures execute only on x86-64,
 preserve Win64 nonvolatile registers and use the host's executable-memory API.
+
+`--gc=generational` pauses (2026-12-06, `docs/gc/pause-latency-2026-12-06.md`):
+`--gc-log` times every pause; reclaiming the evacuated space is a background
+job (`production/reclaim.rs`), the previous remembered set and the frame
+roots are relocated by the concurrent scan (with a root load barrier and a
+root SATB barrier), and the mutator issues no wake-up system call. A heal
+that loses to the load barrier now re-registers the remembered field, and
+worker copies age. The legacy collector reuses contiguous free regions for
+objects larger than a region (`emit_gc_reuse_free_run`) and sizes its mark
+worklist to the reservation, so legacy output bytes change on every target.
+Heap-string concatenation scopes its operand slots, and a statically
+evaluated lambda call keeps its scope when the returned closure captures it.

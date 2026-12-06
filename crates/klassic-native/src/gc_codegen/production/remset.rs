@@ -5,12 +5,15 @@
 //! names the *current* one. Mutators (`field_store`) and the relocation
 //! scan (promoted objects whose children stay Young) append to the current
 //! set. A Young collection *flips* at its start: the current set becomes the
-//! previous one and an empty set becomes current. The pause consumes the
-//! previous set as roots -- each referent is forwarded, and an entry whose
-//! slot still holds a Young address is re-registered in the new current set,
-//! so everything stores did during the cycle lands in a set the pause is not
-//! reading, and a live Young referent is kept for the next cycle. After the
-//! pause the previous set is empty. A full collection promotes every
+//! previous one and an empty set becomes current. The relocation scan that
+//! follows the pause consumes the previous set concurrently with the
+//! mutator (`scan_entries`, a part of every Cheney pass) -- each referent
+//! is forwarded, and an entry whose slot still holds a Young address is
+//! re-registered in the new current set, so everything stores did during
+//! the cycle lands in a set the scan is not reading, and a live Young
+//! referent is kept for the next cycle. The load barrier covers a slot the
+//! scan has not reached. When the phase finishes the previous set is
+//! empty. A full collection promotes every
 //! survivor and moves every Old object, so both sets are discarded instead
 //! (their slot addresses are in the half being evacuated).
 //!
@@ -19,9 +22,9 @@
 //! stored to: a set is bounded by the number of distinct Old slots, and
 //! consuming an entry clears its bit before a kept one is re-registered.
 use super::{
-    L, Labels, REMSET_ENTRIES, RT_FORWARD_CELL, RT_HEAP_BASE, RT_MARK_VALID, RT_REMSET_BASE,
-    RT_REMSET_DROPPED, RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN,
-    RT_REMSET_PREV_LEN, RT_RS_INDEX, YOUNG_END, copy::bump, d, enums::young_offset,
+    L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_MARK_VALID, RT_REMSET_BASE, RT_REMSET_DROPPED,
+    RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_REMSET_PREV_LEN,
+    RT_RS_INDEX, RT_RS_SLOT, YOUNG_END, copy::bump, d, enums::young_offset,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -45,15 +48,22 @@ fn slot_bit<E: PortableAsm>(a: &mut E, slot: R, word: R, mask: R) {
     a.add_reg_imm32(word, L.rbits as i32);
 }
 
-/// Forget that `slot` (preserved) is in a set: clear its slot bit. Only the
-/// pause calls this, with the worker stopped. Clobbers V0, V1, V8, V9.
+/// Forget that `slot` (preserved) is in a set: clear its slot bit, by a
+/// CAS because mutators set bits of the same word while the scan runs.
+/// Clobbers V0, V1, V2, V8, V9.
 fn forget<E: PortableAsm>(a: &mut E, slot: R) {
+    let retry = a.create_text_label();
     slot_bit(a, slot, R::V8, R::V9);
     a.mov_imm64(R::V0, u64::MAX);
     a.xor_reg_reg(R::V9, R::V0);
+    a.bind_text_label(retry);
     a.load_ptr_disp32(R::V0, R::V8, 0);
-    a.and_reg_reg(R::V0, R::V9);
-    a.store_ptr_disp32(R::V8, 0, R::V0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.and_reg_reg(R::V1, R::V9);
+    a.atomic_compare_exchange(R::V8, R::V1);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, retry);
 }
 
 /// Append the field address in `field` to the current set (V3 = runtime),
@@ -134,22 +144,31 @@ pub(super) fn emit_flip<E: PortableAsm>(a: &mut E) {
     bump(a, RT_REMSET_FLIPS, R::V0);
 }
 
-/// Previous-set entries are roots of a Young collection: forward each
-/// referent and re-register the entry in the current set only while its slot
-/// still points into Young. Empties the previous set.
-pub(super) fn emit_remset_roots<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+/// The remembered-set part of a relocation scan pass (V3 = runtime, the
+/// scanner holds the collector lock or is the only thread): every entry of
+/// the previous set from `rs_index` on. The slot of an entry leaves the set
+/// (its bit is cleared first); a referent still in from-space is relocated
+/// and the slot healed by a CAS, and the slot is registered afresh in the
+/// current set while it holds a Young address. Mutator stores race freely:
+/// a store first writes the slot and then registers it, so whichever of the
+/// two threads runs second sees the effect of the other. Jumps to `paused`
+/// when the budget runs out.
+pub(super) fn scan_entries<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    fwd: E::TextLabel,
+    paused: E::TextLabel,
+) {
+    let entry = a.create_text_label();
     let next = a.create_text_label();
     let keep = a.create_text_label();
     let done = a.create_text_label();
-    let lp = a.create_text_label();
-    a.bind_text_label(l.remset_roots);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_RS_INDEX), R::V0);
-    a.bind_text_label(lp);
+    a.bind_text_label(entry);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RS_INDEX));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_PREV_LEN));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
+    super::scan::spend(a, paused);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
@@ -157,11 +176,22 @@ pub(super) fn emit_remset_roots<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLab
     a.sub_reg_reg(R::V7, R::V1);
     a.add_reg_reg(R::V0, R::V7);
     a.load_ptr_disp32(R::V7, R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_FORWARD_CELL), R::V7);
+    a.store_ptr_disp32(R::V3, d(RT_RS_SLOT), R::V7);
     // The entry leaves the set; a kept one is appended afresh below.
     forget(a, R::V7);
-    a.load_ptr_disp32(R::V0, R::V7, 0);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    super::worker::remember_read(a, l);
     young_offset(a, R::V0, R::V1, next);
+    // Only a from-space referent predates the pause; anything else was
+    // stored since (a copy or a new object) and is simply kept.
+    a.mov_reg_reg(R::V0, R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_RY_LO));
+    a.sub_reg_reg(R::V0, R::V2);
+    a.load_ptr_disp32(R::V6, R::V3, d(super::RT_RY_HI));
+    a.sub_reg_reg(R::V6, R::V2);
+    a.cmp_reg_reg(R::V0, R::V6);
+    a.jcc_label(C::AboveOrEqual, keep);
     if l.worker.is_some() {
         // After a complete mark, an unmarked referent is garbage and so is
         // every Old holder of it: drop the entry instead of copying it.
@@ -182,27 +212,34 @@ pub(super) fn emit_remset_roots<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLab
     a.shl_reg_imm8(R::V0, 16);
     a.mov_imm64(R::V1, super::color());
     a.or_reg_reg(R::V0, R::V1);
-    a.call_label(l.forward);
+    a.call_label(fwd);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V0, 16);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V2);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_FORWARD_CELL));
-    a.store_ptr_disp32(R::V7, 0, R::V0);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
+    let lost = a.create_text_label();
+    super::worker::heal(a, l, lost);
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
-    a.jcc_label(C::Below, keep);
-    a.jmp_label(next);
+    a.jcc_label(C::AboveOrEqual, next);
     a.bind_text_label(keep);
     bump(a, RT_REMSET_KEPT, R::V0);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_RS_SLOT));
     remember(a, l, R::V7, R::V1, R::V2);
+    a.jmp_label(next);
+    // The mutator changed the slot since the read. A store registers the
+    // slot itself, but the load barrier's heal does not, and this entry's
+    // bit is already clear: decide again from what the slot holds now.
+    a.bind_text_label(lost);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    young_offset(a, R::V0, R::V1, next);
+    a.jmp_label(keep);
     a.bind_text_label(next);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RS_INDEX));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RS_INDEX), R::V0);
-    a.jmp_label(lp);
+    a.jmp_label(entry);
     a.bind_text_label(done);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_REMSET_PREV_LEN), R::V0);
-    a.ret();
 }

@@ -1,6 +1,7 @@
 # G01-G15 status against the production `--gc=generational` path
 
-Date: 2026-10-23. Scope of "production path": the opt-in
+Date: 2026-10-23; pause-latency update 2026-12-06 (see
+[pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)). Scope of "production path": the opt-in
 `--gc=generational` flag (`docs/gc/production-integration-plan.md`,
 `docs/gc/concurrent-plan.md`). The spec is
 `klassic-generational-zgc-instructions.md` section 1. A capability is marked
@@ -11,31 +12,37 @@ does not count here (see `capabilities.md` for that inventory).
 
 | ID | Capability | Status | Implementation path | Evidence | Gap |
 |---|---|---|---|---|---|
-| G01 | Young/Old, age, promotion | partial | `production/{collect,enums}.rs`: two Young semispaces, Old halves, age in `MarkRecord`, promotion on second survival | `generational_promotes_long_lived_data_and_collects_old` | age is a fixed 2-survival rule; identity (`object_id`) is not preserved across moves |
+| G01 | Young/Old, age, promotion | partial | `production/{collect,enums}.rs`: two Young semispaces, Old halves, age in `MarkRecord`, promotion on second survival (worker copies share one age-1 record, initialised at startup since 2026-12-06; before that they never aged) | `generational_promotes_long_lived_data_and_collects_old` (its roots are copied by the worker now, so it fails without that fix) | age is a fixed 2-survival rule; identity (`object_id`) is not preserved across moves |
 | G02 | N mutators + GC workers | partial | `production/worker.rs`: one clone()d worker thread | `generational_worker_thread_relocates_concurrently` (+50 plain/50 stress/20 one-CPU runs) | exactly one mutator and one worker; no 2/8-mutator runs; Windows/Mach-O have no worker |
 | G03 | Concurrent marking, both generations | partial | `production/mark.rs`: bitmap, worker trace, SATB mark of overwritten refs | `generational_worker_marks_concurrently_and_claims_copies_by_cas`; `satb_prebarrier_marks_the_overwritten_referent`, `without_the_prebarrier_the_same_overwrite_loses_the_object`, `overwriting_null_scalars_or_outside_a_cycle_marks_nothing` (harness) | marking does not drive evacuation (copy is reachability-driven); SATB is only exercised by the machine-code harness, never by a Klassic program; no per-generation marking |
-| G04 | Concurrent relocation/compaction | partial | `production/{copy,scan}.rs`: CAS-claimed copies, worker-private to-space, load-barrier relocation + heal | same test; race loops 120/120 correct | pages are semispaces, not selected by liveness; two pauses remain; copy loser path lightly tested |
+| G04 | Concurrent relocation/compaction | partial | `production/{copy,scan}.rs`: CAS-claimed copies, worker-private to-space, load-barrier relocation + heal | same test; race loops 120/120 correct | pages are semispaces, not selected by liveness; the mark-start and relocation pauses remain but hold no heap-, remembered-set- or stack-proportional work (reclaiming from-space is a background job, `production/reclaim.rs`; `finishing_a_phase_does_not_reclaim_the_evacuated_space_in_a_pause`); a collection that arrives while a phase or its reclamation is still open finishes it synchronously; copy loser path lightly tested |
 | G05 | Generational colored refs + load barrier | partial | single-color references in roots; `field_load` barrier for from-space ranges | `generational_enums_survive_evacuation`, stress-default `cli_smoke` | no per-generation remap epochs; heap fields hold raw addresses (range rule), not colored refs |
 | G06 | Generational store barrier | partial | `field_store` marks the overwritten value (SATB) and remembers Old->Young slots (`production/{enums,remset}.rs`) | harness: `satb_prebarrier_marks_the_overwritten_referent` (+ negative control `without_the_prebarrier...`), `only_old_to_young_stores_register_and_a_slot_registers_once` (Old<-Young registers; null, non-heap word, Old referent, Young holder do not); `generational_promotes_long_lived_data_and_collects_old` | tested only through a hand-written harness program, not Klassic source; no color/epoch check; no per-mutator buffers |
-| G07 | Double remembered sets | partial | `production/remset.rs`: two arrays, flip at Young collection start, previous consumed as roots, kept entries re-registered, slot bitmap dedupe, full collection discards both | harness: `entries_flip_survive_while_young_and_are_dropped_when_old_or_dead`, `an_entry_of_a_dead_holder_is_dropped_by_a_complete_mark`, `a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot`, `stores_racing_with_the_worker_keep_the_sets_bounded_and_the_values_alive`; source level: `remembered_sets_flip_once_per_young_collection`, `remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them` | the flip happens in the pause by the one mutator, so there are no per-mutator buffers, epochs or concurrent consumption; Old->Old slot remap is not needed (Old moves only in a full collection, which discards the sets); AArch64/Mach-O keeps its own single set |
-| G08 | Concurrent root processing | open | roots (RootCells, literal cells, remset) forwarded inside the pause | - | pause is O(roots); frames are one thread; no concurrent stack scan |
+| G07 | Double remembered sets | partial | `production/remset.rs`: two arrays, flip at Young collection start, previous consumed as roots, kept entries re-registered, slot bitmap dedupe, full collection discards both | harness: `entries_flip_survive_while_young_and_are_dropped_when_old_or_dead`, `an_entry_of_a_dead_holder_is_dropped_by_a_complete_mark`, `a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot`, `stores_racing_with_the_worker_keep_the_sets_bounded_and_the_values_alive`; source level: `remembered_sets_flip_once_per_young_collection`, `remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them` | the flip happens in the pause by the one mutator, so there are no per-mutator buffers or epochs; the previous set is consumed by the relocation scan concurrently with the mutator (`remset::scan_entries`, slot bits cleared by CAS) since 2026-12-06; Old->Old slot remap is not needed (Old moves only in a full collection, which discards the sets); AArch64/Mach-O keeps its own single set |
+| G08 | Concurrent root processing | partial | `production/roots.rs`: the relocation pause records the live RootCells and the scan relocates their referents concurrently (CAS heal), with a root load barrier in `root_load` for cells it has not reached; `production/mark.rs`: the marker takes the root snapshot cell by cell and a cell that loses a reference first marks it (`satb_root`) | harness `gc_barrier_harness_tests::roots`: `the_relocation_pause_leaves_frame_roots_to_the_load_barrier`, `the_relocation_scan_moves_a_root_the_mutator_never_reads`, `a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it`; source level `a_deep_stack_does_not_stretch_pauses_and_its_roots_are_relocated_lazily`, `lazily_relocated_frame_roots_survive_a_collection_at_every_allocation` | collection-literal cells are still forwarded and marked inside the pauses (a static count); frames are one thread; the AArch64/Mach-O port keeps its shadow stack and forwards it in the pause; a root snapshot the worker has not finished when the next collection arrives is completed in that pause |
 | G09 | Old mark vs Young collection | open | full collections are stop-the-world flips | - | no Old mark preserved across Young cycles |
 | G10 | Heap/TLAB/metadata | partial | emitted `alloc_into` TLAB, 2^20 root cells, fixed 64+128 MiB heap | `generational_heap_exhaustion...`-class tests | fixed sizes; no hard/soft max, large objects (>128 KiB is an error), uncommit or pre-touch |
 | G11 | Exhaustion and progress | partial | honest OOM when live data exceeds a semispace/Old half | `generational_live_data_beyond_a_semispace_is_an_honest_oom` | no relocation reserve, no allocation stall |
 | G12 | Adaptive control, many workers | open | fixed quantum (64), fixed trigger (semispace full) | - | no scheduler, one worker (the spec says one worker / fixed age is not G12) |
 | G13 | Native boundary | open | print path copies out of the heap; no handles/pins | `generational_prints_multi_chunk_heap_strings` | no attach/detach, blocked state, handles or scoped pin |
 | G14 | Runtime weak handles | open | - | - | none |
-| G15 | Backend parity and diagnostics | partial | Linux x86-64, Windows x86-64, AArch64 Mach-O (single-thread, no worker) | `generational_windows_build_matches_the_evaluator_when_runnable`, AArch64 emulator tests, `--gc-log` | C and LLVM backends unsupported; no real-hardware arm64 or latency measurement |
+| G15 | Backend parity and diagnostics | partial | Linux x86-64, Windows x86-64, AArch64 Mach-O (single-thread, no worker); `--gc-log` times every pause (`production/pause.rs`: count, min, max, total, decade histogram, per-kind maxima) | `generational_windows_build_matches_the_evaluator_when_runnable`, AArch64 emulator tests, `every_pause_is_timed_and_the_histogram_accounts_for_all_of_them` | C and LLVM backends unsupported; no real-hardware arm64; latency measured on one shared x86-64 machine only (Linux and native Windows), not the spec section 11 matrix; the Mach-O log prints the pause fields but they were not executed here |
 
 ## Counts
 
-Met: 0. Partial: 10 (G01, G02, G03, G04, G05, G06, G07, G10, G11, G15). Open: 5 (G08, G09, G12, G13, G14).
+Met: 0. Partial: 11 (G01, G02, G03, G04, G05, G06, G07, G08, G10, G11, G15). Open: 4 (G09, G12, G13, G14).
 
 ## What this does not claim
 
-No latency numbers have been measured (spec section 11). The mutator still
-pauses for the flip and root forwarding. The ticket lock remains for pauses,
-phase finish and the SATB slow path. The spec's final completion report
+Pause latency has been measured on one shared machine (2026-12-06,
+[pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); that is not the
+spec section 11 matrix (dedicated machine, three platforms, 10,000-sample
+percentiles, throughput and memory baselines). The mutator still pauses for
+the flip, for collection-literal cells, and for whatever an earlier phase,
+reclamation job or mark cycle left unfinished when the next collection
+arrives. The ticket lock remains for pauses, phase finish and the SATB slow
+paths (heap fields and frame roots). Throughput under `--gc=generational`
+is several times lower than the legacy collector's (same document). The spec's final completion report
 (section 12) cannot be filed until every row is met with a named test and a
 measurement.
 

@@ -14345,6 +14345,11 @@ impl NativeCodeGenerator {
         rhs: &Expr,
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        // The operand slots live in their own scope, released once the
+        // result is in rax. Left allocated, they sat between an enclosing
+        // raw temporary and its pop: `1 + length(f(i) + f(i))` popped a
+        // slot (a heap address) as its left operand.
+        self.push_scope();
         let a_value = self.compile_expr(lhs)?;
         self.emit_heap_string_concat_fragment(
             a_value,
@@ -14365,12 +14370,14 @@ impl NativeCodeGenerator {
         let b_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
         self.store_var_slot(b_slot, Reg::Rax);
 
-        Ok(self.emit_heap_string_concat_from_slots(
+        let value = self.emit_heap_string_concat_from_slots(
             a_slot,
             b_slot,
             span,
             "heap string concatenation",
-        ))
+        );
+        self.pop_scope();
+        Ok(value)
     }
 
     fn compile_heap_string_equality(
@@ -25564,7 +25571,20 @@ impl NativeCodeGenerator {
             span,
             feature,
         );
-        self.pop_scope();
+        // A closure the body returns may capture a slot of this scope (a
+        // block-local `val`): keep the scope's storage, as an inline call
+        // does. Popped, the slot was reused by the parameter of the next
+        // call, and `val f = adder(10); f(1)` read `x` where it meant `t`.
+        let escapes = self.scope_base_offsets.last().copied().is_some_and(|base| {
+            result
+                .as_ref()
+                .is_ok_and(|value| self.static_value_captures_offset_since(value, base))
+        });
+        if escapes || self.queued_threads_capture_current_scope() {
+            self.pop_scope_preserving_allocations();
+        } else {
+            self.pop_scope();
+        }
         result
     }
 
@@ -25697,7 +25717,18 @@ impl NativeCodeGenerator {
             self.static_result_after_effectful_eval(body, &bindings)
                 .ok_or_else(|| unsupported(span, feature))
         })();
-        self.pop_scope();
+        // See `compile_static_lambda_with_static_arguments_preserving_effects`:
+        // a returned closure may capture a slot of this scope.
+        let escapes = self.scope_base_offsets.last().copied().is_some_and(|base| {
+            result
+                .as_ref()
+                .is_ok_and(|value| self.static_value_captures_offset_since(value, base))
+        });
+        if escapes || self.queued_threads_capture_current_scope() {
+            self.pop_scope_preserving_allocations();
+        } else {
+            self.pop_scope();
+        }
         result
     }
 
@@ -39622,13 +39653,13 @@ impl NativeCodeGenerator {
             deep_equal: self.gc_deep_equal,
             literals: self.asm.create_text_label(),
         };
-        let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend);
+        let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
+            .with_timing(self.gc_log);
         if !self.is_windows {
             // M-G6: relocation runs on a GC worker thread (clone + futex).
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 park: self.asm.create_text_label(),
-                unpark: self.asm.create_text_label(),
                 relax: self.asm.create_text_label(),
             };
             labels = labels.with_worker(hooks, || self.asm.create_text_label());
@@ -39675,9 +39706,9 @@ impl NativeCodeGenerator {
         if let (Some(hooks), Some(entry)) =
             (runtime.labels.worker_hooks(), runtime.labels.worker_entry())
         {
-            let (spawn, park, unpark) = (hooks.spawn, hooks.park, hooks.unpark);
+            let (spawn, park) = (hooks.spawn, hooks.park);
             let relax = hooks.relax;
-            self.emit_generational_worker_leaves(spawn, park, unpark, entry, runtime.labels.map);
+            self.emit_generational_worker_leaves(spawn, park, entry, runtime.labels.map);
             // relax: sched_yield, keeping every register.
             self.asm.bind_text_label(relax);
             for reg in [Reg::Rax, Reg::Rcx, Reg::R11] {
@@ -39701,12 +39732,11 @@ impl NativeCodeGenerator {
     /// `spawn`: `() -> rax = 1` when a thread now runs `entry` on a fresh
     /// mapped stack (`clone` with a shared address space), else 0; keeps rbx.
     /// `park`: `futex(FUTEX_WAIT_PRIVATE)` on (rdi = u32 address, rsi =
-    /// expected). `unpark`: `futex(FUTEX_WAKE_PRIVATE, 1)` on rdi.
+    /// expected), bounded by a timeout.
     fn emit_generational_worker_leaves(
         &mut self,
         spawn: TextLabel,
         park: TextLabel,
-        unpark: TextLabel,
         entry: TextLabel,
         map: TextLabel,
     ) {
@@ -39749,19 +39779,22 @@ impl NativeCodeGenerator {
         // registers; it never returns.
         self.asm.bind_text_label(child);
         self.asm.jmp_label(entry);
-        for (label, op, value) in [(park, 128u64, None), (unpark, 129u64, Some(1u64))] {
-            self.asm.bind_text_label(label);
-            if let Some(count) = value {
-                self.asm.mov_imm64(Reg::Rdx, count);
-            } else {
-                self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
-            }
-            self.asm.mov_imm64(Reg::Rsi, op);
-            self.asm.mov_imm64(Reg::R10, 0);
-            self.asm.mov_imm64(Reg::Rax, 202); // futex
-            self.asm.syscall();
-            self.asm.ret();
-        }
+        // park: futex(FUTEX_WAIT_PRIVATE) with a relative timeout, so the
+        // mutator never has to issue a wake-up system call.
+        const PARK_NANOSECONDS: u64 = 1_000_000;
+        self.asm.bind_text_label(park);
+        self.asm.mov_imm64(Reg::Rax, PARK_NANOSECONDS);
+        self.asm.push_reg(Reg::Rax); // tv_nsec
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.push_reg(Reg::Rax); // tv_sec
+        self.asm.mov_reg_reg(Reg::R10, Reg::Rsp);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
+        self.asm.mov_imm64(Reg::Rsi, 128);
+        self.asm.mov_imm64(Reg::Rax, 202); // futex
+        self.asm.syscall();
+        self.asm.pop_reg(Reg::Rax);
+        self.asm.pop_reg(Reg::Rax);
+        self.asm.ret();
     }
 
     /// `write(fd, bytes)` for a heap string without handing the kernel a
@@ -39852,6 +39885,19 @@ impl NativeCodeGenerator {
             (&b" remset_flips="[..], stats.remset_flips),
             (&b" remset_flipped="[..], stats.remset_flipped),
             (&b" remset_kept="[..], stats.remset_kept),
+            (&b" pauses="[..], stats.pauses),
+            (&b" max_pause_ns="[..], stats.pause_max),
+            (&b" min_pause_ns="[..], stats.pause_min_inverse),
+            (&b" total_pause_ns="[..], stats.pause_total),
+            (&b" pause_le_1us="[..], stats.pause_le_1us),
+            (&b" pause_le_10us="[..], stats.pause_le_10us),
+            (&b" pause_le_100us="[..], stats.pause_le_100us),
+            (&b" pause_le_1ms="[..], stats.pause_le_1ms),
+            (&b" pause_over_1ms="[..], stats.pause_over_1ms),
+            (&b" max_mark_start_ns="[..], stats.pause_max_mark_start),
+            (&b" max_relocate_ns="[..], stats.pause_max_relocate),
+            (&b" max_finish_ns="[..], stats.pause_max_finish),
+            (&b" max_quantum_ns="[..], stats.pause_max_quantum),
         ]
         .into_iter()
         .enumerate()
@@ -39864,6 +39910,16 @@ impl NativeCodeGenerator {
             self.asm.mov_data_addr(Reg::Rdi, cell);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, offset);
+            if offset == stats.pause_min_inverse {
+                // Stored inverted (zero = no pause yet): print the minimum.
+                let none = self.asm.create_text_label();
+                self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);
+                self.asm.jcc_label(Condition::Equal, none);
+                self.asm.mov_imm64(Reg::Rax, u64::MAX);
+                self.asm.sub_reg_reg(Reg::Rax, Reg::Rdi);
+                self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+                self.asm.bind_text_label(none);
+            }
             self.asm.mov_imm64(Reg::Rsi, self.platform.stderr_fd());
             self.asm.mov_imm64(Reg::Rdx, 0);
             self.asm.call_label(self.print_i64);
@@ -40487,7 +40543,13 @@ impl NativeCodeGenerator {
             committed_count: self.gc_committed_count,
             region_fromspace: self.gc_region_fromspace,
         };
-        portable_asm::emit_gc_alloc_large(self, entry, tables, self.gc_budget_regions);
+        portable_asm::emit_gc_alloc_large(
+            self,
+            entry,
+            tables,
+            self.gc_budget_regions,
+            self.gc_free_region_head,
+        );
     }
 
     /// `gc_grow_budget(rdi = total)`: raise the soft region budget after

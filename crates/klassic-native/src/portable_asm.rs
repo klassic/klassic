@@ -2410,13 +2410,20 @@ pub fn emit_gc_alloc<E: PortableAsm>(
 /// a contiguous run of `N = ceil(total / REGION_SIZE)` tail regions, lays
 /// the object's header into the first, sets the first region's watermark
 /// to span the whole object, marks the member regions empty, and returns
-/// `base + 16`. Leaf (no frame). Reuses `RegionTables` for committed_count
-/// / region_base / region_top; budget_regions is the extra label.
+/// `base + 16`. Reuses `RegionTables` for committed_count / region_base /
+/// region_top; budget_regions and free_region_head are the extra labels.
+///
+/// Before committing tail regions it looks for `N` contiguous regions in
+/// the free-region pool (`emit_gc_reuse_free_run`): the sweep returns a
+/// dead run to the pool one region at a time, and a run that only ever
+/// came from the tail leaked the whole reservation to a loop that allocates
+/// one large temporary per iteration.
 pub fn emit_gc_alloc_large<E: PortableAsm>(
     out: &mut E,
     entry: E::TextLabel,
     t: RegionTables<E::DataLabel>,
     budget_regions: E::DataLabel,
+    free_region_head: E::DataLabel,
 ) {
     use crate::gc_layout::{GC_REGION_SHIFT, GC_REGION_SIZE};
 
@@ -2429,6 +2436,7 @@ pub fn emit_gc_alloc_large<E: PortableAsm>(
     out.mov_reg_reg(Reg::V1, Reg::V7);
     out.add_reg_imm32(Reg::V1, (GC_REGION_SIZE - 1) as i32);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
+    emit_gc_reuse_free_run(out, t, free_region_head);
     // r8 = committed, r9 = committed + N (new committed). Check budget.
     out.mov_data_addr(Reg::V10, t.committed_count);
     out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
@@ -2486,6 +2494,171 @@ pub fn emit_gc_alloc_large<E: PortableAsm>(
     out.bind_text_label(fail);
     out.mov_imm64(Reg::V0, 0);
     out.ret();
+}
+
+/// Inside `gc_alloc_large` (V7 = total, V6 = tag, V1 = N; all three are
+/// preserved when it falls through): take `N` contiguous regions out of
+/// the free-region pool if it has them, zero them, lay the object out and
+/// return `V0 = base + 16`. Pool members are found by setting one bit per
+/// member in a 512-bit map on the stack (the pool is a list threaded
+/// through the regions' first words); a run of `N` set bits is then
+/// unlinked in one pass over the list. Pool regions already have
+/// `region_top == base`, which is what member regions of a run need.
+/// Frame slots: 8..64 = the bit map, 72 = N, 80 = run start index, 88 =
+/// total, 96 = tag. Clobbers V0, V8, V9, V10, V11.
+fn emit_gc_reuse_free_run<E: PortableAsm>(
+    out: &mut E,
+    t: RegionTables<E::DataLabel>,
+    free_region_head: E::DataLabel,
+) {
+    use crate::gc_layout::{GC_REGION_SHIFT, GC_RESERVE_REGIONS};
+    const { assert!(GC_RESERVE_REGIONS == 512) };
+
+    let members = out.create_text_label();
+    let mapped = out.create_text_label();
+    let search = out.create_text_label();
+    let broken = out.create_text_label();
+    let advance = out.create_text_label();
+    let started = out.create_text_label();
+    let found = out.create_text_label();
+    let none = out.create_text_label();
+    let unlink = out.create_text_label();
+    let keep = out.create_text_label();
+    let unlinked = out.create_text_label();
+    let zero = out.create_text_label();
+    let zeroed = out.create_text_label();
+
+    // `mask` = the bit of region index `idx`, `word` = the address of its
+    // map word. Clobbers V0 and V1.
+    fn map_bit<E: PortableAsm>(out: &mut E, idx: Reg, mask: Reg, word: Reg) {
+        out.mov_reg_reg(Reg::V1, idx);
+        out.and_reg_imm32(Reg::V1, 63);
+        out.mov_imm64(mask, 1);
+        out.shl_reg_count(mask);
+        out.mov_reg_reg(Reg::V0, idx);
+        out.shr_reg_imm8(Reg::V0, 6);
+        out.add_reg_imm32(Reg::V0, 1);
+        out.shl_reg_imm8(Reg::V0, 3);
+        out.mov_reg_reg(word, Reg::V5);
+        out.sub_reg_reg(word, Reg::V0);
+    }
+
+    out.push_reg(Reg::V5);
+    out.mov_reg_reg(Reg::V5, Reg::V4);
+    out.sub_reg_imm8(Reg::V4, 96);
+    out.store_rbp_slot(72, Reg::V1);
+    out.store_rbp_slot(88, Reg::V7);
+    out.store_rbp_slot(96, Reg::V6);
+    out.mov_imm64(Reg::V0, 0);
+    for word in 1..=8 {
+        out.store_rbp_slot(word * 8, Reg::V0);
+    }
+    // One bit per pool member.
+    out.mov_data_addr(Reg::V10, free_region_head);
+    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.bind_text_label(members);
+    out.test_reg_reg(Reg::V8, Reg::V8);
+    out.jcc_label(Condition::Equal, mapped);
+    out.mov_reg_reg(Reg::V11, Reg::V8);
+    out.mov_data_addr(Reg::V10, t.region_base);
+    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.sub_reg_reg(Reg::V11, Reg::V10);
+    out.shr_reg_imm8(Reg::V11, GC_REGION_SHIFT);
+    map_bit(out, Reg::V11, Reg::V9, Reg::V10);
+    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.or_reg_reg(Reg::V11, Reg::V9);
+    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.jmp_label(members);
+    out.bind_text_label(mapped);
+    // N consecutive members below the committed bound: V8 = index, V11 =
+    // length of the run ending just before it.
+    out.mov_imm64(Reg::V8, 0);
+    out.mov_imm64(Reg::V11, 0);
+    out.bind_text_label(search);
+    out.mov_data_addr(Reg::V10, t.committed_count);
+    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.cmp_reg_reg(Reg::V8, Reg::V0);
+    out.jcc_label(Condition::AboveOrEqual, none);
+    map_bit(out, Reg::V8, Reg::V9, Reg::V10);
+    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.test_reg_reg(Reg::V10, Reg::V9);
+    out.jcc_label(Condition::Equal, broken);
+    out.test_reg_reg(Reg::V11, Reg::V11);
+    out.jcc_label(Condition::NotEqual, started);
+    out.store_rbp_slot(80, Reg::V8);
+    out.bind_text_label(started);
+    out.add_reg_imm32(Reg::V11, 1);
+    out.load_rbp_slot(Reg::V0, 72);
+    out.cmp_reg_reg(Reg::V11, Reg::V0);
+    out.jcc_label(Condition::Equal, found);
+    out.jmp_label(advance);
+    out.bind_text_label(broken);
+    out.mov_imm64(Reg::V11, 0);
+    out.bind_text_label(advance);
+    out.add_reg_imm32(Reg::V8, 1);
+    out.jmp_label(search);
+
+    // V9 = run base, V10 = run end.
+    out.bind_text_label(found);
+    out.load_rbp_slot(Reg::V9, 80);
+    out.shl_reg_imm8(Reg::V9, GC_REGION_SHIFT);
+    out.mov_data_addr(Reg::V10, t.region_base);
+    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.add_reg_reg(Reg::V9, Reg::V10);
+    out.load_rbp_slot(Reg::V10, 72);
+    out.shl_reg_imm8(Reg::V10, GC_REGION_SHIFT);
+    out.add_reg_reg(Reg::V10, Reg::V9);
+    // Unlink every pool member inside the run: V8 = the link being read.
+    out.mov_data_addr(Reg::V8, free_region_head);
+    out.bind_text_label(unlink);
+    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
+    out.test_reg_reg(Reg::V0, Reg::V0);
+    out.jcc_label(Condition::Equal, unlinked);
+    out.cmp_reg_reg(Reg::V0, Reg::V9);
+    out.jcc_label(Condition::Below, keep);
+    out.cmp_reg_reg(Reg::V0, Reg::V10);
+    out.jcc_label(Condition::AboveOrEqual, keep);
+    out.load_ptr_disp32(Reg::V11, Reg::V0, 0);
+    out.store_ptr_disp32(Reg::V8, 0, Reg::V11);
+    out.jmp_label(unlink);
+    out.bind_text_label(keep);
+    out.mov_reg_reg(Reg::V8, Reg::V0);
+    out.jmp_label(unlink);
+    out.bind_text_label(unlinked);
+    // Reclaimed regions hold stale bytes; bump memory must read as zero.
+    out.mov_imm64(Reg::V0, 0);
+    out.mov_reg_reg(Reg::V8, Reg::V9);
+    out.bind_text_label(zero);
+    out.cmp_reg_reg(Reg::V8, Reg::V10);
+    out.jcc_label(Condition::AboveOrEqual, zeroed);
+    out.store_ptr_disp32(Reg::V8, 0, Reg::V0);
+    out.add_reg_imm32(Reg::V8, 8);
+    out.jmp_label(zero);
+    out.bind_text_label(zeroed);
+    // Header, and the first region's watermark spanning the object.
+    out.load_rbp_slot(Reg::V7, 88);
+    out.load_rbp_slot(Reg::V6, 96);
+    out.store_ptr_disp32(Reg::V9, 0, Reg::V7);
+    out.store_ptr_disp32(Reg::V9, 8, Reg::V6);
+    out.load_rbp_slot(Reg::V11, 80);
+    out.shl_reg_imm8(Reg::V11, 3);
+    out.mov_data_addr(Reg::V10, t.region_top);
+    out.add_reg_reg(Reg::V10, Reg::V11);
+    out.mov_reg_reg(Reg::V11, Reg::V9);
+    out.add_reg_reg(Reg::V11, Reg::V7);
+    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.mov_reg_reg(Reg::V0, Reg::V9);
+    out.add_reg_imm32(Reg::V0, 16);
+    out.leave();
+    out.ret();
+
+    // No such run: fall through to the tail commit with the arguments back.
+    out.bind_text_label(none);
+    out.load_rbp_slot(Reg::V1, 72);
+    out.load_rbp_slot(Reg::V7, 88);
+    out.load_rbp_slot(Reg::V6, 96);
+    out.leave();
 }
 
 /// Portable version of `gc_acquire_region`: obtain a fresh mutator

@@ -111,6 +111,9 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report("b_marked_without_cycle", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_without_cycle", Counter::Marked);
     h.mark_start();
+    // The root snapshot is taken by the marker, not by the pause: let it
+    // visit the roots (A and C) before the stores below.
+    h.drain_marks();
     h.report_counter("marked_at_start", Counter::Marked);
     // Previous value null: nothing to mark.
     h.store(Src::Root(A), 0, Src::Null, true);

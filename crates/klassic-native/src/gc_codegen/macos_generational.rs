@@ -56,8 +56,9 @@ impl Emitter {
             deep_equal: inner[2],
             literals: self.asm.new_label(),
         };
+        let gc_log = self.gc_log;
         let asm = &mut self.asm;
-        let labels = Labels::new(|| asm.new_label(), map, alloc, backend);
+        let labels = Labels::new(|| asm.new_label(), map, alloc, backend).with_timing(gc_log);
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -185,6 +186,16 @@ impl Emitter {
             (&b" pages_used="[..], stats.pages_used),
             (&b" objects="[..], stats.objects),
             (&b" published="[..], stats.published),
+            (&b" pauses="[..], stats.pauses),
+            (&b" max_pause_ns="[..], stats.pause_max),
+            (&b" total_pause_ns="[..], stats.pause_total),
+            (&b" pause_le_1us="[..], stats.pause_le_1us),
+            (&b" pause_le_10us="[..], stats.pause_le_10us),
+            (&b" pause_le_100us="[..], stats.pause_le_100us),
+            (&b" pause_le_1ms="[..], stats.pause_le_1ms),
+            (&b" pause_over_1ms="[..], stats.pause_over_1ms),
+            (&b" max_relocate_ns="[..], stats.pause_max_relocate),
+            (&b" max_quantum_ns="[..], stats.pause_max_quantum),
         ] {
             self.asm.emit_write_rodata(super::STDERR_FD, name);
             self.asm.load_data_address(Reg::X0, cell);
