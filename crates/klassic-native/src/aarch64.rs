@@ -837,9 +837,9 @@ impl Assembler {
         self.bind(no_sign);
     }
 
-    /// Print the signed integer in x0 followed by a newline with one
-    /// write syscall. Clobbers x0-x5/x16.
-    fn emit_print_int_line(&mut self) {
+    /// Format a signed integer and newline in a native stack buffer
+    /// and prepare the write arguments.
+    fn prepare_int_line_write(&mut self) {
         self.sub_sp_imm(32);
         self.emit_int_digits(true);
         // write(1, x1, (sp+32) - x1)
@@ -847,8 +847,6 @@ impl Assembler {
         self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
         self.mov_imm64(Reg::X0, STDOUT_FD);
         self.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.svc_0x80();
-        self.add_sp_imm(32);
     }
 
     /// `cmp x0, #0`
@@ -5354,6 +5352,12 @@ impl Emitter {
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
+    }
+
+    fn emit_print_int_line(&mut self) {
+        self.asm.prepare_int_line_write();
+        self.emit_gen_native_syscall();
+        self.asm.add_sp_imm(32);
     }
 
     fn emit_heap_string_from_cstring(&mut self) {
@@ -12892,7 +12896,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         }
         match self.expression(argument)? {
             ValueType::Int => {
-                self.asm.emit_print_int_line();
+                self.emit_print_int_line();
                 Ok(())
             }
             ValueType::Double => {
@@ -12969,7 +12973,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     ListElem::Map(..) => {
                         return Err(unsupported(argument.span(), "printing a nullable map"));
                     }
-                    ListElem::Int => self.asm.emit_print_int_line(),
+                    ListElem::Int => self.emit_print_int_line(),
                     ListElem::Str => self.emit_println_str(),
                     ListElem::Bool => {
                         let false_label = self.asm.new_label();

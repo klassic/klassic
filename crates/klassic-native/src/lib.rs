@@ -38921,6 +38921,9 @@ impl NativeCodeGenerator {
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.asm.sub_reg_imm8(Reg::Rsp, 48);
+        if self.can_spawn_mutators {
+            self.asm.store_ptr_disp32(Reg::Rbp, -48, Reg::Rdx);
+        }
         self.asm.mov_reg_reg(Reg::R10, Reg::Rsi);
         self.asm.mov_reg_reg(Reg::Rax, Reg::Rdi);
         let after_newline = self.asm.create_text_label();
@@ -38970,11 +38973,28 @@ impl NativeCodeGenerator {
         }
         self.asm.mov_reg_reg(Reg::Rdi, Reg::R10);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rcx);
+        let written = self.asm.create_text_label();
+        if self.can_spawn_mutators {
+            let fragment = self.asm.create_text_label();
+            self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rbp, -48);
+            self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+            self.asm.jcc_label(Condition::Equal, fragment);
+            // A standalone line refers only to the native stack buffer
+            // while the pipe or terminal is blocked.
+            if self.is_windows {
+                self.emit_blocking_win_call(self.windows_runtime().win_write);
+            } else {
+                self.emit_blocking_syscall();
+            }
+            self.asm.jmp_label(written);
+            self.asm.bind_text_label(fragment);
+        }
         if self.is_windows {
             self.asm.call_label(self.windows_runtime().win_write);
         } else {
             self.asm.syscall();
         }
+        self.asm.bind_text_label(written);
         self.asm.leave();
         self.asm.ret();
     }

@@ -820,6 +820,79 @@ println(total)
     assert_eq!(second.unwrap().unwrap(), "3");
 }
 
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_integer_output_does_not_hold_up_a_collection() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let source = write_source(
+        "thr_stdout",
+        r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable writes = 0
+mutable finished = false
+thread(() => {
+    while (!finished) {
+        println(1000000000000000000 + writes)
+        writes += 1
+    }
+    ()
+})
+while (writes == 0) { () }
+mutable last = -1
+while (writes != last) {
+    last = writes
+    sleep(100)
+}
+val answer = length(grow("x", 20))
+assertResult(21)(answer)
+finished = true
+printlnError("collected")
+"#,
+    );
+    let binary = temp_path("thr_stdout", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(&["--gc-stress"], &source, &binary);
+    let _ = fs::remove_file(&source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut child = Command::new(&binary)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start compiled program");
+    let (tx, rx) = mpsc::channel();
+    let stderr = child.stderr.take().expect("stderr pipe");
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(stderr).read_line(&mut line).unwrap();
+        tx.send(line).unwrap();
+    });
+    let result = rx.recv_timeout(Duration::from_secs(15));
+    if result.is_err() {
+        child.kill().expect("stop timed-out child");
+    }
+    reader.join().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let _ = fs::remove_file(&binary);
+    assert_eq!(
+        result.expect("collection finished while stdout was full"),
+        "collected\n"
+    );
+    assert!(output.status.success());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
