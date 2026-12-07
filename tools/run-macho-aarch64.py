@@ -37,7 +37,7 @@ TRAP_BASE  = 0x0000_3000_0000_0000
 SYS_EXIT, SYS_READ, SYS_WRITE, SYS_OPEN, SYS_CLOSE = 1, 3, 4, 5, 6
 SYS_UNLINK, SYS_GETPID, SYS_GETTIMEOFDAY = 10, 20, 116
 SYS_MMAP, SYS_MUNMAP, SYS_ACCESS, SYS_RENAME = 197, 73, 33, 128
-SYS_MKDIR, SYS_RMDIR, SYS_GETCWD, SYS_FSTATAT64 = 136, 137, 326, 470
+SYS_MKDIR, SYS_RMDIR, SYS_FSTATAT64 = 136, 137, 470
 
 # Darwin's open(2) flag values, which are not Linux's.
 DARWIN_O = {0x0001: os.O_WRONLY, 0x0002: os.O_RDWR, 0x0008: os.O_APPEND,
@@ -156,6 +156,14 @@ def run(path, argv=None, trace=False):
             sec, nsec = divmod(NOW_SECONDS * 1_000_000_000 + state['clock'], 1_000_000_000)
             uc.mem_write(uc.reg_read(UC_ARM64_REG_X1), struct.pack('<qq', sec, nsec))
             uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_getcwd':
+            buf = uc.reg_read(UC_ARM64_REG_X0)
+            capacity = uc.reg_read(UC_ARM64_REG_X1)
+            cwd = os.fsencode(os.getcwd()) + b'\0'
+            if len(cwd) <= capacity:
+                uc.mem_write(buf, cwd)
+            else:
+                uc.reg_write(UC_ARM64_REG_X0, 0)
         elif symbol == '_pthread_create':
             argument = uc.reg_read(UC_ARM64_REG_X3)
             if argument == 0:
@@ -233,11 +241,6 @@ def run(path, argv=None, trace=False):
                 sec, usec = divmod(NOW_SECONDS * 1_000_000 + state['clock'] // 1000, 1_000_000)
                 uc.mem_write(tv, struct.pack('<qq', sec, usec))
             ok(0)
-        elif num == SYS_GETCWD:
-            buf = uc.reg_read(UC_ARM64_REG_X0)
-            cwd = os.getcwd().encode() + b'\0'
-            uc.mem_write(buf, cwd)
-            ok(len(cwd))
         elif num == SYS_OPEN:
             path = cstring(uc, uc.reg_read(UC_ARM64_REG_X0))
             raw = uc.reg_read(UC_ARM64_REG_X1)

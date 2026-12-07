@@ -87,9 +87,6 @@ const GC_EVAC_OFF: bool = false;
 
 const SYS_MMAP: u16 = 197;
 
-/// Darwin `__getcwd(buf, size)`: fills `buf`, answers 0 on success.
-const SYS_GETCWD: u16 = 326;
-
 /// Bytes reserved on the machine stack for one rendered Double. The front
 /// `DOUBLE_NUMERATOR_BYTES` hold the exact-fraction path's numerator digits
 /// and the rest holds the assembled text, whose longest form is a sign, a
@@ -5335,11 +5332,8 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X10, key.len() as u64);
     }
 
-    /// `Dir#current()`: Darwin's `__getcwd` fills a buffer and answers 0, so
-    /// the length comes from scanning to the terminator rather than from the
-    /// return value. The buffer is transient and lives on the machine stack,
-    /// not in the GC heap, for the same reason the `stat` buffer does: a raw
-    /// header-less block would desynchronise the sweep's block walk.
+    /// `Dir#current()`: libSystem getcwd returns the supplied native
+    /// buffer on success or a null pointer on failure.
     fn emit_dir_current(&mut self) {
         const PATH_BUF_SIZE: u32 = 4096;
         // Allocate the buffer with the immediate form of sub, whose operand
@@ -5347,13 +5341,16 @@ impl Emitter {
         self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
-        self.asm.mov_reg(Reg::X6, Reg::X0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_GETCWD));
-        self.emit_gen_native_syscall();
+        self.asm.push_frame_record();
+        self.asm.call_import(macho::ImportSymbol::Getcwd);
+        self.asm.pop_frame_record();
+        let ready = self.asm.new_label();
+        self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
         self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Dir#current failed\n");
-        self.asm.mov_reg(Reg::X0, Reg::X6);
+            .emit_write_rodata(STDERR_FD, b"klassic: Dir#current failed\n");
+        self.asm.emit_exit(1);
+        self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);

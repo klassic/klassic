@@ -14,6 +14,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportSymbol {
     ClockGettime,
+    Getcwd,
     Mmap,
     Munmap,
     Mprotect,
@@ -41,6 +42,7 @@ impl ImportSymbol {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ClockGettime => "_clock_gettime",
+            Self::Getcwd => "_getcwd",
             Self::Mmap => "_mmap",
             Self::Munmap => "_munmap",
             Self::Mprotect => "_mprotect",
