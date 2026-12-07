@@ -180,9 +180,10 @@ largest 13.4 us; `latency-old-pressure` 280 pauses, largest 6.2 us, 2.2-2.3 s
   workloads above allocate fast enough to do that (`mark_drains` stayed 0);
   `--gc-stress` does it at every allocation, by design.
 - Collection-literal cells are still forwarded and marked inside the pauses.
-- The AArch64/Mach-O port forwards its shadow stack in the pause and was not
-  executed for this work (no emulator on the host). Its log prints the pause
-  fields.
+- The AArch64/Mach-O port forwards its shadow stack in the pause. It was
+  executed only in the unicorn emulator (`tools/run-macho-aarch64.py`, which
+  now binds imports and emulates `clock_gettime` with a synthetic clock, so
+  its pause times are not measurements), never on arm64 hardware.
 - The workloads are enum trees and heap strings: the only values that reach
   this heap. Lists, maps, sets and records are not managed objects yet, and
   native `thread` bodies do not run concurrently, so there is one mutator.

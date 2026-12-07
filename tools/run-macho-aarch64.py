@@ -16,7 +16,15 @@ locally.
 Requires `pip install unicorn`. It is a development aid, not part of the
 test suite: CI still runs the real thing on real arm64 hardware, which is
 the only authority. Known gaps -- syscalls outside the list below, and any
-program whose answer depends on the host being macOS."""
+program whose answer depends on the host being macOS.
+
+Imported functions are bound the way dyld would: the eager binding opcodes
+(LC_DYLD_INFO_ONLY) name a symbol and a GOT slot, and each slot receives the
+address of a `ret` in a trap page whose execution is emulated here. Only
+`_clock_gettime` is implemented (a deterministic clock that advances by a
+microsecond per read), which is what `--gc-log` pause timing calls; an
+unbound slot used to hold zero, and calling it ended the emulation silently
+with status 0."""
 import struct, sys, os
 from unicorn import *
 from unicorn.arm64_const import *
@@ -24,6 +32,7 @@ from unicorn.arm64_const import *
 STACK_BASE = 0x0000_7000_0000_0000
 STACK_SIZE = 8 * 1024 * 1024
 MMAP_BASE  = 0x0000_2000_0000_0000
+TRAP_BASE  = 0x0000_3000_0000_0000
 
 SYS_EXIT, SYS_READ, SYS_WRITE, SYS_OPEN, SYS_CLOSE = 1, 3, 4, 5, 6
 SYS_UNLINK, SYS_GETPID, SYS_GETTIMEOFDAY = 10, 20, 116
@@ -49,7 +58,7 @@ def cstring(uc, addr):
 def load(path):
     d = open(path, 'rb').read()
     ncmds = struct.unpack_from('<I', d, 16)[0]
-    segs, entry = [], None
+    segs, entry, bind = [], None, b''
     off = 32
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from('<2I', d, off)
@@ -59,11 +68,46 @@ def load(path):
             segs.append((name, vmaddr, vmsize, fileoff, filesize))
         elif cmd == 0x80000028:  # LC_MAIN
             entry = struct.unpack_from('<Q', d, off+8)[0]
+        elif cmd == 0x80000022:  # LC_DYLD_INFO_ONLY: rebase, then bind
+            bind_off, bind_size = struct.unpack_from('<2I', d, off+16)
+            bind = d[bind_off:bind_off+bind_size]
         off += cmdsize
-    return d, segs, entry
+    return d, segs, entry, bindings(bind, segs)
+
+def bindings(bind, segs):
+    """(symbol, slot address) for every eager bind in the opcode stream."""
+    out, symbol, address, i = [], None, 0, 0
+    def uleb():
+        nonlocal i
+        value, shift = 0, 0
+        while True:
+            byte = bind[i]; i += 1
+            value |= (byte & 0x7f) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+    while i < len(bind):
+        opcode, imm = bind[i] & 0xf0, bind[i] & 0x0f
+        i += 1
+        if opcode == 0x00:      # DONE
+            break
+        elif opcode in (0x10, 0x50):  # SET_DYLIB_ORDINAL_IMM, SET_TYPE_IMM
+            pass
+        elif opcode == 0x40:    # SET_SYMBOL_TRAILING_FLAGS_IMM
+            end = bind.index(b'\0', i)
+            symbol = bind[i:end].decode()
+            i = end + 1
+        elif opcode == 0x70:    # SET_SEGMENT_AND_OFFSET_ULEB
+            address = segs[imm][1] + uleb()
+        elif opcode == 0x90:    # DO_BIND
+            out.append((symbol, address))
+            address += 8
+        else:
+            raise SystemExit(f'[emu] unsupported bind opcode {opcode:#x}')
+    return out
 
 def run(path, argv=None, trace=False):
-    d, segs, entryoff = load(path)
+    d, segs, entryoff, binds = load(path)
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     text_base = None
     for name, vmaddr, vmsize, fileoff, filesize in segs:
@@ -77,7 +121,31 @@ def run(path, argv=None, trace=False):
             text_base = vmaddr
     uc.mem_map(STACK_BASE, STACK_SIZE)
 
-    state = {'brk': MMAP_BASE, 'exit': None, 'out': [], 'err': []}
+    state = {'brk': MMAP_BASE, 'exit': None, 'out': [], 'err': [], 'clock': 0}
+
+    # One `ret` per imported function; its GOT slot points at it.
+    uc.mem_map(TRAP_BASE, 0x1000)
+    uc.mem_write(TRAP_BASE, struct.pack('<I', 0xd65f03c0) * 0x400)
+    traps = {}
+    for index, (symbol, slot) in enumerate(binds):
+        traps[TRAP_BASE + 4 * index] = symbol
+        uc.mem_write(slot, struct.pack('<Q', TRAP_BASE + 4 * index))
+
+    def imported(uc, address, size, user):
+        symbol = traps.get(address)
+        if symbol == '_clock_gettime':
+            # int clock_gettime(clockid_t, struct timespec *): a clock that
+            # advances by one microsecond per read.
+            state['clock'] += 1000
+            sec, nsec = divmod(NOW_SECONDS * 1_000_000_000 + state['clock'], 1_000_000_000)
+            uc.mem_write(uc.reg_read(UC_ARM64_REG_X1), struct.pack('<qq', sec, nsec))
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        else:
+            state['err'].append(f'[emu] unhandled import {symbol}\n'.encode())
+            state['exit'] = 139
+            uc.emu_stop()
+    if binds:
+        uc.hook_add(UC_HOOK_CODE, imported, begin=TRAP_BASE, end=TRAP_BASE + 0xfff)
 
     def svc(uc, intno, user):
         num = uc.reg_read(UC_ARM64_REG_X16)

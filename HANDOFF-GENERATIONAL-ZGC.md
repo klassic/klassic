@@ -470,6 +470,11 @@ Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
   fast paths are inline in `lib.rs` (`load_value_slot`/`store_value_slot`,
   flag test by `jrcxz` so flags survive); `RT_CELL_TOP`/`RT_CELL_LIMIT`
   replace the cell index. Throughput is near the legacy collector's.
+- All gates were run on the final tree with a user-level toolchain
+  (`cargo clippy`, clang 20.1.8 under `~/.local/llvm` via `KLASSIC_CLANG` /
+  `KLASSIC_GEN_CC` / `PATH`, unicorn in a venv via `KLASSIC_UNICORN_PYTHON`):
+  901 tests pass, none fail. The emulator used to end silently with status
+  0 at the first imported call (`clock_gettime`, i.e. any `--gc-log` pause):
+  `tools/run-macho-aarch64.py` now binds imports.
 - Still true: one mutator, reference-bearing objects limited to a
-  page, AArch64 not executed on the last host (no `unicorn`), and
-  `cargo clippy` was not available there either.
+  page, AArch64 executed in the emulator only.
