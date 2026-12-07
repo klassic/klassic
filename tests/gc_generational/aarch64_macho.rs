@@ -175,13 +175,19 @@ fn aarch64_captured_mutable_boxes_survive_relocation() {
         record Item { n: Int }
         mutable count = 2
         mutable current = #Item(3)
+        mutable ready = false
+        mutable done = false
         thread(() => {
+          while (!ready) { sleep(1) }
           count += 1
           current = #Item(current.n + count)
           println(current.n)
+          done = true
         })
         count = 10
         current = #Item(20)
+        ready = true
+        while (!done) { sleep(1) }
     ";
     let flags = ["--gc=generational", "--gc-stress", "--gc-verify"];
     let Some(run) = build_and_emulate("a64_mutable_captures", &flags, source) else {

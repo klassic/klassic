@@ -85,6 +85,10 @@ struct Scratch {
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
 const TH_SHADOW_TOP: i32 = 216;
+const TH_ARM_ENTRY: i32 = 224;
+const TH_ARM_ARGC: i32 = 232;
+const TH_ARM_ARGV: i32 = 240;
+const TH_ARM_ENVP: i32 = 248;
 const TH_CONTEXT: usize = 256;
 pub(super) const REMEMBERED_CAPACITY: i32 = 16;
 pub(super) const TH_REMEMBERED_TOP: i32 =
@@ -227,6 +231,10 @@ pub(crate) struct ThreadOffsets {
     pub stack: i32,
     pub shadow: i32,
     pub shadow_top: i32,
+    pub arm_entry: i32,
+    pub arm_argc: i32,
+    pub arm_argv: i32,
+    pub arm_envp: i32,
     pub floor: i32,
     pub data: i32,
     pub self_ptr: i32,
@@ -258,6 +266,10 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         stack: TH_STACK,
         shadow: TH_SHADOW,
         shadow_top: TH_SHADOW_TOP,
+        arm_entry: TH_ARM_ENTRY,
+        arm_argc: TH_ARM_ARGC,
+        arm_argv: TH_ARM_ARGV,
+        arm_envp: TH_ARM_ENVP,
         floor: TH_FLOOR,
         data: TH_DATA,
         self_ptr: TH_SELF,

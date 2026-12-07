@@ -21,6 +21,9 @@ use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
 use crate::macho::ImportSymbol;
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 
+#[path = "macos_mutators.rs"]
+mod mutators;
+
 /// Darwin `munmap`.
 const SYS_MUNMAP: u64 = 73;
 
@@ -28,6 +31,7 @@ const SYS_MUNMAP: u64 = 73;
 pub(super) struct GenRuntime {
     labels: Labels<Label>,
     data: Data<PortDataAddr>,
+    mutators: Option<mutators::Mutators>,
     /// (legacy label every call site uses, generational routine) pairs:
     /// call sites rely on the legacy routines keeping x1-x12, which the
     /// generational ones do not promise, so a wrapper keeps them.
@@ -40,6 +44,10 @@ impl Emitter {
     pub(super) fn prepare_generational(&mut self) {
         use production::{FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, TOO_LARGE_TEXT};
         let map = self.asm.new_label();
+        if self.box_mutable_captures {
+            self.shadow_push_routine_label();
+            self.shadow_pop_routine_label();
+        }
         let legacy = [
             self.gc_alloc_entry_label(),
             self.gc_store_pointer_entry(),
@@ -68,6 +76,12 @@ impl Emitter {
             .with_worker(hooks, || asm.new_label());
         labels.verify_heap = self.gc_verify;
         labels.pause_samples = self.gc_pause_samples;
+        let mutators = self
+            .box_mutable_captures
+            .then(|| mutators::Mutators::new(asm));
+        if let Some(threads) = mutators {
+            labels.mutators = Some(threads.hooks);
+        }
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -81,6 +95,7 @@ impl Emitter {
         self.gc_gen = Some(GenRuntime {
             labels,
             data,
+            mutators,
             wrapped,
         });
     }
@@ -124,6 +139,63 @@ impl Emitter {
             .labels
     }
 
+    pub(super) fn gen_thread_spawn(&self) -> Option<Label> {
+        self.gc_gen.as_ref()?.mutators.map(|threads| threads.spawn)
+    }
+
+    pub(super) fn emit_gen_thread_join(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.branch(threads.join, BranchKind::Link);
+        }
+    }
+
+    pub(super) fn emit_gen_mutator_poll(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.push_frame_record();
+            self.asm.branch(threads.hooks.poll, BranchKind::Link);
+            self.asm.pop_frame_record();
+        }
+    }
+
+    pub(super) fn emit_gen_sleep_step(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.push_frame_record();
+            self.asm.branch(threads.block, BranchKind::Link);
+            self.asm.mov_imm64(Reg::X0, 1000);
+            self.asm.call_import(ImportSymbol::Usleep);
+            self.asm.branch(threads.unblock, BranchKind::Link);
+            self.asm.pop_frame_record();
+        }
+    }
+
+    pub(super) fn emit_gen_string_write(&mut self, fd: Reg) -> bool {
+        let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) else {
+            return false;
+        };
+        self.asm.mov_reg(Reg::X1, fd);
+        self.asm.push_frame_record();
+        self.asm.branch(threads.heap_write, BranchKind::Link);
+        self.asm.pop_frame_record();
+        true
+    }
+
+    /// Syscall whose arguments and live temporary values are native or rooted.
+    pub(super) fn emit_gen_native_syscall(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.push_frame_record();
+            self.asm.branch(threads.block, BranchKind::Link);
+            self.asm.svc_0x80();
+            self.asm.word(0xd53b_420a); // mrs x10, nzcv
+            self.asm.push(Reg::X10);
+            self.asm.branch(threads.unblock, BranchKind::Link);
+            self.asm.pop(Reg::X10);
+            self.asm.word(0xd51b_420a); // msr nzcv, x10
+            self.asm.pop_frame_record();
+        } else {
+            self.asm.svc_0x80();
+        }
+    }
+
     /// The heap-field load under the flag: x8 = field address, x0 = the
     /// loaded word on entry and the payload address on exit.
     pub(super) fn emit_generational_field_load(&mut self) {
@@ -159,7 +231,7 @@ impl Emitter {
         self.asm.mov_reg(Reg::X0, Reg::X3);
         self.asm.mov_imm64(Reg::X2, cap);
         self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_READ));
-        self.asm.svc_0x80();
+        self.emit_gen_native_syscall();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
         self.asm.pop(Reg::X3); // fd
@@ -274,13 +346,25 @@ impl Emitter {
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
-        let offsets = production::thread_offsets();
-        emit_root_hook(
-            &mut self.asm,
-            l,
-            PortDataAddr::Mutator(offsets.shadow as u32),
-            PortDataAddr::Mutator(offsets.shadow_top as u32),
-        );
+        if let Some(threads) = runtime.mutators {
+            mutators::emit_protocol(&mut self.asm, threads, l, runtime.data.runtime);
+            mutators::emit_spawn(&mut self.asm, threads, l, runtime.data.runtime);
+            mutators::emit_roots(&mut self.asm, l);
+            mutators::emit_heap_write(
+                &mut self.asm,
+                threads,
+                self.shadow_push_label.expect("mutator shadow push"),
+                self.shadow_pop_label.expect("mutator shadow pop"),
+            );
+        } else {
+            let offsets = production::thread_offsets();
+            emit_root_hook(
+                &mut self.asm,
+                l,
+                PortDataAddr::Mutator(offsets.shadow as u32),
+                PortDataAddr::Mutator(offsets.shadow_top as u32),
+            );
+        }
         let mut flags = FlagAsm(&mut self.asm);
         production::emit(
             &mut flags,
@@ -466,6 +550,23 @@ impl FlagAsm<'_> {
             self.0.test_reg_reg(r, r);
         }
     }
+    fn update_shared(&mut self, base: P, offset: i32, value: Option<P>, scratch: P) {
+        let a = &mut self.0;
+        let base = super::port_reg(base);
+        let scratch = super::port_reg(scratch);
+        let retry = a.new_label();
+        a.mov_imm64(Reg::X10, offset as u64);
+        a.add_reg(Reg::X10, base, Reg::X10);
+        a.bind(retry);
+        a.word(0xc85f_fc00 | (10 << 5) | scratch as u32); // ldaxr
+        if let Some(value) = value {
+            a.add_reg(scratch, scratch, super::port_reg(value));
+        } else {
+            a.add_reg_imm(scratch, scratch, 1);
+        }
+        a.word(0xc800_fc00 | (11 << 16) | (10 << 5) | scratch as u32); // stlxr
+        a.branch(retry, BranchKind::CompareNonZero(Reg::X11));
+    }
 }
 
 impl PortableAsm for FlagAsm<'_> {
@@ -543,6 +644,13 @@ impl PortableAsm for FlagAsm<'_> {
     }
     fn store_mutator_word(&mut self, _runtime: P, _shared: i32, local: i32, src: P) {
         self.0.str_imm(super::port_reg(src), Reg::X28, local as u32);
+    }
+    fn add_shared_word(&mut self, base: P, disp: i32, value: P, scratch: P) {
+        assert_ne!(scratch, value);
+        self.update_shared(base, disp, Some(value), scratch);
+    }
+    fn increment_shared_word(&mut self, base: P, disp: i32, scratch: P) {
+        self.update_shared(base, disp, None, scratch);
     }
     fn atomic_load_acquire(&mut self, dst: P, address: P) {
         self.0.atomic_load_acquire(dst, address);

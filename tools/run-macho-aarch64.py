@@ -131,7 +131,23 @@ def run(path, argv=None, trace=False):
         traps[TRAP_BASE + 4 * index] = symbol
         uc.mem_write(slot, struct.pack('<Q', TRAP_BASE + 4 * index))
 
+    # Collector creation still exercises its synchronous fallback. Managed
+    # pthreads share memory and take turns at scheduler and sleep calls.
+    thread_exit = TRAP_BASE + 0xffc
+    suspended = []
+    next_thread = 1
+
+    def resume(keep_current):
+        if keep_current:
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            suspended.append(uc.context_save())
+        uc.context_restore(suspended.pop(0))
+
     def imported(uc, address, size, user):
+        nonlocal next_thread
+        if address == thread_exit:
+            resume(False)
+            return
         symbol = traps.get(address)
         if symbol == '_clock_gettime':
             # int clock_gettime(clockid_t, struct timespec *): a clock that
@@ -141,9 +157,33 @@ def run(path, argv=None, trace=False):
             uc.mem_write(uc.reg_read(UC_ARM64_REG_X1), struct.pack('<qq', sec, nsec))
             uc.reg_write(UC_ARM64_REG_X0, 0)
         elif symbol == '_pthread_create':
-            # This emulator has one CPU context. Exercise the production
-            # runtime's synchronous fallback when thread creation fails.
-            uc.reg_write(UC_ARM64_REG_X0, 11)  # EAGAIN
+            argument = uc.reg_read(UC_ARM64_REG_X3)
+            if argument == 0:
+                uc.reg_write(UC_ARM64_REG_X0, 11)  # Collector EAGAIN
+                return
+            entry = uc.reg_read(UC_ARM64_REG_X2)
+            out = uc.reg_read(UC_ARM64_REG_X0)
+            stack = STACK_BASE + next_thread * STACK_SIZE
+            uc.mem_map(stack, STACK_SIZE)
+            uc.mem_write(out, struct.pack('<Q', next_thread))
+            next_thread += 1
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            parent = uc.context_save()
+            uc.reg_write(UC_ARM64_REG_SP, stack + STACK_SIZE)
+            uc.reg_write(UC_ARM64_REG_X0, argument)
+            uc.reg_write(UC_ARM64_REG_LR, thread_exit)
+            uc.reg_write(UC_ARM64_REG_PC, entry)
+            suspended.append(uc.context_save())
+            uc.context_restore(parent)
+        elif symbol in ('_sched_yield', '_usleep'):
+            if symbol == '_usleep':
+                state['clock'] += 1000 * uc.reg_read(UC_ARM64_REG_X0)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            if suspended:
+                resume(True)
+        elif symbol == '_pthread_detach':
+            uc.reg_write(UC_ARM64_REG_X0, 0)
         else:
             state['err'].append(f'[emu] unhandled import {symbol}\n'.encode())
             state['exit'] = 139
@@ -190,7 +230,8 @@ def run(path, argv=None, trace=False):
         elif num == SYS_GETTIMEOFDAY:
             tv = uc.reg_read(UC_ARM64_REG_X0)
             if tv:
-                uc.mem_write(tv, struct.pack('<qq', NOW_SECONDS, 0))
+                sec, usec = divmod(NOW_SECONDS * 1_000_000 + state['clock'] // 1000, 1_000_000)
+                uc.mem_write(tv, struct.pack('<qq', sec, usec))
             ok(0)
         elif num == SYS_GETCWD:
             buf = uc.reg_read(UC_ARM64_REG_X0)

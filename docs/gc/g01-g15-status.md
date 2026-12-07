@@ -14,7 +14,7 @@ does not count here (see `capabilities.md` for that inventory).
 | ID | Capability | Status | Implementation path | Evidence | Gap |
 |---|---|---|---|---|---|
 | G01 | Young/Old, age, promotion | partial | Two Young semispaces and two Old halves. Objects are normally promoted after two survivals. Near the Old promotion limit they can stay Young for a third cycle, subject to the to-space reserve. The direct allocator assigns IDs from per-mutator batches. Young and Old copies preserve the ID through forwarding. | `old_pressure_delays_promotion_across_young_cycles`, `generational_promotes_long_lived_data`, `object_identity_survives_young_relocation_promotion_and_full_collection` | The cross-platform identity workload and survival-driven tenuring remain open. |
-| G02 | N mutators + GC workers | partial | Direct x86-64 ELF and PE run managed code concurrently on OS threads. Each mutator owns its RootCells, TLAB, SATB and remembered-set buffers, and static storage. Loop and function polls rendezvous for GC pauses. A registry gate serializes lifecycle operations and slow allocations. One worker runs concurrently. | `allocating_mutator_can_pause_a_busy_mutator_without_sleep`, `allocating_mutators_bind_separate_young_pages`, `collections_see_the_roots_of_every_thread`, `recursive_spawns_keep_each_activation_capture`, `generational_worker_thread_relocates_concurrently`; `repro/mutator-scaling.sh` | Mach-O uses a per-mutator record but still queues thread bodies. Multiple GC workers remain open. |
+| G02 | N mutators + GC workers | partial | Direct ELF, PE and Mach-O run managed code on OS threads. Each mutator owns its RootCells, TLAB, SATB and remembered-set buffers, and static storage. Loop and function polls rendezvous for GC pauses. A registry gate serializes lifecycle operations and slow allocations. One worker runs concurrently. | `allocating_mutator_can_pause_a_busy_mutator_without_sleep`, `allocating_mutators_bind_separate_young_pages`, `collections_see_the_roots_of_every_thread`, `recursive_spawns_keep_each_activation_capture`, `generational_worker_thread_relocates_concurrently`; `repro/mutator-scaling.sh` | Multiple GC workers and cross-platform scheduling measurements remain open. |
 | G03 | Concurrent marking, both generations | partial | `production/mark.rs`: bitmap, worker trace, SATB mark of overwritten roots and mutable capture fields. The marker saves its field cursor when a large object exhausts the quantum. | `generational_worker_marks_concurrently_and_claims_copies_by_cas`; `a_mark_quantum_can_resume_inside_a_large_object`, `satb_prebarrier_marks_the_overwritten_referent`, `without_the_prebarrier_the_same_overwrite_loses_the_object`, `overwriting_null_scalars_or_outside_a_cycle_marks_nothing` (harness) | Evacuation traces reachability separately. Per-generation marking remains open. |
 | G04 | Concurrent relocation/compaction | partial | `production/{copy,scan}.rs`: CAS-claimed copies, worker-private to-space, load-barrier relocation and CAS healing. Each mutator page has its own frontier. The scanner can yield between field blocks of a large object, and the final Linux rendezvous resumes concurrent scanning if it exhausts its quantum. Reclamation is a background job. | `relocation_resumes_inside_a_large_object`, `finishing_a_phase_does_not_reclaim_the_evacuated_space_in_a_pause`, `concurrent_heap_capture_stores_survive_relocation` | Allocation and copy pages use semispaces. Page selection by liveness and a measured retirement latency bound remain open. |
 | G05 | Generational colored refs + load barrier | partial | Direct pointer fields hold a 48-bit relative offset and a 16-bit color. The remap color has four one-hot values for the active Young and Old halves. The load barrier checks the published object-start bitmap and heals the offset and color. RootCells keep raw addresses. | `pointer_fields_store_encoded_offsets_and_heal_them_during_relocation`, `heap_verification_rejects_a_reference_to_an_aligned_object_interior`, `boxed_scalar_reads_preserve_bits_that_match_a_moving_address` | Load admission still uses from-space ranges. Mark and remembered epoch bits are fixed. |
@@ -71,11 +71,20 @@ On the Windows host, the same allocation fixture recorded 63 Young flips
 and 5 Old collections in each run, including 35, 58 and 60 Young flips during
 marking for 1, 2 and 8 mutators respectively. Output matched Linux.
 
-On AArch64, the mutator record also owns the shadow stack. Generational
-programs that reference `thread` allocate mutable bindings in managed
-boxes, with scalar acquire/release access and the pointer-field barriers.
-The Mach-O stress test `aarch64_captured_mutable_boxes_survive_relocation`
-checks the capture representation. Its closures still run in the queue.
+## AArch64 Mach-O mutators
+
+The collector uses each pthread's X28 context, including its shadow stack
+and barrier buffers. Captured mutable bindings live in managed boxes.
+The parent copies captured roots into a private frame before publishing
+the child. Blocking reads, sleep and chunked heap-string output release
+the mutator's running state. Shadow roots are still forwarded during the
+global pause.
+
+`aarch64_captured_mutable_boxes_survive_relocation` runs in the emulator
+and on Apple Silicon. The full native fixture also runs in Apple Silicon
+CI. The emulator schedules mutators cooperatively and uses the synchronous
+collector fallback, so it cannot establish actual CPU scaling or overlap
+with the background marker.
 
 ## What this does not claim
 
@@ -110,7 +119,7 @@ of kept entries, and the full-collection discard each fail a named test.
    epochs, and track remembered-slot remapping during independent Old relocation.
 2. G03/G04/G09: represent page liveness, select a partial relocation set,
    and let multiple workers mark and relocate independently.
-3. G02/G08/G13/G14: extend parallel mutators to Mach-O, add
-   native pins and handles, and move weak processing out of pauses.
+3. G02/G08/G13/G14: move Mach-O shadow roots and weak processing out of pauses, and add
+   native pins and handles.
 4. G10/G11/G12: share page capacity across generations, add relocation and
    allocation pacing controls, then run the section 11 matrix and audit.

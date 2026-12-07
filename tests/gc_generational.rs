@@ -261,9 +261,12 @@ fn windows_mutators_inherit_literal_roots_and_finish_nested_threads() {
     assert_eq!(run.stdout, b"[1, 3]\n826\n");
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
-fn windows_mutators_write_complete_heap_strings_concurrently() {
+fn native_mutators_write_complete_heap_strings_concurrently() {
     let source = "
         def write(ch: String): Unit = {
           mutable text = ch
@@ -275,8 +278,8 @@ fn windows_mutators_write_complete_heap_strings_concurrently() {
         thread(() => { write(\"x\") })
         write(\"y\")
     ";
-    let input = write_source("win_output", source);
-    let output = temp_path("win_output", "exe");
+    let input = write_source("native_output", source);
+    let output = temp_path("native_output", if cfg!(windows) { "exe" } else { "bin" });
     let result = build(&["--gc=generational", "--gc-stress"], &input, &output);
     let _ = fs::remove_file(input);
     assert!(
@@ -495,9 +498,12 @@ fn collection_literal_roots_survive_recursive_relocation() {
     assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
     let mut command = Command::new(path);
@@ -558,15 +564,18 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn x86_mutator_acceptance_runs_one_two_and_eight() {
+fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
-    let input = write_source("x86_mutators", source);
-    let output = temp_path("x86_mutators", if cfg!(windows) { "exe" } else { "bin" });
+    let input = write_source("native_mutators", source);
+    let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
     let result = build(
         &["--gc=generational", "--gc-log", "--gc-verify"],
         &input,
@@ -609,9 +618,12 @@ fn x86_mutator_acceptance_runs_one_two_and_eight() {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
 fn blocked_stdin_does_not_hold_up_a_collection() {
