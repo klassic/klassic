@@ -14,6 +14,12 @@ not show (throughput is several times below the legacy collector's) are in
 [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md). Reproduce with
 `docs/gc/repro/pause-bench.sh`.
 
+`--gc-log-format=json` enables generational GC logging on stderr. The direct
+Linux, Windows and macOS executables emit one `summary` object at exit with
+the same counters as the text report. The canonical C and LLVM executables
+emit `startup`, `cycle` and `verify` objects when those events occur. All
+objects identify `collector` as `generational` and carry an `event` field.
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from

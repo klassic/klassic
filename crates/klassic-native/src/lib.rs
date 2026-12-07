@@ -31,6 +31,8 @@ pub struct NativeCompilerConfig {
     /// to stderr at exit (collections, allocations, bytes, max/total
     /// pause nanoseconds). Off by default; zero cost when off.
     pub gc_log: bool,
+    /// Write the generational GC report as a JSON object.
+    pub gc_log_json: bool,
     /// `--gc-stress`: the emitted `gc_alloc` runs a full collection
     /// before every allocation attempt. Turns any pointer left
     /// unrooted across an allocation into a deterministic crash rather
@@ -773,7 +775,8 @@ fn compile_internal(
             generator.mono_enum_variants = mono_enum_variants;
             generator.ext_method_enum_types = ext_registry;
             generator.variant_owner_enum = variant_owner_enum;
-            generator.gc_log = config.gc_log;
+            generator.gc_log = config.gc_log || config.gc_log_json;
+            generator.gc_log_json = config.gc_log_json;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_poison = config.gc_poison;
@@ -4643,6 +4646,7 @@ struct NativeCodeGenerator {
     /// (collect before every allocation). Both compile-time; zero cost
     /// when off.
     gc_log: bool,
+    gc_log_json: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
@@ -5118,6 +5122,7 @@ impl NativeCodeGenerator {
             gc_pause_timespec,
             gc_pause_start_ns,
             gc_log: false,
+            gc_log_json: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_poison: false,
@@ -41156,11 +41161,11 @@ impl NativeCodeGenerator {
         let verify = runtime.labels.verify;
         let cell = runtime.data.runtime;
         self.asm.call_label(verify);
-        let text = b"gc[generational]:";
-        let label = self.asm.data_label_with_bytes(text);
-        self.emit_write_data(self.platform.stderr_fd(), label, text.len());
-        for (name, offset, invert) in gc_codegen::production::log_fields() {
-            let label = self.asm.data_label_with_bytes(name);
+        let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
+        let label = self.asm.data_label_with_bytes(start);
+        self.emit_write_data(self.platform.stderr_fd(), label, start.len());
+        for (name, offset, invert) in gc_codegen::production::log_fields(self.gc_log_json) {
+            let label = self.asm.data_label_with_bytes(name.as_bytes());
             self.emit_write_data(self.platform.stderr_fd(), label, name.len());
             self.asm.mov_data_addr(Reg::Rdi, cell);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
@@ -41179,8 +41184,8 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rdx, 0);
             self.asm.call_label(self.print_i64);
         }
-        let newline = self.asm.data_label_with_bytes(b"\n");
-        self.emit_write_data(self.platform.stderr_fd(), newline, 1);
+        let label = self.asm.data_label_with_bytes(end);
+        self.emit_write_data(self.platform.stderr_fd(), label, end.len());
     }
 
     fn emit_gc_log_field(&mut self, label: &[u8], cell: DataLabel) {

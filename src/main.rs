@@ -127,6 +127,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     let build = matches!(command.action, RunAction::BuildFile { .. });
     let uses_canonical_gc =
         command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
+    if command.config.gc_log_json && (!build || !command.config.gc_generational) {
+        eprintln!("error: --gc-log-format=json requires a --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_pre_touch
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
@@ -176,7 +180,8 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     .collect::<Vec<_>>();
                 let config = GenerationalBackendConfig {
                     flags: u64::from(command.config.gc_stress)
-                        | (u64::from(command.config.gc_log) << 1),
+                        | (u64::from(command.config.gc_log) << 1)
+                        | (u64::from(command.config.gc_log_json) << 3),
                     ..command.config.canonical_gc_options.unwrap_or_default()
                 };
                 let generated = if command.config.llvm_backend {
@@ -265,6 +270,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 deny_trust: command.config.deny_trust,
                 warn_trust: command.config.warn_trust,
                 gc_log: command.config.gc_log,
+                gc_log_json: command.config.gc_log_json,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_poison: command.config.gc_poison,

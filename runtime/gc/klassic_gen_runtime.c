@@ -64,7 +64,7 @@ static void kg_require_owner(KgRuntime *r){
 void kg_configure(uint64_t maximum,uint64_t minimum,uint64_t soft,uint64_t flags){
     KgRuntime *r=&kg_runtime;
     if(r->initialized||r->native.stage)kg_fail("configuration after initialization",0);
-    if(flags&~UINT64_C(7))kg_fail("unsupported GC configuration flags",flags);
+    if(flags&~UINT64_C(15))kg_fail("unsupported GC configuration flags",flags);
     r->hard_max=maximum;r->min_heap=minimum;r->soft_max=soft;r->flags=flags;
 }
 void kg_configure_uncommit_delay(uint64_t nanoseconds){
@@ -115,7 +115,14 @@ void kg_init(void){
     kg_driver_start(r);
     r->primary.store_observed=kg_root_new();
     atomic_store_explicit(&kg_admission_gate,0,memory_order_release);
-    if(r->flags&2)fprintf(stderr,"klassic generational GC: heap=%llu soft=%llu minimum=%llu committed=%llu uncommit_delay_ns=%llu\n",(unsigned long long)r->hard_max,(unsigned long long)r->soft_max,(unsigned long long)r->min_heap,(unsigned long long)kg_policy_committed_locked(r),(unsigned long long)r->uncommit_delay_ns);
+    if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
+        const char *format=(r->flags&KG_LOG_JSON)
+            ? "{\"collector\":\"generational\",\"event\":\"startup\",\"heap\":%llu,\"soft\":%llu,\"minimum\":%llu,\"committed\":%llu,\"uncommit_delay_ns\":%llu}\n"
+            : "klassic generational GC: heap=%llu soft=%llu minimum=%llu committed=%llu uncommit_delay_ns=%llu\n";
+        fprintf(stderr,format,(unsigned long long)r->hard_max,(unsigned long long)r->soft_max,
+            (unsigned long long)r->min_heap,(unsigned long long)kg_policy_committed_locked(r),
+            (unsigned long long)r->uncommit_delay_ns);
+    }
 }
 uint64_t kg_committed_bytes(void){
     KgRuntime *r=&kg_runtime;kg_require_owner(r);kg_lock(r);

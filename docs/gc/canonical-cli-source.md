@@ -14,9 +14,11 @@ sources/headers, and the matching GNU `libklassic_runtime.a` archive. The Linux
 release bundles the runtime files beside its static musl CLI; generated programs
 link against the host GNU libc.
 
-The CLI accepts `--gc-stress`. It rejects `--gc-log` until the canonical runtime
-reports collection statistics, and rejects `--gc-poison` and non-Linux-x86-64
-targets. Executable linking also requires a Linux x86-64 host.
+The CLI accepts `--gc-stress` and `--gc-log`. Use `--gc-log-format=json` for
+newline-delimited JSON startup, cycle and verification events on stderr.
+`--gc-log-format=text` selects the same text output as `--gc-log`.
+Executable linking requires a Linux x86-64 host and target. The canonical
+runtime rejects `--gc-poison`.
 Module files are resolved beside the entry file and passed to the canonical
 frontend. Unsupported constructs receive a source-located diagnostic. Compiler,
 linker, frontend, and option errors preserve an existing executable.

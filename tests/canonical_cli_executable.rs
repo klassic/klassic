@@ -112,6 +112,35 @@ fn execute(path: &Path) -> Output {
     }
 }
 #[test]
+fn canonical_gc_logs_json_startup_and_cycle_events() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("json log.kl");
+    std::fs::write(
+        &input,
+        "def cat(s: String): String = s + \"!\"\nprintln(cat(\"ok\"))\n",
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-log-format=json"]));
+        let output = execute(&binary);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(output.stdout, b"ok!\n");
+        let mut lines = stderr.lines();
+        const PREFIX: &str = r#"{"collector":"generational","event":"#;
+        let first = lines.next().expect("startup event");
+        assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
+        let mut cycled = false;
+        for line in lines {
+            assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
+            cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
+        }
+        assert!(cycled, "{stderr}");
+    }
+}
+
+#[test]
 fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
     let runtime = std::env::var_os("KLASSIC_GEN_RUNTIME_DIR")
         .map(PathBuf::from)

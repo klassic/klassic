@@ -174,9 +174,14 @@ void kg_policy_verified(KgRuntime *r,uint64_t roots,uint64_t objects,uint64_t fi
     p->verified_roots+=roots;p->verified_objects+=objects;p->verified_fields+=fields;
     p->verified_forwarding+=forwarding;p->verifications++;
     uint64_t committed=p->committed,active=r->native.backing.heap.committed;kg_unlock(r);
-    if(r->flags&2)fprintf(stderr,"klassic GC verify: roots=%llu objects=%llu refs=%llu forwarding=%llu committed=%llu active=%llu\n",
-        (unsigned long long)roots,(unsigned long long)objects,(unsigned long long)fields,(unsigned long long)forwarding,
-        (unsigned long long)committed,(unsigned long long)active);
+    if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
+        const char *format=(r->flags&KG_LOG_JSON)
+            ? "{\"collector\":\"generational\",\"event\":\"verify\",\"roots\":%llu,\"objects\":%llu,\"refs\":%llu,\"forwarding\":%llu,\"committed\":%llu,\"active\":%llu}\n"
+            : "klassic GC verify: roots=%llu objects=%llu refs=%llu forwarding=%llu committed=%llu active=%llu\n";
+        fprintf(stderr,format,(unsigned long long)roots,(unsigned long long)objects,
+            (unsigned long long)fields,(unsigned long long)forwarding,
+            (unsigned long long)committed,(unsigned long long)active);
+    }
 }
 uint64_t kg_policy_dispose_native(KgRuntime *r){
     if(!kg_policy_native(&r->native.context)||r->native.allocations||r->native.backing.heap.committed)return GC_NATIVE_METADATA_INVALID;

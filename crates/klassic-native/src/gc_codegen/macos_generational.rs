@@ -180,10 +180,11 @@ impl Emitter {
             unreachable!("the runtime cell lives in __bss");
         };
         PortableAsm::call_label(&mut self.asm, verify);
-        self.asm
-            .emit_write_rodata(super::STDERR_FD, b"gc[generational]:");
-        for (name, offset, invert) in production::log_fields() {
-            self.asm.emit_write_rodata(super::STDERR_FD, name);
+        let (start, end) = production::log_delimiters(self.gc_log_json);
+        self.asm.emit_write_rodata(super::STDERR_FD, start);
+        for (name, offset, invert) in production::log_fields(self.gc_log_json) {
+            self.asm
+                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
             self.asm.load_data_address(Reg::X0, cell);
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
             PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
@@ -203,7 +204,7 @@ impl Emitter {
             self.asm.svc_0x80();
             self.asm.add_sp_imm(32);
         }
-        self.asm.emit_write_rodata(super::STDERR_FD, b"\n");
+        self.asm.emit_write_rodata(super::STDERR_FD, end);
     }
 
     /// Emit the runtime, the Darwin mapping leaf and the root hook.

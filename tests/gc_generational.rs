@@ -72,6 +72,30 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
 }
 
 #[allow(dead_code)]
+fn assert_json_gc_summary(stderr: &str) {
+    let fields = stderr
+        .trim()
+        .strip_prefix(r#"{"collector":"generational","event":"summary","#)
+        .and_then(|fields| fields.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("expected a JSON summary in:\n{stderr}"));
+    let mut values = std::collections::HashMap::new();
+    for field in fields.split(',') {
+        let (key, value) = field.split_once(':').expect("JSON field");
+        let key = key.strip_prefix('"').unwrap().strip_suffix('"').unwrap();
+        let value: u64 = value.parse().expect("unsigned counter");
+        assert!(values.insert(key, value).is_none(), "duplicate field {key}");
+    }
+    assert!(values["collections"] > 0, "{stderr}");
+    assert!(values["pauses"] > 0, "{stderr}");
+    assert!(values["min_pause_ns"] <= values["max_pause_ns"], "{stderr}");
+}
+
+const GC_JSON_SOURCE: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+    def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
+    def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+    println(total(build(8)))\n";
+
+#[allow(dead_code)]
 fn evaluate(tag: &str, source: &str) -> String {
     let source_path = write_source(tag, source);
     let result = Command::new(klassic_bin())
@@ -94,6 +118,43 @@ fn unknown_gc_mode_is_rejected() {
         stderr.contains("unknown --gc mode 'bogus'"),
         "stderr:\n{stderr}"
     );
+}
+
+#[test]
+fn gc_log_format_rejects_invalid_choices() {
+    let stderr = build_failure_stderr("bad_gc_log_format", &["--gc-log-format=xml"], "1\n");
+    assert!(stderr.contains("--gc-log-format=xml"), "{stderr}");
+    let stderr = build_failure_stderr("legacy_json_log", &["--gc-log-format=json"], "1\n");
+    assert!(
+        stderr.contains("requires a --gc=generational build"),
+        "{stderr}"
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn windows_generational_emits_a_json_summary() {
+    let input = write_source("win_gc_json", GC_JSON_SOURCE);
+    let output = temp_path("win_gc_json", "exe");
+    let result = build(
+        &["--gc=generational", "--gc-log-format=json", "--gc-stress"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new(&output)
+        .output()
+        .expect("the PE image should run");
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "37");
+    assert_json_gc_summary(&stderr);
 }
 
 #[test]
@@ -150,7 +211,12 @@ fn generational_builds_for_every_direct_target() {
         let source_path = write_source("target", "println(\"hi\")\n");
         let output_path = temp_path("target", "bin");
         let result = build(
-            &["--gc=generational", "--target", target],
+            &[
+                "--gc=generational",
+                "--gc-log-format=json",
+                "--target",
+                target,
+            ],
             &source_path,
             &output_path,
         );
@@ -355,6 +421,7 @@ mod linux_x86_64 {
                 "x86_64-pc-windows-msvc",
                 "--gc=generational",
                 "--gc-stress",
+                "--gc-log-format=json",
             ],
             &source_path,
             &output_path,
@@ -372,8 +439,22 @@ mod linux_x86_64 {
         {
             let stdout = String::from_utf8_lossy(&run.stdout).replace('\r', "");
             assert_eq!(stdout, expected);
+            assert_json_gc_summary(&String::from_utf8_lossy(&run.stderr));
         }
         let _ = fs::remove_file(&output_path);
+    }
+
+    #[test]
+    fn generational_emits_a_json_summary() {
+        let run = build_and_run(
+            "gc_log_json",
+            &["--gc=generational", "--gc-log-format=json", "--gc-stress"],
+            GC_JSON_SOURCE,
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"37\n");
+        assert_json_gc_summary(&stderr);
     }
 
     #[test]

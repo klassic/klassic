@@ -45,7 +45,7 @@ mod weak;
 mod worker;
 
 use offsets::*;
-pub(crate) use stats::log_fields;
+pub(crate) use stats::{log_delimiters, log_fields};
 pub(crate) use threads::{MAX_THREADS, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 

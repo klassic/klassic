@@ -842,7 +842,12 @@ static void kgd_step(KgDriver *d){
         }
         kgd_check("cycle verification",s,KG_VERIFY_OK);
         if(gen==GC_YOUNG)d->young_cycles++;
-        if(r->flags&2)fprintf(stderr,"klassic GC: %s cycle=%llu completed\n",gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
+        if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
+            const char *format=(r->flags&KG_LOG_JSON)
+                ? "{\"collector\":\"generational\",\"event\":\"cycle\",\"generation\":\"%s\",\"cycle\":%llu}\n"
+                : "klassic GC: %s cycle=%llu completed\n";
+            fprintf(stderr,format,gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
+        }
         d->state=0;d->snapshot=d->cursor=NULL;d->root_started=d->heap_started=0;d->target[0]=d->target[1]=NULL;return;
     }
     if(d->state==1||d->state==2){

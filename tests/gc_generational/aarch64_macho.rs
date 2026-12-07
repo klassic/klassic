@@ -6,6 +6,21 @@
 //! build succeeds and say so on stderr.
 use super::*;
 
+#[test]
+fn aarch64_generational_emits_a_json_summary() {
+    let Some(run) = build_and_emulate(
+        "arm_gc_log_json",
+        &["--gc=generational", "--gc-log-format=json", "--gc-stress"],
+        GC_JSON_SOURCE,
+    ) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"37\n");
+    assert_json_gc_summary(&stderr);
+}
+
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
 /// then `python3`, then any pyenv-installed `python3`.
 fn emulator_python() -> Option<PathBuf> {

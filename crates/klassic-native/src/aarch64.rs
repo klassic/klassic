@@ -2435,6 +2435,7 @@ struct Emitter {
     fallback_backend_available: bool,
     /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
     gc_log: bool,
+    gc_log_json: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_poison: bool,
@@ -14146,7 +14147,8 @@ pub(crate) fn emit_macho_program(
     let mut emitter = Emitter {
         lowered_enums,
         lowered_enum_table,
-        gc_log: config.gc_log,
+        gc_log: config.gc_log || config.gc_log_json,
+        gc_log_json: config.gc_log_json,
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
         gc_poison: config.gc_poison,
@@ -14202,7 +14204,7 @@ pub(crate) fn emit_macho_program(
         return Err(unsupported(expr.span(), "this many local variables"));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
-    if config.gc_log && config.gc_generational {
+    if emitter.gc_log && config.gc_generational {
         emitter.emit_generational_log_report();
     } else if config.gc_log {
         emitter.emit_gc_log_report(&gc);

@@ -253,7 +253,7 @@ fn canonical_controls_are_carried_and_unknown_controls_are_diagnosed() {
             "invalid",
             "println(1)",
             GenerationalBackendConfig {
-                flags: 8,
+                flags: 16,
                 ..Default::default()
             }
         )

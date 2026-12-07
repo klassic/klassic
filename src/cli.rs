@@ -22,6 +22,7 @@ pub struct ExecutionConfig {
     /// `--gc-log`: emitted programs print GC statistics to stderr at
     /// exit.
     pub gc_log: bool,
+    pub gc_log_json: bool,
     /// `--gc-stress`: emitted `gc_alloc` collects before every
     /// allocation (deterministic detector for pointers left unrooted
     /// across an allocation).
@@ -47,6 +48,7 @@ impl ExecutionConfig {
             llvm_backend: false,
             explicit_target: false,
             gc_log: false,
+            gc_log_json: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_poison: false,
@@ -109,6 +111,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut native_target = NativeTarget::default();
     let mut explicit_target = false;
     let mut gc_log = false;
+    let mut gc_log_json = false;
     let mut gc_stress = false;
     let mut gc_pre_touch = false;
     let mut gc_poison = false;
@@ -139,6 +142,15 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 index += 1;
             }
             "--gc-log" => {
+                gc_log = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-log-format=") => {
+                gc_log_json = match &flag["--gc-log-format=".len()..] {
+                    "text" => false,
+                    "json" => true,
+                    _ => return Err(CommandLineError::InvalidGcOption(flag.to_owned())),
+                };
                 gc_log = true;
                 index += 1;
             }
@@ -226,6 +238,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.llvm_backend = llvm_backend;
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
+    config.gc_log_json = gc_log_json;
     config.gc_stress = gc_stress;
     config.gc_pre_touch = gc_pre_touch;
     config.gc_poison = gc_poison;
@@ -272,6 +285,7 @@ pub fn usage() -> String {
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
        --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
+       --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
        --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
                           : heap bounds for generational C/LLVM builds\n\
        --gc-uncommit-delay-ms=<ms> : delay free-page uncommit in generational C/LLVM builds\n\
