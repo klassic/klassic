@@ -65,6 +65,7 @@ impl Emitter {
             .with_timing(gc_log)
             .with_worker(hooks, || asm.new_label());
         labels.verify_heap = self.gc_verify;
+        labels.pause_samples = self.gc_pause_samples;
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -195,16 +196,56 @@ impl Emitter {
                 self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
                 self.asm.bind(none);
             }
-            self.asm.sub_sp_imm(32);
-            self.asm.emit_int_digits(false);
-            self.asm.add_reg_sp_imm(Reg::X2, 32);
-            self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-            self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
-            self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
-            self.asm.svc_0x80();
-            self.asm.add_sp_imm(32);
+            self.emit_gc_stat_digits();
         }
         self.asm.emit_write_rodata(super::STDERR_FD, end);
+        if self.gc_pause_samples {
+            self.emit_generational_pause_samples(cell);
+        }
+    }
+
+    fn emit_gc_stat_digits(&mut self) {
+        self.asm.sub_sp_imm(32);
+        self.asm.emit_int_digits(false);
+        self.asm.add_reg_sp_imm(Reg::X2, 32);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+        self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
+        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
+        self.asm.svc_0x80();
+        self.asm.add_sp_imm(32);
+    }
+
+    fn emit_generational_pause_samples(&mut self, cell: super::DataLabel) {
+        use production::{
+            PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+            pause_sample_offsets,
+        };
+        let fd = super::STDERR_FD;
+        let (samples, len) = pause_sample_offsets();
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.push(Reg::X19);
+        self.asm.push(Reg::X20);
+        self.asm.load_data_address(Reg::X19, cell);
+        self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
+        self.asm.ldr_imm(Reg::X20, Reg::X19, len as u32);
+        self.asm.mov_imm64(Reg::X1, samples as u64);
+        self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
+        self.asm.bind(next);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
+        for (offset, prefix) in [(0, PAUSE_SAMPLE_START), (8, PAUSE_SAMPLE_STOPPED)] {
+            self.asm.emit_write_rodata(fd, prefix);
+            self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
+            self.emit_gc_stat_digits();
+        }
+        self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
+        self.asm
+            .add_reg_imm(Reg::X19, Reg::X19, PAUSE_SAMPLE_BYTES as u32);
+        self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.pop(Reg::X20);
+        self.asm.pop(Reg::X19);
     }
 
     pub(super) fn emit_generational_verify(&mut self) {

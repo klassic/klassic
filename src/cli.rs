@@ -26,6 +26,7 @@ pub struct ExecutionConfig {
     pub gc_log: bool,
     pub gc_log_json: bool,
     pub gc_verify: bool,
+    pub gc_pause_samples: bool,
     /// `--gc-stress`: emitted `gc_alloc` collects before every
     /// allocation (deterministic detector for pointers left unrooted
     /// across an allocation).
@@ -54,6 +55,7 @@ impl ExecutionConfig {
             gc_log: false,
             gc_log_json: false,
             gc_verify: false,
+            gc_pause_samples: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_large_pages: GcLargePages::Off,
@@ -119,6 +121,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_log = false;
     let mut gc_log_json = false;
     let mut gc_verify = false;
+    let mut gc_pause_samples = false;
     let mut gc_stress = false;
     let mut gc_pre_touch = false;
     let mut gc_large_pages = GcLargePages::Off;
@@ -150,6 +153,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 index += 1;
             }
             "--gc-log" => {
+                gc_log = true;
+                index += 1;
+            }
+            "--gc-pause-samples" => {
+                gc_pause_samples = true;
                 gc_log = true;
                 index += 1;
             }
@@ -261,6 +269,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_log = gc_log;
     config.gc_log_json = gc_log_json;
     config.gc_verify = gc_verify;
+    config.gc_pause_samples = gc_pause_samples;
     config.gc_stress = gc_stress;
     config.gc_pre_touch = gc_pre_touch;
     config.gc_large_pages = gc_large_pages;
@@ -311,6 +320,7 @@ pub fn usage() -> String {
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
        --gc-verify        : validate generational heap invariants\n\
+       --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
                           : heap bounds for generational C/LLVM builds\n\
        --gc-uncommit-delay-ms=<ms> : delay free-page uncommit in generational C/LLVM builds\n\

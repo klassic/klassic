@@ -15,6 +15,7 @@ fn aarch64_generational_emits_a_json_summary() {
             "--gc-log-format=json",
             "--gc-stress",
             "--gc-verify",
+            "--gc-pause-samples",
         ],
         GC_JSON_SOURCE,
     ) else {
@@ -23,7 +24,7 @@ fn aarch64_generational_emits_a_json_summary() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"37\n");
-    assert_json_gc_summary(&stderr);
+    assert_pause_samples(&stderr);
 }
 
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,

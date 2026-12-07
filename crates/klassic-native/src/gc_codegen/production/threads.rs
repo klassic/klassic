@@ -294,13 +294,17 @@ pub(super) fn init_main<E: PortableAsm>(a: &mut E) {
 }
 
 pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
-    if let Some(hooks) = l.mutators {
+    if l.timing {
+        a.call_label(l.timed_stop);
+    } else if let Some(hooks) = l.mutators {
         a.call_label(hooks.stop);
     }
 }
 
 pub(super) fn start<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
-    if let Some(hooks) = l.mutators {
+    if l.timing {
+        a.call_label(l.timed_start);
+    } else if let Some(hooks) = l.mutators {
         a.call_label(hooks.start);
     }
 }

@@ -20,6 +20,22 @@ the same counters as the text report. The canonical C and LLVM executables
 emit `startup`, `cycle` and `verify` objects when those events occur. All
 objects identify `collector` as `generational` and carry an `event` field.
 
+The direct summary includes `global_stops`, plus total and maximum times for
+two intervals. `safepoint` runs from the request probe until all mutators have
+acknowledged the request. `stopped` runs from acknowledgment to just before
+release. Single-mutator builds without a rendezvous report zero for
+`safepoint`. The legacy `pauses` counters still include local collector assist.
+
+For exact percentiles, build with `--gc=generational --gc-log-format=json
+--gc-pause-samples`, then capture each program run's stderr. The direct
+collector emits up to 32,768 `pause` records at exit. The percentile tool
+rejects truncated runs and reports the post-warmup sample count and the
+nearest-rank p50, p99, p99.9 and maximum in nanoseconds.
+
+```sh
+python3 docs/gc/repro/global-pause-samples.py --warmup-samples 200 run-*.jsonl
+```
+
 With `--gc-verify`, direct executables validate headers and published extents
 in both generations at exit. A second walk checks colored pointer fields and
 remembered slots against an object-start bitmap built by the first walk.

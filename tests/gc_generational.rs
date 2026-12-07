@@ -72,7 +72,7 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
 }
 
 #[allow(dead_code)]
-fn assert_json_gc_summary(stderr: &str) {
+fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
     let fields = stderr
         .trim()
         .strip_prefix(r#"{"collector":"generational","event":"summary","#)
@@ -88,6 +88,38 @@ fn assert_json_gc_summary(stderr: &str) {
     assert!(values["collections"] > 0, "{stderr}");
     assert!(values["pauses"] > 0, "{stderr}");
     assert!(values["min_pause_ns"] <= values["max_pause_ns"], "{stderr}");
+    values
+}
+
+fn assert_json_gc_summary(stderr: &str) {
+    json_gc_summary(stderr);
+}
+
+#[allow(dead_code)]
+fn assert_pause_samples(stderr: &str) {
+    let mut events = stderr.lines();
+    let summary = json_gc_summary(events.next().expect("summary record"));
+    let mut count = 0;
+    let mut stopped = 0;
+    let mut safepoint = 0;
+    for event in events {
+        let durations = event
+            .strip_prefix(r#"{"collector":"generational","event":"pause","safepoint_ns":"#)
+            .and_then(|rest| rest.strip_suffix('}'))
+            .expect("pause record");
+        let (safe, stop) = durations
+            .split_once(r#", "stopped_ns":"#)
+            .expect("pause durations");
+        safepoint += safe.parse::<u64>().expect("safepoint duration");
+        stopped += stop.parse::<u64>().expect("stopped duration");
+        count += 1;
+    }
+    assert_eq!(summary["pause_samples_dropped"], 0);
+    assert_eq!(summary["pause_samples"], count);
+    assert_eq!(summary["global_stops"], count);
+    assert_eq!(summary["safepoint_total_ns"], safepoint);
+    assert_eq!(summary["stopped_total_ns"], stopped);
+    assert!(count > 0);
 }
 
 const GC_JSON_SOURCE: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -140,13 +172,32 @@ fn gc_verify_requires_a_generational_build() {
     );
 }
 
+#[test]
+fn gc_pause_samples_require_a_direct_generational_build() {
+    for flags in [
+        &["--gc-pause-samples"][..],
+        &["--gc=generational", "--gc-pause-samples", "--backend", "c"],
+    ] {
+        let stderr = build_failure_stderr("gc_pause_samples_mode", flags, "1\n");
+        assert!(
+            stderr.contains("--gc-pause-samples requires a direct --gc=generational build"),
+            "{stderr}"
+        );
+    }
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
 fn windows_generational_emits_a_json_summary() {
     let input = write_source("win_gc_json", GC_JSON_SOURCE);
     let output = temp_path("win_gc_json", "exe");
     let result = build(
-        &["--gc=generational", "--gc-log-format=json", "--gc-stress"],
+        &[
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-stress",
+            "--gc-pause-samples",
+        ],
         &input,
         &output,
     );
@@ -163,7 +214,7 @@ fn windows_generational_emits_a_json_summary() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "37");
-    assert_json_gc_summary(&stderr);
+    assert_pause_samples(&stderr);
 }
 
 #[test]
@@ -528,6 +579,24 @@ mod linux_x86_64 {
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"37\n");
         assert_json_gc_summary(&stderr);
+    }
+
+    #[test]
+    fn generational_emits_each_global_stop_sample() {
+        let run = build_and_run(
+            "gc_pause_samples",
+            &[
+                "--gc=generational",
+                "--gc-log-format=json",
+                "--gc-pause-samples",
+                "--gc-stress",
+            ],
+            GC_JSON_SOURCE,
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"37\n");
+        assert_pause_samples(&stderr);
     }
 
     #[test]

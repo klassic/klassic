@@ -142,6 +142,17 @@ struct Runtime {
     full_collections: u64,
     phase_open: u64,
     field_color: u64,
+    pause_depth: u64,
+    safepoint_started_ns: u64,
+    stopped_started_ns: u64,
+    global_stops: u64,
+    safepoint_total_ns: u64,
+    safepoint_max_ns: u64,
+    stopped_total_ns: u64,
+    stopped_max_ns: u64,
+    safepoint_last_ns: u64,
+    pause_sample_len: u64,
+    pause_samples_dropped: u64,
     budget: u64,
     ry_lo: u64,
     ry_hi: u64,
@@ -336,6 +347,7 @@ struct Layout {
     mbits: u64,
     mstack: u64,
     verify_starts: u64,
+    pause_samples: u64,
     total: u64,
 }
 
@@ -358,7 +370,11 @@ const fn layout() -> Layout {
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
     let verify_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
-    let total = round_up(verify_starts + MBITS_WORDS * 8, 4096);
+    let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
+    let total = round_up(
+        pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
+        4096,
+    );
     Layout {
         pages,
         starts,
@@ -373,11 +389,26 @@ const fn layout() -> Layout {
         mbits,
         mstack,
         verify_starts,
+        pause_samples,
         total,
     }
 }
 
 const L: Layout = layout();
+const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
+pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
+
+pub(crate) fn pause_sample_offsets() -> (i32, i32) {
+    (
+        d(L.pause_samples as usize),
+        d(offset_of!(Runtime, pause_sample_len)),
+    )
+}
+
+pub(crate) const PAUSE_SAMPLE_START: &[u8] =
+    br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
+pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
+pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// End of the Young pages (heap offset); the Old region follows.
 pub(super) const YOUNG_END: u64 = (PAGES + 1) * HEAP_PAGE_BYTES;
 /// Old generation: two semispaces of `OLD_HALF`. Promotion bump-allocates
@@ -528,7 +559,10 @@ pub(crate) struct Labels<T> {
     worker: Option<worker::WorkerLabels<T>>,
     /// `--gc-log`: time every pause (`pause.rs`).
     timing: bool,
+    timed_stop: T,
+    timed_start: T,
     pub(crate) verify_heap: bool,
+    pub(crate) pause_samples: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
 }
 
@@ -607,7 +641,10 @@ impl<T: Copy> Labels<T> {
             reclaim_all: create(),
             worker: None,
             timing: false,
+            timed_stop: create(),
+            timed_start: create(),
             verify_heap: false,
+            pause_samples: false,
             mutators: None,
         }
     }
@@ -770,6 +807,7 @@ pub(crate) fn emit<E: PortableAsm>(
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
+    pause::emit_rendezvous(a, l);
     roots::emit_verify(a, l, data.runtime);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);

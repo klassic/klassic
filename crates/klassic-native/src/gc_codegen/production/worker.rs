@@ -99,7 +99,9 @@ pub(super) fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn finish_with_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.mutators.is_some() {
         unlock(a, l);
-        super::threads::stop(a, l);
+    }
+    super::threads::stop(a, l);
+    if l.mutators.is_some() {
         lock(a, l);
     }
     a.call_label(l.finish);

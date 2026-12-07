@@ -76,6 +76,16 @@ fn every_pause_is_timed_and_the_histogram_accounts_for_all_of_them() {
     assert!(stats["collections"] >= 3, "stats: {stats:?}");
     // One relocation pause per collection, plus mark starts and finishes.
     assert!(stats["pauses"] >= stats["collections"], "stats: {stats:?}");
+    assert!(
+        stats["global_stops"] >= stats["collections"],
+        "stats: {stats:?}"
+    );
+    assert!(stats["stopped_max_ns"] > 0, "stats: {stats:?}");
+    assert!(
+        stats["stopped_total_ns"] >= stats["stopped_max_ns"],
+        "stats: {stats:?}"
+    );
+    assert_eq!(stats["safepoint_total_ns"], 0, "one mutator: {stats:?}");
     let buckets = [
         "pause_le_1us",
         "pause_le_10us",

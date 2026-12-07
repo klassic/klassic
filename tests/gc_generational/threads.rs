@@ -325,7 +325,18 @@ release = true
     let mut lines: Vec<_> = stdout.lines().collect();
     lines.sort_unstable();
     assert_eq!(lines, ["2208", "child"]);
-    assert!(gc_stats(&stderr)["collections"] > 0);
+    let stats = gc_stats(&stderr);
+    assert!(stats["collections"] > 0, "{stats:?}");
+    assert!(stats["global_stops"] >= stats["collections"], "{stats:?}");
+    assert!(stats["safepoint_max_ns"] > 0, "{stats:?}");
+    assert!(
+        stats["safepoint_total_ns"] >= stats["safepoint_max_ns"],
+        "{stats:?}"
+    );
+    assert!(
+        stats["stopped_total_ns"] >= stats["stopped_max_ns"],
+        "{stats:?}"
+    );
 }
 
 #[test]

@@ -140,6 +140,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: --gc-verify requires a --gc=generational build");
         return Err(1);
     }
+    if command.config.gc_pause_samples
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
+    {
+        eprintln!("error: --gc-pause-samples requires a direct --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_pre_touch
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
@@ -286,6 +292,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_log: command.config.gc_log,
                 gc_log_json: command.config.gc_log_json,
                 gc_verify: command.config.gc_verify,
+                gc_pause_samples: command.config.gc_pause_samples,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_large_pages: command.config.gc_large_pages,

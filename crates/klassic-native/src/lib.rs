@@ -35,6 +35,8 @@ pub struct NativeCompilerConfig {
     pub gc_log_json: bool,
     /// Validate heap invariants at the end of a direct generational run.
     pub gc_verify: bool,
+    /// Keep individual global stop timings for the exit report.
+    pub gc_pause_samples: bool,
     /// `--gc-stress`: the emitted `gc_alloc` runs a full collection
     /// before every allocation attempt. Turns any pointer left
     /// unrooted across an allocation into a deterministic crash rather
@@ -798,9 +800,10 @@ fn compile_internal(
             generator.mono_enum_variants = mono_enum_variants;
             generator.ext_method_enum_types = ext_registry;
             generator.variant_owner_enum = variant_owner_enum;
-            generator.gc_log = config.gc_log || config.gc_log_json;
+            generator.gc_log = config.gc_log || config.gc_log_json || config.gc_pause_samples;
             generator.gc_log_json = config.gc_log_json;
             generator.gc_verify = config.gc_verify;
+            generator.gc_pause_samples = config.gc_pause_samples;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_large_pages = config.gc_large_pages;
@@ -4673,6 +4676,7 @@ struct NativeCodeGenerator {
     gc_log: bool,
     gc_log_json: bool,
     gc_verify: bool,
+    gc_pause_samples: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_large_pages: GcLargePages,
@@ -5151,6 +5155,7 @@ impl NativeCodeGenerator {
             gc_log: false,
             gc_log_json: false,
             gc_verify: false,
+            gc_pause_samples: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_large_pages: GcLargePages::Off,
@@ -40274,6 +40279,7 @@ impl NativeCodeGenerator {
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
         labels.verify_heap = self.gc_verify;
+        labels.pause_samples = self.gc_pause_samples;
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
         }
@@ -41247,6 +41253,45 @@ impl NativeCodeGenerator {
         }
         let label = self.asm.data_label_with_bytes(end);
         self.emit_write_data(self.platform.stderr_fd(), label, end.len());
+        if self.gc_pause_samples {
+            self.emit_generational_pause_samples(cell);
+        }
+    }
+
+    fn emit_generational_pause_samples(&mut self, cell: DataLabel) {
+        use gc_codegen::production::{
+            PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+            pause_sample_offsets,
+        };
+        let fd = self.platform.stderr_fd();
+        let (samples, len) = pause_sample_offsets();
+        let next = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.asm.push_reg(Reg::R12);
+        self.asm.push_reg(Reg::R13);
+        self.asm.mov_data_addr(Reg::R12, cell);
+        self.asm.load_ptr_disp32(Reg::R12, Reg::R12, 0);
+        self.asm.load_ptr_disp32(Reg::R13, Reg::R12, len);
+        self.asm.add_reg_imm32(Reg::R12, samples);
+        self.asm.bind_text_label(next);
+        self.asm.test_reg_reg(Reg::R13, Reg::R13);
+        self.asm.jcc_label(Condition::Equal, done);
+        for (offset, prefix) in [(0, PAUSE_SAMPLE_START), (8, PAUSE_SAMPLE_STOPPED)] {
+            let label = self.asm.data_label_with_bytes(prefix);
+            self.emit_write_data(fd, label, prefix.len());
+            self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);
+            self.asm.mov_imm64(Reg::Rsi, fd);
+            self.asm.mov_imm64(Reg::Rdx, 0);
+            self.asm.call_label(self.print_i64);
+        }
+        let suffix = self.asm.data_label_with_bytes(PAUSE_SAMPLE_END);
+        self.emit_write_data(fd, suffix, PAUSE_SAMPLE_END.len());
+        self.asm.add_reg_imm32(Reg::R12, PAUSE_SAMPLE_BYTES as i32);
+        self.asm.sub_reg_imm8(Reg::R13, 1);
+        self.asm.jmp_label(next);
+        self.asm.bind_text_label(done);
+        self.asm.pop_reg(Reg::R13);
+        self.asm.pop_reg(Reg::R12);
     }
 
     fn emit_gc_log_field(&mut self, label: &[u8], cell: DataLabel) {
