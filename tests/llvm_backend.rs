@@ -19,7 +19,9 @@ fn find_clang() -> Option<String> {
     if let Ok(explicit) = std::env::var("KLASSIC_CLANG") {
         return Some(explicit);
     }
-    ["clang-18", "clang-17", "clang-16", "clang-15"]
+    // A runner image newer than the versioned names below ships its clang
+    // as plain `clang` (ubuntu-26.04 did), like every other clang lookup.
+    ["clang-18", "clang-17", "clang-16", "clang-15", "clang"]
         .into_iter()
         .find(|name| {
             Command::new(name)
