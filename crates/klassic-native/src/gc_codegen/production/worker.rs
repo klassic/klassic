@@ -94,19 +94,6 @@ pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// Jump to `target` when a worker thread is running (worker builds only).
-pub(super) fn skip_if_alive<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    target: E::TextLabel,
-) {
-    if l.worker.is_some() {
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, target);
-    }
-}
-
 /// Ask the worker to look for work again. The mutator never wakes it with
 /// a system call: a wake-up can hand the caller's CPU to the woken thread,
 /// which costs the mutator far more than any pause here. The worker parks
@@ -128,10 +115,59 @@ pub(super) fn open_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     request_work(a);
 }
 
-/// In `quantum`: with a live worker the mutator does no scanning; it only
-/// finishes a phase the worker reported scanned (stopping the worker for
-/// it), else returns. Without a worker, falls through to the mutator
-/// quantum.
+/// Jump to `target` unless to-space is running short: fewer than `pages`
+/// free pages are left between the mutator's pages and the worker's.
+/// Clobbers V0, V1.
+fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_COPY_LOW));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.mov_imm64(R::V1, pages);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::GreaterEqual, target);
+}
+
+/// In `quantum`, no phase open but a reclamation job is: with a live worker
+/// the job is the worker's, and the mutator helps (one paced step per
+/// allocation, the worker stopped for it) only once to-space runs short, so
+/// that the next collection does not have to finish the job in its pause.
+/// Jumps to `done` when there is nothing for the mutator to do; falls
+/// through to the mutator's own step without a live worker.
+pub(super) fn reclaim_handoff<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    done: E::TextLabel,
+) {
+    if l.worker.is_none() {
+        return;
+    }
+    let mutator = a.create_text_label();
+    let out = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, mutator);
+    unless_short(a, super::HALF / 4, done);
+    super::pause::begin(a, l);
+    lock(a, l);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, out);
+    super::reclaim::set_paced_budget(a);
+    a.call_label(l.reclaim_step);
+    a.bind_text_label(out);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.jmp_label(done);
+    a.bind_text_label(mutator);
+}
+
+/// In `quantum`: with a live worker the mutator finishes a phase the
+/// worker reported scanned (stopping the worker for it). While the worker
+/// is still scanning the mutator leaves it alone, unless it is allocating
+/// faster than the worker relocates and to-space is half gone: then every
+/// allocation adds one bounded quantum of its own, so the phase ends before
+/// the space does instead of being completed in the next collection's
+/// pause. Without a worker, falls through to the mutator quantum.
 pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
@@ -156,7 +192,37 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     request_work(a);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+    a.ret();
+    let relaxed = a.create_text_label();
+    let finish = a.create_text_label();
+    let out = a.create_text_label();
     a.bind_text_label(not_done);
+    unless_short(a, super::HALF / 2, relaxed);
+    super::pause::begin(a, l);
+    lock(a, l);
+    // The worker had the lock in between.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, out);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, finish);
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V0);
+    a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(l.cheney);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, out);
+    a.bind_text_label(finish);
+    a.call_label(l.finish);
+    request_work(a);
+    a.bind_text_label(out);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.bind_text_label(relaxed);
     a.ret();
     a.bind_text_label(mutator);
 }

@@ -166,6 +166,55 @@ largest 13.4 us; `latency-old-pressure` 280 pauses, largest 6.2 us, 2.2-2.3 s
 (legacy 2.3 s). No pause above 100 us, no allocation quanta, `mark_drains`
 0. This replaces the earlier Windows paragraph.
 
+## Update 2026-12-07 (latest): allocation assist, no phase completed in a pause
+
+A program that makes a large amount of live data in one go (the new
+`latency-live-burst`: a tree of half a million nodes, then string churn)
+showed what the limitation above meant: the first collection found a whole
+semispace alive, the mutator filled the next one before the worker had
+relocated the first, and the following relocation pause completed the phase
+itself. That one pause was 44-71 ms on this host (in-pause phase finish
+12-23 ms, reclamation 5-8 ms, the rest the remaining mark).
+
+Three changes:
+
+- **Allocation assist.** While a phase is open and less than half of
+  to-space is free, every allocation that leaves the TLAB runs one bounded
+  relocation quantum (64 objects) under the collector lock and, when that
+  ends the phase, finishes it. Below a quarter it also takes a paced step
+  of the reclamation job. Each assist is timed as a quantum pause.
+- **Early promotion.** A Young copy made while less than half of to-space
+  is free goes to Old, by either copier, so the assists' own copies do not
+  consume the space the mutator is waiting for.
+- **Marks are abandoned, not drained.** A mark cycle that is unfinished
+  when a relocation pause arrives is discarded (the evacuation then runs
+  without a mark, as a first collection does) instead of being completed
+  in the pause.
+
+`docs/gc/repro/pause-bench.sh 5`, release compiler, same host (busy: the
+figures moved by a factor of two or more between two runs of the script,
+the second run is shown):
+
+| Workload | Collections (full) | Pauses | min | mean | max | <= 1 us | <= 10 us | <= 100 us | <= 1 ms | > 1 ms | wall per run |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-live-burst` | 10 (0) | 22226 | 550 ns | 12.9 us | 295 us | 1178 | 10877 | 10138 | 33 | 0 | 0.28 s |
+| `latency-churn` | 560 (0) | 1700 | 290 ns | 3.3 us | 53.9 us | 82 | 1588 | 30 | 0 | 0 | 3.7 s |
+| `latency-deep-stack` | 70 (0) | 294 | 340 ns | 12.7 us | 114 us | 3 | 207 | 82 | 2 | 0 | 0.41 s |
+| `latency-old-pressure` | 465 (10) | 8514 | 260 ns | 18.0 us | 414 us | 72 | 1983 | 6428 | 31 | 0 | 2.6 s |
+
+So the 44-71 ms pause is gone (relocation pauses of the burst workload are
+6-11 us; its largest sample in separate runs was 0.45-1.4 ms, an assist),
+and the price is on the other workloads: assists add pauses of tens of
+microseconds where there were none (`latency-old-pressure` 1400 -> 8514
+samples, total pause time about 31 ms per run; the first run of the script
+in this session read 42255 samples with a 544 us maximum), and the largest
+sample of every workload is now an assist, above the 100 us that the table
+of the previous update never exceeded. This is a trade of the worst case
+for the common case, and the common-case cost has not been tuned.
+`a_burst_of_live_data_is_not_relocated_inside_a_pause`
+(`tests/gc_generational/pauses.rs`) keeps the relocation pause of this
+workload below 10 ms.
+
 ## Update 2026-12-07 (later): OS threads and weak handles
 
 `thread` bodies are OS threads under `--gc=generational` on Linux x86-64,
@@ -211,10 +260,18 @@ noise (15-18 us and 19-23 us in both builds).
   the three larger workloads (see the update above; it was about six times
   lower). The workloads are few and all of one kind; this is not a
   benchmark suite.
-- A collection that arrives while the previous phase, its reclamation job
-  or a mark cycle is unfinished completes it inside the pause. None of the
-  workloads above allocate fast enough to do that (`mark_drains` stayed 0);
-  `--gc-stress` does it at every allocation, by design.
+- A collection that arrives while the previous phase is unfinished still
+  completes it inside the pause, but the mutator now keeps that from
+  happening by assisting before the semispace fills (see the allocation
+  assist update); an unfinished mark cycle is abandoned at the relocation
+  pause instead of finished there (`mark_drains` counts those), so under
+  sustained pressure a mark may never complete and remembered-set garbage
+  is then kept until a later cycle. `--gc-stress` still completes a phase
+  at every allocation, by design.
+- Allocation assists are pauses of up to 64 objects each, taken under the
+  collector lock. Most are below 100 us; the largest seen were 0.3-1.4 ms,
+  probably the wait for a descheduled worker that holds the lock (not
+  verified). They are not yet bounded by time.
 - Collection-literal cells are still forwarded and marked inside the pauses.
 - The AArch64/Mach-O port forwards its shadow stack in the pause. On arm64
   hardware it has only been checked for correctness: the three

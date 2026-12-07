@@ -183,6 +183,8 @@ fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report_counter("len_before", Counter::RemsetLen);
     h.pop_root();
     h.mark_start();
+    // The collection uses the mark only if it is complete by then.
+    h.drain_marks();
     h.report_counter("dropped_before", Counter::RemsetDropped);
     h.gc_until(3);
     h.settle();

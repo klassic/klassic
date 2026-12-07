@@ -3181,3 +3181,13 @@ mutator lock changes hands; the random state and the buffers of string
 variables that exist once stay shared, assigning any other statically stored
 variable once a thread shares it is a build error, and the collector visits
 the collection-literal cells inside the images of parked threads.
+
+The generational collector no longer completes an unfinished relocation
+phase inside the next pause in the ordinary case: while a phase is open and
+less than half of to-space is free, an allocation that leaves the TLAB runs
+one bounded relocation quantum on the mutator (`worker::quantum_handoff`,
+plus a paced reclamation step below a quarter, `worker::reclaim_handoff`),
+Young copies made in that state are promoted, and a mark cycle that a
+relocation pause overtakes is abandoned rather than drained
+(`mark::drain`). `docs/gc/repro/latency-live-burst.kl` went from a 44-71 ms
+pause to sub-millisecond assists.

@@ -14,8 +14,8 @@
 //! and relocation never overlap: marking starts only with no phase open,
 //! and the relocation pause ends it.
 use super::{
-    L, Labels, MARK_TRIGGER_PAGES, MSTACK_ENTRIES, RT_BUDGET, RT_HEAP_BASE, RT_LIT_MARK,
-    RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
+    L, Labels, MARK_TRIGGER_PAGES, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT,
+    RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
     RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE,
     RT_WORKER_ALIVE,
     copy::{DESCRIPTOR, PAYLOAD, bump},
@@ -100,12 +100,18 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(skip);
 }
 
-/// In the relocation pause (lock held, before the flip): finish an open
-/// mark cycle on the mutator if the worker left work, then validate it.
+/// In the relocation pause (lock held, before the flip): a mark cycle ends
+/// here. One the worker completed is validated. One it did not complete is
+/// abandoned (counted in `mark_drains`), not finished by the mutator:
+/// tracing the rest of the heap inside the pause took tens of milliseconds
+/// with a large live set. The collection that follows then runs without a
+/// mark, as the first one does: nothing is dropped from the remembered set
+/// and no weak handle is cleared by it. The bitmap is cleared by the
+/// reclamation job before the next cycle starts.
 pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let Some(w) = &l.worker else {
+    if l.worker.is_none() {
         return;
-    };
+    }
     let none = a.create_text_label();
     let drained = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
@@ -120,9 +126,17 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, drained);
     a.bind_text_label(work);
     bump(a, RT_MARK_DRAINS, R::V0);
-    a.mov_imm64(R::V0, u64::MAX);
-    a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V0);
-    a.call_label(w.mark_loop);
+    a.mov_imm64(R::V0, 0);
+    for field in [
+        RT_MARK_ACTIVE,
+        RT_MARK_DONE,
+        RT_MARK_VALID,
+        RT_MSTACK_LEN,
+        super::RT_MROOTS_PENDING,
+    ] {
+        a.store_ptr_disp32(R::V3, d(field), R::V0);
+    }
+    a.jmp_label(none);
     a.bind_text_label(drained);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);

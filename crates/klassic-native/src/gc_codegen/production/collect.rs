@@ -272,7 +272,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
-    super::worker::skip_if_alive(a, l, closed);
+    super::worker::reclaim_handoff(a, l, closed);
     super::pause::begin(a, l);
     super::reclaim::set_paced_budget(a);
     a.call_label(l.reclaim_step);

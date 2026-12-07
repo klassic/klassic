@@ -81,6 +81,14 @@ Programs that exercise the interesting paths are in `docs/gc/repro/`
 (`promote-long-lived`, `string-garbage-loop`, `enum-equality-stress`,
 `nested-generic-enum`, `deep-recursion-enums`, `print-multichunk`).
 
+Since 2026-12-07 `mark_drains` counts mark cycles **abandoned** at a
+relocation pause (it used to count marks finished in the pause), and the
+mutator assists relocation at allocation when less than half of to-space is
+free (`worker::quantum_handoff`; copies made then are promoted). Workload:
+`docs/gc/repro/latency-live-burst.kl`; numbers and the cost on the other
+workloads are in `docs/gc/pause-latency-2026-12-06.md` (latest update).
+Open: assists are bounded by object count, not time; a mark can starve.
+
 ---
 
 ## 3. Architecture (what the code does)

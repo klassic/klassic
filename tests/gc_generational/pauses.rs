@@ -157,3 +157,28 @@ fn lazily_relocated_frame_roots_survive_a_collection_at_every_allocation() {
     assert!(stats["collections"] >= rounds, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
 }
+
+#[test]
+fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
+    // The first collection finds a whole semispace alive while the mutator
+    // goes on building the tree. Survivors beyond half of to-space are
+    // promoted and every allocation adds a bounded quantum, so the next
+    // collection does not complete the phase in its pause (that pause was
+    // 30-120 ms on the development host; it is microseconds now).
+    let source = include_str!("../../docs/gc/repro/latency-live-burst.kl");
+    let expected = include_str!("../../docs/gc/repro/latency-live-burst.expected");
+    let (stdout, stats) = run_logged("live_burst", &["--gc=generational", "--gc-log"], source);
+    assert_eq!(stdout, expected);
+    assert!(stats["collections"] >= 2, "stats: {stats:?}");
+    assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
+    assert!(
+        stats["max_quantum_ns"] > 0,
+        "the mutator assisted: {stats:?}"
+    );
+    assert!(
+        stats["max_relocate_ns"] < 10_000_000,
+        "a relocation pause completed a phase: {stats:?}"
+    );
+    assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
+    assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+}

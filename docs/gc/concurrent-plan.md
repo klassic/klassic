@@ -180,8 +180,10 @@ Marking (`production/mark.rs`), snapshot-at-the-beginning:
   overwrites (SATB slow path, under the lock). No Klassic program overwrites
   a heap reference, so the barrier is tested by the machine-code harness
   (`gc_barrier_harness_tests::satb`, below).
-- The relocation pause finishes the trace on the mutator if the worker left
-  work (`mark_drains=`), then evacuation uses the mark: a remembered field
+- The relocation pause abandons the trace if the worker left work
+  (`mark_drains=`, since 2026-12-07; it used to finish it on the mutator)
+  and evacuates without a mark; otherwise evacuation uses the mark: a
+  remembered field
   whose Young referent is unmarked is dropped instead of copied
   (`remset_dropped=`); copying an unmarked object is counted as a violation
   (`unmarked_copied=`, asserted 0 by the tests). Copying stays

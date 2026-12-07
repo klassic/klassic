@@ -188,6 +188,17 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     // room when a Young collection starts, so relocation cannot run out of
     // space because the mutator allocated faster than the copier copied.
     let overflow = a.create_text_label();
+    // So is one that finds half of the semispace in use, by copies or by
+    // new objects: the rest is kept for the mutator to allocate in while
+    // the phase runs. Its assists (`worker::quantum_handoff`) end the phase
+    // long before it has used that much, so a collection never has to
+    // complete the previous phase inside its pause because survivors
+    // filled to-space.
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_COPY_LOW));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
+    a.sub_reg_reg(R::V2, R::V1);
+    a.cmp_reg_imm32(R::V2, (super::HALF / 2) as i32);
+    a.jcc_label(C::Less, overflow);
     if c.worker {
         worker_young_copy(a, c, overflow);
     } else {

@@ -13,7 +13,7 @@ D=$(dirname "$0")
 RUNS=${1:-5}
 T=$(mktemp -d)
 field() { echo "$1" | tr ' ' '\n' | grep -a "^$2=" | cut -d= -f2; }
-for b in latency-churn latency-deep-stack latency-old-pressure promote-long-lived string-garbage-loop enum-equality-stress; do
+for b in latency-churn latency-deep-stack latency-old-pressure latency-live-burst promote-long-lived string-garbage-loop enum-equality-stress; do
   f=$D/$b.kl
   "$K" --gc=generational --gc-log build "$f" -o "$T/$b" >/dev/null 2>&1 || { echo "BUILD FAIL $b"; continue; }
   want=$( [ -f "${f%.kl}.expected" ] && cat "${f%.kl}.expected" || "$K" "$f" 2>/dev/null )

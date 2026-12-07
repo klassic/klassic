@@ -448,11 +448,12 @@ mod linux_x86_64 {
 
     #[test]
     fn generational_live_data_beyond_old_is_an_honest_oom() {
-        // ~90 MB of live strings cannot fit Young plus one 64 MiB Old half.
+        // ~144 MB of live strings cannot fit Young plus one 64 MiB Old half
+        // (90 MB can, depending on how much of it is promoted early).
         let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
-                        println(churn(\"\", k + 9500))\n\
+                        println(churn(\"\", k + 12000))\n\
                         k += 1\n\
                       }\n";
         let run = build_and_run("oom", &["--gc=generational"], source);

@@ -72,32 +72,33 @@ fn captured_mutable_variables_are_shared_both_ways() {
 fn nested_threads_share_along_the_chain_of_spawners() {
     // `a` and `s` belong to the main program, `b` to the outer thread; the
     // inner thread shares all three, and keeps `b` after the outer thread
-    // (which wrote it last) has ended.
+    // (which wrote it last) has ended. The sleeps are 400 ms apart: 150 ms
+    // was overtaken when the whole suite ran on a busy host.
     let source = "mutable a = 1\n\
                   mutable s = \"m\"\n\
                   thread(() => {\n\
                     mutable b = 10\n\
                     thread(() => {\n\
-                      sleep(150)\n\
+                      sleep(400)\n\
                       a += 100\n\
                       b += 1000\n\
                       s = s + \"+inner\"\n\
                       println(\"inner #{a} #{b} \" + s)\n\
-                      sleep(600)\n\
+                      sleep(1600)\n\
                       println(\"inner late #{a} #{b} \" + s)\n\
                     })\n\
                     a += 2\n\
                     s = s + \"+outer\"\n\
-                    sleep(300)\n\
+                    sleep(800)\n\
                     println(\"outer #{a} #{b} \" + s)\n\
                     b += 5\n\
                     a += 3\n\
                   })\n\
-                  sleep(450)\n\
+                  sleep(1200)\n\
                   println(\"main #{a} \" + s)\n\
                   a += 10000\n\
                   s = s + \"+main\"\n\
-                  sleep(600)\n\
+                  sleep(1600)\n\
                   println(\"main end #{a} \" + s)\n";
     assert_eq!(
         matches_evaluator("thr_nested", source),

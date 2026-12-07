@@ -1,0 +1,20 @@
+// Pause-latency workload with a burst of live data: a tree of half a
+// million nodes is built in one go, so the first Young collection finds its
+// whole semispace alive while the mutator keeps allocating faster than the
+// worker relocates. Survivors beyond half of to-space are promoted and the
+// mutator adds a bounded quantum per allocation, so no collection has to
+// complete the previous phase inside its pause. Young then churns over the
+// promoted tree.
+enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }
+def bushy(d: Int, seed: Int): Tree = if (d <= 0) Leaf(seed) else Branch(bushy(d - 1, seed + 1), bushy(d - 1, seed + 2))
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+val held = bushy(18, 0)
+mutable i = 0
+mutable acc = 0
+while(i < 1500000) {
+  acc += length(describe("abcdefghij", 20))
+  i += 1
+}
+println(acc)
+println(total(held))

@@ -151,7 +151,8 @@ impl<'a> H<'a> {
         self.g.call_label(self.l.mark_start);
     }
 
-    /// The mutator finishes the mark (what the relocation pause does).
+    /// Finish the mark, as the worker would before the next collection (a
+    /// mark still unfinished at the relocation pause is abandoned).
     pub(super) fn drain_marks(&mut self) {
         self.g.call_label(self.l.lock);
         emit_unbounded_budget(self.g);
