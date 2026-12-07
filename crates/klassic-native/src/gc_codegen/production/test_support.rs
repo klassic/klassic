@@ -20,6 +20,7 @@ pub(crate) enum Counter {
     MarkActive,
     MarkDrains,
     MarkValid,
+    MarkTriggerPages,
     MarkLockTickets,
     WorkRequests,
     Unmarked,
@@ -42,6 +43,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::MarkActive => RT_MARK_ACTIVE,
         Counter::MarkDrains => super::RT_MARK_DRAINS,
         Counter::MarkValid => super::RT_MARK_VALID,
+        Counter::MarkTriggerPages => super::RT_MARK_TRIGGER_PAGES,
         Counter::MarkLockTickets => super::RT_LOCK_NEXT,
         Counter::WorkRequests => super::RT_WORK_SEQ,
         Counter::Unmarked => RT_UNMARKED,
@@ -190,4 +192,9 @@ pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
 
 pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
     mark::drain(a);
+}
+
+/// Inject the page count observed when a mark completed.
+pub(crate) fn emit_mark_finish_sample<E: PortableAsm>(a: &mut E, pages: u64) {
+    super::store_rt_imm(a, super::RT_MARK_FINISHED_PAGES, pages);
 }

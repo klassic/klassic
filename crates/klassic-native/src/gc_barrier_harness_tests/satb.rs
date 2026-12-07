@@ -2,7 +2,9 @@
 //! emitted runtime.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::{Counter, emit_mark_validation};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_mark_finish_sample, emit_mark_validation,
+};
 use crate::portable_asm::PortableAsm;
 
 const A: u32 = 0;
@@ -10,6 +12,38 @@ const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report_counter("initial", Counter::MarkTriggerPages);
+        for (name, pages, steps) in [
+            ("finished_early", 96, 1),
+            ("middle_band", 180, 1),
+            ("finished_late", 240, 1),
+            ("later_bound", 96, 20),
+            ("earlier_bound", 240, 20),
+        ] {
+            for _ in 0..steps {
+                h.mark_start();
+                h.drain_marks();
+                h.g.call_label(h.l.lock);
+                emit_mark_finish_sample(h.g, pages);
+                emit_mark_validation(h.g);
+                h.g.call_label(h.l.unlock);
+            }
+            h.report_counter(name, Counter::MarkTriggerPages);
+        }
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("initial"), 64);
+    assert_eq!(output.get("finished_early"), 72);
+    assert_eq!(output.get("middle_band"), 72);
+    assert_eq!(output.get("finished_late"), 64);
+    assert_eq!(output.get("later_bound"), 128);
+    assert_eq!(output.get("earlier_bound"), 16);
+}
 
 #[test]
 fn a_mark_quantum_can_resume_inside_a_large_object() {
@@ -50,10 +84,12 @@ fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
         h.g.call_label(h.l.unlock);
         h.report_counter("mark_valid", Counter::MarkValid);
         h.report_counter("mark_drains", Counter::MarkDrains);
+        h.report_counter("mark_trigger", Counter::MarkTriggerPages);
     }
     let output = run(probe, 0, false);
     assert_eq!(output.get("mark_valid"), 0);
     assert_eq!(output.get("mark_drains"), 1);
+    assert_eq!(output.get("mark_trigger"), 56);
 }
 
 /// A.f0 = B (B reachable only through A); a mark cycle starts; the mutator

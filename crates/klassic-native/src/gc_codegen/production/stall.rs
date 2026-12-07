@@ -100,7 +100,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.call_label(w.mark_loop);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, next);
-        a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
+        super::mark::complete(a);
         a.jmp_label(next);
     } else {
         a.jmp_label(finished);

@@ -227,6 +227,8 @@ struct Runtime {
     /// M-G6 concurrent marking state and counters.
     mark_active: u64,
     mark_done: u64,
+    mark_trigger_pages: u64,
+    mark_finished_pages: u64,
     mark_valid: u64,
     mstack_len: u64,
     m_obj: u64,

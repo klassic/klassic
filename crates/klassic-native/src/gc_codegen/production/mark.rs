@@ -10,16 +10,19 @@
 //! drop dead remembered-set entries and count copies of unmarked objects.
 //! Marking and relocation occupy separate phases.
 use super::{
-    L, Labels, MARK_TRIGGER_PAGES, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT,
-    RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
-    RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE,
-    RT_WORKER_ALIVE,
+    HALF, L, Labels, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ,
+    RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS, RT_MARK_FINISHED_PAGES,
+    RT_MARK_TRIGGER_PAGES, RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN,
+    RT_SPACE_BASE, RT_WORKER_ALIVE,
     copy::{DESCRIPTOR, PAYLOAD, bump},
     d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
+const TRIGGER_STEP: i32 = 8;
+const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
+const LATEST_TRIGGER: i32 = HALF as i32 / 2;
 
 /// `word` = the bitmap word of payload offset `off`, `bit` = its mask;
 /// then `test word, bit` (NotEqual: marked). Clobbers V1.
@@ -89,13 +92,58 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
-    a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, MARK_TRIGGER_PAGES as i32);
+    compare_trigger(a);
     a.jcc_label(C::Below, skip);
     a.call_label(w.mark_start);
     a.bind_text_label(skip);
+}
+
+fn allocated_pages<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+}
+
+/// Compare allocated pages with the mark trigger. Clobbers V0 and V1.
+pub(super) fn compare_trigger<E: PortableAsm>(a: &mut E) {
+    allocated_pages(a);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
+    a.cmp_reg_reg(R::V0, R::V1);
+}
+
+/// Publish completion with a sample of the Young allocation headroom.
+/// Called under the mark lock after a quantum has drained all work.
+pub(super) fn complete<E: PortableAsm>(a: &mut E) {
+    allocated_pages(a);
+    a.store_ptr_disp32(R::V3, d(RT_MARK_FINISHED_PAGES), R::V0);
+    super::store_rt_imm(a, RT_MARK_DONE, 1);
+}
+
+/// V0 = the number of mutator pages used when marking completed, or a
+/// full semispace when it was abandoned. Use a wide deadband to avoid
+/// changing the trigger on ordinary cycle-to-cycle variation.
+fn tune_trigger<E: PortableAsm>(a: &mut E) {
+    let later = a.create_text_label();
+    let update = a.create_text_label();
+    let done = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
+    a.cmp_reg_imm32(R::V0, HALF as i32 / 2);
+    a.jcc_label(C::Below, later);
+    a.cmp_reg_imm32(R::V0, HALF as i32 * 7 / 8);
+    a.jcc_label(C::Below, done);
+    a.cmp_reg_imm32(R::V1, EARLIEST_TRIGGER + 1);
+    a.jcc_label(C::Below, done);
+    a.sub_reg_imm32(R::V1, TRIGGER_STEP);
+    a.jmp_label(update);
+    a.bind_text_label(later);
+    a.cmp_reg_imm32(R::V1, LATEST_TRIGGER);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.add_reg_imm32(R::V1, TRIGGER_STEP);
+    a.bind_text_label(update);
+    a.store_ptr_disp32(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V1);
+    a.bind_text_label(done);
 }
 
 /// In the relocation pause (lock held, before the flip): a mark cycle ends
@@ -109,6 +157,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn drain<E: PortableAsm>(a: &mut E) {
     let none = a.create_text_label();
     let drained = a.create_text_label();
+    let tune = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
@@ -135,7 +184,8 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E) {
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
-    a.jmp_label(none);
+    a.mov_imm64(R::V0, HALF);
+    a.jmp_label(tune);
     a.bind_text_label(drained);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
@@ -145,6 +195,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E) {
     // The mark is complete: a weak handle whose referent it did not reach
     // is dead, in either generation.
     super::weak::clear_unmarked(a);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
+    a.bind_text_label(tune);
+    tune_trigger(a);
     a.bind_text_label(none);
 }
 
@@ -307,7 +360,13 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     // The bitmap is already clear: fresh from the mapping, or zeroed by
     // the reclamation job of the phase that used it.
     a.mov_imm64(R::V0, 0);
-    for field in [RT_MSTACK_LEN, RT_M_COUNT, RT_MARK_DONE, RT_MARK_VALID] {
+    for field in [
+        RT_MSTACK_LEN,
+        RT_M_COUNT,
+        RT_MARK_DONE,
+        RT_MARK_FINISHED_PAGES,
+        RT_MARK_VALID,
+    ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
     a.mov_imm64(R::V0, 1);

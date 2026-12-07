@@ -30,10 +30,10 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, fits);
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-            a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
-            a.sub_reg_reg(R::V0, R::V1);
-            a.cmp_reg_imm32(R::V0, imm(MARK_TRIGGER_PAGES));
+            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, fits);
+            mark::compare_trigger(a);
             a.jcc_label(C::AboveOrEqual, slow);
             a.bind_text_label(fits);
             threads::TLAB_TOP.load(a, R::V0);
