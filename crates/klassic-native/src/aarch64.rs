@@ -12647,6 +12647,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // Evaluate the arguments in the caller's scope, before the parameters
         // shadow anything, and park each one in its own slot.
         let mut bound = Vec::with_capacity(params.len());
+        let mut argument_roots = 0;
+        let generational = self.gc_gen.is_some();
         let saved_offset = self.next_local_offset;
         for argument in arguments {
             let ty = self.expression(argument)?;
@@ -12655,12 +12657,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
             let offset = self.reserve_locals(8);
             self.asm.store_local(Reg::X0, offset);
+            if generational && is_heap_pointer(ty) {
+                // A later argument can collect before the lambda body's
+                // scope exists. The scope will still own the eventual pop.
+                self.emit_root_address(Reg::X29, offset);
+                argument_roots += 1;
+            }
             bound.push((offset, ty));
         }
         self.push_binding_scopes();
         // What the lambda closed over, before its parameters shadow anything.
         self.install_captured_env(index);
-        self.scope_root_counts.push(0);
+        self.scope_root_counts.push(argument_roots);
         for (param, (offset, ty)) in params.iter().zip(bound.iter()) {
             self.scopes
                 .last_mut()
@@ -12668,7 +12676,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 .insert(param.clone(), (*offset, *ty));
             // A heap-reference parameter is a root for the body's duration,
             // exactly like a binding of the same type would be.
-            if is_heap_pointer(*ty) {
+            if !generational && is_heap_pointer(*ty) {
                 self.emit_root_frame_slot(*offset);
             }
         }

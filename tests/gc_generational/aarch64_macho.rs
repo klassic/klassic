@@ -202,6 +202,39 @@ println(useReturnedLambda())
     );
 }
 
+#[test]
+fn aarch64_inline_arguments_stay_live_during_later_argument_evaluation() {
+    let source = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+mutable observed = weakRef(Text("unused"))
+val remember = (s: String) => {
+  val item = Text(s)
+  observed = weakRef(item)
+  item
+}
+val churn = () => {
+  val discarded = Text("overwritten")
+  weakAlive(observed)
+}
+val combine = (first: Wrapped, alive: Bool) => if (alive) sizeOf(first) else 0
+println(combine(remember("abc"), churn()))
+"#;
+    let Some(run) = build_and_emulate(
+        "inline_argument_roots",
+        &["--gc-stress", "--gc-verify"],
+        source,
+    ) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"3\n");
+}
+
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
 /// then `python3`, then any pyenv-installed `python3`.
 fn emulator_python() -> Option<PathBuf> {
