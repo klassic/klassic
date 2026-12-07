@@ -941,6 +941,9 @@ mutable total = 0
 i = 0
 while (i < 1500) {
     total += length(chunk + "x")
+    if (i / 50 * 50 == i) {
+        assertResult(32)(value(weakGet(first, Leaf(-100))))
+    }
     i += 1
 }
 println(total)

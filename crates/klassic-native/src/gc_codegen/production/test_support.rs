@@ -34,6 +34,7 @@ pub(crate) enum Counter {
     RemsetKept,
     WorkerScanned,
     Healed,
+    WeakCleared,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -59,6 +60,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetKept => RT_REMSET_KEPT,
         Counter::WorkerScanned => RT_WORKER_SCANNED,
         Counter::Healed => super::RT_HEALED,
+        Counter::WeakCleared => super::RT_WEAK_CLEARED,
     })
 }
 
@@ -75,6 +77,7 @@ pub(crate) struct HarnessLabels<T> {
     pub root_store: T,
     pub weak_new: T,
     pub weak_get: T,
+    pub weak_alive: T,
     pub mark_start: T,
     pub mark_loop: T,
     pub lock: T,
@@ -99,6 +102,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         root_store: l.root_store,
         weak_new: l.weak_new,
         weak_get: l.weak_get,
+        weak_alive: l.weak_alive,
         mark_start: w.mark_start,
         mark_loop: w.mark_loop,
         lock: w.lock,

@@ -16,6 +16,75 @@ const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
 
 #[test]
+fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
+    const DEAD_HANDLE: u32 = 4;
+    const LIVE_HANDLE: u32 = 5;
+    const NEW_HANDLE: u32 = 6;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(DEAD_HANDLE);
+        h.alloc(2, 16, B);
+        h.root(B);
+        h.value(Src::Root(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(LIVE_HANDLE);
+        h.mark_start();
+        h.drain_marks();
+        emit_mark_validation(h.g);
+        h.report_counter("before_sweep", Counter::WeakCleared);
+        h.report("dead_alive", |h| {
+            h.value(Src::Raw(DEAD_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report("dead_get", |h| {
+            h.value(Src::Raw(DEAD_HANDLE));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("live_alive", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.alloc(2, 16, C);
+        h.root(C);
+        h.value(Src::Root(C));
+        h.g.call_label(h.l.weak_new);
+        h.keep(NEW_HANDLE);
+        h.report("born_after_mark", |h| {
+            h.value(Src::Raw(NEW_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        emit_collection(h.g, &h.l);
+        h.report("live_get_during_relocation", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("live_alive_after_heal", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.settle();
+        h.report_counter("after_sweep", Counter::WeakCleared);
+        h.report("new_after_sweep", |h| {
+            h.value(Src::Raw(NEW_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("before_sweep"), 0);
+    assert_eq!(output.get("dead_alive"), 0);
+    assert_eq!(output.get("dead_get"), 0);
+    assert_eq!(output.get("live_alive"), 1);
+    assert_eq!(output.get("born_after_mark"), 1);
+    assert_ne!(output.get("live_get_during_relocation"), 0);
+    assert_eq!(output.get("live_alive_after_heal"), 1);
+    assert_eq!(output.get("after_sweep"), 1);
+    assert_eq!(output.get("new_after_sweep"), 1);
+}
+
+#[test]
 fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {

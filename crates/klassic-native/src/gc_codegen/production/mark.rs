@@ -457,9 +457,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, full: bool) {
     a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_MARK_VALID), R::V0);
-    // The mark is complete: a weak handle whose referent it did not reach
-    // is dead, in either generation.
-    super::weak::clear_unmarked(a);
+    // Weak lookups must honor the completed mark before they can acquire
+    // a strong reference. The relocation sweep retires its dead entries.
+    super::weak::publish_mark(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
     a.bind_text_label(tune);
     tune_trigger(a);

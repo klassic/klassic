@@ -7,16 +7,12 @@
 //! vacant entry into a free list. Allocation pops that list before extending
 //! the table. An entry whose generation is exhausted stays vacant forever.
 //!
-//! The table is not a root. The collector clears an entry in two places,
-//! both on the mutator that holds the collector lock:
-//!
-//! * when a mark cycle is validated (the relocation pause, before the
-//!   flip): an entry whose referent the mark did not reach, in either
-//!   generation, is dead;
-//! * when a relocation phase finishes: an entry that still names an object
-//!   of the evacuated space takes the copy's address if the object was
-//!   forwarded, and is dead otherwise. Parallel mutators resume between
-//!   bounded slices while the forwarding state is still available.
+//! A validated mark publishes the epoch that weak lookups must honor
+//! before they can acquire strong references. This does not scan the table.
+//! The relocation sweep clears entries rejected by the mark and entries
+//! whose referents in the evacuated space did not move. Parallel mutators
+//! resume between bounded slices while the mark bits and forwarding state
+//! are still available.
 //!
 //! `weak_get` hands the referent out as a strong reference, so it is a
 //! load barrier and a marking barrier at once: through `root_load` an
@@ -29,8 +25,8 @@
 //! Entry allocation is serialized between mutators. A rendezvous stops
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
-    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
+    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
+    RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -41,15 +37,24 @@ use std::mem::offset_of;
 
 /// Entries of the weak table.
 pub(super) const WEAK_ENTRIES: usize = 4096;
-/// Words per entry: the referent's payload address and the generation. A
-/// free entry stores its one-based next index above the 32 generation bits.
+/// Words per entry: the referent's payload address and the generation. The
+/// high 32 bits of the generation word hold a live entry's validated mark
+/// epoch or a free entry's one-based next index.
 pub(super) const WEAK_WORDS: usize = 2;
 const GENERATION: i32 = 8;
 const RELOCATION_CURSOR: usize = offset_of!(super::Runtime, weak_relocation_cursor);
+const MARK_EPOCH: i32 = offset_of!(super::Runtime, weak_mark_epoch) as i32;
 const RELOCATION_QUANTUM: i32 = 128;
 
 pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, RELOCATION_CURSOR, 0);
+}
+
+/// Publish the weak liveness cutoff at mark validation, with the mutators
+/// stopped. The bitmap stays available through the relocation sweep.
+pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_CYCLES));
+    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
 }
 
 /// `entry = address of entry `index`` (`index` is clobbered).
@@ -66,6 +71,8 @@ fn clear<E: PortableAsm>(a: &mut E, entry: R) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(entry, 0, R::V0);
     a.load_ptr_disp32(R::V0, entry, GENERATION);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
     a.mov_imm64(R::V1, u32::MAX.into());
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, retired);
@@ -123,16 +130,45 @@ fn each<E: PortableAsm>(
     a.bind_text_label(done);
 }
 
-/// In the relocation pause, once the mark cycle is valid (V3 = runtime,
-/// lock held, before the flip): what the mark did not reach is dead.
-/// Clobbers the caller-saved registers.
-pub(super) fn clear_unmarked<E: PortableAsm>(a: &mut E) {
-    each(a, None, |a, next| {
-        heap_offset(a, R::V0, R::V2, next);
-        super::mark::test_mark(a, R::V2, R::V6, R::V7);
-        a.jcc_label(C::NotEqual, next);
-        clear(a, R::V11);
-    });
+/// A pre-cut entry must pass the frozen mark before being used or healed.
+/// Publish the admission before healing can replace the pre-cut address.
+/// The reader loads the referent with acquire ordering before checking the
+/// stamp, so seeing a healed address also sees its admission.
+fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
+    let done = a.create_text_label();
+    let live = a.create_text_label();
+    let unmarked = a.create_text_label();
+    let restore = a.create_text_label();
+    let scratch = [R::V0, R::V1, R::V6, R::V7, R::V8, R::V9];
+    a.load_ptr_disp32(R::V2, R::V3, MARK_EPOCH);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, done);
+    push_all(a, &scratch);
+    a.mov_reg_reg(R::V9, entry);
+    a.load_ptr_disp32(R::V6, R::V9, GENERATION);
+    a.shr_reg_imm8(R::V6, 32);
+    a.cmp_reg_reg(R::V6, R::V2);
+    a.jcc_label(C::Equal, live);
+    heap_offset(a, R::V0, R::V8, unmarked);
+    super::mark::test_mark(a, R::V8, R::V6, R::V7);
+    a.jcc_label(C::Equal, unmarked);
+    a.load_ptr_disp32(R::V8, R::V9, GENERATION);
+    a.shl_reg_imm8(R::V8, 32);
+    a.shr_reg_imm8(R::V8, 32);
+    a.shl_reg_imm8(R::V2, 32);
+    a.or_reg_reg(R::V8, R::V2);
+    a.add_reg_imm32(R::V9, GENERATION);
+    a.atomic_store_release(R::V9, R::V8);
+    a.bind_text_label(live);
+    a.mov_imm64(R::V2, 1);
+    a.jmp_label(restore);
+    a.bind_text_label(unmarked);
+    a.mov_imm64(R::V2, 0);
+    a.bind_text_label(restore);
+    pop_all(a, &scratch);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, dead);
+    a.bind_text_label(done);
 }
 
 /// In `finish`, with the relocation scan complete and the evacuated ranges
@@ -142,6 +178,7 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>)
     each(a, resume, |a, next| {
         let moving = a.create_text_label();
         let dead = a.create_text_label();
+        admit(a, R::V11, dead);
         a.mov_reg_reg(R::V6, R::V0);
         heap_offset(a, R::V0, R::V2, next);
         for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
@@ -166,6 +203,8 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>)
         a.bind_text_label(dead);
         clear(a, R::V11);
     });
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
 }
 
 /// V0 = handle -> V1 = its entry, V0 = the referent; jumps to `dead` for a
@@ -182,9 +221,11 @@ fn lookup<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
     a.mov_reg_reg(R::V0, R::V1);
     entry_at(a, R::V1, R::V0);
     a.load_ptr_disp32(R::V0, R::V1, GENERATION);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, dead);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, dead);
 }
@@ -209,7 +250,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
 ) {
     // weak_new: V0 = payload address -> V0 = handle, or all ones when the
     // table is full.
-    let saved = [R::V1, R::V2, R::V6, R::V3];
+    let saved = [R::V1, R::V2, R::V6, R::V7, R::V3];
     let append = a.create_text_label();
     let take = a.create_text_label();
     let full = a.create_text_label();
@@ -252,7 +293,10 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V6, GENERATION);
     a.shl_reg_imm8(R::V2, 32);
     a.shr_reg_imm8(R::V2, 32);
-    a.store_ptr_disp32(R::V6, GENERATION, R::V2);
+    a.load_ptr_disp32(R::V7, R::V3, MARK_EPOCH);
+    a.shl_reg_imm8(R::V7, 32);
+    a.or_reg_reg(R::V7, R::V2);
+    a.store_ptr_disp32(R::V6, GENERATION, R::V7);
     a.store_ptr_disp32(R::V6, 0, R::V0);
     a.mov_reg_reg(R::V0, R::V2);
     a.shl_reg_imm8(R::V0, 32);
@@ -277,6 +321,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     lookup(a, dead);
+    admit(a, R::V1, dead);
     a.mov_imm64(R::V0, 1);
     a.jmp_label(done);
     a.bind_text_label(dead);
@@ -294,6 +339,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     lookup(a, dead);
+    admit(a, R::V1, dead);
     // The entry is a cell of one raw address: relocate and heal it.
     a.mov_reg_reg(R::V0, R::V1);
     a.call_label(l.root_load);
