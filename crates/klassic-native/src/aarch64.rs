@@ -14,7 +14,7 @@
 //! Darwin arm64 syscall convention: number in `x16`, arguments in
 //! `x0..`, trap via `svc #0x80`. BSD numbers: `exit` = 1, `write` = 4.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, MatchArm, Pattern, StringPart, UnaryOp};
@@ -1087,6 +1087,7 @@ impl Assembler {
 enum PortDataAddr {
     Rodata(usize),
     Bss(DataLabel),
+    Mutator(u32),
 }
 
 /// Scratch register for immediate materialization and large-displacement
@@ -1300,6 +1301,7 @@ impl portable_asm::PortableAsm for Assembler {
         match label {
             PortDataAddr::Rodata(off) => self.load_rodata_address(reg, off),
             PortDataAddr::Bss(dl) => self.load_data_address(reg, dl),
+            PortDataAddr::Mutator(off) => self.add_reg_imm(reg, Reg::X28, off),
         }
     }
 
@@ -1544,6 +1546,7 @@ impl portable_asm::PortableAsm for Assembler {
         match data {
             PortDataAddr::Rodata(off) => self.load_rodata_address(Reg::X1, off),
             PortDataAddr::Bss(dl) => self.load_data_address(Reg::X1, dl),
+            PortDataAddr::Mutator(off) => self.add_reg_imm(Reg::X1, Reg::X28, off),
         }
         Assembler::mov_imm64(self, Reg::X2, len as u64);
         Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_WRITE));
@@ -2539,6 +2542,8 @@ struct Emitter {
     /// Slots are handed back when an inlined lambda's parameters die, so the
     /// current offset is not the frame's size -- this is.
     max_local_offset: u32,
+    box_mutable_captures: bool,
+    boxed_mutable_slots: HashSet<u32>,
 }
 
 impl Emitter {
@@ -3482,6 +3487,7 @@ impl Emitter {
     /// Hand slots back: the offset shrinks, the high-water mark does not.
     fn release_locals_to(&mut self, offset: u32) {
         self.next_local_offset = offset;
+        self.boxed_mutable_slots.retain(|slot| *slot < offset);
     }
 
     fn declare_local(&mut self, name: &str, ty: ValueType) -> u32 {
@@ -3603,6 +3609,17 @@ impl Emitter {
                     return Err(unsupported(*span, &format!("identifier `{name}`")));
                 };
                 self.asm.load_local(Reg::X0, offset);
+                if self.boxed_mutable_slots.contains(&offset) {
+                    if is_heap_pointer(ty) {
+                        self.emit_gc_load_ptr(Reg::X0, 0);
+                    } else {
+                        portable_asm::PortableAsm::atomic_load_acquire(
+                            &mut self.asm,
+                            portable_asm::Reg::V0,
+                            portable_asm::Reg::V0,
+                        );
+                    }
+                }
                 Ok(ty)
             }
             Expr::Binary { lhs, op, rhs, span } => self.binary(lhs, *op, rhs, *span),
@@ -5209,14 +5226,23 @@ impl Emitter {
     /// the same diagnostic the portable routines use for their tables.
     fn emit_shadow_push_routine(&mut self, label: Label) {
         let (base, top) = self.shadow_cells();
+        let (base, top) = if self.gc_gen.is_some() {
+            let offsets = crate::gc_codegen::production::thread_offsets();
+            (
+                PortDataAddr::Mutator(offsets.shadow as u32),
+                PortDataAddr::Mutator(offsets.shadow_top as u32),
+            )
+        } else {
+            (PortDataAddr::Bss(base), PortDataAddr::Bss(top))
+        };
         let text = self
             .asm
             .intern_rodata(b"klassic gc: shadow stack overflow\n");
         crate::portable_asm::emit_gc_shadow_push_runtime(
             &mut self.asm,
             label,
-            PortDataAddr::Bss(base),
-            PortDataAddr::Bss(top),
+            base,
+            top,
             PortDataAddr::Rodata(text),
             b"klassic gc: shadow stack overflow\n".len(),
         );
@@ -5225,13 +5251,18 @@ impl Emitter {
     /// `bl`-called: drop one shadow-stack root. Preserves every register.
     fn emit_shadow_pop_routine(&mut self, label: Label) {
         let (_, top) = self.shadow_cells();
+        let top = if self.gc_gen.is_some() {
+            PortDataAddr::Mutator(crate::gc_codegen::production::thread_offsets().shadow_top as u32)
+        } else {
+            PortDataAddr::Bss(top)
+        };
         let text = self
             .asm
             .intern_rodata(b"klassic gc: shadow stack underflow\n");
         crate::portable_asm::emit_gc_shadow_pop_runtime(
             &mut self.asm,
             label,
-            PortDataAddr::Bss(top),
+            top,
             PortDataAddr::Rodata(text),
             b"klassic gc: shadow stack underflow\n".len(),
         );
@@ -12708,6 +12739,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // as an unrelated slot in the next, and the widening guard read it as
         // "already matched". The set belongs to one activation of one body.
         let saved_matched = std::mem::take(&mut self.matched_enum_slots);
+        let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
         let mut param_slots = Vec::new();
@@ -12739,6 +12771,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.next_local_offset = saved_offset;
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
+        self.boxed_mutable_slots = saved_boxed;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -13124,12 +13157,25 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
                 let offset = self.declare_local(name, ty);
+                if *mutable && self.box_mutable_captures {
+                    if is_heap_pointer(ty) {
+                        self.push_rooted(Reg::X0);
+                        self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
+                        self.pop_rooted(Reg::X1);
+                        self.asm.mov_reg(Reg::X2, Reg::X0);
+                        self.emit_gc_store_field(Reg::X2, 0, Reg::X1);
+                        self.asm.mov_reg(Reg::X0, Reg::X2);
+                    } else {
+                        self.emit_box_scalar();
+                    }
+                    self.boxed_mutable_slots.insert(offset);
+                }
                 self.asm.store_local(Reg::X0, offset);
                 // M7: a binding that holds a heap reference becomes a
                 // precise GC root for the rest of its scope. Rooting after
                 // the store (rather than zero-then-root) is safe because
                 // nothing allocates in between.
-                if is_heap_pointer(ty) {
+                if is_heap_pointer(ty) || self.boxed_mutable_slots.contains(&offset) {
                     self.emit_root_frame_slot(offset);
                 }
                 Ok(())
@@ -13167,7 +13213,20 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if !fits {
                     return Err(unsupported(*span, "assignment changing a type"));
                 }
-                self.asm.store_local(Reg::X0, offset);
+                if self.boxed_mutable_slots.contains(&offset) {
+                    self.asm.load_local(Reg::X1, offset);
+                    if is_heap_pointer(expected) {
+                        self.emit_gc_store_field(Reg::X1, 0, Reg::X0);
+                    } else {
+                        portable_asm::PortableAsm::atomic_store_release(
+                            &mut self.asm,
+                            portable_asm::Reg::V1,
+                            portable_asm::Reg::V0,
+                        );
+                    }
+                } else {
+                    self.asm.store_local(Reg::X0, offset);
+                }
                 Ok(())
             }
             Expr::While {
@@ -14158,6 +14217,8 @@ pub(crate) fn emit_macho_program(
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
         gc_poison: config.gc_poison,
+        box_mutable_captures: config.gc_generational
+            && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         fallback_backend_available: config.fallback_backend_available,
         ..Emitter::default()
     };
@@ -14187,7 +14248,7 @@ pub(crate) fn emit_macho_program(
     let gc = emitter.reserve_gc_state();
     if config.gc_generational {
         emitter.prepare_generational();
-        emitter.emit_generational_startup(gc.shadow_stack);
+        emitter.emit_generational_startup();
     } else {
         emitter.emit_gc_init_heap(&gc);
         emitter.emit_gc_init_colors(&gc, GC_EVAC_OFF);
@@ -14258,7 +14319,7 @@ pub(crate) fn emit_macho_program(
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
     if config.gc_generational {
-        emitter.emit_generational_runtime(gc.shadow_stack, gc.shadow_stack_top);
+        emitter.emit_generational_runtime();
     } else {
         emitter.emit_gc_runtime(&gc);
     }

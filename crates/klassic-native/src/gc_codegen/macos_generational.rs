@@ -85,9 +85,8 @@ impl Emitter {
         });
     }
 
-    /// Startup under the flag: map the generational runtime and the shadow
-    /// stack (the only legacy table still in use).
-    pub(super) fn emit_generational_startup(&mut self, shadow_stack: PortDataAddr) {
+    /// Startup under the flag: map the runtime and the mutator's shadow stack.
+    pub(super) fn emit_generational_startup(&mut self) {
         let startup = self.gen_labels().startup;
         PortableAsm::call_label(&mut self.asm, startup);
         let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
@@ -110,11 +109,11 @@ impl Emitter {
         self.asm.svc_0x80();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
-        let PortDataAddr::Bss(cell) = shadow_stack else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X10, cell);
-        self.asm.str_imm(Reg::X0, Reg::X10, 0);
+        self.asm.str_imm(
+            Reg::X0,
+            Reg::X28,
+            production::thread_offsets().shadow as u32,
+        );
     }
 
     pub(super) fn gen_labels(&self) -> &Labels<Label> {
@@ -265,11 +264,7 @@ impl Emitter {
     }
 
     /// Emit the runtime, the Darwin mapping leaf and the root hook.
-    pub(super) fn emit_generational_runtime(
-        &mut self,
-        shadow_stack: PortDataAddr,
-        shadow_top: PortDataAddr,
-    ) {
+    pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let l = &runtime.labels;
         emit_map(&mut self.asm, l.map);
@@ -279,7 +274,13 @@ impl Emitter {
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
-        emit_root_hook(&mut self.asm, l, shadow_stack, shadow_top);
+        let offsets = production::thread_offsets();
+        emit_root_hook(
+            &mut self.asm,
+            l,
+            PortDataAddr::Mutator(offsets.shadow as u32),
+            PortDataAddr::Mutator(offsets.shadow_top as u32),
+        );
         let mut flags = FlagAsm(&mut self.asm);
         production::emit(
             &mut flags,

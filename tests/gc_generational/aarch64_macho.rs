@@ -170,6 +170,32 @@ fn aarch64_generational_survives_stress_collections() {
 }
 
 #[test]
+fn aarch64_captured_mutable_boxes_survive_relocation() {
+    let source = "
+        record Item { n: Int }
+        mutable count = 2
+        mutable current = #Item(3)
+        thread(() => {
+          count += 1
+          current = #Item(current.n + count)
+          println(current.n)
+        })
+        count = 10
+        current = #Item(20)
+    ";
+    let flags = ["--gc=generational", "--gc-stress", "--gc-verify"];
+    let Some(run) = build_and_emulate("a64_mutable_captures", &flags, source) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"31\n");
+}
+
+#[test]
 fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
     let source = "record Sample { value: Int }\n\
                   def value(s: Sample): Int = s.value\n\

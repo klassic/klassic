@@ -71,6 +71,12 @@ On the Windows host, the same allocation fixture recorded 63 Young flips
 and 5 Old collections in each run, including 35, 58 and 60 Young flips during
 marking for 1, 2 and 8 mutators respectively. Output matched Linux.
 
+On AArch64, the mutator record also owns the shadow stack. Generational
+programs that reference `thread` allocate mutable bindings in managed
+boxes, with scalar acquire/release access and the pointer-field barriers.
+The Mach-O stress test `aarch64_captured_mutable_boxes_survive_relocation`
+checks the capture representation. Its closures still run in the queue.
+
 ## What this does not claim
 
 Pause latency has been measured on one shared machine (2026-12-06,
