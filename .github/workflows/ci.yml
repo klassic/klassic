@@ -46,8 +46,10 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/*.json
             ${{ runner.temp }}/klassic-gc-performance/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/*.sample.txt
 
   test:
+    if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -89,6 +91,7 @@ jobs:
   # crash-checked here on every push. A guard test fails the job if the
   # runner ever stops being arm64 (which would silently skip them).
   test-macos:
+    if: ${{ !inputs.gc_performance }}
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -130,6 +133,7 @@ jobs:
   # are cfg-gated to Windows, so the generated machine code is
   # crash-checked here on every push.
   test-windows:
+    if: ${{ !inputs.gc_performance }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -186,6 +190,7 @@ jobs:
   # tests/cross-exec/ is required to build there, and to execute
   # correctly on Linux.
   cross-build:
+    if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -308,6 +313,7 @@ jobs:
           path: cross-exec-out/macos
 
   cross-exec-windows:
+    if: ${{ !inputs.gc_performance }}
     needs: cross-build
     runs-on: windows-latest
     steps:
@@ -361,6 +367,7 @@ jobs:
           }
 
   cross-exec-macos:
+    if: ${{ !inputs.gc_performance }}
     needs: cross-build
     runs-on: macos-latest
     steps:

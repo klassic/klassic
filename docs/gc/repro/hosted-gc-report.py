@@ -11,6 +11,30 @@ from pathlib import Path
 from time import perf_counter
 
 
+def execute(binary, log):
+    with log.open("wb") as stderr:
+        with subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=stderr) as process:
+            try:
+                stdout, _ = process.communicate(timeout=180)
+            except subprocess.TimeoutExpired:
+                if sys.platform == "darwin":
+                    with log.with_suffix(".sample.txt").open("wb") as sample:
+                        try:
+                            subprocess.run(
+                                ["/usr/bin/sample", str(process.pid), "3", "1"],
+                                stdout=sample, stderr=subprocess.STDOUT, timeout=15,
+                                check=False,
+                            )
+                        except subprocess.TimeoutExpired:
+                            sample.write(b"Process sampler timed out.\n")
+                process.kill()
+                process.communicate()
+                raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, [binary], stdout)
+        return stdout
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -35,13 +59,11 @@ def main():
     logs = []
     for run in range(1, 7):
         log = output / f"run-{run}.jsonl"
-        with log.open("wb") as stderr:
-            start = perf_counter()
-            result = subprocess.run([binary], stdout=subprocess.PIPE, stderr=stderr,
-                                    timeout=180, check=True)
-            elapsed = perf_counter() - start
-        if result.stdout.splitlines() != [b"47185920000", b"3342336"]:
-            raise RuntimeError(f"unexpected workload output in run {run}: {result.stdout!r}")
+        start = perf_counter()
+        stdout = execute(binary, log)
+        elapsed = perf_counter() - start
+        if stdout.splitlines() != [b"47185920000", b"3342336"]:
+            raise RuntimeError(f"unexpected workload output in run {run}: {stdout!r}")
         with log.open(encoding="utf-8") as stderr:
             summary = json.loads(next(stderr))
         if (
