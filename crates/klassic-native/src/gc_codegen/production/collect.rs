@@ -267,14 +267,22 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     a.bind_text_label(l.finish);
+    let resume = l.mutators.map(|_| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
     super::threads::stop(a, l);
-    a.mov_imm64(R::V0, u64::MAX);
+    // Other mutators may have published copies since the worker's last
+    // complete pass. Give the closing pass a budget and reopen concurrent
+    // scanning if it needs more work.
+    a.mov_imm64(R::V0, if resume.is_some() { 1024 } else { u64::MAX });
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     super::scan::rewind_chain_a(a);
     a.call_label(l.cheney);
+    if let Some(resume) = resume {
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, resume);
+    }
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a);
@@ -321,6 +329,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::threads::start(a, l);
     a.bind_text_label(closed);
     a.ret();
+    if let Some(resume) = resume {
+        a.bind_text_label(resume);
+        a.mov_imm64(R::V0, 0);
+        a.store_ptr_disp32(R::V3, d(super::RT_WORKER_DONE), R::V0);
+        super::threads::start(a, l);
+        a.ret();
+    }
 }
 
 /// Publish the pending object, then empty the scratch root (cell 0).

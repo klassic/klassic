@@ -1,12 +1,9 @@
 //! `--gc=generational` on the direct AArch64 Mach-O backend.
 //!
 //! The generational runtime (`gc_codegen::production`) is written over
-//! `PortableAsm`, so it emits into this backend's `Assembler` unchanged --
-//! with one exception handled by `FlagAsm` below: the routines were written
-//! against x86-64, where `sub`/`and`/`or`/shifts set the flags a following
-//! `jcc` reads. AArch64's plain forms do not, so `FlagAsm` restores the x86
-//! flag contract for exactly this emission (the legacy collector keeps the
-//! plain `Assembler` impl, so default output is unchanged).
+//! `PortableAsm`. `FlagAsm` supplies the arithmetic flags the shared routines
+//! expect and orders their memory accesses for the pthread collector worker.
+//! The legacy collector keeps the plain `Assembler` implementation.
 //!
 //! Roots differ from x86 on purpose. The x86 backend routes every frame slot
 //! through a RootCell (`root_adopt`/`root_load`/`root_store`). This backend
@@ -17,8 +14,9 @@
 //! `forward_cell_entry`, which evacuates the referent and rewrites the slot
 //! in place. Heap fields go through `field_store` (bound at the legacy
 //! `gc_store_pointer` label) and `field_load` (the barrier trampoline).
-use super::{Assembler, Emitter, Label, PortDataAddr, Reg};
-use crate::gc_codegen::production::{self, Backend, Data, Labels};
+use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
+use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
+use crate::macho::ImportSymbol;
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 
 /// Darwin `munmap`.
@@ -58,7 +56,14 @@ impl Emitter {
         };
         let gc_log = self.gc_log;
         let asm = &mut self.asm;
-        let labels = Labels::new(|| asm.new_label(), map, alloc, backend).with_timing(gc_log);
+        let hooks = WorkerHooks {
+            spawn: asm.new_label(),
+            park: asm.new_label(),
+            relax: asm.new_label(),
+        };
+        let labels = Labels::new(|| asm.new_label(), map, alloc, backend)
+            .with_timing(gc_log)
+            .with_worker(hooks, || asm.new_label());
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -111,6 +116,7 @@ impl Emitter {
     /// loaded word on entry and the payload address on exit.
     pub(super) fn emit_generational_field_load(&mut self) {
         self.asm.ldr_imm(Reg::X0, Reg::X8, 0);
+        self.asm.atomic_fence();
         let wrapper = self.barrier_trampoline_label();
         self.asm.push_frame_record();
         self.asm.branch(wrapper, super::BranchKind::Link);
@@ -186,6 +192,10 @@ impl Emitter {
             (&b" pages_used="[..], stats.pages_used),
             (&b" objects="[..], stats.objects),
             (&b" published="[..], stats.published),
+            (&b" worker_scanned="[..], stats.worker_scanned),
+            (&b" worker_copies="[..], stats.worker_copies),
+            (&b" mark_cycles="[..], stats.mark_cycles),
+            (&b" marked="[..], stats.marked),
             (&b" pauses="[..], stats.pauses),
             (&b" max_pause_ns="[..], stats.pause_max),
             (&b" total_pause_ns="[..], stats.pause_total),
@@ -225,6 +235,9 @@ impl Emitter {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let l = &runtime.labels;
         emit_map(&mut self.asm, l.map);
+        if let (Some(hooks), Some(entry)) = (l.worker_hooks(), l.worker_entry()) {
+            emit_worker_leaves(&mut self.asm, hooks, entry);
+        }
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
@@ -239,6 +252,77 @@ impl Emitter {
         );
         self.gc_gen = Some(runtime);
     }
+}
+
+fn emit_worker_leaves(asm: &mut Assembler, hooks: &WorkerHooks<Label>, entry: Label) {
+    // spawn() -> 1 on success, 0 on failure. libSystem owns the worker's
+    // stack. The callback loads the runtime itself and stays in its loop
+    // until the process exits.
+    asm.bind(hooks.spawn);
+    asm.push_frame_record();
+    asm.push(Reg::X3);
+    asm.sub_sp_imm(16);
+    asm.add_reg_sp_imm(Reg::X0, 0); // pthread_t output
+    asm.mov_imm64(Reg::X1, 0); // default attributes
+    asm.branch(entry, BranchKind::Address(Reg::X2));
+    asm.mov_imm64(Reg::X3, 0); // unused callback argument
+    asm.call_import(ImportSymbol::PthreadCreate);
+    asm.word(0x2a00_03e0); // mov w0, w0: int result
+    let failed = asm.new_label();
+    asm.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    asm.mov_imm64(Reg::X0, 1);
+    let started = asm.new_label();
+    asm.branch(started, BranchKind::Unconditional);
+    asm.bind(failed);
+    asm.mov_imm64(Reg::X0, 0);
+    asm.bind(started);
+    asm.add_sp_imm(16);
+    asm.pop(Reg::X3);
+    asm.pop_frame_record();
+    asm.ret();
+
+    // park(sequence, expected): return promptly if the work sequence has
+    // already changed. No wake syscall is needed on the mutator path.
+    asm.bind(hooks.park);
+    asm.atomic_load_acquire(P::V0, P::V7);
+    asm.cmp_reg(Reg::X0, Reg::X4);
+    let ready = asm.new_label();
+    asm.branch(ready, BranchKind::Conditional(Cond::Ne));
+    asm.push_frame_record();
+    asm.mov_imm64(Reg::X0, 1000);
+    asm.call_import(ImportSymbol::Usleep);
+    asm.pop_frame_record();
+    asm.bind(ready);
+    asm.ret();
+
+    // relax is called from ticket-lock and copy loops with live registers.
+    let caller_saved = [
+        Reg::X0,
+        Reg::X1,
+        Reg::X2,
+        Reg::X3,
+        Reg::X4,
+        Reg::X5,
+        Reg::X6,
+        Reg::X7,
+        Reg::X8,
+        Reg::X9,
+        Reg::X10,
+        Reg::X11,
+        Reg::X12,
+        Reg::X16,
+    ];
+    asm.bind(hooks.relax);
+    asm.push_frame_record();
+    for reg in caller_saved {
+        asm.push(reg);
+    }
+    asm.call_import(ImportSymbol::SchedYield);
+    for reg in caller_saved.into_iter().rev() {
+        asm.pop(reg);
+    }
+    asm.pop_frame_record();
+    asm.ret();
 }
 
 /// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
@@ -401,8 +485,14 @@ impl PortableAsm for FlagAsm<'_> {
     }
     fn load_ptr_disp32(&mut self, dst: P, base: P, disp: i32) {
         self.0.load_ptr_disp32(dst, base, disp);
+        // The shared collector originally relied on x86 load/store ordering.
+        // Order its ordinary qword reads too, including forwarding words and
+        // worker control fields. Stronger fences also keep plain accesses to
+        // interior fields valid when their addresses are unaligned.
+        self.0.atomic_fence();
     }
     fn store_ptr_disp32(&mut self, base: P, disp: i32, src: P) {
+        self.0.atomic_fence();
         self.0.store_ptr_disp32(base, disp, src);
     }
     fn atomic_load_acquire(&mut self, dst: P, address: P) {

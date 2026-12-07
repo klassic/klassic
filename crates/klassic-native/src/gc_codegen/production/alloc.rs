@@ -78,6 +78,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     }
     a.pop_reg(R::V3);
     a.ret();
+    identity::emit_fresh(a, l);
 
     // alloc_raw: V3 = runtime, size in alloc_size -> V0 = payload address.
     //
@@ -147,8 +148,6 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
     lea_rt(a, R::V0, RT_NURSERY);
     a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
-    a.mov_imm64(R::V0, crate::gc_abi::OBJECT_PUBLISHED);
-    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
     threads::TLAB_TOP.store(a, R::V7);
     // Publish ordinary allocations immediately. A relocation copy publishes
     // its top only after it has a payload and has won the forwarding CAS
@@ -160,6 +159,8 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     threads::COPY_TOP.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, delay);
+    a.call_label(l.fresh_identity);
+    a.store_ptr_disp32(R::V6, identity::STATE, R::V0);
     threads::TLAB_PAGE.load(a, R::V8);
     a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.atomic_store_release(R::V8, R::V7);
@@ -343,8 +344,8 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
     lea_rt(a, R::V0, RT_SURVIVOR);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
-    a.mov_imm64(R::V0, crate::gc_abi::OBJECT_PUBLISHED);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, state)), R::V0);
+    a.call_label(l.fresh_identity);
+    a.store_ptr_disp32(R::V8, identity::STATE, R::V0);
     a.mov_imm64(R::V0, 1);
     a.add_reg_imm32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)));
     a.atomic_store_release(R::V8, R::V0);

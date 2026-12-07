@@ -140,6 +140,10 @@ def run(path, argv=None, trace=False):
             sec, nsec = divmod(NOW_SECONDS * 1_000_000_000 + state['clock'], 1_000_000_000)
             uc.mem_write(uc.reg_read(UC_ARM64_REG_X1), struct.pack('<qq', sec, nsec))
             uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_create':
+            # This emulator has one CPU context. Exercise the production
+            # runtime's synchronous fallback when thread creation fails.
+            uc.reg_write(UC_ARM64_REG_X0, 11)  # EAGAIN
         else:
             state['err'].append(f'[emu] unhandled import {symbol}\n'.encode())
             state['exit'] = 139

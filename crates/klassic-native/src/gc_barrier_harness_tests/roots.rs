@@ -4,7 +4,10 @@
 //! pause only records which cells are live (the marker visits them, and a
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
-use crate::gc_codegen::production::test_support::{Counter, emit_unpublished_promotion_probe};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_full_collection, emit_is_old, emit_object_identity,
+    emit_unpublished_promotion_probe,
+};
 use crate::{NativeCodeGenerator, Reg};
 
 const A: u32 = 0;
@@ -14,6 +17,50 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn object_identity_survives_young_relocation_promotion_and_full_collection() {
+    fn report_id(h: &mut H<'_>, name: &str, slot: u32) {
+        h.report(name, |h| {
+            h.value(Src::Root(slot));
+            emit_object_identity(h.g);
+        });
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        rooted_record(&mut h, B, B_RAW, MAGIC_A);
+        report_id(&mut h, "original", A);
+        report_id(&mut h, "same_bytes", B);
+        h.gc_until(1);
+        report_id(&mut h, "young_copy", A);
+        h.gc_until(2);
+        h.settle();
+        report_id(&mut h, "promoted_copy", A);
+        h.report("promoted", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.report("promoted_address", |h| h.value(Src::Root(A)));
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report("full_address", |h| h.value(Src::Root(A)));
+        report_id(&mut h, "full_copy", A);
+    }
+
+    let output = run(probe, 0, false);
+    let original = output.get("original");
+    assert!(original > 0);
+    assert_ne!(output.get("same_bytes"), original);
+    assert_eq!(output.get("young_copy"), original);
+    assert_eq!(output.get("promoted_copy"), original);
+    assert_eq!(output.get("promoted"), 1);
+    assert_eq!(output.get("full_collections"), 1);
+    assert_ne!(output.get("promoted_address"), output.get("full_address"));
+    assert_eq!(output.get("full_copy"), original);
+}
 
 #[test]
 fn mutator_scan_waits_for_the_promotion_descriptor() {

@@ -76,6 +76,8 @@ struct Scratch {
     copy_target: u64,
     copy_top: u64,
     tlab_page: u64,
+    identity_next: u64,
+    identity_end: u64,
 }
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
@@ -136,6 +138,10 @@ pub(super) const TLAB_PAGE: Word = Word::local(
 );
 pub(super) const TLAB_TOP: Word = context_word(offset_of!(MutatorContext, tlab_top));
 pub(super) const TLAB_END: Word = context_word(offset_of!(MutatorContext, tlab_end));
+pub(super) const IDENTITY_NEXT: Word =
+    Word::local(super::RT_IDENTITY_NEXT, offset_of!(Scratch, identity_next));
+pub(super) const IDENTITY_END: Word =
+    Word::local(super::RT_IDENTITY_END, offset_of!(Scratch, identity_end));
 
 const fn context_word(field: usize) -> Word {
     Word {

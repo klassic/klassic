@@ -62,6 +62,7 @@ pub(crate) struct HarnessLabels<T> {
     pub lock: T,
     pub unlock: T,
     pub cheney: T,
+    collect: T,
 }
 
 pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
@@ -79,6 +80,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         lock: w.lock,
         unlock: w.unlock,
         cheney: l.cheney,
+        collect: l.collect,
     }
 }
 
@@ -98,6 +100,18 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
     a.call_label(l.cheney);
     a.pop_reg(R::V1);
     a.store_ptr_disp32(R::V3, top, R::V1);
+}
+
+/// V0 = object payload address -> V0 = its allocation identity.
+pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V0, super::identity::PAYLOAD_STATE);
+    a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+}
+
+/// Enter a full relocation cycle (V3 = runtime).
+pub(crate) fn emit_full_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    super::store_rt_imm(a, super::RT_FORCE_FULL, 1);
+    a.call_label(l.collect);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0

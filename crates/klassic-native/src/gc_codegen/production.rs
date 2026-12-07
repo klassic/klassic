@@ -27,6 +27,7 @@ mod collect;
 mod copy;
 mod enums;
 mod fields;
+mod identity;
 mod mark;
 mod offsets;
 mod pause;
@@ -265,6 +266,10 @@ struct Runtime {
     nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
     last_ref: u64,
+    /// The next unreserved identity, and the single-mutator batch cursor.
+    identity_high: u64,
+    identity_next: u64,
+    identity_end: u64,
     /// The next collection must be a full one (a large allocation did not
     /// fit Old), and whether that allocation already forced one.
     force_full: u64,
@@ -452,6 +457,7 @@ pub(crate) struct Labels<T> {
     publish_pending: T,
     alloc_raw: T,
     alloc_copy: T,
+    fresh_identity: T,
     collect: T,
     forward: T,
     cheney: T,
@@ -544,6 +550,7 @@ impl<T: Copy> Labels<T> {
             publish_pending: create(),
             alloc_raw: create(),
             alloc_copy: create(),
+            fresh_identity: create(),
             collect: create(),
             forward: create(),
             cheney: create(),

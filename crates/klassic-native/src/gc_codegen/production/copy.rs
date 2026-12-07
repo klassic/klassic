@@ -12,6 +12,7 @@
 //! each header itself. Promotions reserve Old space with a CAS on
 //! `old_top` and write the descriptor last, so a scanner of the promoted
 //! range never parses a half-written header.
+use super::identity;
 use super::threads::{self, Word};
 use super::{
     HEAP_BYTES, L, Labels, OLD_HALF, RT_BOUNDS, RT_COPY_LOW, RT_FULL, RT_HEAP_BASE, RT_MARK_VALID,
@@ -310,6 +311,9 @@ fn mutator_young_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V3);
     a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
     a.store_ptr_disp32(R::V1, MARK_RECORD, R::V2);
+    c.src.load(a, R::V2);
+    a.load_ptr_disp32(R::V2, R::V2, identity::PAYLOAD_STATE);
+    a.store_ptr_disp32(R::V1, identity::PAYLOAD_STATE, R::V2);
     super::threads::LAST_REF.load(a, R::V0);
     c.new.store(a, R::V0);
 }
@@ -375,8 +379,9 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.mov_reg_reg(R::V2, R::V3);
     a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V2);
-    a.mov_imm64(R::V2, OBJECT_PUBLISHED);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, state)), R::V2);
+    c.src.load(a, R::V2);
+    a.load_ptr_disp32(R::V2, R::V2, identity::PAYLOAD_STATE);
+    a.store_ptr_disp32(R::V8, identity::STATE, R::V2);
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
@@ -431,8 +436,9 @@ fn promote_copy<E: PortableAsm>(
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V1);
-    a.mov_imm64(R::V2, OBJECT_PUBLISHED);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, state)), R::V2);
+    c.src.load(a, R::V2);
+    a.load_ptr_disp32(R::V2, R::V2, identity::PAYLOAD_STATE);
+    a.store_ptr_disp32(R::V8, identity::STATE, R::V2);
     a.add_reg_imm32(R::V6, HEADER);
     a.shl_reg_imm8(R::V6, 16);
     a.mov_imm64(R::V2, color());
@@ -491,6 +497,8 @@ fn emit_claim<E: PortableAsm>(
         a.shr_reg_imm8(R::V1, 16);
         a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V1, R::V6);
+        a.mov_imm64(R::V6, OBJECT_PUBLISHED);
+        a.store_ptr_disp32(R::V1, identity::PAYLOAD_STATE, R::V6);
         a.mov_imm64(R::V6, 1);
         a.store_ptr_disp32(R::V1, DESCRIPTOR, R::V6);
         bump(a, c.lost, R::V1);

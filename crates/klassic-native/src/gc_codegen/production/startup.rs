@@ -26,6 +26,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);
+    store_rt_imm(a, RT_IDENTITY_HIGH, 1);
     // Page table: every page READY, owning its start bitmap and forward table.
     let page = |field: usize| d(field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));

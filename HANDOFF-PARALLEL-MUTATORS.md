@@ -21,6 +21,10 @@ the pause rendezvous. A mutator copy advances its page frontier after
 finishing the copy or filler, and the collector tracks progress per page.
 See the capability scoreboard for remaining work, including Windows and
 Mach-O threads, per-mutator barrier buffers, and relocation policy.
+The direct allocator now preserves object identity through promotion and
+full collection. Mach-O can start a pthread GC worker. Its native-only CI
+test checks relocation during mutator sleep; the Unicorn path exercises
+worker startup failure.
 Sections 1-6 below describe the original handoff and pre-change baseline.
 
 ## 1. The decision that sets the direction

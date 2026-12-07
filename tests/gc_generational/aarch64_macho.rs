@@ -105,6 +105,26 @@ fn aarch64_generational_matches_the_evaluator() {
     let stats = gc_stats(&stderr);
     assert!(stats["objects"] > 0, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert_eq!(stats["worker_scanned"], 0, "stats: {stats:?}");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn aarch64_generational_worker_relocates_while_the_mutator_sleeps() {
+    let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+                  def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
+                  def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+                  val keep = build(200)\n\
+                  sleep(30)\n\
+                  println(total(keep))\n";
+    let flags = ["--gc=generational", "--gc-log", "--gc-stress"];
+    let run = build_and_emulate("a64_worker", &flags, source).expect("native execution");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "stderr:\n{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "20101\n");
+    assert!(gc_stats(&stderr)["worker_scanned"] > 0, "stderr:\n{stderr}");
 }
 
 #[test]

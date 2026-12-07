@@ -3217,3 +3217,13 @@ lifetime follows the live captures. The collector rendezvouses at compiler
 polls, allocations and native blocking boundaries. Allocation on an owned
 Young page bypasses the registry gate, and relocation tracks the published
 frontier of each page.
+
+The direct collector assigns a stable identity from a mutator-local batch
+and carries it through Young copying, promotion, and full collections.
+Linux bounds the final scan at the retirement rendezvous and resumes
+concurrent scanning when the closing pass exhausts its object budget.
+
+On Apple Silicon, the direct generational collector can launch a worker
+through libSystem's pthread API. The Mach-O emulator returns a pthread
+creation error and exercises the synchronous fallback. Native CI measures
+worker activity while the program sleeps.

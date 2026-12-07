@@ -286,7 +286,12 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.push_reg(R::V3);
     load_runtime(a, runtime);
     super::worker::lock(a, l);
+    let finish = a.create_text_label();
+    a.bind_text_label(finish);
     a.call_label(l.finish);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, finish);
     a.call_label(l.publish_pending);
     let pages = a.create_text_label();
     let objects = a.create_text_label();
@@ -334,6 +339,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, unpublished);
     a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, state)));
+    a.and_reg_imm32(R::V2, super::identity::STATE_MASK);
     a.cmp_reg_imm8(R::V2, OBJECT_PUBLISHED as i8);
     a.jcc_label(C::NotEqual, unpublished);
     a.add_reg_imm32(R::V11, 1);
