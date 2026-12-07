@@ -156,6 +156,8 @@ enum Reg {
     /// Callee-saved: GC bad-colour test mask (`BadMask`).
     #[allow(dead_code)]
     X26 = 26,
+    /// Callee-saved: current mutator record in generational code.
+    X28 = 28,
     /// The frame pointer, as a base register for the GC's rbp-relative
     /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
     /// the frame through the bare `FP` const and `mov_fp_sp`.

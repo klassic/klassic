@@ -3,6 +3,8 @@
 //! The generational runtime (`gc_codegen::production`) is written over
 //! `PortableAsm`. `FlagAsm` supplies the arithmetic flags the shared routines
 //! expect and orders their memory accesses for the pthread collector worker.
+//! Generational mutator code keeps its runtime record in the callee-saved x28
+//! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
 //!
 //! Roots differ from x86 on purpose. The x86 backend routes every frame slot
@@ -88,6 +90,15 @@ impl Emitter {
     pub(super) fn emit_generational_startup(&mut self, shadow_stack: PortDataAddr) {
         let startup = self.gen_labels().startup;
         PortableAsm::call_label(&mut self.asm, startup);
+        let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
+        let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+            unreachable!("generational runtime pointer lives in __bss");
+        };
+        self.asm.load_data_address(Reg::X28, runtime);
+        self.asm.ldr_imm(Reg::X28, Reg::X28, 0);
+        self.asm
+            .mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
+        self.asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
         let bytes = (crate::gc_layout::GC_SHADOW_STACK_LEN * 8) as u64;
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.mov_imm64(Reg::X1, bytes);
@@ -522,6 +533,15 @@ impl PortableAsm for FlagAsm<'_> {
     fn store_ptr_disp32(&mut self, base: P, disp: i32, src: P) {
         self.0.atomic_fence();
         self.0.store_ptr_disp32(base, disp, src);
+    }
+    fn mutator_uses_tls(&self) -> bool {
+        true
+    }
+    fn load_mutator_word(&mut self, dst: P, _runtime: P, _shared: i32, local: i32) {
+        self.0.ldr_imm(super::port_reg(dst), Reg::X28, local as u32);
+    }
+    fn store_mutator_word(&mut self, _runtime: P, _shared: i32, local: i32, src: P) {
+        self.0.str_imm(super::port_reg(src), Reg::X28, local as u32);
     }
     fn atomic_load_acquire(&mut self, dst: P, address: P) {
         self.0.atomic_load_acquire(dst, address);
