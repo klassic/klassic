@@ -258,6 +258,136 @@ fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
 }
 
 #[test]
+fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
+    use crate::gc_codegen::production::test_support::emit_object_identity;
+
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const LARGE: u64 = HEAP_PAGE_BYTES * 2;
+    const SMALL: u64 = 64;
+    const HOLDER: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, LARGE, A);
+        h.report("hole", |h| h.value(Src::Raw(A)));
+        h.alloc(1, SMALL, B);
+        h.set_scalar(Src::Raw(B), 0, 113);
+        h.set_scalar(Src::Raw(B), (SMALL / 8 - 1) as u32, 127);
+        h.root(B);
+        h.alloc(2, LARGE, HOLDER);
+        h.store(Src::Raw(HOLDER), 0, Src::Root(B), true);
+        h.root(HOLDER);
+        h.report("before_identity", |h| {
+            h.value(Src::Root(B));
+            emit_object_identity(h.g);
+        });
+
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        h.report("promoted", |h| h.value(Src::Root(B)));
+        h.report("first_word", |h| h.load(Src::Root(B), 0));
+        h.report("last_word", |h| {
+            h.load(Src::Root(B), (SMALL / 8 - 1) as u32)
+        });
+        h.report("after_identity", |h| {
+            h.value(Src::Root(B));
+            emit_object_identity(h.g);
+        });
+        h.report("holder_remapped", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(B))
+        });
+        h.alloc(1, LARGE - SMALL - HEADER, C);
+        h.report("prefix", |h| h.value(Src::Raw(C)));
+        h.set_scalar(Src::Raw(C), 0, 221);
+        h.root(C);
+        h.report_counter("full_before", Counter::FullCollections);
+
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("survivor_after_full", |h| h.load(Src::Root(B), 0));
+        h.report("prefix_after_full", |h| h.load(Src::Root(C), 0));
+        h.report("holder_after_full", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(B))
+        });
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        assert_eq!(
+            output.get("promoted"),
+            output.get("hole") + (LARGE - SMALL) as i64,
+            "{}",
+            output.text()
+        );
+        assert_eq!(
+            output.get("prefix"),
+            output.get("hole"),
+            "{}",
+            output.text()
+        );
+        assert_eq!(output.get("before_identity"), output.get("after_identity"));
+        assert_eq!(output.get("first_word"), 113);
+        assert_eq!(output.get("last_word"), 127);
+        assert_eq!(output.get("holder_remapped"), 1);
+        assert_eq!(output.get("full_before"), 0);
+        assert_eq!(output.get("survivor_after_full"), 113);
+        assert_eq!(output.get("prefix_after_full"), 221);
+        assert_eq!(output.get("holder_after_full"), 1);
+    }
+}
+
+#[test]
+fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
+    const DEAD: u64 = HEAP_PAGE_BYTES * 4;
+    const LIVE: u64 = HEAP_PAGE_BYTES * 2;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, DEAD, A);
+        h.report("dead", |h| h.value(Src::Raw(A)));
+        h.alloc(1, LIVE, B);
+        h.set_scalar(Src::Raw(B), 0, 153);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        emit_full_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("moved", |h| h.value(Src::Root(B)));
+        h.report("value", |h| h.load(Src::Root(B), 0));
+        h.report_counter("full", Counter::FullCollections);
+    }
+
+    let output = super::observe(super::run_output(probe, 0, false, true));
+    let source_hole = output.get("dead");
+    assert!(
+        !(source_hole..source_hole + DEAD as i64).contains(&output.get("moved")),
+        "{}",
+        output.text()
+    );
+    assert_eq!(output.get("value"), 153);
+    assert_eq!(output.get("full"), 1);
+}
+
+#[test]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;

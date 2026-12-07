@@ -433,6 +433,28 @@ fn promote_copy<E: PortableAsm>(
 ) {
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
     footprint(a, R::V2, R::V1);
+    let reserved = a.create_text_label();
+    if c.worker {
+        let bump_allocate = a.create_text_label();
+        let reused = a.create_text_label();
+        c.desc.load(a, R::V0);
+        a.cmp_reg_imm8(R::V0, super::old_reuse::RAW_BYTES);
+        a.jcc_label(C::NotEqual, bump_allocate);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.test_reg_reg(R::V0, R::V0);
+        // A Full flip changes the Old half. Its old pool still names the
+        // source half until the phase closes.
+        a.jcc_label(C::NotEqual, bump_allocate);
+        a.push_reg(R::V1);
+        super::old_reuse::take_extent(a, l, reused);
+        a.pop_reg(R::V1);
+        a.jmp_label(bump_allocate);
+        a.bind_text_label(reused);
+        a.pop_reg(R::V1);
+        bump(a, offset_of!(super::Runtime, old_hole_promotions), R::V0);
+        a.jmp_label(reserved);
+        a.bind_text_label(bump_allocate);
+    }
     let retry = a.create_text_label();
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
@@ -452,6 +474,7 @@ fn promote_copy<E: PortableAsm>(
     } else {
         a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V7);
     }
+    a.bind_text_label(reserved);
     a.add_shared_word(R::V3, d(c.promoted), R::V2, R::V8);
     // V8 = header address, V6 = header offset.
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));

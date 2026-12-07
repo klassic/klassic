@@ -254,6 +254,7 @@ struct Runtime {
     old_reused_allocations: u64,
     old_split_allocations: u64,
     old_coalesced_extents: u64,
+    old_hole_promotions: u64,
     /// A mark cycle set bits the next reclamation job must clear.
     mbits_dirty: u64,
     cb_page: u64,

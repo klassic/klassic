@@ -22,7 +22,7 @@ const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
-const RAW_BYTES: i8 = 1;
+pub(super) const RAW_BYTES: i8 = 1;
 const CLEAR_BIT: i32 = 1;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
@@ -257,6 +257,22 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
 /// V2 is the request footprint. On a hit, V6 is the chosen header offset.
 /// The allocating mutator holds the registry gate and the job is idle.
 pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E::TextLabel) {
+    let miss = a.create_text_label();
+    threads::ALLOC_TAG.load(a, R::V0);
+    a.cmp_reg_imm8(R::V0, RAW_BYTES);
+    a.jcc_label(C::NotEqual, miss);
+    take_extent(a, l, found);
+    a.bind_text_label(miss);
+}
+
+/// Take space for RawBytes (footprint in V2, header offset out in V6).
+/// A mutator can consume the pool between relocations. During a Young
+/// relocation only the worker can consume it, under its collector lock.
+pub(super) fn take_extent<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    found: E::TextLabel,
+) {
     let scan = a.create_text_label();
     let miss = a.create_text_label();
     let exact = a.create_text_label();
@@ -264,9 +280,6 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     let reused = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, miss);
-    threads::ALLOC_TAG.load(a, R::V0);
-    a.cmp_reg_imm8(R::V0, RAW_BYTES);
     a.jcc_label(C::NotEqual, miss);
     a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
@@ -309,7 +322,8 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.jcc_label(C::Equal, miss);
     // The prefix keeps its header, zeroed payload, and directory entry.
     // A prefix larger than a page gives the tail its own directory entry.
-    // Relocation and reclaim are idle, so no walker sees a partial split.
+    // Reclaim is idle and the relocation scanner starts at the Old bump
+    // frontier, past these extents. RawBytes has no fields to enqueue there.
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V7);
     a.load_ptr_disp32(R::V0, R::V1, PAYLOAD);
