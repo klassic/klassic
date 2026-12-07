@@ -7938,6 +7938,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if !matches!(
                     ty,
                     ValueType::Ptr
+                        | ValueType::Str
                         | ValueType::LoweredEnum(_)
                         | ValueType::Enum(_)
                         | ValueType::Record(_)
@@ -7965,6 +7966,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if !matches!(
                     fallback,
                     ValueType::Ptr
+                        | ValueType::Str
                         | ValueType::LoweredEnum(_)
                         | ValueType::Enum(_)
                         | ValueType::Record(_)
@@ -12897,7 +12899,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         }
         let argument = &arguments[0];
         if let Some(line) = Self::literal_line(argument)? {
-            self.asm.emit_write_rodata(STDOUT_FD, line.as_bytes());
+            self.emit_native_output(STDOUT_FD, line.as_bytes());
             return Ok(());
         }
         if let Some(number) = self.static_double_of(argument) {

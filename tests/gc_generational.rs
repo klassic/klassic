@@ -554,12 +554,33 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
                 break (status, None);
             }
             if Instant::now() >= deadline {
-                let states: Vec<_> = fs::read_dir(format!("/proc/{}/task", child.id()))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter_map(|thread| fs::read_to_string(thread.path().join("wchan")).ok())
-                    .collect();
+                let snapshot = || {
+                    fs::read_dir(format!("/proc/{}/task", child.id()))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|thread| {
+                            let path = thread.path();
+                            let channel =
+                                fs::read_to_string(path.join("wchan")).unwrap_or_default();
+                            let syscall =
+                                fs::read_to_string(path.join("syscall")).unwrap_or_default();
+                            format!(
+                                "{}: {} {}",
+                                thread.file_name().to_string_lossy(),
+                                channel.trim(),
+                                syscall.trim()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let before = snapshot();
+                let states = if before.is_empty() {
+                    vec![before]
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    vec![before, snapshot()]
+                };
                 child.kill().expect("stop timed-out binary");
                 break (child.wait().expect("reap timed-out binary"), Some(states));
             }
@@ -570,7 +591,7 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
         if let Some(states) = timed_out {
             let _ = fs::remove_file(path);
             panic!(
-                "compiled binary {path:?} timed out with {args:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
+                "compiled binary {path:?} timed out with {args:?}, thread states {states:?}\nstdout:\n{}\nstderr:\n{}",
                 String::from_utf8_lossy(&stdout),
                 String::from_utf8_lossy(&stderr),
             );
@@ -853,10 +874,73 @@ fn blocked_integer_output_does_not_hold_up_a_collection() {
     );
 }
 
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn weak_handles_preserve_live_heap_strings_and_clear_dead_ones() {
+    let source = write_source(
+        "weak_heap_strings",
+        r#"
+enum Wrapped { case Text(value: String) }
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
+def temporary(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value + "x") }
+mutable n = 0
+while (n < 7) { n += 1 }
+val strong = Text(grow("s", n))
+val live = watch(strong)
+val dead = temporary(strong)
+while (n < 30) { assertResult(n + 1)(length(grow("s", n))); n += 1 }
+println(weakGet(live, "fallback"))
+println(strong match { case Text(value) => value })
+println(weakAlive(dead))
+println(weakGet(dead, "fallback"))
+"#,
+    );
+    let binary = temp_path(
+        "weak_heap_strings",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let built = build(
+        &["--gc=generational", "--gc-stress", "--gc-log-format=json"],
+        &source,
+        &binary,
+    );
+    let _ = fs::remove_file(&source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&binary, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(&binary);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"sxxxxxxx\nsxxxxxxx\nfalse\nfallback\n");
+    assert_eq!(json_gc_summary(&stderr)["weak_cleared"], 1);
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_literal_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output("", "println(\"fill the pipe\")", false);
+    assert_collection_completes_with_full_output("", "printlnError(\"fill the pipe\")", true);
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn blocked_stderr_does_not_hold_up_a_collection() {
-    assert_collection_completes_with_full_output("", "printlnError(\"fill the pipe\")", true);
     assert_collection_completes_with_full_output(
         "val message = grow(\"managed\", 20)",
         "printlnError(message)",
@@ -872,7 +956,7 @@ fn blocked_stderr_does_not_hold_up_a_collection() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn assert_collection_completes_with_full_output(setup: &str, write: &str, fills_stderr: bool) {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -895,7 +979,7 @@ while (writes != last) {
     last = writes
     sleep(100)
 }
-val answer = length(grow("x", 20))
+val answer = length(grow("x", 20 + (writes - last)))
 assertResult(21)(answer)
 finished = true
 SIGNAL
@@ -913,7 +997,7 @@ SIGNAL
         );
     let source = write_source("thr_output", &source);
     let binary = temp_path("thr_output", if cfg!(windows) { "exe" } else { "bin" });
-    let built = build(&["--gc-stress"], &source, &binary);
+    let built = build(&["--gc-stress", "--gc-log-format=json"], &source, &binary);
     let _ = fs::remove_file(&source);
     assert!(
         built.status.success(),
@@ -932,22 +1016,37 @@ SIGNAL
         Box::new(child.stderr.take().expect("stderr pipe"))
     };
     let reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(signal);
         let mut line = String::new();
-        BufReader::new(signal).read_line(&mut line).unwrap();
+        reader.read_line(&mut line).unwrap();
         tx.send(line).unwrap();
+        let mut remainder = Vec::new();
+        reader.read_to_end(&mut remainder).unwrap();
+        remainder
     });
     let result = rx.recv_timeout(Duration::from_secs(15));
     if result.is_err() {
         child.kill().expect("stop timed-out child");
     }
-    reader.join().unwrap();
     let output = child.wait_with_output().unwrap();
+    let remainder = reader.join().unwrap();
     let _ = fs::remove_file(&binary);
     assert_eq!(
         result.expect("collection finished while the output pipe was full"),
         "collected\n"
     );
     assert!(output.status.success());
+    let logs = if fills_stderr {
+        &output.stderr
+    } else {
+        &remainder
+    };
+    let logs = String::from_utf8_lossy(logs);
+    let summary = logs
+        .lines()
+        .find(|line| line.starts_with("{\"collector\""))
+        .unwrap();
+    assert!(json_gc_summary(summary)["collections"] >= 20, "{summary}");
 }
 
 #[cfg(any(

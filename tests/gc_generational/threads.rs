@@ -392,8 +392,15 @@ fn collections_see_the_roots_of_every_thread() {
             (source.as_str(), expected)
         };
         for _ in 0..3 {
+            let tag = if flags.contains(&"--gc-stress") {
+                "thr_collect_stress"
+            } else if flags.contains(&"--gc-log") {
+                "thr_collect_log"
+            } else {
+                "thr_collect_default"
+            };
             let run = super::linux_x86_64::build_and_run_with_timeout(
-                "thr_collect",
+                tag,
                 flags,
                 source,
                 Some(std::time::Duration::from_secs(45)),

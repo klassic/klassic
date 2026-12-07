@@ -15607,7 +15607,10 @@ impl NativeCodeGenerator {
             ));
         }
         let (new, _, _) = self.weak_labels(span)?;
-        if self.compile_expr(&arguments[0])? != NativeValue::HeapPointer {
+        if !matches!(
+            self.compile_expr(&arguments[0])?,
+            NativeValue::HeapPointer | NativeValue::HeapString
+        ) {
             return Err(unsupported(
                 span,
                 "native weak handle to a value that is not a heap object",
@@ -15644,12 +15647,23 @@ impl NativeCodeGenerator {
         self.push_temp_reg(Reg::Rax);
         // The fallback fixes the result's representation (and, for a
         // generic enum, its shape, which stays pending for the caller).
-        if self.compile_expr(&arguments[1])? != NativeValue::HeapPointer {
-            return Err(unsupported(
-                span,
-                "native weakGet with a fallback that is not a heap object",
-            ));
-        }
+        let fallback = match self.compile_expr(&arguments[1])? {
+            value @ (NativeValue::HeapPointer | NativeValue::HeapString) => value,
+            NativeValue::StaticString { label, len } => {
+                self.emit_static_string_to_heap_string(label, len);
+                NativeValue::HeapString
+            }
+            NativeValue::RuntimeString { data, len } => {
+                self.emit_runtime_string_to_heap_string(data, len);
+                NativeValue::HeapString
+            }
+            _ => {
+                return Err(unsupported(
+                    span,
+                    "native weakGet with a fallback that is not a heap object",
+                ));
+            }
+        };
         let alive = self.asm.create_text_label();
         self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
         self.pop_temp_reg(Reg::Rax);
@@ -15658,7 +15672,7 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::NotEqual, alive);
         self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.bind_text_label(alive);
-        Ok(NativeValue::HeapPointer)
+        Ok(fallback)
     }
 
     /// `weakAlive(handle)`: whether the referent has not been collected.
@@ -33415,7 +33429,7 @@ impl NativeCodeGenerator {
 
     fn emit_print_expr_line(&mut self, fd: u64, expr: &Expr, span: Span) -> Result<(), Diagnostic> {
         if !self.emit_print_expr(fd, expr, span, true)? {
-            self.emit_write_data(fd, self.newline, 1);
+            self.emit_write_data_with(fd, self.newline, 1, self.can_spawn_mutators);
         }
         Ok(())
     }
@@ -33593,6 +33607,10 @@ impl NativeCodeGenerator {
         if line && value == NativeValue::Int {
             self.emit_print_int(fd, true);
             return Ok(true);
+        }
+        if line && let NativeValue::StaticString { label, len } = value {
+            self.emit_write_data_with(fd, label, len, self.can_spawn_mutators);
+            return Ok(false);
         }
         self.emit_print_value_fragment(fd, value, span);
         Ok(false)
@@ -35739,6 +35757,10 @@ impl NativeCodeGenerator {
     }
 
     fn emit_write_data(&mut self, fd: u64, label: DataLabel, len: usize) {
+        self.emit_write_data_with(fd, label, len, false);
+    }
+
+    fn emit_write_data_with(&mut self, fd: u64, label: DataLabel, len: usize, blocking: bool) {
         if !self.is_windows {
             self.emit_syscall_number(PlatformSyscall::Write);
         }
@@ -35746,7 +35768,14 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, label);
         self.asm.mov_imm64(Reg::Rdx, len as u64);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write);
+            let write = self.windows_runtime().win_write;
+            if blocking {
+                self.emit_blocking_win_call(write);
+            } else {
+                self.asm.call_label(write);
+            }
+        } else if blocking {
+            self.emit_blocking_syscall();
         } else {
             self.asm.syscall();
         }
