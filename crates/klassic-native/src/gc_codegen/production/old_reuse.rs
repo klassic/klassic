@@ -1,10 +1,10 @@
-//! Reuse exact-size large RawBytes extents in the active Old half.
+//! Reuse and split large RawBytes extents in the active Old half.
 //!
 //! Only a validated mark followed by weak processing can identify dead
 //! extents. Reclamation clears their payload before advertising them. The
-//! extent keeps its header address and footprint, so Old remains walkable
-//! and the object-start bitmap needs no changes. The new object gets a fresh
-//! identity. RawBytes contributes no slots to the remembered set.
+//! A split allocates from the tail, leaving the cleared prefix in the pool.
+//! Both pieces remain iterable, and the allocator publishes the tail's start
+//! with a fresh object identity. RawBytes adds no remembered slots.
 use super::{
     L, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID, RT_OLD_BASE,
     RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark, store_rt_imm, threads,
@@ -20,11 +20,13 @@ const ZEROED: usize = offset_of!(Runtime, old_reuse_zeroed);
 const LEN: usize = offset_of!(Runtime, old_reuse_len);
 const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
+pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 const RAW_BYTES: i8 = 1;
 const CLEAR_BIT: i32 = 1;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const HEADER: i32 = copy::HEADER;
+const MIN_EXTENT: i32 = (MAX_PAYLOAD + 1).next_multiple_of(16) as i32 + HEADER;
 
 fn directory_entry<E: PortableAsm>(a: &mut E, page_offset: R, entry: R) {
     a.mov_reg_reg(entry, page_offset);
@@ -199,19 +201,21 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
 pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E::TextLabel) {
     let scan = a.create_text_label();
     let miss = a.create_text_label();
-    let hit = a.create_text_label();
+    let exact = a.create_text_label();
+    let split = a.create_text_label();
+    let reused = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
     threads::ALLOC_TAG.load(a, R::V0);
     a.cmp_reg_imm8(R::V0, RAW_BYTES);
     a.jcc_label(C::NotEqual, miss);
-    threads::ALLOC_SIZE.load(a, R::V7);
+    a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
     a.mov_reg_reg(R::V9, R::V8);
     a.bind_text_label(scan);
     a.test_reg_reg(R::V9, R::V9);
-    a.jcc_label(C::Equal, miss);
+    a.jcc_label(C::Equal, split);
     a.sub_reg_imm8(R::V9, 1);
     a.mov_reg_reg(R::V1, R::V9);
     a.shl_reg_imm8(R::V1, 3);
@@ -220,16 +224,47 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V6);
     a.load_ptr_disp32(R::V0, R::V0, PAYLOAD);
-    a.cmp_reg_reg(R::V0, R::V7);
-    a.jcc_label(C::Equal, hit);
+    a.add_reg_imm32(R::V0, 15);
+    a.and_reg_imm32(R::V0, -16);
+    a.add_reg_imm32(R::V0, HEADER);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::Equal, exact);
+    a.jcc_label(C::Below, scan);
+    a.sub_reg_reg(R::V0, R::V2);
+    a.cmp_reg_imm32(R::V0, MIN_EXTENT);
+    a.jcc_label(C::Below, scan);
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::NotEqual, scan);
+    a.mov_reg_reg(R::V7, R::V6);
     a.jmp_label(scan);
-    a.bind_text_label(hit);
+    a.bind_text_label(exact);
     a.sub_reg_imm8(R::V8, 1);
     a.store_ptr_disp32(R::V3, d(LEN), R::V8);
     a.shl_reg_imm8(R::V8, 3);
     a.add_reg_reg(R::V8, R::V3);
     a.load_ptr_disp32(R::V0, R::V8, EXTENTS);
     a.store_ptr_disp32(R::V1, EXTENTS, R::V0);
+    a.jmp_label(reused);
+
+    a.bind_text_label(split);
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::Equal, miss);
+    // The prefix keeps its header, zeroed payload, and directory entry.
+    // A prefix larger than a page gives the tail its own directory entry.
+    // Relocation and reclaim are idle, so no walker sees a partial split.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V1, R::V7);
+    a.load_ptr_disp32(R::V0, R::V1, PAYLOAD);
+    a.add_reg_imm32(R::V0, 15);
+    a.and_reg_imm32(R::V0, -16);
+    a.sub_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V1, PAYLOAD, R::V0);
+    a.mov_reg_reg(R::V6, R::V7);
+    a.add_reg_reg(R::V6, R::V0);
+    a.add_reg_imm32(R::V6, HEADER);
+    copy::bump(a, SPLIT, R::V0);
+
+    a.bind_text_label(reused);
     if l.discard_payload.is_some() {
         forget_discarded_pages(a, R::V6, R::V2);
     }

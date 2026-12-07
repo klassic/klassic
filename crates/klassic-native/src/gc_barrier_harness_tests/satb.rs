@@ -94,6 +94,84 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
+fn a_dead_old_extent_can_supply_three_smaller_allocations() {
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    // The middle object's 32-byte header straddles a page boundary.
+    const PART: u64 = HEAP_PAGE_BYTES * 2 - HEADER - 16;
+    const FOOTPRINT: u64 = PART + HEADER;
+    const HANDLE: u32 = 4;
+    const LIVE: u32 = 5;
+    const PARTS: [(u32, &str, &str, &str); 3] = [
+        (A, "tail", "tail_zero", "tail_value"),
+        (B, "middle", "middle_zero", "middle_value"),
+        (C, "head", "head_zero", "head_value"),
+    ];
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        fn mark_and_reclaim(h: &mut H) {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+
+        let mut h = H::begin(g);
+        h.alloc(1, FOOTPRINT * 3 - HEADER, A);
+        h.report("dead_address", |h| h.value(Src::Raw(A)));
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(HANDLE);
+        for index in 0..3 {
+            h.set_scalar(Src::Raw(A), ((index * FOOTPRINT + PART) / 8 - 1) as u32, 99);
+        }
+        h.alloc(1, PART, LIVE);
+        h.set_scalar(Src::Raw(LIVE), 0, 42);
+        h.root(LIVE);
+        mark_and_reclaim(&mut h);
+
+        for (slot, addr, zero, _) in PARTS {
+            h.alloc(1, PART, slot);
+            h.report(addr, |h| h.value(Src::Raw(slot)));
+            h.report(zero, |h| h.load(Src::Raw(slot), (PART / 8 - 1) as u32));
+            h.set_scalar(Src::Raw(slot), 0, 100 + u64::from(slot));
+            h.root(slot);
+            mark_and_reclaim(&mut h);
+        }
+        h.report_counter("full_before", Counter::FullCollections);
+        h.report("dead_weak", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        for (slot, _, _, value) in PARTS {
+            h.report(value, |h| h.load(Src::Root(slot), 0));
+        }
+        h.report("neighbor_value", |h| h.load(Src::Root(LIVE), 0));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        for (index, (slot, addr, zero, value)) in PARTS.into_iter().enumerate() {
+            let expected = output.get("dead_address") + (2 - index as i64) * FOOTPRINT as i64;
+            assert_eq!(output.get(addr), expected, "{}", output.text());
+            assert_eq!(output.get(zero), 0, "{}", output.text());
+            assert_eq!(
+                output.get(value),
+                100 + i64::from(slot),
+                "{}",
+                output.text()
+            );
+        }
+        assert_eq!(output.get("neighbor_value"), 42);
+        assert_eq!(output.get("dead_weak"), 0);
+        assert_eq!(output.get("full_before"), 0);
+    }
+}
+
+#[test]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;

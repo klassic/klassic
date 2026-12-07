@@ -315,8 +315,9 @@ pub(super) fn account_closed_young_page<E: PortableAsm>(a: &mut E, page: R, tota
 }
 
 /// A raw-bytes object or pointer record larger than a page (V0 = payload
-/// bytes, V3 = runtime) is bump-allocated in the current Old half. A CAS on
-/// `old_top` reserves space (the worker promotes there too), and the
+/// bytes, V3 = runtime) allocates in the current Old half. RawBytes can use
+/// a cleared extent. Otherwise a CAS on `old_top` reserves space (the worker
+/// promotes there too). In both cases, the
 /// descriptor is written last, as for a promotion, so the relocation scan of
 /// the promoted range parses it or waits. If Old cannot hold it, one full
 /// collection is forced and the allocation retried in the new half.

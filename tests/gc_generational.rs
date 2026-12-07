@@ -614,6 +614,97 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
+fn native_old_mark_reuses_and_splits_large_extents() {
+    let source = r#"
+enum Holder { case Text(bytes: String) }
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
+def churn(part: String): Int = {
+    mutable total = 0
+    mutable i = 0
+    while (i < 2300) {
+        val chunk = part + part
+        total += length(chunk)
+        i += 1
+    }
+    total
+}
+val keep = dbl("kept", 20)
+val dropped = abandoned()
+val part = dbl("x", 15)
+println(churn(part))
+println(weakAlive(dropped))
+println(keep == dbl("kept", 20))
+"#;
+    let mut flags = vec!["--gc-log", "--gc-verify"];
+    if cfg!(target_os = "linux") {
+        flags.push("--gc-uncommit-delay-ms=0");
+    }
+    for replacement in [
+        None,
+        Some(("r", 23, 8_388_608, false)),
+        Some(("rrr", 21, 6_291_456, true)),
+    ] {
+        let program = if let Some((seed, exponent, _, _)) = replacement {
+            format!(
+                r#"{source}
+val pad1 = dbl("p", 25)
+val pad2 = dbl("ppp", 22)
+val replacement = dbl("{seed}", {exponent})
+println(length(replacement))
+println(startsWith(replacement, "rrrr"))
+println(length(pad1) + length(pad2))
+"#
+            )
+        } else {
+            source.to_owned()
+        };
+        let input = write_source("old_extents", &program);
+        let executable = temp_path("old_extents", if cfg!(windows) { "exe" } else { "bin" });
+        let result = build(&flags, &input, &executable);
+        let _ = fs::remove_file(input);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let _ = fs::remove_file(executable);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        let stats = gc_stats(&stderr);
+        if cfg!(target_os = "linux") {
+            let discarded = stats["discarded_dead_old_bytes"];
+            let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
+            assert!(
+                discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
+                "{stats:?}"
+            );
+        }
+        if let Some((_, _, expected_bytes, split)) = replacement {
+            assert_eq!(
+                run.stdout,
+                format!("150732800\nfalse\ntrue\n{expected_bytes}\ntrue\n46137344\n").as_bytes()
+            );
+            assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
+            if split {
+                assert!(stats["old_split_allocations"] > 0, "{stats:?}");
+            }
+        } else {
+            assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
+            assert_eq!(stats["full_collections"], 0, "{stats:?}");
+        }
+    }
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
 fn native_allocating_child_reports_oom_for_live_old_data() {
     let source = "
         enum Chain { case End; case Link(text: String, prev: Chain) }
@@ -1753,71 +1844,6 @@ mod linux_x86_64 {
                 );
             } else {
                 assert_eq!(discarded, 0, "{stats:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn old_mark_discards_dead_continuations_and_reuses_extents() {
-        let source = r#"
-enum Holder { case Text(bytes: String) }
-def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
-def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
-def churn(part: String): Int = {
-    mutable total = 0
-    mutable i = 0
-    while (i < 2300) {
-        val chunk = part + part
-        total += length(chunk)
-        i += 1
-    }
-    total
-}
-val keep = dbl("kept", 20)
-val dropped = abandoned()
-val part = dbl("x", 15)
-println(churn(part))
-println(weakAlive(dropped))
-println(keep == dbl("kept", 20))
-"#;
-        let pressure = r#"
-val pad1 = dbl("p", 25)
-val pad2 = dbl("ppp", 22)
-val replacement = dbl("r", 23)
-println(length(replacement))
-println(startsWith(replacement, "rrrr"))
-println(length(pad1) + length(pad2))
-"#;
-        for under_pressure in [false, true] {
-            let program = if under_pressure {
-                format!("{source}{pressure}")
-            } else {
-                source.to_owned()
-            };
-            let run = build_and_run_with_timeout(
-                "dead_old_pages",
-                &["--gc-log", "--gc-verify", "--gc-uncommit-delay-ms=0"],
-                &program,
-                Some(std::time::Duration::from_secs(30)),
-            );
-            let stderr = String::from_utf8_lossy(&run.stderr);
-            assert!(run.status.success(), "{stderr}");
-            let stats = gc_stats(&stderr);
-            let discarded = stats["discarded_dead_old_bytes"];
-            let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
-            assert!(
-                discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
-                "{stats:?}"
-            );
-            if under_pressure {
-                assert_eq!(
-                    run.stdout,
-                    b"150732800\nfalse\ntrue\n8388608\ntrue\n46137344\n"
-                );
-                assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
-            } else {
-                assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
-                assert_eq!(stats["full_collections"], 0, "{stats:?}");
             }
         }
     }

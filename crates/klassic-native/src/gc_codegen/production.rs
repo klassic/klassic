@@ -252,6 +252,7 @@ struct Runtime {
     old_reuse_len: u64,
     old_reuse_extents: [u64; old_reuse::CAPACITY],
     old_reused_allocations: u64,
+    old_split_allocations: u64,
     /// A mark cycle set bits the next reclamation job must clear.
     mbits_dirty: u64,
     cb_page: u64,
