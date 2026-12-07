@@ -152,13 +152,23 @@ reports if the sample count is short. These shared-runner measurements do not
 evaluate the dedicated-machine thresholds in section 11.
 
 The [first hosted run](https://github.com/klassic/klassic/actions/runs/47861801347)
-used four mutators and two completed workloads per platform. The long workload
-timed out on Apple Silicon, even though the functional acceptance job passed.
+used four mutators. The long workload completed on Linux and Windows and timed
+out on Apple Silicon. The separate Apple Silicon functional job passed.
+After changing Mach-O string copies to use qwords and removing per-qword
+fences from private reclamation ranges, the
+[follow-up](https://github.com/klassic/klassic/actions/runs/47864616311) completed
+two workloads on each platform. Apple Silicon took 94.2 s and 64.6 s per run.
 
 | Runner | Post-warmup stops | Stopped p99.9 | Stopped max | Safepoint p99.9 | Longest allocation stall |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Linux x86-64 | 12,753 | 17.923 us | 99.626 us | 706.685 us | 47.867 ms |
-| Windows x86-64 | 11,340 | 25.900 us | 48.500 us | 169.700 us | 255.161 ms |
+| Linux x86-64 | 11,697 | 19.159 us | 83.934 us | 339.984 us | 48.942 ms |
+| Windows x86-64 | 10,999 | 24.800 us | 57.800 us | 83.100 us | 158.675 ms |
+| Apple Silicon | 12,026 | 650.000 us | 20.160 ms | 10.029 ms | 189.384 ms |
+
+Each platform recorded 5,626 Young collections. Young collections during Old
+marking numbered 4,785 on Linux, 5,481 on Windows, and 4,541 on Apple Silicon.
+This long benchmark keeps a single tree live. The native 1/2/8-mutator
+acceptance workload exercises Full collection separately.
 
 ## C/LLVM aggregate timing boundaries
 
