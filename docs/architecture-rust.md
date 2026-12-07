@@ -3192,4 +3192,7 @@ relocation pause overtakes is abandoned rather than drained
 (`mark::drain`). `docs/gc/repro/latency-live-burst.kl` went from a 44-71 ms
 pause to sub-millisecond assists. The mutator assists an unfinished mark
 cycle the same way (`worker::mark_handoff`, 256 objects per allocation in
-the last eighth of the semispace), so that workload abandons no mark.
+the last eighth of the semispace), so that workload abandons no mark. The
+relocation assist is paced by the backlog (`worker::unless_behind`: free
+pages below twice the unscanned pages plus a margin), not by a fixed share
+of to-space, so programs whose worker keeps up are not assisted at all.

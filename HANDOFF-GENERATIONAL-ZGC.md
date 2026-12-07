@@ -84,7 +84,9 @@ Programs that exercise the interesting paths are in `docs/gc/repro/`
 Since 2026-12-07 `mark_drains` counts mark cycles **abandoned** at a
 relocation pause (it used to count marks finished in the pause), and the
 mutator assists relocation at allocation when less than half of to-space is
-free (`worker::quantum_handoff`; copies made then are promoted). Workload:
+free (`worker::quantum_handoff`; copies made then are promoted). Later the
+same day the trigger became the backlog (`worker::unless_behind`: free
+pages < 2 x unscanned pages + 8), so only programs that fall behind assist. Workload:
 `docs/gc/repro/latency-live-burst.kl`; numbers and the cost on the other
 workloads are in `docs/gc/pause-latency-2026-12-06.md` (latest update).
 The mutator also assists the marker in the last eighth of the semispace

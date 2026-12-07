@@ -22,6 +22,11 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
+/// log2 of a heap page (128 KiB).
+const PAGE_SHIFT: u8 = 17;
+/// Free pages a relocation phase keeps beyond twice its backlog before the
+/// mutator starts assisting.
+const ASSIST_MARGIN_PAGES: i32 = 8;
 /// Objects a mutator mark assist traces per allocation.
 const MARK_ASSIST_OBJECTS: u64 = 256;
 
@@ -129,6 +134,35 @@ fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
     a.jcc_label(C::GreaterEqual, target);
 }
 
+/// Jump to `target` unless the open relocation phase is falling behind:
+/// the free pages between the two copy chains are fewer than twice the
+/// backlog still to scan (unscanned mutator-chain pages, unscanned worker
+/// pages and promoted bytes) plus a margin. Every scanned page can fill up
+/// to one page with copies while the mutator fills another, hence twice.
+/// The words are read without the lock; a torn reading costs one assist
+/// too many or too few. Clobbers V0, V1, V2.
+fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_NEXT_PAGE));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CS_PAGE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CB_PAGE));
+    a.add_reg_reg(R::V0, R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_COPY_LOW));
+    a.sub_reg_reg(R::V0, R::V2);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_SCAN));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.shr_reg_imm8(R::V1, PAGE_SHIFT);
+    a.add_reg_reg(R::V0, R::V1);
+    a.add_reg_reg(R::V0, R::V0);
+    a.add_reg_imm32(R::V0, ASSIST_MARGIN_PAGES);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_COPY_LOW));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_NEXT_PAGE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::GreaterEqual, target);
+}
+
 /// In `quantum`, no phase open but a reclamation job is: with a live worker
 /// the job is the worker's, and the mutator helps (one paced step per
 /// allocation, the worker stopped for it) only once to-space runs short, so
@@ -204,11 +238,10 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
 
 /// In `quantum`: with a live worker the mutator finishes a phase the
 /// worker reported scanned (stopping the worker for it). While the worker
-/// is still scanning the mutator leaves it alone, unless it is allocating
-/// faster than the worker relocates and to-space is half gone: then every
-/// allocation adds one bounded quantum of its own, so the phase ends before
-/// the space does instead of being completed in the next collection's
-/// pause. Without a worker, falls through to the mutator quantum.
+/// is still scanning the mutator leaves it alone, unless the phase is
+/// falling behind (`unless_behind`): then every allocation adds one bounded
+/// quantum of its own, so the phase ends before the space does instead of
+/// being completed in the next collection's pause. Without a worker, falls through to the mutator quantum.
 pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
@@ -238,7 +271,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     let finish = a.create_text_label();
     let out = a.create_text_label();
     a.bind_text_label(not_done);
-    unless_short(a, super::HALF / 2, relaxed);
+    unless_behind(a, relaxed);
     super::pause::begin(a, l);
     lock(a, l);
     // The worker had the lock in between.

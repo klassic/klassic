@@ -248,6 +248,34 @@ held the 0.1-0.6 ms samples remain, so they are not lock waits; with an
 count; transparent huge pages are off (`madvise`). See the limitation
 below about the jitter of this host.
 
+## Update 2026-12-07 (latest, third part): assists paced by the backlog
+
+The relocation assist started whenever less than half of to-space was
+free, which is why `latency-old-pressure` paid for it although its worker
+had always finished in time. It now starts only when the phase is falling
+behind: when the free pages between the two copy chains are fewer than
+twice the backlog still to scan (unscanned pages of both chains plus the
+promoted bytes not yet scanned) plus 8 pages (`worker::unless_behind`).
+The promotion of copies below half of to-space and the mark assist are
+unchanged.
+
+`docs/gc/repro/pause-bench.sh 5`, one script run:
+
+| Workload | Pauses | mean | max | <= 1 us | <= 10 us | <= 100 us | > 100 us | wall per run |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-live-burst` | 32479 | 7.5 us | 151 us | 2317 | 23471 | 6685 | 6 | 0.28 s |
+| `latency-churn` | 1685 | 1.8 us | 34.9 us | 500 | 1172 | 13 | 0 | 3.7 s |
+| `latency-deep-stack` | 211 | 1.9 us | 13.4 us | 36 | 174 | 1 | 0 | 0.40 s |
+| `latency-old-pressure` | 1706 | 3.8 us | 53.0 us | 131 | 1449 | 126 | 0 | 2.6 s |
+
+The three older workloads are back to the sample counts they had before
+any assist (1685, 215 and 1400 in the table further up) and to maxima below
+100 us; only the burst workload, which needs them, is assisted. Its mark
+is still completed (`mark_drains` 0 in 40 more runs, 20 of them with every
+CPU busy, relocation pause at most 18.7 us there). Wall times on this busy
+host do not resolve a difference from the pre-assist figures (2.3 s for
+`latency-old-pressure` was read in a quieter session); no A/B was run.
+
 ## Update 2026-12-07 (later): OS threads and weak handles
 
 `thread` bodies are OS threads under `--gc=generational` on Linux x86-64,
@@ -301,7 +329,8 @@ noise (15-18 us and 19-23 us in both builds).
   every allocation, by design.
 - Allocation assists are pauses bounded by object count (64 relocated or
   256 traced), not by time. Each costs about 6 us before it does any work,
-  and they are the largest samples of every workload (0.2-0.9 ms). Those
+  and where they run (`latency-live-burst`) they are the largest samples
+  (0.15-0.9 ms). Those
   maxima are at the scheduling jitter of this host (a bare timing loop sees
   1-3 gaps above 100 us per 100 ms of CPU, the largest 0.6-5 ms), so nothing
   below a millisecond can be claimed as a maximum from this machine; the
