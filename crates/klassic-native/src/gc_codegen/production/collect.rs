@@ -141,6 +141,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     }
     super::reclaim::reset_old_candidate(a, true);
+    super::store_rt_imm(a, super::sparse_old::FREE, 0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
@@ -206,6 +207,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // Objects promoted from here on are scanned by the Cheney pass.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::sparse_old::open(a, l);
 
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
@@ -343,6 +345,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, resume);
+    super::sparse_old::retire(a);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

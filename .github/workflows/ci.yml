@@ -302,6 +302,25 @@ jobs:
           target/debug/klassic --gc-log-format=json --gc-verify \
             --target aarch64-apple-darwin build tests/gc_generational/sparse_old_page.kl \
             -o cross-exec-out/macos/gc/sparse-old-page.macho
+          python3 - <<'PY'
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          template = Path("tests/gc_generational/sparse_old_move.kl.in").read_text()
+          with tempfile.TemporaryDirectory() as directory:
+              source = Path(directory) / "sparse-old-move.kl"
+              # Temporary enum boxes can occupy different amounts of Old on
+              # the two backends. Exercise consecutive 16-byte boundary cuts.
+              for length in range(122580, 122821, 16):
+                  source.write_text(template.replace("@SEED@", "s" * 8192)
+                                    .replace("@FILLER@", "f" * length))
+                  subprocess.run([
+                      "target/debug/klassic", "--gc-log-format=json", "--gc-verify",
+                      "--target", "aarch64-apple-darwin", "build", str(source),
+                      "-o", f"cross-exec-out/macos/gc/sparse-old-move-{length}.macho",
+                  ], check=True)
+          PY
 
       - name: Upload Windows cross-exec bundle
         uses: actions/upload-artifact@v4
@@ -408,9 +427,29 @@ jobs:
           assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
           gc = json.loads(result.stderr)
           assert gc["full_collections"] == 0, gc
-          assert gc["old_candidate_page"] > 0, gc
-          assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
+          if gc["old_candidate_page"] > 0:
+              assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
+          else:
+              assert gc["old_sparse_moved_objects"] > 0, gc
           print("PASS: Linux-generated sparse Old page fixture on macOS ARM64")
+
+          trials = sorted(Path("cross-exec-out/gc").glob("sparse-old-move-*.macho"))
+          assert trials, "missing sparse Old move fixtures"
+          for image in trials:
+              image.chmod(0o755)
+              length = image.stem.split("-")[-1]
+              result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
+              assert result.returncode == 0, result
+              expected = f"196608000\n{length}\n442368004\ntrue\nkeep\n16384\n"
+              assert result.stdout == expected.encode(), result
+              gc = json.loads(result.stderr)
+              assert gc["full_collections"] == 0, gc
+              if gc["old_sparse_cycles"] > 0:
+                  assert gc["old_sparse_moved_objects"] >= 2, gc
+                  print(f"PASS: moved Old objects with two mutators on macOS ARM64 ({length})")
+                  break
+          else:
+              raise AssertionError("no Apple Silicon fixture evacuated an Old page")
           PY
 
       - name: Run each cross-built program and diff against the evaluator

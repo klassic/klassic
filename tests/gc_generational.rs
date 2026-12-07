@@ -793,8 +793,50 @@ fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     let page = gc["old_candidate_page"];
     let live_bytes = gc["old_candidate_live_bytes"];
-    assert!(page > 0 && page.is_multiple_of(page_size), "{gc:?}");
-    assert!((1..=page_size / 4).contains(&live_bytes), "{gc:?}");
+    if page == 0 {
+        assert!(gc["old_sparse_moved_objects"] > 0, "{gc:?}");
+    } else {
+        assert!(page.is_multiple_of(page_size), "{gc:?}");
+        assert!((1..=page_size / 4).contains(&live_bytes), "{gc:?}");
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn native_moves_sparse_old_objects_while_two_mutators_churn() {
+    // The seed, live string, filler and temporary boxes age into an
+    // integral Old page before the filler scope ends.
+    let source = include_str!("gc_generational/sparse_old_move.kl.in")
+        .replace("@SEED@", &"s".repeat(8192))
+        .replace("@FILLER@", &"f".repeat(122644));
+    let input = write_source("sparse_old_move", &source);
+    let executable = temp_path("sparse_old_move", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &["--gc-log-format=json", "--gc-verify"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(
+        run.stdout,
+        b"196608000\n122644\n442368004\ntrue\nkeep\n16384\n"
+    );
+    let gc = json_gc_summary(&stderr);
+    assert_eq!(gc["full_collections"], 0, "{gc:?}");
+    assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
+    assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
 }
 
 #[cfg(any(

@@ -756,6 +756,155 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
 }
 
 #[test]
+fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
+    use crate::gc_codegen::production::test_support::emit_object_identity;
+    use crate::portable_asm::Reg as R;
+
+    const PAGE: u64 = HEAP_PAGE_BYTES;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const HOLDER: u32 = 4;
+    const DEAD_HOLDER: u32 = 5;
+    const SOURCE: u32 = 6;
+    const FILLER: u32 = 7;
+    const BOUNDARY: u32 = 8;
+    const YOUNG_HOLDER: u32 = 9;
+    const CHILD: u32 = 10;
+    const WEAK: u32 = 11;
+    const REPLACEMENT: u32 = 12;
+    const EARLIER: u32 = 13;
+
+    fn collect(h: &mut H) {
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, earlier: u64) {
+        let mut h = H::begin(g);
+        if earlier != 0 {
+            // This equally sparse page has an earlier address, but both
+            // cuts lie inside dead large objects. Prefer the usable page.
+            h.alloc(1, PAGE + 16, C);
+            h.alloc(2, 16, EARLIER);
+            h.root(EARLIER);
+            collect(&mut h);
+            collect(&mut h);
+            h.alloc(1, 2 * PAGE - 3 * HEADER - 32, C);
+        }
+        // Two integral-page blocks let the tested source and its dead
+        // neighbor occupy a whole Old page between published headers.
+        h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+        h.root(HOLDER);
+        h.alloc(2, 2 * PAGE - HEADER, DEAD_HOLDER);
+        h.alloc(2, 16, SOURCE);
+        h.root(SOURCE);
+        h.alloc(1, PAGE - 2 * HEADER - 16, FILLER);
+        h.root(FILLER);
+        collect(&mut h);
+        collect(&mut h);
+        h.store(Src::Root(HOLDER), 0, Src::Root(SOURCE), true);
+        h.store(Src::Raw(DEAD_HOLDER), 0, Src::Root(FILLER), true);
+        h.pop_root();
+        h.alloc(2, PAGE, BOUNDARY);
+        h.root(BOUNDARY);
+        h.report("old_holder", |h| h.value(Src::Root(HOLDER)));
+        h.report("before", |h| h.value(Src::Root(SOURCE)));
+        h.report("identity_before", |h| {
+            h.value(Src::Root(SOURCE));
+            emit_object_identity(h.g);
+        });
+        h.value(Src::Root(SOURCE));
+        h.g.call_label(h.l.weak_new);
+        h.keep(WEAK);
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report_counter("candidate", Counter::OldCandidatePage);
+
+        h.alloc(2, 16, YOUNG_HOLDER);
+        h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
+        h.root(YOUNG_HOLDER);
+        h.alloc(2, 16, CHILD);
+        h.set_scalar(Src::Raw(CHILD), 0, 83);
+        h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
+        emit_collection(h.g, &h.l);
+        h.report("during", |h| h.value(Src::Root(SOURCE)));
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("after", |h| h.value(Src::Root(SOURCE)));
+        h.report("identity_after", |h| {
+            h.value(Src::Root(SOURCE));
+            emit_object_identity(h.g);
+        });
+        h.report("stable_holder", |h| h.value(Src::Root(HOLDER)));
+        h.report("old_edge", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(SOURCE))
+        });
+        h.report("young_edge", |h| {
+            h.field_is(Src::Root(YOUNG_HOLDER), 0, Src::Root(SOURCE))
+        });
+        h.report("dead_edge", |h| h.load(Src::Raw(DEAD_HOLDER), 0));
+        h.report("weak_after", |h| {
+            h.value(Src::Raw(WEAK));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("child_value", |h| {
+            h.load_address(Src::Root(SOURCE), 0);
+            h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        });
+
+        h.alloc(1, PAGE - HEADER, REPLACEMENT);
+        h.root(REPLACEMENT);
+        collect(&mut h);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.report("replacement", |h| h.value(Src::Root(REPLACEMENT)));
+        h.report_counter("full", Counter::FullCollections);
+    }
+
+    for earlier in [0, 1] {
+        for discard in [false, true] {
+            let output =
+                super::observe(super::run_configured(probe, earlier, false, true, discard));
+            assert!(output.get("candidate") > 0, "{}", output.text());
+            assert_ne!(
+                output.get("before"),
+                output.get("after"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(
+                output.get("after"),
+                output.get("during"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(
+                output.get("after"),
+                output.get("weak_after"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(output.get("identity_before"), output.get("identity_after"));
+            assert_eq!(output.get("old_holder"), output.get("stable_holder"));
+            assert_eq!(output.get("old_edge"), 1);
+            assert_eq!(output.get("young_edge"), 1);
+            assert_eq!(output.get("dead_edge"), 0);
+            assert_eq!(output.get("child_value"), 83);
+            assert_eq!(
+                output.get("replacement"),
+                output.get("old_holder") + (4 * PAGE) as i64
+            );
+            assert_eq!(output.get("full"), 0);
+        }
+    }
+}
+
+#[test]
 fn a_full_satb_buffer_publishes_without_losing_referents() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

@@ -29,6 +29,9 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_split_allocations", old_reuse::SPLIT),
         ("old_coalesced_extents", old_reuse::COALESCED),
         ("old_trimmed_bytes", old_reuse::TRIMMED),
+        ("old_sparse_cycles", sparse_old::CYCLES),
+        ("old_sparse_moved_objects", sparse_old::MOVED),
+        ("old_sparse_reuses", sparse_old::REUSES),
         (
             "old_hole_promotions",
             offset_of!(Runtime, old_hole_promotions),

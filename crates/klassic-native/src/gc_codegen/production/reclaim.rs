@@ -13,9 +13,10 @@
 //! allocation that pays for it). The next flip (`collect`) runs whatever
 //! is left (`reclaim_all`); mark start waits for the job to end.
 //!
-//! The job is seven (cursor, limit) pairs in `Runtime::rc`: two page ranges
+//! The job is ten (cursor, limit) pairs in `Runtime::rc`: two page ranges
 //! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
-//! (stages 3-7). Before erasing the mark bitmap in stage 5, the job walks
+//! (stages 3-7), followed by optional sparse Old metadata and payload
+//! ranges. Before erasing the mark bitmap in stage 5, the job walks
 //! the marked portion of Old to select a relocation candidate and, where
 //! supported, discard dead pages.
 use super::{
@@ -31,7 +32,7 @@ use std::mem::offset_of;
 pub(super) const WORKER_CHUNK: u64 = 8192;
 /// Fewest qwords a mutator-side step zeroes (512 B).
 const MIN_PACE: u64 = 64;
-const STAGES: i32 = 7;
+const STAGES: i32 = 10;
 const FIRST_ZERO_STAGE: i8 = 3;
 const MARK_BITMAP_STAGE: i8 = 5;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
@@ -167,6 +168,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(young_only);
     a.store_ptr_disp32(R::V3, limit, R::V1);
+    open_sparse_ranges(a);
     open_old_page_job(a);
     super::old_reuse::open(a);
     a.mov_imm64(R::V0, 0);
@@ -174,6 +176,36 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
+}
+
+fn open_sparse_ranges<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.mov_imm64(R::V0, 0);
+    for index in 7..10 {
+        a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
+    }
+    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::RETIRED));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, done);
+    for (index, table, shift, words) in [
+        (7, L.object_starts, 7, STARTS_WORDS),
+        (8, L.rbits, 6, HEAP_PAGE_BYTES / (8 * 64)),
+    ] {
+        a.mov_reg_reg(R::V0, R::V2);
+        a.shr_reg_imm8(R::V0, shift);
+        a.add_reg_reg(R::V0, R::V3);
+        a.add_reg_imm32(R::V0, table as i32);
+        a.store_ptr_disp32(R::V3, pair(index).0, R::V0);
+        a.mov_imm64(R::V0, words);
+        a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V2);
+    a.add_reg_imm32(R::V0, super::copy::HEADER);
+    a.store_ptr_disp32(R::V3, pair(9).0, R::V0);
+    a.mov_imm64(R::V0, super::MAX_PAYLOAD / 8);
+    a.store_ptr_disp32(R::V3, pair(9).1, R::V0);
+    a.bind_text_label(done);
 }
 
 fn open_old_page_job<E: PortableAsm>(a: &mut E) {
@@ -200,6 +232,7 @@ pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
     if blocked {
         a.mov_imm64(R::V0, 1);
     }
@@ -492,6 +525,13 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.add_reg_imm32(R::V0, 1);
     a.cmp_reg_imm32(R::V0, STAGES);
     a.jcc_label(C::LessEqual, set_stage);
+    let no_retired = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::RETIRED));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, no_retired);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::FREE), R::V1);
+    super::store_rt_imm(a, super::sparse_old::RETIRED, 0);
+    a.bind_text_label(no_retired);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(set_stage);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
@@ -588,8 +628,8 @@ fn walk_old_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, top: E::Te
     a.bind_text_label(idle);
 }
 
-/// Keep the cheapest nonempty source from this snapshot. The page's marked
-/// objects fit inside its boundaries. This does not yet retire its storage.
+/// Prefer a page whose storage can be retired, then minimize marked bytes.
+/// Keep a sparse page for diagnostics even when neither cut can be used.
 fn consider_old_page<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     a.cmp_reg_imm32(R::V1, MAX_CANDIDATE_BYTES);
     a.jcc_label(C::Above, next);
@@ -597,14 +637,22 @@ fn consider_old_page<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, next);
     let select = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
-    a.test_reg_reg(R::V0, R::V0);
+    a.push_reg(R::V1);
+    super::sparse_old::recyclable(a);
+    a.pop_reg(R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::READY));
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::Below, next);
+    a.jcc_label(C::Above, select);
+    a.load_ptr_disp32(R::V2, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
+    a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, select);
-    a.cmp_reg_reg(R::V1, R::V0);
+    a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, next);
     a.bind_text_label(select);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V8);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V1);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
 }
 
 /// Header pages, even those containing only dead objects, stay readable

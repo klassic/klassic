@@ -17,7 +17,7 @@ does not count here (see `capabilities.md` for that inventory).
 | G01 | Young/Old, age, promotion | partial | Two Young semispaces and two Old halves. Objects are normally promoted after two survivals. Near the Old promotion limit they can stay Young for a third cycle, subject to the to-space reserve. The direct allocator assigns IDs from per-mutator batches. Young and Old copies preserve the ID through forwarding. | `old_pressure_delays_promotion_across_young_cycles`, `generational_promotes_long_lived_data`, `object_identity_survives_young_relocation_promotion_and_full_collection` | The cross-platform identity workload and survival-driven tenuring remain open. |
 | G02 | N mutators + GC workers | partial | Direct ELF, PE and Mach-O run managed code on OS threads. Each mutator owns its RootCells, TLAB, SATB and remembered-set buffers, and static storage. Loop and function polls rendezvous for GC pauses. A registry gate serializes lifecycle operations and slow allocations. One worker runs concurrently. | `allocating_mutator_can_pause_a_busy_mutator_without_sleep`, `allocating_mutators_bind_separate_young_pages`, `collections_see_the_roots_of_every_thread`, `recursive_spawns_keep_each_activation_capture`, `generational_worker_thread_relocates_concurrently`; `repro/mutator-scaling.sh` | Multiple GC workers and cross-platform scheduling measurements remain open. |
 | G03 | Concurrent marking, both generations | partial | `production/mark.rs`: bitmap, worker trace, SATB mark of overwritten roots and mutable capture fields. The marker saves its field cursor when a large object exhausts the quantum. | `generational_worker_marks_concurrently_and_claims_copies_by_cas`; `a_mark_quantum_can_resume_inside_a_large_object`, `satb_prebarrier_marks_the_overwritten_referent`, `without_the_prebarrier_the_same_overwrite_loses_the_object`, `overwriting_null_scalars_or_outside_a_cycle_marks_nothing` (harness) | Evacuation traces reachability separately. Per-generation marking remains open. |
-| G04 | Concurrent relocation/compaction | partial | `production/{copy,scan}.rs`: CAS-claimed copies, worker-private to-space, load-barrier relocation and CAS healing. Each mutator page has its own frontier. The scanner can yield between field blocks of a large object, and the final Linux rendezvous resumes concurrent scanning if it exhausts its quantum. Background reclamation selects a sparse Old page and retains its marked object starts. | `relocation_resumes_inside_a_large_object`, `finishing_a_phase_does_not_reclaim_the_evacuated_space_in_a_pause`, `concurrent_heap_capture_stores_survive_relocation`, `native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable` | Allocation and copy pages use semispaces. Old relocation from the selected page and a measured retirement latency bound remain open. |
+| G04 | Concurrent relocation/compaction | partial | `production/{copy,scan,sparse_old}.rs`: CAS-claimed copies, load-barrier relocation and CAS healing. A Young phase can evacuate one sparse page within the same Old half. The worker processes inbound Old references in bounded steps, and reclamation gives the retired storage to RawBytes promotion. | `relocation_resumes_inside_a_large_object`, `finishing_a_phase_does_not_reclaim_the_evacuated_space_in_a_pause`, `concurrent_heap_capture_stores_survive_relocation`, `evacuates_an_old_page_and_reuses_it_after_healing_references` | Old inbound scanning still walks the active half. Multi-page relocation sets, independent Old scheduling, and a measured retirement latency bound remain open. |
 | G05 | Generational colored refs + load barrier | partial | Direct pointer fields hold a 48-bit relative offset and a 16-bit color. The remap color has four one-hot values for the active Young and Old halves. An Old-to-Young store certifies the current remembered-set parity after recording the slot. The load barrier checks object starts and heals moving references with both remembered bits set. RootCells keep raw addresses. | `pointer_fields_store_encoded_offsets_and_heal_them_during_relocation`, `remembered_field_colors_follow_the_young_epoch`, `heap_verification_rejects_a_reference_to_an_aligned_object_interior`, `boxed_scalar_reads_preserve_bits_that_match_a_moving_address` | Load admission still uses from-space ranges. Mark colors are fixed, and the store barrier still records slots through the bitmap and buffers. |
 | G06 | Generational store barrier | partial | Direct backend mutators batch overwritten referents in private SATB buffers. A batch is published on overflow, at a mutator rendezvous, and before relocation starts or closes. The mark lock protects non-null overwrites. A CAS can replace a null field without the mark lock. Both paths register Old-to-Young slots. | `a_full_satb_buffer_publishes_without_losing_referents`, `collection_publishes_satb_without_a_parallel_mutator_rendezvous`, `satb_prebarrier_marks_the_overwritten_referent`, `concurrent_heap_capture_stores_survive_relocation` | Per-generation color checks and epoch leases remain open. |
 | G07 | Double remembered sets | partial | Direct backend mutators buffer Old slot addresses and publish them when the buffer fills or before leaving managed execution. Young collections flip the shared arrays and consume the previous one during relocation. Full collection rebuilds the set at the moved Old addresses. | `a_mutator_buffer_is_published_before_the_remembered_set_flip`, `a_full_mutator_buffer_publishes_without_losing_slots`, `a_mutator_publishes_remembered_stores_before_blocking`, `a_full_collection_heals_edges_in_both_directions` | Slot remapping during independent Old relocation remains open. |
@@ -75,15 +75,24 @@ remembered bits, so it cannot certify a later store across a parity wrap.
 Each Old allocation is charged once to its header page when marked.
 The charge is tagged with the mark epoch, so starting a new mark needs no
 page-table clear in a pause. Promotion and born-marked allocation use the
-same accounting. After mark validation and weak processing, the background
-reclamation job selects the least occupied nonempty Old page with at most
-25% marked bytes. It skips partial pages and pages with a live object
-crossing either boundary, and favors the lower address on a tie. Reuse of
-an Old extent, a bump frontier trim, or a Full flip invalidates the
-selection. Using the selection to relocate the live objects and retire
-their source page remains open. The reclamation job preserves the exact
-marked starts on the selected page before clearing the general mark bitmap.
-`--gc-verify` checks those starts against its inventory of published objects.
+same accounting. After mark validation and weak processing, background
+reclamation selects a nonempty Old page with at most 25% marked bytes. It
+prefers cuts at object boundaries and then minimizes marked bytes, breaking
+ties by lower address. It skips partial pages and pages with a marked object
+crossing either cut. Reuse of an Old extent, a bump frontier trim, or a Full
+flip invalidates the selection. The worker preserves the selected page's
+marked starts before clearing the general mark bitmap.
+
+When both cuts are at object boundaries and Old has room for the selected
+bytes and the entire Young promotion reserve, the next Young phase can
+move that page's objects within Old. The load barrier and copier preserve
+identities. The worker heals references in existing Old holders and clears
+edges from dead holders into unmarked parts of the retired page. The new
+Old copies register their Young fields at their new slot addresses. Once
+root, heap and weak processing finishes, the closing rendezvous installs
+an iterable filler. The background job clears its payload and metadata,
+then offers the extent to RawBytes promotions. Full collection remains
+available when Old needs more capacity than one selected page can supply.
 
 With Linux physical discard enabled, a completed mark also lets the
 background job return whole pages of dead continuation payload in the

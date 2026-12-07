@@ -294,6 +294,17 @@ pub(super) fn scan_entries<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_RS_SLOT), R::V7);
     // The entry leaves the set; a kept one is appended afresh below.
     forget(a, R::V7);
+    let active_holder = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, active_holder);
+    // The copied holder will register its Young fields at the new slots.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_RS_SLOT));
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    super::sparse_old::source_offset(a, active_holder);
+    a.jmp_label(next);
+    a.bind_text_label(active_holder);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_CS_OLD), R::V0);

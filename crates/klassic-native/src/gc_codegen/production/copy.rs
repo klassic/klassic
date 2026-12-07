@@ -126,6 +126,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     let not_ref = a.create_text_label();
     let heap = a.create_text_label();
     let moving = a.create_text_label();
+    let old = a.create_text_label();
     a.mov_reg_reg(R::V1, R::V0);
     a.and_reg_imm32(R::V1, 0xffff);
     a.cmp_reg_imm32(R::V1, color() as i32);
@@ -141,7 +142,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.ret();
     a.bind_text_label(heap);
     // Only objects in this collection's from-space ranges move.
-    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
+    for (lo, hi, hit) in [(RT_RY_LO, RT_RY_HI, moving), (RT_RO_LO, RT_RO_HI, old)] {
         a.mov_reg_reg(R::V2, R::V1);
         a.push_reg(R::V1);
         a.load_ptr_disp32(R::V1, R::V3, d(lo));
@@ -153,9 +154,15 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
         a.pop_reg(R::V0);
         a.cmp_reg_reg(R::V2, R::V1);
         a.pop_reg(R::V1);
-        a.jcc_label(C::Below, moving);
+        a.jcc_label(C::Below, hit);
     }
     a.jmp_label(not_ref);
+    a.bind_text_label(old);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, moving);
+    super::sparse_old::source_offset(a, l.fail);
+    super::sparse_old::require_source(a, l.fail);
     a.bind_text_label(moving);
     super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
     let copy = a.create_text_label();
@@ -190,6 +197,16 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.jcc_label(C::AboveOrEqual, promote);
     a.jmp_label(copy_young);
     a.bind_text_label(young_only);
+    let age = a.create_text_label();
+    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, age);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.jcc_label(C::AboveOrEqual, promote);
+    a.bind_text_label(age);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PROMOTION_AGE));
@@ -552,6 +569,8 @@ fn emit_claim<E: PortableAsm>(
     bump(a, c.copies, R::V1);
     copy_done(a, c);
     if promoted {
+        c.src.load(a, R::V0);
+        super::sparse_old::record_copy(a);
         promotion_unlock(a, c);
     }
     c.new.load(a, R::V0);

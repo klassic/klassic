@@ -336,7 +336,13 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
     // The reclamation job clears the mark bitmap: wait for it to end.
-    for flag in [RT_PHASE_OPEN, RT_MARK_ACTIVE, super::RT_RC_STAGE] {
+    // A certified page consumes the previous mark before another cycle.
+    for flag in [
+        RT_PHASE_OPEN,
+        RT_MARK_ACTIVE,
+        super::RT_RC_STAGE,
+        super::sparse_old::READY,
+    ] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);

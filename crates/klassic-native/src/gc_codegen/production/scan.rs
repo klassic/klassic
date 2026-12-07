@@ -14,8 +14,8 @@
 //! descriptor is still zero).
 use super::{
     Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
-    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_CS_RESUME, RT_FULL, RT_HEAP_BASE, RT_NEXT_PAGE,
-    RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END,
+    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
+    RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END,
     copy::{DESCRIPTOR, HEADER},
     d,
     fields::{field_offset, forward_field, young_field_offset},
@@ -236,6 +236,18 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, old_done);
+    let old_holder = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, old_holder);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_LO));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, old_holder);
+    // The selected page's live holders are scanned at their destinations.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RO_HI));
+    a.store_ptr_disp32(R::V3, d(RT_OLD_SCAN), R::V0);
+    a.jmp_label(old_object);
+    a.bind_text_label(old_holder);
     if let Some(relax) = relax {
         let old_ready = a.create_text_label();
         // A slot reserved by the mutator whose descriptor is not written yet.
@@ -275,11 +287,34 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, R::V0, R::V1, old_next_field);
+    let old_lost = a.create_text_label();
+    let old_appended = a.create_text_label();
+    a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::LIMIT));
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_OLD_SCAN));
+    a.cmp_reg_reg(R::V7, R::V6);
+    a.jcc_label(C::AboveOrEqual, old_appended);
+    // An existing Old holder can carry an obsolete Young word. Only
+    // examine Old refs into the selected page here. The remset handles
+    // Old-to-Young edges independently.
+    let dead_old_target = a.create_text_label();
+    let repair_old_target = a.create_text_label();
+    super::sparse_old::source_offset(a, old_next_field);
+    super::sparse_old::require_source(a, dead_old_target);
+    forward_field(a, fwd);
+    a.jmp_label(repair_old_target);
+    a.bind_text_label(dead_old_target);
+    // A holder pointing to an unmarked Old source is itself dead.
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(repair_old_target);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
+    super::worker::heal(a, l, old_next_field);
+    a.jmp_label(old_next_field);
+    a.bind_text_label(old_appended);
     forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    let old_lost = a.create_text_label();
     super::worker::heal(a, l, old_lost);
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
@@ -365,7 +400,7 @@ fn scan_young_object<E: PortableAsm>(
     field_offset(a, R::V0, R::V1, next_field);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
     a.jcc_label(C::Below, forward);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, next_field);
     a.bind_text_label(forward);

@@ -283,6 +283,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
+    super::sparse_old::take(a, found);
     a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
     a.mov_reg_reg(R::V9, R::V8);

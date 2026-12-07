@@ -36,6 +36,7 @@ mod reclaim;
 mod remset;
 mod roots;
 mod scan;
+mod sparse_old;
 mod stall;
 mod starts;
 mod startup;
@@ -214,9 +215,16 @@ struct Runtime {
     old_candidate_page: u64,
     old_candidate_live_bytes: u64,
     old_candidate_blocked: u64,
+    old_candidate_ready: u64,
     old_candidate_starts: [u64; STARTS_WORDS as usize],
     old_candidate_report_page: u64,
     old_candidate_report_live_bytes: u64,
+    old_sparse_limit: u64,
+    old_sparse_retired: u64,
+    old_sparse_free: u64,
+    old_sparse_cycles: u64,
+    old_sparse_moved_objects: u64,
+    old_sparse_reuses: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -238,9 +246,9 @@ struct Runtime {
     copy_low: u64,
     from_copy_low: u64,
     /// Background reclamation of the evacuated space (`reclaim.rs`): the
-    /// stage in progress (0 = none) and seven (cursor, limit) pairs.
+    /// stage in progress (0 = none) and ten (cursor, limit) pairs.
     rc_stage: u64,
-    rc: [u64; 14],
+    rc: [u64; 20],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.

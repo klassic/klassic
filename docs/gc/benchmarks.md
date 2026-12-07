@@ -29,15 +29,19 @@ footprint to the page containing its header. `old_mark_covered_pages`
 counts each physical page touched by marked Old objects once, including
 pages occupied only by a large object's continuation.
 
-`old_candidate_page` is the heap-relative byte offset of the sparsest
-eligible Old page found by reclamation after a validated mark.
+`old_candidate_page` is the heap-relative byte offset of the Old page
+selected by reclamation after a validated mark. The selector prefers
+pages that can be retired and then minimizes the marked footprint.
 `old_candidate_live_bytes` counts its marked object footprints including
 headers and padding. Both counters are zero if there is no eligible page
 or the selection was invalidated. A page must be fully inside the snapshot,
 at most 25% occupied by marked objects, and have no live object crossing
 either boundary. The source plan retains the marked object starts from the
-page after the general mark bitmap is cleared. The collector still uses
-whole-half Old relocation.
+page after the general mark bitmap is cleared. `old_sparse_cycles` counts
+completed relocations of one page within the active Old half.
+`old_sparse_moved_objects` counts successful Old-to-Old copies in those
+phases. `old_sparse_reuses` counts RawBytes promotions allocated from
+sparsely retired pages.
 
 The direct summary includes `global_stops`, plus total and maximum times for
 two intervals. `safepoint` runs from the request probe until all mutators have
