@@ -249,6 +249,17 @@ pub(crate) fn emit_current_entry<E: PortableAsm>(a: &mut E, index: u32) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V1, R::V3);
     a.load_ptr_disp32(R::V0, R::V1, (index * 8) as i32);
+    super::remset::decode_entry(a);
+}
+
+/// Flip the low epoch bit of the first current entry without moving its slot.
+pub(crate) fn emit_corrupt_current_entry_epoch<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
+    a.add_reg_reg(R::V1, R::V3);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.mov_imm64(R::V2, 1 << super::remset::ENTRY_OFFSET_BITS);
+    a.xor_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V1, 0, R::V0);
 }
 
 /// Set a scan quantum (V3 = runtime; clobbers V0).

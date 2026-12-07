@@ -1,7 +1,8 @@
 //! G07: double-buffered remembered sets for `--gc=generational`.
 //!
-//! An Old field that holds a Young payload address is recorded as the
-//! field's address. Two arrays of `REMSET_ENTRIES` words exist; `remset_base`
+//! An Old field that holds a Young payload address is recorded as a
+//! heap-relative slot offset tagged with the low 32 bits of its publication
+//! epoch. Two arrays of `REMSET_ENTRIES` words exist; `remset_base`
 //! names the *current* one. Mutators (`field_store`) and the relocation
 //! scan (promoted objects whose children stay Young) append to the current
 //! set. Linux mutators batch stores and publish their buffer before leaving
@@ -35,6 +36,8 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 /// Sum of the two arrays' offsets: `other = SUM - current`.
 const SUM: u64 = L.remset + L.remset2;
+pub(super) const ENTRY_OFFSET_BITS: u8 = 32;
+const _: () = assert!(super::HEAP_BYTES <= u32::MAX as u64);
 
 /// Record a mutator store to the current Old half. Linux batches the slot
 /// addresses locally while their owner is running. The owner publishes
@@ -178,13 +181,8 @@ pub(super) fn remember<E: PortableAsm>(
         a.cmp_reg_imm32(index, REMSET_ENTRIES as i32);
         a.jcc_label(C::AboveOrEqual, l.old_full);
         a.mov_reg_reg(scratch, index);
-        a.shl_reg_imm8(scratch, 3);
-        a.add_reg_reg(scratch, R::V3);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_BASE));
-        a.add_reg_reg(scratch, R::V0);
-        a.store_ptr_disp32(scratch, 0, field);
-        a.add_reg_imm32(index, 1);
-        a.store_ptr_disp32(R::V3, d(RT_REMSET_LEN), index);
+        a.add_reg_imm32(scratch, 1);
+        a.store_ptr_disp32(R::V3, d(RT_REMSET_LEN), scratch);
     } else {
         let retry = a.create_text_label();
         a.mov_reg_reg(scratch, R::V3);
@@ -199,16 +197,47 @@ pub(super) fn remember<E: PortableAsm>(
         a.sub_reg_imm8(index, 1);
         a.cmp_reg_reg(R::V0, index);
         a.jcc_label(C::NotEqual, retry);
-        a.shl_reg_imm8(index, 3);
-        a.add_reg_reg(index, R::V3);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_BASE));
-        a.add_reg_reg(index, R::V0);
-        a.store_ptr_disp32(index, 0, field);
     }
+    a.shl_reg_imm8(index, 3);
+    a.add_reg_reg(index, R::V3);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_BASE));
+    a.add_reg_reg(index, R::V0);
+    a.mov_reg_reg(R::V10, field);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V10, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
+    a.shl_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
+    a.or_reg_reg(R::V10, R::V0);
+    a.store_ptr_disp32(index, 0, R::V10);
     a.bind_text_label(skip);
     for reg in [R::V11, R::V10, R::V9, R::V8] {
         a.pop_reg(reg);
     }
+}
+
+/// Decode an entry in V0 into an absolute slot address. V3 is the runtime;
+/// V1 is scratch. A flip advances the epoch only after publishing all slots.
+pub(super) fn decode_entry<E: PortableAsm>(a: &mut E) {
+    a.shl_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
+    a.shr_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V1);
+}
+
+/// Validate the current or previous set's stamp before dereferencing its
+/// slot. Only these two epochs can have entries with outstanding work.
+pub(super) fn checked_entry<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, previous: bool) {
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+    if previous {
+        a.sub_reg_imm8(R::V1, 1);
+    }
+    a.shl_reg_imm8(R::V1, ENTRY_OFFSET_BITS);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
+    a.shl_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::NotEqual, l.fail);
+    decode_entry(a);
 }
 
 /// In `collect`, for a Young-only collection (V3 = runtime; clobbers V0,
@@ -259,7 +288,9 @@ pub(super) fn scan_entries<E: PortableAsm>(
     a.mov_imm64(R::V7, SUM);
     a.sub_reg_reg(R::V7, R::V1);
     a.add_reg_reg(R::V0, R::V7);
-    a.load_ptr_disp32(R::V7, R::V0, 0);
+    a.load_ptr_disp32(R::V0, R::V0, 0);
+    checked_entry(a, l, true);
+    a.mov_reg_reg(R::V7, R::V0);
     a.store_ptr_disp32(R::V3, d(RT_RS_SLOT), R::V7);
     // The entry leaves the set; a kept one is appended afresh below.
     forget(a, R::V7);

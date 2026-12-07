@@ -85,6 +85,29 @@ fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
 }
 
 #[test]
+fn a_remembered_entry_from_the_wrong_epoch_fails_before_use() {
+    use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.g.call_label(h.l.flush_remembered);
+        emit_corrupt_current_entry_epoch(h.g);
+        emit_collection(h.g, &h.l);
+        h.settle();
+    }
+    let output = super::run_output(probe, 0, false, false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+}
+
+#[test]
 fn a_full_mutator_buffer_publishes_without_losing_slots() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

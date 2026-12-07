@@ -504,6 +504,7 @@ fn verify_remembered<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V0, R::V8, 0);
+    super::remset::checked_entry(a, l, false);
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
