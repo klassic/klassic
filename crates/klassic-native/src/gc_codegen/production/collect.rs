@@ -175,6 +175,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(decided);
     // Every mutator published its buffered slots before either set changed.
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::weak::begin_relocation(a);
     super::fields::publish_field_color(a);
     // From-space ranges: exactly the objects this collection moves.
     let full_range = a.create_text_label();
@@ -325,7 +326,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
-    super::weak::relocated(a);
+    super::weak::relocated(a, resume);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

@@ -41,6 +41,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("remset_flips", RT_REMSET_FLIPS),
         ("remset_epoch", RT_REMSET_EPOCH),
         (
+            "weak_relocation_yields",
+            offset_of!(Runtime, weak_relocation_yields),
+        ),
+        (
             "old_mark_start_pages",
             offset_of!(Runtime, old_mark_start_pages),
         ),

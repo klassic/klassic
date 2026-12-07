@@ -194,6 +194,8 @@ struct Runtime {
     weak_len: u64,
     weak_cleared: u64,
     weak_free: u64,
+    weak_relocation_cursor: u64,
+    weak_relocation_yields: u64,
     weak_write_lock: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in

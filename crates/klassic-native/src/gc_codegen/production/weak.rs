@@ -15,7 +15,8 @@
 //!   generation, is dead;
 //! * when a relocation phase finishes: an entry that still names an object
 //!   of the evacuated space takes the copy's address if the object was
-//!   forwarded, and is dead otherwise.
+//!   forwarded, and is dead otherwise. Parallel mutators resume between
+//!   bounded slices while the forwarding state is still available.
 //!
 //! `weak_get` hands the referent out as a strong reference, so it is a
 //! load barrier and a marking barrier at once: through `root_load` an
@@ -36,6 +37,7 @@ use super::{
     load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::offset_of;
 
 /// Entries of the weak table.
 pub(super) const WEAK_ENTRIES: usize = 4096;
@@ -43,6 +45,12 @@ pub(super) const WEAK_ENTRIES: usize = 4096;
 /// free entry stores its one-based next index above the 32 generation bits.
 pub(super) const WEAK_WORDS: usize = 2;
 const GENERATION: i32 = 8;
+const RELOCATION_CURSOR: usize = offset_of!(super::Runtime, weak_relocation_cursor);
+const RELOCATION_QUANTUM: i32 = 128;
+
+pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
+    super::store_rt_imm(a, RELOCATION_CURSOR, 0);
+}
 
 /// `entry = address of entry `index`` (`index` is clobbered).
 fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
@@ -75,15 +83,34 @@ fn clear<E: PortableAsm>(a: &mut E, entry: R) {
 
 /// Walk the live entries: `body` runs with V11 = the entry and V0 = its
 /// non-null referent, and may clobber everything but V10, V11 and V3.
-fn each<E: PortableAsm>(a: &mut E, body: impl FnOnce(&mut E, E::TextLabel)) {
+fn each<E: PortableAsm>(
+    a: &mut E,
+    resume: Option<E::TextLabel>,
+    body: impl FnOnce(&mut E, E::TextLabel),
+) {
     let entries = a.create_text_label();
     let next = a.create_text_label();
     let done = a.create_text_label();
-    a.mov_imm64(R::V10, 0);
+    if resume.is_some() {
+        a.load_ptr_disp32(R::V10, R::V3, d(RELOCATION_CURSOR));
+    } else {
+        a.mov_imm64(R::V10, 0);
+    }
     a.bind_text_label(entries);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
+    if let Some(resume) = resume {
+        let visit = a.create_text_label();
+        a.load_ptr_disp32(R::V1, R::V3, d(RELOCATION_CURSOR));
+        a.add_reg_imm32(R::V1, RELOCATION_QUANTUM);
+        a.cmp_reg_reg(R::V10, R::V1);
+        a.jcc_label(C::Below, visit);
+        a.store_ptr_disp32(R::V3, d(RELOCATION_CURSOR), R::V10);
+        bump(a, offset_of!(super::Runtime, weak_relocation_yields), R::V0);
+        a.jmp_label(resume);
+        a.bind_text_label(visit);
+    }
     a.mov_reg_reg(R::V0, R::V10);
     entry_at(a, R::V11, R::V0);
     a.load_ptr_disp32(R::V0, R::V11, 0);
@@ -100,7 +127,7 @@ fn each<E: PortableAsm>(a: &mut E, body: impl FnOnce(&mut E, E::TextLabel)) {
 /// lock held, before the flip): what the mark did not reach is dead.
 /// Clobbers the caller-saved registers.
 pub(super) fn clear_unmarked<E: PortableAsm>(a: &mut E) {
-    each(a, |a, next| {
+    each(a, None, |a, next| {
         heap_offset(a, R::V0, R::V2, next);
         super::mark::test_mark(a, R::V2, R::V6, R::V7);
         a.jcc_label(C::NotEqual, next);
@@ -111,8 +138,8 @@ pub(super) fn clear_unmarked<E: PortableAsm>(a: &mut E) {
 /// In `finish`, with the relocation scan complete and the evacuated ranges
 /// still set (V3 = runtime): follow the objects that moved, drop the ones
 /// that did not. Clobbers the caller-saved registers.
-pub(super) fn relocated<E: PortableAsm>(a: &mut E) {
-    each(a, |a, next| {
+pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>) {
+    each(a, resume, |a, next| {
         let moving = a.create_text_label();
         let dead = a.create_text_label();
         a.mov_reg_reg(R::V6, R::V0);

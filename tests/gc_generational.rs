@@ -899,6 +899,75 @@ printlnError("collected")
     assert!(output.status.success());
 }
 
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn parallel_relocation_sweeps_weak_handles_in_bounded_slices() {
+    let source = write_source(
+        "weak_slices",
+        r#"
+enum Tree { case Leaf(n: Int) }
+def value(t: Tree): Int = t match { case Leaf(n) => n }
+def transientLeaf(): Weak<Tree> = weakRef(Leaf(64))
+def make(n: Int): String = {
+    mutable bytes = "x"
+    mutable j = 0
+    while (j < n) { bytes = bytes + bytes; j += 1 }
+    bytes
+}
+mutable ready = false
+mutable finished = false
+thread(() => {
+    ready = true
+    while (!finished) { () }
+    ()
+})
+while (!ready) { () }
+val keeper = Leaf(32)
+val first = weakRef(keeper)
+mutable i = 0
+while (i < 260) {
+    weakRef(keeper)
+    i += 1
+}
+val transient = transientLeaf()
+val chunk = make(16)
+mutable total = 0
+i = 0
+while (i < 1500) {
+    total += length(chunk + "x")
+    i += 1
+}
+println(total)
+println(weakAlive(first))
+println(weakAlive(transient))
+println(value(keeper))
+finished = true
+"#,
+    );
+    let binary = temp_path("weak_slices", if cfg!(windows) { "exe" } else { "bin" });
+    let result = build(&["--gc-log", "--gc-verify"], &source, &binary);
+    let _ = fs::remove_file(&source);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&binary, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(&binary);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"98305500\ntrue\nfalse\n32\n");
+    let stats = gc_stats(&stderr);
+    assert!(stats["weak_relocation_yields"] >= 2, "{stats:?}");
+    assert!(stats["weak_cleared"] > 0, "{stats:?}");
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
