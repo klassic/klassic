@@ -241,8 +241,26 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     load(a, Reg::X0, Reg::X1, o.pause_requested);
     let ready = a.new_label();
     a.branch(ready, BranchKind::CompareZero(Reg::X0));
-    call(a, t.block);
+    if l.pause_samples {
+        push(a, &CALLER[2..]);
+        call(a, l.flush_satb);
+        call(a, l.flush_remembered);
+        call(a, l.park_clock);
+        a.push(Reg::X0);
+        a.mov_imm64(Reg::X0, 0);
+        publish(a, Reg::X28, o.running, Reg::X0);
+    } else {
+        call(a, t.block);
+    }
     call(a, t.unblock);
+    if l.pause_samples {
+        a.pop(Reg::X0);
+        call(a, l.park_end);
+        for reg in CALLER[2..].iter().rev() {
+            a.pop(*reg);
+        }
+        a.pop_frame_record();
+    }
     a.bind(ready);
     ret(a, &CALLER[..2]);
 

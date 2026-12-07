@@ -29,9 +29,16 @@ release. Single-mutator builds without a rendezvous report zero for
 
 For exact percentiles, build with `--gc=generational --gc-log-format=json
 --gc-pause-samples`, then capture each program run's stderr. The direct
-collector emits up to 32,768 `pause` records at exit. The percentile tool
-rejects truncated runs and reports the post-warmup sample count and the
-nearest-rank p50, p99, p99.9 and maximum in nanoseconds.
+collector emits up to 32,768 `pause` records and 262,144 `park` records at
+exit. At a safepoint poll, park timing starts after the mutator flushes its
+buffers, just before it publishes its blocked state, and ends when it
+reenters managed execution.
+It includes the scheduler's wakeup delay. Threads
+already blocked in I/O or waiting for the registry gate emit no park record
+for those waits. Records identify the registry slot, which can be reused
+after a thread exits. The percentile tool rejects truncated runs and
+reports post-warmup sample counts and the nearest-rank p50, p99, p99.9 and
+maximum in nanoseconds. Use `--warmup-parks` to discard initial park events.
 
 ```sh
 python3 docs/gc/repro/global-pause-samples.py --warmup-samples 200 run-*.jsonl
@@ -59,8 +66,7 @@ the pause percentiles. The table pools two runs for each implementation.
 
 The shorter 15,000-allocation-per-mutator legacy run timed out at 90 seconds,
 so it yields no comparable legacy throughput. These are shared Linux
-measurements. The section 11 dedicated-machine matrix and per-mutator park
-samples remain open.
+measurements. The section 11 dedicated-machine matrix remains open.
 
 With `--gc-verify`, direct executables validate headers and published extents
 in both generations at exit. A second walk checks colored pointer fields and

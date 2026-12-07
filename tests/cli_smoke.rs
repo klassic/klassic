@@ -25247,9 +25247,8 @@ fn build_target_aarch64_apple_darwin_env_time_runs() {
 }
 
 /// On Apple Silicon a target-less `build` detects the host: programs
-/// inside the direct subset get the toolchain-free Mach-O backend
-/// (no libSystem linkage), and programs outside it silently fall
-/// back to the portable C backend. Both must run correctly.
+/// inside the direct subset get the generational Mach-O backend, and
+/// programs outside it fall back to the portable C backend.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn build_host_default_uses_direct_backend_with_c_fallback() {
@@ -25270,6 +25269,7 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
     let build_output = Command::new(klassic_bin())
         .args([
             "build",
+            "--gc-log",
             direct_source.to_str().expect("path should be utf-8"),
             "-o",
             direct_bin.to_str().expect("path should be utf-8"),
@@ -25281,13 +25281,6 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
         "host-default build should succeed\nstderr:\n{}",
         String::from_utf8_lossy(&build_output.stderr)
     );
-    let image = fs::read(&direct_bin).expect("output should exist");
-    assert!(
-        !image
-            .windows(b"libSystem".len())
-            .any(|window| window == b"libSystem"),
-        "direct-subset program should not be cc-linked"
-    );
     let run_output = Command::new(&direct_bin)
         .output()
         .expect("direct binary should run");
@@ -25295,6 +25288,10 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
     let _ = fs::remove_file(&direct_bin);
     assert!(run_output.status.success());
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "6765\n");
+    assert!(
+        String::from_utf8_lossy(&run_output.stderr).contains("gc[generational]:"),
+        "direct-subset program should use the generational collector"
+    );
 
     // String-manipulating program: outside the direct subset, so the
     // C fallback (cc + bundled runtime) must kick in transparently.

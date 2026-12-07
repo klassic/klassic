@@ -158,6 +158,8 @@ struct Runtime {
     safepoint_last_ns: u64,
     pause_sample_len: u64,
     pause_samples_dropped: u64,
+    park_sample_len: u64,
+    park_samples_dropped: u64,
     budget: u64,
     ry_lo: u64,
     ry_hi: u64,
@@ -355,6 +357,7 @@ struct Layout {
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
+    park_samples: u64,
     total: u64,
 }
 
@@ -379,8 +382,9 @@ const fn layout() -> Layout {
     let object_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
+    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let total = round_up(
-        pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
+        park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
         4096,
     );
     Layout {
@@ -399,12 +403,14 @@ const fn layout() -> Layout {
         object_starts,
         verify_starts,
         pause_samples,
+        park_samples,
         total,
     }
 }
 
 const L: Layout = layout();
 const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
+const PARK_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
 pub(crate) fn pause_sample_offsets() -> (i32, i32) {
@@ -414,9 +420,19 @@ pub(crate) fn pause_sample_offsets() -> (i32, i32) {
     )
 }
 
+pub(crate) fn park_sample_offsets() -> (i32, i32) {
+    (
+        d(L.park_samples as usize),
+        d(offset_of!(Runtime, park_sample_len)),
+    )
+}
+
 pub(crate) const PAUSE_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
 pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
+pub(crate) const PARK_SAMPLE_START: &[u8] =
+    br#"{"collector":"generational","event":"park","mutator_slot":"#;
+pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// End of the Young pages (heap offset); the Old region follows.
 pub(super) const YOUNG_END: u64 = (PAGES + 1) * HEAP_PAGE_BYTES;
@@ -573,6 +589,8 @@ pub(crate) struct Labels<T> {
     timing: bool,
     timed_stop: T,
     timed_start: T,
+    pub(crate) park_clock: T,
+    pub(crate) park_end: T,
     pub(crate) verify_heap: bool,
     pub(crate) pause_samples: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
@@ -656,6 +674,8 @@ impl<T: Copy> Labels<T> {
             timing: false,
             timed_stop: create(),
             timed_start: create(),
+            park_clock: create(),
+            park_end: create(),
             verify_heap: false,
             pause_samples: false,
             mutators: None,
@@ -821,6 +841,7 @@ pub(crate) fn emit<E: PortableAsm>(
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
+    pause::emit_mutator_park(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);

@@ -96,13 +96,26 @@ fn assert_json_gc_summary(stderr: &str) {
 }
 
 #[allow(dead_code)]
-fn assert_pause_samples(stderr: &str) {
+fn assert_pause_samples(stderr: &str) -> u64 {
     let mut events = stderr.lines();
     let summary = json_gc_summary(events.next().expect("summary record"));
     let mut count = 0;
     let mut stopped = 0;
     let mut safepoint = 0;
+    let mut parks = 0;
     for event in events {
+        if let Some(park) =
+            event.strip_prefix(r#"{"collector":"generational","event":"park","mutator_slot":"#)
+        {
+            let (slot, duration) = park
+                .strip_suffix('}')
+                .and_then(|fields| fields.split_once(r#", "park_ns":"#))
+                .expect("park sample");
+            assert!(slot.parse::<u64>().expect("mutator slot") < 64);
+            assert!(duration.parse::<u64>().expect("park duration") > 0);
+            parks += 1;
+            continue;
+        }
         let durations = event
             .strip_prefix(r#"{"collector":"generational","event":"pause","safepoint_ns":"#)
             .and_then(|rest| rest.strip_suffix('}'))
@@ -119,7 +132,10 @@ fn assert_pause_samples(stderr: &str) {
     assert_eq!(summary["global_stops"], count);
     assert_eq!(summary["safepoint_total_ns"], safepoint);
     assert_eq!(summary["stopped_total_ns"], stopped);
+    assert_eq!(summary["park_samples_dropped"], 0);
+    assert_eq!(summary["park_samples"], parks);
     assert!(count > 0);
+    parks
 }
 
 const GC_JSON_SOURCE: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -661,6 +677,70 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             "{mutators} mutators: {stats:?}"
         );
     }
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn allocating_mutator_can_pause_a_busy_mutator_without_sleep() {
+    let source = r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable entered = false
+mutable release = false
+thread(() => {
+    entered = true
+    while (!release) { () }
+    println("child")
+})
+while (!entered) { () }
+mutable total = 0
+mutable n = 1
+while (n <= 400) {
+    total += length(grow("x", n / 50 + 1))
+    n += 1
+}
+println(total)
+release = true
+"#;
+    let input = write_source("thr_safepoints", source);
+    let output = temp_path("thr_safepoints", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &["--gc-stress", "--gc-log-format=json", "--gc-pause-samples"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(&input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(&output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["2208", "child"]);
+    let stats = json_gc_summary(stderr.lines().next().expect("summary"));
+    assert!(stats["collections"] > 0, "{stats:?}");
+    assert!(stats["global_stops"] >= stats["collections"], "{stats:?}");
+    assert!(stats["safepoint_max_ns"] > 0, "{stats:?}");
+    assert!(
+        stats["safepoint_total_ns"] >= stats["safepoint_max_ns"],
+        "{stats:?}"
+    );
+    assert!(
+        stats["stopped_total_ns"] >= stats["stopped_max_ns"],
+        "{stats:?}"
+    );
+    assert!(assert_pause_samples(&stderr) > 0);
 }
 
 #[cfg(any(

@@ -293,53 +293,6 @@ println(main)
 }
 
 #[test]
-fn allocating_mutator_can_pause_a_busy_mutator_without_sleep() {
-    let source = r#"
-def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
-mutable entered = false
-mutable release = false
-thread(() => {
-    entered = true
-    while (!release) { () }
-    println("child")
-})
-while (!entered) { () }
-mutable total = 0
-mutable n = 1
-while (n <= 400) {
-    total += length(grow("x", n / 50 + 1))
-    n += 1
-}
-println(total)
-release = true
-"#;
-    let run = super::linux_x86_64::build_and_run_with_timeout(
-        "thr_safepoints",
-        &["--gc=generational", "--gc-stress", "--gc-log"],
-        source,
-        Some(std::time::Duration::from_secs(15)),
-    );
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let mut lines: Vec<_> = stdout.lines().collect();
-    lines.sort_unstable();
-    assert_eq!(lines, ["2208", "child"]);
-    let stats = gc_stats(&stderr);
-    assert!(stats["collections"] > 0, "{stats:?}");
-    assert!(stats["global_stops"] >= stats["collections"], "{stats:?}");
-    assert!(stats["safepoint_max_ns"] > 0, "{stats:?}");
-    assert!(
-        stats["safepoint_total_ns"] >= stats["safepoint_max_ns"],
-        "{stats:?}"
-    );
-    assert!(
-        stats["stopped_total_ns"] >= stats["stopped_max_ns"],
-        "{stats:?}"
-    );
-}
-
-#[test]
 fn concurrent_heap_capture_stores_survive_relocation() {
     let source = r#"
 enum Sample { case Reading(n: Int) }

@@ -4668,7 +4668,6 @@ struct NativeCodeGenerator {
     gc_pause_total_ns: DataLabel,
     /// Scratch `timespec` (two i64) for the pause-timing clock_gettime
     /// calls; only touched when `gc_log` is set.
-    gc_pause_timespec: DataLabel,
     /// Monotonic nanoseconds captured at a collection's entry, read
     /// back at its exit to compute the pause. Single-threaded and
     /// `gc_collect` never re-enters, so a global cell is safe.
@@ -4985,7 +4984,6 @@ impl NativeCodeGenerator {
         let gc_bytes_allocated = asm.data_label_with_i64s(&[0]);
         let gc_pause_max_ns = asm.data_label_with_i64s(&[0]);
         let gc_pause_total_ns = asm.data_label_with_i64s(&[0]);
-        let gc_pause_timespec = asm.data_label_with_i64s(&[0, 0]);
         let gc_pause_start_ns = asm.data_label_with_i64s(&[0]);
         let random_state = asm.data_label_with_i64s(&[0]);
         let gc_alloc = asm.create_text_label();
@@ -5149,7 +5147,6 @@ impl NativeCodeGenerator {
             gc_bytes_allocated,
             gc_pause_max_ns,
             gc_pause_total_ns,
-            gc_pause_timespec,
             gc_pause_start_ns,
             gc_log: false,
             gc_log_json: false,
@@ -40317,13 +40314,26 @@ impl NativeCodeGenerator {
             self.asm.call_label(self.windows_runtime().win_monotonic_ns);
             return;
         }
-        self.emit_clock_gettime(self.gc_pause_timespec);
-        self.asm.mov_data_addr(Reg::Rcx, self.gc_pause_timespec);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 0); // tv_sec
+        self.asm.sub_reg_imm8(Reg::Rsp, 16);
+        self.emit_syscall_number(PlatformSyscall::ClockGettime);
+        self.asm
+            .mov_imm64(Reg::Rdi, self.platform.clock_monotonic());
+        self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+        self.asm.syscall();
+        let available = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, available);
+        let message = b"klassic gc: monotonic clock failed\n";
+        let diagnostic = self.asm.data_label_with_bytes(message);
+        self.emit_write_data(self.platform.stderr_fd(), diagnostic, message.len());
+        self.emit_exit_code(1);
+        self.asm.bind_text_label(available);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0); // tv_sec
         self.asm.mov_imm64(Reg::R8, 1_000_000_000);
         self.asm.imul_reg_reg(Reg::Rax, Reg::R8);
-        self.asm.load_ptr_disp32(Reg::R8, Reg::Rcx, 8); // tv_nsec
+        self.asm.load_ptr_disp32(Reg::R8, Reg::Rsp, 8); // tv_nsec
         self.asm.add_reg_reg(Reg::Rax, Reg::R8);
+        self.asm.add_reg_imm32(Reg::Rsp, 16);
     }
 
     /// One `<label><number>` field of the `--gc-log` exit report,
@@ -40733,6 +40743,19 @@ impl NativeCodeGenerator {
         }
         let windows_sleep = windows_tls.map(|_| self.windows_runtime().win_sleep);
         let data_bytes = self.asm.thread_data_bytes();
+        let flush_mutator_buffers = |asm: &mut Assembler| {
+            for (top, flush) in [
+                (o.satb_top, labels.flush_satb),
+                (o.remembered_top, labels.flush_remembered),
+            ] {
+                let empty = asm.create_text_label();
+                asm.load_local_mutator_word(Reg::Rax, top);
+                asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                asm.jcc_label(Condition::Equal, empty);
+                asm.call_label(flush);
+                asm.bind_text_label(empty);
+            }
+        };
         if let Some(h) = hooks {
             let wait = self.asm.create_text_label();
             let next = self.asm.create_text_label();
@@ -40814,8 +40837,20 @@ impl NativeCodeGenerator {
                 .load_ptr_disp32(Reg::Rax, Reg::Rax, o.pause_requested);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, done);
-            self.asm.call_label(t.block);
+            if labels.pause_samples {
+                flush_mutator_buffers(&mut self.asm);
+                self.asm.call_label(labels.park_clock);
+                self.asm.push_reg(Reg::Rax);
+                self.asm.mov_imm64(Reg::Rax, 0);
+                self.asm.store_local_mutator_word(o.running, Reg::Rax);
+            } else {
+                self.asm.call_label(t.block);
+            }
             self.asm.call_label(t.unblock);
+            if labels.pause_samples {
+                self.asm.pop_reg(Reg::Rax);
+                self.asm.call_label(labels.park_end);
+            }
             self.asm.bind_text_label(done);
             self.asm.pop_reg(Reg::Rax);
             self.asm.ret();
@@ -41182,18 +41217,7 @@ impl NativeCodeGenerator {
         // ---- block and unblock: leave and re-enter the managed heap. ----
         self.asm.bind_text_label(t.block);
         if hooks.is_some() {
-            let no_satb = self.asm.create_text_label();
-            self.asm.load_local_mutator_word(Reg::Rax, o.satb_top);
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::Equal, no_satb);
-            self.asm.call_label(labels.flush_satb);
-            self.asm.bind_text_label(no_satb);
-            let empty = self.asm.create_text_label();
-            self.asm.load_local_mutator_word(Reg::Rax, o.remembered_top);
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::Equal, empty);
-            self.asm.call_label(labels.flush_remembered);
-            self.asm.bind_text_label(empty);
+            flush_mutator_buffers(&mut self.asm);
         }
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.store_local_mutator_word(o.running, Reg::Rax);
@@ -41486,17 +41510,31 @@ impl NativeCodeGenerator {
         let label = self.asm.data_label_with_bytes(end);
         self.emit_write_data(self.platform.stderr_fd(), label, end.len());
         if self.gc_pause_samples {
-            self.emit_generational_pause_samples(cell);
+            use gc_codegen::production::{
+                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+                park_sample_offsets, pause_sample_offsets,
+            };
+            self.emit_generational_timing_samples(
+                cell,
+                pause_sample_offsets(),
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+            );
+            self.emit_generational_timing_samples(
+                cell,
+                park_sample_offsets(),
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+            );
         }
     }
 
-    fn emit_generational_pause_samples(&mut self, cell: DataLabel) {
-        use gc_codegen::production::{
-            PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-            pause_sample_offsets,
-        };
+    fn emit_generational_timing_samples(
+        &mut self,
+        cell: DataLabel,
+        (samples, len): (i32, i32),
+        fields: [&[u8]; 2],
+    ) {
+        use gc_codegen::production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
         let fd = self.platform.stderr_fd();
-        let (samples, len) = pause_sample_offsets();
         let next = self.asm.create_text_label();
         let done = self.asm.create_text_label();
         self.asm.push_reg(Reg::R12);
@@ -41508,7 +41546,7 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(next);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);
-        for (offset, prefix) in [(0, PAUSE_SAMPLE_START), (8, PAUSE_SAMPLE_STOPPED)] {
+        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
             let label = self.asm.data_label_with_bytes(prefix);
             self.emit_write_data(fd, label, prefix.len());
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);

@@ -210,3 +210,74 @@ fn record_sample<E: PortableAsm>(a: &mut E) {
     super::copy::bump(a, offset_of!(Runtime, pause_samples_dropped), R::V1);
     a.bind_text_label(done);
 }
+
+/// The poll hook brackets its park/unpark protocol with these leaves.
+/// Native I/O and registry waits use the uninstrumented protocol leaves.
+pub(super) fn emit_mutator_park<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    if !l.pause_samples || l.mutators.is_none() {
+        a.bind_text_label(l.park_clock);
+        a.bind_text_label(l.park_end);
+        a.ret();
+        return;
+    }
+    a.bind_text_label(l.park_clock);
+    for reg in SAVED.into_iter().skip(1) {
+        a.push_reg(reg);
+    }
+    a.plat_read_monotonic_ns();
+    for reg in SAVED.into_iter().skip(1).rev() {
+        a.pop_reg(reg);
+    }
+    a.ret();
+
+    let retry = a.create_text_label();
+    let full = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(l.park_end); // V0 = start timestamp
+    a.push_reg(R::V3);
+    for reg in SAVED {
+        a.push_reg(reg);
+    }
+    a.push_reg(R::V0);
+    a.call_label(l.park_clock);
+    a.pop_reg(R::V6);
+    a.sub_reg_reg(R::V0, R::V6);
+    a.mov_reg_reg(R::V6, R::V0); // duration
+    super::load_runtime(a, runtime);
+    let (samples, len) = super::park_sample_offsets();
+    a.mov_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, len);
+    a.bind_text_label(retry);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, super::PARK_SAMPLE_CAPACITY as i32);
+    a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.add_reg_imm32(R::V2, 1);
+    a.atomic_compare_exchange(R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, retry);
+    // Each reservation owns one slot. Reporting starts after mutator join.
+    a.shl_reg_imm8(R::V7, super::PAUSE_SAMPLE_BYTES.trailing_zeros() as u8);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, samples);
+    a.load_mutator_word(R::V2, R::V3, 0, super::threads::TH_SELF);
+    a.sub_reg_reg(R::V2, R::V3);
+    a.sub_reg_imm32(R::V2, d(super::RT_THREADS));
+    a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
+    a.store_ptr_disp32(R::V7, 0, R::V2);
+    a.store_ptr_disp32(R::V7, 8, R::V6);
+    a.jmp_label(done);
+    a.bind_text_label(full);
+    a.increment_shared_word(R::V3, d(offset_of!(Runtime, park_samples_dropped)), R::V1);
+    a.bind_text_label(done);
+    for reg in SAVED.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.pop_reg(R::V3);
+    a.ret();
+}

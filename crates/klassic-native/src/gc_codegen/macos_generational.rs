@@ -304,7 +304,20 @@ impl Emitter {
         }
         self.asm.emit_write_rodata(super::STDERR_FD, end);
         if self.gc_pause_samples {
-            self.emit_generational_pause_samples(cell);
+            use production::{
+                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+                park_sample_offsets, pause_sample_offsets,
+            };
+            self.emit_generational_timing_samples(
+                cell,
+                pause_sample_offsets(),
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+            );
+            self.emit_generational_timing_samples(
+                cell,
+                park_sample_offsets(),
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+            );
         }
     }
 
@@ -319,13 +332,14 @@ impl Emitter {
         self.asm.add_sp_imm(32);
     }
 
-    fn emit_generational_pause_samples(&mut self, cell: super::DataLabel) {
-        use production::{
-            PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-            pause_sample_offsets,
-        };
+    fn emit_generational_timing_samples(
+        &mut self,
+        cell: super::DataLabel,
+        (samples, len): (i32, i32),
+        fields: [&[u8]; 2],
+    ) {
+        use production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
         let fd = super::STDERR_FD;
-        let (samples, len) = pause_sample_offsets();
         let next = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.push(Reg::X19);
@@ -337,7 +351,7 @@ impl Emitter {
         self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
         self.asm.bind(next);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
-        for (offset, prefix) in [(0, PAUSE_SAMPLE_START), (8, PAUSE_SAMPLE_STOPPED)] {
+        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
             self.asm.emit_write_rodata(fd, prefix);
             self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
             self.emit_gc_stat_digits();

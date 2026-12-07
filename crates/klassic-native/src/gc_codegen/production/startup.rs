@@ -11,7 +11,14 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.bind_text_label(l.startup);
     a.push_reg(R::V3);
     // Metadata mapping; the runtime block sits at its start.
-    a.mov_imm64(R::V7, L.total);
+    a.mov_imm64(
+        R::V7,
+        if l.pause_samples {
+            L.total
+        } else {
+            super::round_up(L.pause_samples, 4096)
+        },
+    );
     a.call_label(l.map);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);

@@ -36,7 +36,7 @@ use std::mem::{offset_of, size_of};
 /// Thread records (the main thread is record 0).
 pub(crate) const MAX_THREADS: u64 = 64;
 /// Words per record.
-const RECORD_SHIFT: u8 = 10;
+pub(super) const RECORD_SHIFT: u8 = 10;
 pub(super) const RECORD_WORDS: usize = (1 << RECORD_SHIFT) / size_of::<u64>();
 const _: () = assert!(RECORD_WORDS * 8 == 1 << RECORD_SHIFT);
 
