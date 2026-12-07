@@ -3,18 +3,18 @@
 //! outside the managed mapping is encoded as an address shifted by one with
 //! bit zero set, so even an odd external address can round-trip.
 use super::{
-    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_OLD_BASE, RT_SPACE_BASE,
-    YOUNG_END, copy::HEADER, d, load_runtime,
+    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_OLD_BASE, RT_REMSET_EPOCH,
+    RT_SPACE_BASE, YOUNG_END, copy::HEADER, d, load_runtime,
 };
-use crate::gc_abi::REMAP_MASK;
+use crate::gc_abi::{REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 /// Lowest heap offset of a Young payload (first page + one header).
 const YOUNG_LOW: i32 = HEAP_PAGE as i32 + HEADER;
 
-fn inactive_epoch_bits() -> u64 {
-    super::color() & !u64::from(REMAP_MASK)
+fn mark_bits() -> u64 {
+    super::color() & !u64::from(REMAP_MASK | REMEMBERED_MASK)
 }
 
 /// Publish the two-bit combination of active Young and Old halves as a
@@ -36,7 +36,7 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(old_first);
     a.mov_imm64(R::V0, 1 << 12);
     a.shl_reg_count(R::V0);
-    a.mov_imm64(R::V2, inactive_epoch_bits());
+    a.mov_imm64(R::V2, mark_bits() | u64::from(REMEMBERED_MASK));
     a.or_reg_reg(R::V0, R::V2);
     a.store_ptr_disp32(R::V3, d(RT_FIELD_COLOR), R::V0);
 }
@@ -58,12 +58,16 @@ pub(super) fn heap_offset<E: PortableAsm>(a: &mut E, value: R, scratch: R, outsi
 pub(super) fn field_offset<E: PortableAsm>(a: &mut E, value: R, out: R, outside: E::TextLabel) {
     let valid = a.create_text_label();
     a.mov_reg_reg(out, value);
+    a.and_reg_imm32(out, i32::from(REMEMBERED_MASK));
+    a.test_reg_reg(out, out);
+    a.jcc_label(C::Equal, outside);
+    a.mov_reg_reg(out, value);
     // Include the low four offset bits in the comparison. A valid payload
     // address is 16-byte aligned, so only metadata may remain.
-    a.and_reg_imm32(out, 0xfffff);
+    a.and_reg_imm32(out, 0xfffff & !i32::from(REMEMBERED_MASK));
     // A slot to an unmoved object can keep an earlier color across flips.
     for bit in 12..16 {
-        a.cmp_reg_imm32(out, (inactive_epoch_bits() | 1 << bit) as i32);
+        a.cmp_reg_imm32(out, (mark_bits() | 1 << bit) as i32);
         a.jcc_label(C::Equal, valid);
     }
     a.jmp_label(outside);
@@ -309,6 +313,17 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, done);
     young_field_offset(a, R::V6, R::V0, done);
     super::remset::record_store(a, l);
+    // Certify only the word this store published, and only after recording
+    // the slot. A loser can leave the newer value to its own writer.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+    a.and_reg_imm32(R::V1, 1);
+    a.mov_imm64(R::V2, 1 << REMEMBERED_MASK.trailing_zeros());
+    a.shl_reg_count(R::V2);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.mov_reg_reg(R::V1, R::V6);
+    a.and_reg_imm32(R::V1, !i32::from(REMEMBERED_MASK));
+    a.or_reg_reg(R::V1, R::V2);
+    a.atomic_compare_exchange(R::V7, R::V1);
     a.bind_text_label(done);
     a.load_ptr_disp32(R::V6, R::V7, 0);
     decode_field(a, R::V6, R::V1);

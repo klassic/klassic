@@ -393,6 +393,40 @@ fn young_promotion_reserve_excludes_unused_page_tails() {
 }
 
 #[test]
+fn remembered_field_colors_follow_the_young_epoch() {
+    use crate::gc_abi::REMEMBERED_MASK;
+    use crate::gc_codegen::production::test_support::emit_collection;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, 0);
+        h.root(0);
+        h.gc_until(2);
+        h.settle();
+        h.report("holder_is_old", |h| h.is_old(Src::Root(0)));
+        h.alloc(1, 16, 1);
+        h.store(Src::Root(0), 0, Src::Raw(1), true);
+        h.report("even_epoch", |h| h.load(Src::Root(0), 0));
+        emit_collection(h.g, &h.l);
+        h.load_barriered(Src::Root(0), 0);
+        h.report("healed_without_certificate", |h| h.load(Src::Root(0), 0));
+        h.settle();
+        h.alloc(1, 16, 2);
+        h.store(Src::Root(0), 0, Src::Raw(2), true);
+        h.report("odd_epoch", |h| h.load(Src::Root(0), 0));
+    }
+    let result = run(probe, 0, false);
+    let color = |key| result.get(key) as u64 & u64::from(REMEMBERED_MASK);
+    assert_eq!(result.get("holder_is_old"), 1);
+    assert_eq!(color("even_epoch"), 0x10);
+    assert_eq!(
+        color("healed_without_certificate"),
+        u64::from(REMEMBERED_MASK)
+    );
+    assert_eq!(color("odd_epoch"), 0x20);
+}
+
+#[test]
 fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
     use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};
@@ -438,7 +472,7 @@ fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
         u64::from(
             PhaseSnapshot::new(Phase::Idle, Phase::Idle, parity << 2, 0)
                 .unwrap()
-                .color(),
+                .color_unremembered(),
         )
     };
     assert!(before >> 16 >= HEAP_PAGE_BYTES);
