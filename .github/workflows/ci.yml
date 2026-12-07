@@ -57,6 +57,14 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Generational pause times on arm64 hardware
+        # A measurement, not a speed gate: it fails only when a workload
+        # prints the wrong output. The collector lines in this step's log
+        # are the only pause times read on arm64 hardware.
+        run: |
+          cargo build --release
+          KLASSIC=target/release/klassic bash docs/gc/repro/pause-report.sh 3
+
   # Windows x86_64 job. This is the execution runner for the direct
   # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
   # are cfg-gated to Windows, so the generated machine code is
