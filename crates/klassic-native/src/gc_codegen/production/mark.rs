@@ -1,8 +1,8 @@
 //! M-G6 step 4: concurrent marking (worker builds only).
 //!
-//! A short mark-start pause (the worker stopped) marks the referents of
-//! the collection-literal cells and records which frame cells are live.
-//! The worker then marks those cells and traces the heap in budgeted quanta
+//! A short mark-start pause (the worker stopped) records which RootCells
+//! are live and visits any roots still held in raw shadow-stack slots.
+//! The worker then scans RootCells and traces the heap in budgeted quanta
 //! while the mutator runs. The previous reclamation job clears the bitmap.
 //! Objects allocated during marking are born marked. The SATB barrier
 //! records overwritten references, and mutators publish their batches

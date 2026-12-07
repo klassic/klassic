@@ -4772,7 +4772,7 @@ struct NativeCodeGenerator {
     /// collector can trace and update -- a `.data` cell is invisible to it
     /// otherwise, and the element would be stale the first time a collection
     /// moved the object.
-    literal_root_cells: Vec<DataLabel>,
+    literal_root_cells: BTreeSet<DataLabel>,
     /// Captured variables that cannot be assigned from a spawned thread.
     thread_frozen_vars: HashSet<usize>,
     boxed_thread_vars: HashSet<usize>,
@@ -5220,7 +5220,7 @@ impl NativeCodeGenerator {
             gc_shadow_push,
             gc_shadow_pop,
             literal_root_seed,
-            literal_root_cells: Vec::new(),
+            literal_root_cells: BTreeSet::new(),
             thread_frozen_vars: HashSet::new(),
             boxed_thread_vars: HashSet::new(),
             can_spawn_mutators: false,
@@ -9299,8 +9299,7 @@ impl NativeCodeGenerator {
                     self.emit_runtime_string_to_heap_string(data, len);
                 }
                 FrameStatic::Word { cell, .. } => {
-                    self.asm.mov_data_addr(Reg::R10, cell);
-                    self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                    self.emit_load_literal_cell(Reg::Rax, cell);
                 }
             }
             self.store_var_slot(*slot, Reg::Rax);
@@ -12877,12 +12876,12 @@ impl NativeCodeGenerator {
         }
         // A GC pointer spills the same way, but its cell also has to be a
         // root: the collector traces and *moves* what it points at, and a
-        // plain `.data` cell is invisible to both walks. `emit_literal_root_seed`
-        // pushes one shadow-stack entry per cell at startup.
+        // plain `.data` cell is invisible to both walks. Register the slot
+        // before emitting its store so it can use the RootCell barrier.
         if value == NativeValue::HeapPointer {
             let slot = self.asm.data_label_with_i64s(&[0]);
+            self.literal_root_cells.insert(slot);
             self.emit_store_rax_to_data_slot(slot);
-            self.literal_root_cells.push(slot);
             // The value itself does not say which enum it is; the marker the
             // lowering leaves does, and it published the shape just now.
             if let Some(shape) = self.pending_enum_shape.clone() {
@@ -12952,8 +12951,7 @@ impl NativeCodeGenerator {
         match value {
             CompiledLiteralValue::Native(value) => value,
             CompiledLiteralValue::Scalar { value, slot } => {
-                self.asm.mov_data_addr(Reg::R10, slot);
-                self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                self.emit_load_literal_cell(Reg::Rax, slot);
                 // Taking an element out of a collection has to republish what
                 // the element is, the way constructing one does: a heap
                 // pointer alone does not say which enum it names, so without
@@ -14091,8 +14089,7 @@ impl NativeCodeGenerator {
                 )?;
             }
             CompiledLiteralValue::Scalar { value, slot } => {
-                self.asm.mov_data_addr(Reg::R10, slot);
-                self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                self.emit_load_literal_cell(Reg::Rax, slot);
                 match value {
                     NativeValue::Int => self.emit_append_i64_rax_to_runtime_buffer_offset_label(
                         data,
@@ -15487,16 +15484,18 @@ impl NativeCodeGenerator {
             captures: lambda.captures,
             runtime_captures: lambda.runtime_captures,
         };
-        if self.dynamic_control_depth > 0
-            && self.mergeable_dynamic_branch_depth == 0
-            && self.queued_thread_captures_current_scope(&queued_thread)
-        {
-            return Err(unsupported(
-                span,
-                "native thread capturing dynamic branch locals",
-            ));
-        }
         let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.threads) else {
+            // Queued threads would read the parent's reclaimed frame slots.
+            // A native thread gets its own copy before the scope can exit.
+            if self.dynamic_control_depth > 0
+                && self.mergeable_dynamic_branch_depth == 0
+                && self.queued_thread_captures_current_scope(&queued_thread)
+            {
+                return Err(unsupported(
+                    span,
+                    "native thread capturing dynamic branch locals",
+                ));
+            }
             self.queued_threads.push(queued_thread);
             return Ok(NativeValue::Unit);
         };
@@ -18961,8 +18960,7 @@ impl NativeCodeGenerator {
     ) -> Option<NativeValue> {
         match source {
             CompiledLiteralValue::Scalar { value, slot } if value == output_value => {
-                self.asm.mov_data_addr(Reg::R10, slot);
-                self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                self.emit_load_literal_cell(Reg::Rax, slot);
                 Some(value)
             }
             CompiledLiteralValue::Native(value) => self
@@ -19972,8 +19970,7 @@ impl NativeCodeGenerator {
 
             match val_slot {
                 CompiledLiteralValue::Scalar { value: _, slot } => {
-                    self.asm.mov_data_addr(Reg::R10, slot);
-                    self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                    self.emit_load_literal_cell(Reg::Rax, slot);
                     self.emit_store_rax_to_data_slot(result_slot);
                 }
                 CompiledLiteralValue::Native(slot_value) if value_is_string => {
@@ -25427,8 +25424,49 @@ impl NativeCodeGenerator {
     }
 
     fn emit_store_rax_to_data_slot(&mut self, slot: DataLabel) {
-        self.asm.mov_data_addr(Reg::R10, slot);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        if let Some(store) = self
+            .permanent_literal_roots(slot)
+            .map(|labels| labels.root_store)
+        {
+            self.asm.push_reg(Reg::Rcx);
+            self.asm.mov_data_addr(Reg::Rcx, slot);
+            self.asm.call_label(store);
+            self.asm.pop_reg(Reg::Rcx);
+        } else {
+            self.asm.mov_data_addr(Reg::R10, slot);
+            self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        }
+    }
+
+    fn permanent_literal_roots(
+        &self,
+        slot: DataLabel,
+    ) -> Option<&gc_codegen::production::Labels<TextLabel>> {
+        self.gc_gen
+            .as_ref()
+            .filter(|_| self.literal_root_cells.contains(&slot))
+            .map(|runtime| &runtime.labels)
+    }
+
+    fn emit_load_literal_cell(&mut self, dst: Reg, slot: DataLabel) {
+        if let Some(load) = self
+            .permanent_literal_roots(slot)
+            .map(|labels| labels.root_load)
+        {
+            if dst != Reg::Rax {
+                self.asm.push_reg(Reg::Rax);
+            }
+            self.asm.mov_data_addr(Reg::Rax, slot);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+            self.asm.call_label(load);
+            if dst != Reg::Rax {
+                self.asm.mov_reg_reg(dst, Reg::Rax);
+                self.asm.pop_reg(Reg::Rax);
+            }
+        } else {
+            self.asm.mov_data_addr(Reg::R10, slot);
+            self.asm.load_ptr_disp32(dst, Reg::R10, 0);
+        }
     }
 
     fn record_value_matches_runtime_record_shape(
@@ -29878,10 +29916,8 @@ impl NativeCodeGenerator {
         // `%(Sm(1) Sm(1) Nn)` printed all three. `gc_deep_equal` is the same
         // routine `==` and `assertResult` use on a heap value.
         if expected_value == NativeValue::HeapPointer && actual_value == NativeValue::HeapPointer {
-            self.asm.mov_data_addr(Reg::R10, expected_slot);
-            self.asm.load_ptr_disp32(Reg::Rdi, Reg::R10, 0);
-            self.asm.mov_data_addr(Reg::R10, actual_slot);
-            self.asm.load_ptr_disp32(Reg::Rsi, Reg::R10, 0);
+            self.emit_load_literal_cell(Reg::Rdi, expected_slot);
+            self.emit_load_literal_cell(Reg::Rsi, actual_slot);
             self.asm.call_label(self.gc_deep_equal);
             return;
         }
@@ -33300,8 +33336,7 @@ impl NativeCodeGenerator {
                 self.bind_constant(binding.to_string(), value);
             }
             CompiledLiteralValue::Scalar { value, slot } => {
-                self.asm.mov_data_addr(Reg::R10, slot);
-                self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                self.emit_load_literal_cell(Reg::Rax, slot);
                 let slot = self.allocate_slot(binding.to_string(), value);
                 self.store_var_slot(slot, Reg::Rax);
             }
@@ -34131,8 +34166,7 @@ impl NativeCodeGenerator {
         match value {
             CompiledLiteralValue::Native(value) => self.emit_print_value_fragment(fd, value, span),
             CompiledLiteralValue::Scalar { value, slot } => {
-                self.asm.mov_data_addr(Reg::R10, slot);
-                self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                self.emit_load_literal_cell(Reg::Rax, slot);
                 self.emit_print_value_fragment(fd, value, span);
             }
         }
@@ -40589,6 +40623,13 @@ impl NativeCodeGenerator {
         const WAKE: u64 = 129;
         let o = gc_codegen::production::thread_offsets();
         let chunk = CELLS * o.cell_bytes;
+        let literal_count = self.literal_root_cells.len() as i32;
+        let literal_bytes = literal_count * o.cell_bytes;
+        let literal_offsets: Vec<_> = self
+            .literal_root_cells
+            .iter()
+            .map(|&cell| i64::from(self.asm.thread_data_offset(cell)))
+            .collect();
         let saved = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
         // rbx = the runtime block.
@@ -40765,6 +40806,7 @@ impl NativeCodeGenerator {
         let find = self.asm.create_text_label();
         let found = self.asm.create_text_label();
         let too_many = self.asm.create_text_label();
+        let too_many_roots = self.asm.create_text_label();
         let failed = self.asm.create_text_label();
         let have_cells = self.asm.create_text_label();
         let have_stack = self.asm.create_text_label();
@@ -40796,6 +40838,12 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::NotEqual, find);
         self.asm.jmp_label(too_many);
         self.asm.bind_text_label(found);
+        // Leave the sentinel at index zero and reject captures that would
+        // extend past the fixed child RootCell array.
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
+        self.asm.add_reg_imm32(Reg::Rax, literal_count);
+        self.asm.cmp_reg_imm32(Reg::Rax, CELLS);
+        self.asm.jcc_label(Condition::AboveOrEqual, too_many_roots);
         // The collector visits records [0, high).
         let seen = self.asm.create_text_label();
         self.asm.mov_reg_reg(Reg::Rax, Reg::R15);
@@ -40839,6 +40887,27 @@ impl NativeCodeGenerator {
         self.asm.load_fs_u64(Reg::Rsi, o.data);
         self.asm.mov_imm64(Reg::Rcx, data_bytes as u64);
         self.asm.rep_movsb();
+        if !literal_offsets.is_empty() {
+            let offsets = self.asm.data_label_with_i64s(&literal_offsets);
+            let copy_literal = self.asm.create_text_label();
+            self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.data);
+            self.asm.load_ptr_disp32(Reg::Rdi, Reg::R15, o.cells);
+            self.asm.mov_data_addr(Reg::R8, offsets);
+            self.asm.mov_imm64(Reg::R9, literal_count as u64);
+            self.asm.bind_text_label(copy_literal);
+            // The inherited slots still point into the parent's RootCells.
+            // Heal each value and install a private root before publication.
+            self.asm.load_ptr_disp32(Reg::R10, Reg::R8, 0);
+            self.asm.add_reg_reg(Reg::R10, Reg::Rsi);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+            self.asm.call_label(root_load);
+            self.asm.add_reg_imm32(Reg::Rdi, o.cell_bytes);
+            self.asm.store_ptr_disp32(Reg::Rdi, 0, Reg::Rax);
+            self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rdi);
+            self.asm.add_reg_imm32(Reg::R8, 8);
+            self.asm.sub_reg_imm8(Reg::R9, 1);
+            self.asm.jcc_label(Condition::NotEqual, copy_literal);
+        }
         // Deep recursion on this stack stops at its floor, like the main
         // thread's.
         self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.stack);
@@ -40871,6 +40940,7 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::R11, Reg::R9);
         self.asm.add_reg_imm32(Reg::R11, 1);
         self.asm.shl_reg_imm8(Reg::R11, 5);
+        self.asm.add_reg_imm32(Reg::R11, literal_bytes);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::R11, Reg::Rcx);
         self.asm.store_ptr_disp32(Reg::R11, 0, Reg::Rax);
@@ -40882,6 +40952,7 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(captured);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
         self.asm.shl_reg_imm8(Reg::Rax, 5);
+        self.asm.add_reg_imm32(Reg::Rax, literal_bytes);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
@@ -40935,6 +41006,11 @@ impl NativeCodeGenerator {
             t.too_many_text,
             TOO_MANY_THREADS_TEXT.len(),
         );
+        self.asm.jmp_label(failed);
+        self.asm.bind_text_label(too_many_roots);
+        const TOO_MANY_ROOTS: &[u8] = b"generational GC: too many native thread roots\n";
+        let message = self.asm.data_label_with_bytes(TOO_MANY_ROOTS);
+        self.emit_write_data(self.platform.stderr_fd(), message, TOO_MANY_ROOTS.len());
         self.asm.bind_text_label(failed);
         self.asm.mov_imm64(Reg::Rdi, 1);
         self.asm.mov_imm64(Reg::Rax, 231); // exit_group
@@ -42086,25 +42162,16 @@ impl NativeCodeGenerator {
     fn emit_literal_root_seed(&mut self) {
         let entry = self.literal_root_seed;
         if let Some(runtime) = &self.gc_gen {
-            // --gc=generational: no shadow stack; evacuation visits each
-            // cell through `literals` and rewrites its payload address.
-            let (literals, forward) = (runtime.labels.literals, runtime.labels.forward_cell_entry);
-            let data = runtime.data.runtime;
-            let threads = runtime.threads.is_some();
-            let cells = self.literal_root_cells.clone();
+            let literals = runtime.labels.literals;
+            let adopt = runtime.labels.root_adopt;
             self.asm.bind_text_label(entry);
+            // These cells remain below all scoped frame roots.
+            for &cell in &self.literal_root_cells {
+                self.asm.mov_data_addr(Reg::Rax, cell);
+                self.asm.call_label(adopt);
+            }
             self.asm.ret();
             self.asm.bind_text_label(literals);
-            if threads {
-                if !cells.is_empty() {
-                    self.emit_thread_literal_cells(&cells, data, forward);
-                }
-            } else {
-                for cell in cells {
-                    self.asm.mov_data_addr(Reg::Rax, cell);
-                    self.asm.call_label(forward);
-                }
-            }
             self.asm.ret();
             return;
         }
@@ -42114,60 +42181,6 @@ impl NativeCodeGenerator {
             self.asm.call_label(self.gc_shadow_push);
         }
         self.asm.ret();
-    }
-
-    /// Visit every live mutator's collection-literal cells in the pause.
-    fn emit_thread_literal_cells(
-        &mut self,
-        cells: &[DataLabel],
-        runtime: DataLabel,
-        forward: TextLabel,
-    ) {
-        let o = gc_codegen::production::thread_offsets();
-        let offsets: Vec<i64> = cells
-            .iter()
-            .map(|&cell| i64::from(self.asm.thread_data_offset(cell)))
-            .collect();
-        let table = self.asm.data_label_with_i64s(&offsets);
-        let records = self.asm.create_text_label();
-        let each = self.asm.create_text_label();
-        let next = self.asm.create_text_label();
-        let done = self.asm.create_text_label();
-        self.asm.push_reg(Reg::Rbx);
-        self.asm.mov_data_addr(Reg::Rbx, runtime);
-        self.asm.load_ptr_disp32(Reg::Rbx, Reg::Rbx, 0);
-        // rcx = record, rdx = records left, r8 = next offset, r9 = cells left.
-        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rbx);
-        self.asm.add_reg_imm32(Reg::Rcx, o.threads);
-        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.high);
-        self.asm.bind_text_label(records);
-        self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
-        self.asm.jcc_label(Condition::Equal, done);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, o.state);
-        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.asm.jcc_label(Condition::Equal, next);
-        self.asm.mov_data_addr(Reg::R8, table);
-        self.asm.mov_imm64(Reg::R9, cells.len() as u64);
-        self.asm.bind_text_label(each);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R8, 0);
-        self.asm.load_ptr_disp32(Reg::R10, Reg::Rcx, o.data);
-        self.asm.add_reg_reg(Reg::Rax, Reg::R10);
-        for reg in [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9] {
-            self.asm.push_reg(reg);
-        }
-        self.asm.call_label(forward);
-        for reg in [Reg::R9, Reg::R8, Reg::Rdx, Reg::Rcx] {
-            self.asm.pop_reg(reg);
-        }
-        self.asm.add_reg_imm32(Reg::R8, 8);
-        self.asm.sub_reg_imm8(Reg::R9, 1);
-        self.asm.jcc_label(Condition::NotEqual, each);
-        self.asm.bind_text_label(next);
-        self.asm.add_reg_imm32(Reg::Rcx, o.record_bytes);
-        self.asm.sub_reg_imm8(Reg::Rdx, 1);
-        self.asm.jmp_label(records);
-        self.asm.bind_text_label(done);
-        self.asm.pop_reg(Reg::Rbx);
     }
 
     /// Emit `gc_shadow_top -= count` so a closing scope drops its
@@ -44656,7 +44669,7 @@ enum CallOrigin {
     Lowering,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct DataLabel(usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

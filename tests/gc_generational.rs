@@ -364,6 +364,57 @@ fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
     );
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn collection_literal_roots_survive_recursive_relocation() {
+    let source = "
+            enum Item { case Box(n: Int) }
+            def value(x: Item): Int = x match { case Box(n) => n }
+            def sum(n: Int): Int = {
+              val items = [Box(n), Box(n + 1), Box(n + 2)]
+              val subtotal = if (n == 0) 0 else sum(n - 1)
+              println(items.map((x) => value(x)))
+              subtotal + 1
+            }
+            println(sum(30))
+        ";
+    let expected = evaluate("literal_recursion", source);
+    let input = write_source("literal_recursion", source);
+    let output = temp_path(
+        "literal_recursion",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let result = build(
+        &[
+            "--gc=generational",
+            "--gc-stress",
+            "--gc-verify",
+            "--gc-log",
+        ],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new(&output)
+        .output()
+        .expect("native recursion fixture should run");
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, expected.as_bytes());
+    let stats = gc_stats(&stderr);
+    assert!(stats["collections"] > 1, "{stats:?}");
+    assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
@@ -443,8 +494,15 @@ mod linux_x86_64 {
             "native build with {flags:?} should succeed\nstderr:\n{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let mut command = Command::new(&output_path);
-        let run = if let Some(timeout) = timeout {
+        let run = run_built(&output_path, &[], timeout);
+        let _ = fs::remove_file(&output_path);
+        run
+    }
+
+    fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
+        let mut command = Command::new(path);
+        command.args(args);
+        if let Some(timeout) = timeout {
             use std::process::Stdio;
             use std::time::{Duration, Instant};
             let mut child = command
@@ -463,9 +521,9 @@ mod linux_x86_64 {
                         .collect();
                     child.kill().expect("stop timed-out binary");
                     let output = child.wait_with_output().expect("reap timed-out binary");
-                    let _ = fs::remove_file(&output_path);
+                    let _ = fs::remove_file(path);
                     panic!(
-                        "compiled binary timed out: {tag}, {flags:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
+                        "compiled binary {path:?} timed out with {args:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
                         String::from_utf8_lossy(&output.stdout),
                         String::from_utf8_lossy(&output.stderr),
                     );
@@ -477,9 +535,54 @@ mod linux_x86_64 {
                 .expect("read compiled binary output")
         } else {
             command.output().expect("compiled binary should run")
-        };
-        let _ = fs::remove_file(&output_path);
-        run
+        }
+    }
+
+    #[test]
+    fn linux_mutator_acceptance_runs_one_two_and_eight() {
+        let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
+        let input = write_source("linux_mutators", source);
+        let output = temp_path("linux_mutators", "bin");
+        let result = build(
+            &["--gc=generational", "--gc-log", "--gc-verify"],
+            &input,
+            &output,
+        );
+        let _ = fs::remove_file(input);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let runs = [1, 2, 8].map(|mutators| {
+            run_built(
+                &output,
+                &vec!["worker"; mutators],
+                Some(std::time::Duration::from_secs(60)),
+            )
+        });
+        let _ = fs::remove_file(output);
+
+        for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{mutators} mutators: {stderr}");
+            assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
+            let stats = gc_stats(&stderr);
+            assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
+            assert!(
+                stats["full_collections"] > 0,
+                "{mutators} mutators: {stats:?}"
+            );
+            assert!(
+                stats["mark_young_overlaps"] > 0,
+                "{mutators} mutators: {stats:?}"
+            );
+            assert!(stats["weak_cleared"] > 0, "{mutators} mutators: {stats:?}");
+            assert_eq!(
+                stats["unmarked_copied"], 0,
+                "{mutators} mutators: {stats:?}"
+            );
+        }
     }
 
     #[test]

@@ -214,7 +214,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // the relocation scan consumes the previous set from its start.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
-    // Collection-literal cells hold payload addresses in native data.
+    // Legacy shadow-stack targets still have raw slots to repair here.
     a.call_label(l.literals);
     // The pause ends here: to-space and promoted objects are scanned by the
     // open relocation phase (allocation quanta, load barriers), and

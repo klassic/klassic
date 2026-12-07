@@ -20,7 +20,7 @@ does not count here (see `capabilities.md` for that inventory).
 | G05 | Generational colored refs + load barrier | partial | Direct pointer fields hold a 48-bit relative offset and a 16-bit color. The remap color has four one-hot values for the active Young and Old halves. The load barrier checks the published object-start bitmap and heals the offset and color. RootCells keep raw addresses. | `pointer_fields_store_encoded_offsets_and_heal_them_during_relocation`, `heap_verification_rejects_a_reference_to_an_aligned_object_interior`, `boxed_scalar_reads_preserve_bits_that_match_a_moving_address` | Load admission still uses from-space ranges. Mark and remembered epoch bits are fixed. |
 | G06 | Generational store barrier | partial | Linux mutators batch overwritten referents in private SATB buffers. A batch is published on overflow, at a mutator rendezvous, and before relocation starts or closes. The mark lock protects non-null overwrites. A CAS can replace a null field without the mark lock. Both paths register Old-to-Young slots. | `a_full_satb_buffer_publishes_without_losing_referents`, `collection_publishes_satb_without_a_parallel_mutator_rendezvous`, `satb_prebarrier_marks_the_overwritten_referent`, `concurrent_heap_capture_stores_survive_relocation` | Per-generation color checks, epoch leases and equivalent buffers on the other direct targets remain open. |
 | G07 | Double remembered sets | partial | Linux mutators buffer Old slot addresses and publish them when the buffer fills or before leaving managed execution. Young collections flip the shared arrays and consume the previous one during relocation. Full collection rebuilds the set at the moved Old addresses. | `a_mutator_buffer_is_published_before_the_remembered_set_flip`, `a_full_mutator_buffer_publishes_without_losing_slots`, `a_mutator_publishes_remembered_stores_before_blocking`, `a_full_collection_heals_edges_in_both_directions` | Epoch-tagged entries and slot remapping during independent Old relocation remain open. |
-| G08 | Concurrent root processing | partial | Relocation and mark start publish each Linux mutator's RootCell top at a rendezvous. The worker processes frame roots concurrently. The root load barrier relocates and heals stale cells, and the root SATB barrier records overwritten references until the marker has consumed the snapshot. | `frame_roots_use_the_main_mutators_tls_record`, `collections_see_the_roots_of_every_thread`, `the_relocation_pause_leaves_frame_roots_to_the_load_barrier`, `a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it` | Collection-literal cells are processed in the pauses. AArch64 Mach-O forwards its shadow stack during evacuation. |
+| G08 | Concurrent root processing | partial | The x86-64 collector snapshots each mutator's RootCell top. The worker processes frame roots and collection-literal slots concurrently. A Linux child inherits the parent's literal values through the load barrier into its own cells before publication. The root SATB barrier records overwritten references until the marker has consumed the snapshot. | `the_relocation_pause_leaves_frame_roots_to_the_load_barrier`, `a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it`, `collection_literal_roots_survive_recursive_relocation`, `nested_threads_inherit_private_literal_roots`, `literal_cells_of_parked_threads_follow_their_referents` | AArch64 Mach-O forwards its shadow stack during evacuation. |
 | G09 | Old mark vs Young collection | partial | Young relocation suspends unfinished marking, remaps the pending stack and current object, and preserves mark bits across copying and promotion. Reclamation clears only the retired Young bitmap while the same mark remains active. The worker resumes marking after relocation. | `an_unfinished_old_mark_survives_a_young_collection`, `a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion`, `a_late_satb_entry_keeps_its_from_space_referent_during_remap`, [parallel allocation workload](repro/mark-young-overlap.kl), `--gc-log`'s `mark_young_overlaps` | One worker alternates relocation and tracing. Independent generation epochs and starvation testing remain open. |
 | G10 | Heap/TLAB/metadata | partial | The direct TLAB uses a fixed 64+128 MiB heap. Large raw-byte objects and pointer records allocate directly in Old. Linux supports startup pre-touch, explicit 2 MiB HugeTLB mappings, and immediate physical discard of retired ordinary heap pages. Generational C/LLVM builds accept `--gc-hard-max`, `--gc-soft-max`, `--gc-min-heap` and `--gc-uncommit-delay-ms`. | `generational_keeps_fields_of_a_record_larger_than_a_page`, `a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_slot`, `generational_collects_old_when_large_strings_fill_it`, `generational_huge_page_policy_reports_actual_backing` | Direct heap bounds and delayed uncommit, free runs with coalescing and reuse, a successful HugeTLB run on a provisioned host, and large pages on other targets remain open. |
 | G11 | Exhaustion and progress | partial | Young flips reserve Old capacity for the published Young footprint, excluding unused page tails. Large allocations wait for in-flight relocation before reserving from Old. A Young copy can promote when its destination is full. Full collection uses both generations as destinations and keeps one Young page available for allocation. | `young_promotion_reserve_excludes_unused_page_tails`, `generational_full_collection_uses_young_and_old_destination_space`, `generational_live_data_beyond_old_is_an_honest_oom`, `work_left_from_the_previous_cycle_is_a_stall_not_a_pause` | A finish rendezvous can contribute to both stall and pause time. Time-based pacing and a relocation reserve independent of the active generations remain open. |
@@ -33,13 +33,36 @@ does not count here (see `capabilities.md` for that inventory).
 
 Met: 0. Partial: 15 (G01-G15). Open: 0.
 
+## Linux x86-64 acceptance
+
+The direct backend is the Linux baseline. The canonical C emitter rejected a
+minimal `thread` closure assigning a shared local, and it could not lower the
+enum traversal in the allocation workload. Using it for this workload would
+require expanding its language lowering as well as connecting its mutator ABI.
+
+Run the [allocation fixture](repro/linux-mutator-acceptance.kl) through the
+normal build command and give its executable one, two or eight arguments.
+The [integration test](../../tests/gc_generational.rs) builds it once and checks
+all three runs. Every worker acknowledges startup before allocation begins.
+One worker updates a shared tree through a mutable capture. The test checks the
+allocation totals, shared tree checksum, a surviving weak reference and a
+cleared weak reference. It requires Young flips, Old collections and Young
+flips during Old marking, with zero copies of unmarked objects.
+`generational_live_data_beyond_old_is_an_honest_oom` checks the failure case.
+
+On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
+runs each recorded 63 Young flips and 5 Old collections. They recorded 30,
+41 and 34 Young flips while marking was active, respectively. The separate
+[fixed-work CPU fixture](repro/mutator-scaling.sh) completed the same 80 million
+iterations using 101%, 194% and 601% CPU, respectively.
+
 ## What this does not claim
 
 Pause latency has been measured on one shared machine (2026-12-06,
 [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); that is not the
 spec section 11 matrix (dedicated machine, three platforms, 10,000-sample
 percentiles, throughput and memory baselines). The mutator still pauses for
-the flip, for collection-literal cells, and for whatever an earlier phase,
+the flip and for whatever an earlier phase,
 reclamation job or mark cycle left unfinished when the next collection
 arrives. The ticket lock remains for pauses, phase finish and the SATB slow
 paths (heap fields and frame roots). Throughput under `--gc=generational`

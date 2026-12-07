@@ -706,6 +706,32 @@ fn a_string_variable_of_the_main_program_stays_shared() {
 }
 
 #[test]
+fn nested_threads_inherit_private_literal_roots() {
+    let source = "
+        enum Item { case Box(value: Int) }
+        def value(x: Item): Int = x match { case Box(n) => n }
+        def churn(i: Int): Int =
+          if (i == 0) value(Box(i)) else value(Box(i)) + churn(i - 1)
+        val items = [Box(churn(1)), Box(churn(2))]
+        mutable done = false
+        thread(() => {
+          val extra = Box(churn(3))
+          thread(() => {
+            val total = churn(40)
+            println(items.map((x) => value(x)))
+            println(value(extra) + total)
+            done = true
+          })
+        })
+        while (!done) { sleep(1) }
+    ";
+    assert_eq!(
+        matches_evaluator("thr_inherit_literals", source),
+        "[1, 3]\n826\n"
+    );
+}
+
+#[test]
 fn literal_cells_of_parked_threads_follow_their_referents() {
     // A list literal of enum values keeps its elements in the mutator's
     // static cells, which are roots even while the mutator is parked.
