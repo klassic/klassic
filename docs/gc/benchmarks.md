@@ -76,6 +76,41 @@ The shorter 15,000-allocation-per-mutator legacy run timed out at 90 seconds,
 so it yields no comparable legacy throughput. These are shared Linux
 measurements. The section 11 dedicated-machine matrix remains open.
 
+### Shared WSL measurement with mutator park samples, 2026-12-08
+
+Commit `362ad6c`, same four-mutator workload and expected output. Two
+runs pooled after dropping 200 global stops and 200 park events from each
+run. These runs used WSL on the shared Ryzen 9 5900X host.
+
+| Metric | Result |
+| --- | ---: |
+| Global stops sampled | 11,775 |
+| Stopped p99.9 / max | 62.55 / 417.53 us |
+| Time to safepoint p99.9 / max | 504.53 / 2,690.24 us |
+| Mutator park samples | 17,343 |
+| Mutator park p99.9 by slot | 375.99–569.83 us |
+| Longest mutator park | 2,736.63 us |
+| Young or full collections per run | 2,813 |
+| Full collections per run | 0 |
+| Young collections overlapping marking per run | 2,351–2,361 |
+| Allocation stalls per run | 1 |
+| Longest allocation stall | 167.65 ms |
+| Wall time per run | 34.95–38.23 s |
+| Peak RSS per run | 119,040–119,232 KiB |
+
+The wall times include sample collection and output. For a serial
+comparison on the same host, the four calls to `churn` ran one after the
+other, each with 10,000 allocations. Three runs per collector printed
+`2621440000` and `3342336`. Neither collector emitted GC logs.
+
+| Collector | Wall time | Peak RSS |
+| --- | ---: | ---: |
+| Generational | 2.00–2.20 s | 120,000–120,192 KiB |
+| Legacy | 9.06–16.07 s | 37,824 KiB |
+
+A dedicated-host comparison and a completed legacy run of the parallel
+workload remain open.
+
 With `--gc-verify`, direct executables validate headers and published extents
 in both generations at exit. A second walk checks colored pointer fields and
 remembered slots against an object-start bitmap built by the first walk.

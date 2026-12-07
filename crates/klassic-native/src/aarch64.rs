@@ -4288,10 +4288,9 @@ impl Emitter {
         }
     }
 
-    /// `FileOutput#write`/`FileOutput#append`(path, content): `path`
-    /// is a compile-time string literal already interned as a
-    /// NUL-terminated rodata blob at `path_offset`; the content
-    /// string object (`[len][bytes]`) is expected in x0. Opens with
+    /// `FileOutput#write`/`FileOutput#append`(path, content): x0 is
+    /// the NUL-terminated path and the content object is rooted
+    /// on the stack. Opens with
     /// `O_WRONLY|O_CREAT|` (`O_TRUNC` or `O_APPEND`), writes the
     /// content bytes, then closes -- aborting with a source-located
     /// message on any syscall failure (M14, issue #538).
@@ -4303,8 +4302,7 @@ impl Emitter {
         };
         self.asm.mov_imm64(Reg::X1, flags);
         self.asm.mov_imm64(Reg::X2, DEFAULT_FILE_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_OPEN));
-        self.emit_gen_native_syscall();
+        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to open file\n");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
@@ -4330,8 +4328,8 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
-    /// `FileInput#all`(path): opens the NUL-terminated path (rodata,
-    /// `path_offset`) with `O_RDONLY`, reads up to `READ_CAP` bytes
+    /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
+    /// `O_RDONLY` and reads up to `READ_CAP` bytes
     /// into a scratch heap buffer, closes, then copies exactly the
     /// bytes actually read into a fresh, exact-size string object
     /// (M14, issue #538). Every value that must survive an
@@ -4342,8 +4340,7 @@ impl Emitter {
     fn emit_file_read_all(&mut self) {
         self.asm.mov_imm64(Reg::X1, O_RDONLY);
         self.asm.mov_imm64(Reg::X2, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_OPEN));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to open file\n");
         self.emit_read_fd_to_string(true);
@@ -4409,8 +4406,7 @@ impl Emitter {
     /// aborts with a source-located message (M14, issue #538).
     fn emit_file_delete(&mut self) {
         const ENOENT: u32 = 2;
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_UNLINK));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_UNLINK, &[Reg::X0]);
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, ENOENT);
@@ -4429,8 +4425,7 @@ impl Emitter {
     /// already-existing path) (M15, issue #538).
     fn emit_dir_mkdir(&mut self) {
         self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MKDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#mkdir failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4447,8 +4442,7 @@ impl Emitter {
     fn emit_dir_mkdir_tolerating_eexist(&mut self) {
         const EEXIST: u32 = 17;
         self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MKDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, EEXIST);
@@ -4465,8 +4459,7 @@ impl Emitter {
     /// (errors on a non-empty or missing directory) (M15, issue
     /// #538).
     fn emit_dir_delete(&mut self) {
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_RMDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_RMDIR, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#delete failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4507,8 +4500,7 @@ impl Emitter {
         self.asm.mov_reg(Reg::X1, Reg::X7);
         self.asm.mov_reg(Reg::X2, Reg::X6);
         self.asm.mov_imm64(Reg::X3, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_FSTATAT64));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_FSTATAT64, &[Reg::X1]);
 
         let success = self.asm.new_label();
         let done = self.asm.new_label();
@@ -4529,8 +4521,7 @@ impl Emitter {
     /// Aborts with a source-located message on any failure, matching
     /// the evaluator's `fs::rename` (M15, issue #538).
     fn emit_dir_move(&mut self) {
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_RENAME));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_RENAME, &[Reg::X0, Reg::X1]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#move failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -5340,9 +5331,7 @@ impl Emitter {
         self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
-        self.asm.push_frame_record();
-        self.asm.call_import(macho::ImportSymbol::Getcwd);
-        self.asm.pop_frame_record();
+        self.emit_gen_native_import(macho::ImportSymbol::Getcwd);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
         self.asm
@@ -9667,8 +9656,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             ("Dir#exists", 1) | ("FileOutput#exists", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
                 self.asm.mov_imm64(Reg::X1, 0); // F_OK
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_ACCESS));
-                self.asm.svc_0x80();
+                self.emit_path_syscall(SYS_ACCESS, &[Reg::X0]);
                 self.asm.cset_syscall_succeeded();
                 Ok(Some(ValueType::Bool))
             }

@@ -900,6 +900,109 @@ printlnError("collected")
 }
 
 #[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn opening_a_fifo_by_a_managed_path_does_not_hold_up_a_collection() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fifo = temp_path("dynamic_open", "fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let source = write_source(
+        "dynamic_open",
+        r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable entered = false
+thread(() => {
+    val path = head(CommandLine#args()) + ""
+    entered = true
+    val input = FileInput#all(path)
+    println(length(input))
+})
+while (!entered) { () }
+sleep(100)
+assertResult(21)(length(grow("x", 20)))
+printlnError("collected")
+"#,
+    );
+    let binary = temp_path("dynamic_open", "bin");
+    let built = build(&["--gc-stress"], &source, &binary);
+    let _ = fs::remove_file(&source);
+    if !built.status.success() {
+        let _ = fs::remove_file(&fifo);
+        panic!("{}", String::from_utf8_lossy(&built.stderr));
+    }
+
+    let mut child = Command::new(&binary)
+        .arg(&fifo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start compiled program");
+    let (tx, rx) = mpsc::channel();
+    let stderr = child.stderr.take().expect("stderr pipe");
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(stderr).read_line(&mut line).unwrap();
+        tx.send(line).unwrap();
+    });
+    let line = rx.recv_timeout(Duration::from_secs(15));
+    let feed = (|| -> std::io::Result<()> {
+        if line.as_deref() != Ok("collected\n") {
+            return Err(std::io::Error::other(
+                "GC did not complete while open was blocked",
+            ));
+        }
+        // ENXIO from nonblocking open means that the reader has not yet
+        // reached its open. Keep the test bounded even if it never does.
+        let nonblocking = if cfg!(target_os = "macos") { 4 } else { 0x800 };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(nonblocking)
+                .open(&fifo)
+            {
+                Ok(mut writer) => return writer.write_all(b"abc"),
+                Err(error) if error.raw_os_error() == Some(6) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    if feed.is_err() {
+        let _ = child.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().expect("stop timed-out child");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let _ = fs::remove_file(&fifo);
+    let _ = fs::remove_file(&binary);
+    feed.unwrap_or_else(|error| panic!("{error}: {line:?}"));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"3\n");
+}
+
+#[cfg(any(
     all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows")

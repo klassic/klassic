@@ -158,13 +158,9 @@ impl Emitter {
     }
 
     pub(super) fn emit_gen_sleep_step(&mut self) {
-        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
-            self.asm.push_frame_record();
-            self.asm.branch(threads.block, BranchKind::Link);
+        if self.gen_thread_spawn().is_some() {
             self.asm.mov_imm64(Reg::X0, 1000);
-            self.asm.call_import(ImportSymbol::Usleep);
-            self.asm.branch(threads.unblock, BranchKind::Link);
-            self.asm.pop_frame_record();
+            self.emit_gen_native_import(ImportSymbol::Usleep);
         }
     }
 
@@ -195,6 +191,73 @@ impl Emitter {
             self.asm.pop_frame_record();
         } else {
             self.asm.svc_0x80();
+        }
+    }
+
+    /// A native call with stack-backed arguments may run while the
+    /// mutator is outside the managed heap.
+    pub(super) fn emit_gen_native_import(&mut self, symbol: ImportSymbol) {
+        self.asm.push_frame_record();
+        let threads = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators);
+        if let Some(threads) = threads {
+            self.asm.branch(threads.block, BranchKind::Link);
+        }
+        self.asm.call_import(symbol);
+        if let Some(threads) = threads {
+            self.asm.branch(threads.unblock, BranchKind::Link);
+        }
+        self.asm.pop_frame_record();
+    }
+
+    /// File operations can sleep. Copy their pathname arguments out of
+    /// the managed heap before publishing the blocked state.
+    pub(super) fn emit_path_syscall(&mut self, syscall: u16, paths: &[Reg]) {
+        if self.gen_thread_spawn().is_none() {
+            self.asm.mov_imm64(Reg::X16, u64::from(syscall));
+            self.asm.svc_0x80();
+            return;
+        }
+        // XNU's MAXLONGPATHLEN includes the final NUL. Reserve the stack
+        // space in chunks that fit the AArch64 immediate form.
+        const PATH_BYTES: u32 = 8192;
+        const STACK_CHUNK: u32 = 2048;
+        const ENAMETOOLONG: u64 = 63;
+        let chunks = paths.len() as u32 * PATH_BYTES / STACK_CHUNK;
+        for _ in 0..chunks {
+            self.asm.sub_sp_imm(STACK_CHUNK);
+        }
+        let too_long = self.asm.new_label();
+        let finished = self.asm.new_label();
+        self.asm.add_reg_sp_imm(Reg::X8, 0);
+        self.asm.mov_imm64(Reg::X11, u64::from(PATH_BYTES));
+        for (index, &path) in paths.iter().enumerate() {
+            if index != 0 {
+                self.asm.add_reg(Reg::X8, Reg::X8, Reg::X11);
+            }
+            self.asm.mov_imm64(Reg::X9, 0);
+            let copy = self.asm.new_label();
+            let ready = self.asm.new_label();
+            self.asm.bind(copy);
+            self.asm.ldrb_reg_offset(Reg::X10, path, Reg::X9);
+            self.asm.strb_reg_offset(Reg::X10, Reg::X8, Reg::X9);
+            self.asm.branch(ready, BranchKind::CompareZero(Reg::X10));
+            self.asm.add_reg_imm(Reg::X9, Reg::X9, 1);
+            self.asm.cmp_reg(Reg::X9, Reg::X11);
+            self.asm
+                .branch(copy, BranchKind::Conditional(super::Cond::Ne));
+            self.asm.branch(too_long, BranchKind::Unconditional);
+            self.asm.bind(ready);
+            self.asm.mov_reg(path, Reg::X8);
+        }
+        self.asm.mov_imm64(Reg::X16, u64::from(syscall));
+        self.emit_gen_native_syscall();
+        self.asm.branch(finished, BranchKind::Unconditional);
+        self.asm.bind(too_long);
+        self.asm.mov_imm64(Reg::X0, ENAMETOOLONG);
+        self.asm.cmp_x0_zero(); // carry set, as on a failed Darwin syscall
+        self.asm.bind(finished);
+        for _ in 0..chunks {
+            self.asm.add_sp_imm(STACK_CHUNK);
         }
     }
 
