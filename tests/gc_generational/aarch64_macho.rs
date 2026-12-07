@@ -142,6 +142,10 @@ fn aarch64_generational_survives_stress_collections() {
     let stats = gc_stats(&stderr);
     assert!(stats["collections"] > 1000, "stats: {stats:?}");
     assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
+    assert!(
+        stats["min_pause_ns"] <= stats["max_pause_ns"],
+        "stats: {stats:?}"
+    );
 }
 
 #[test]
@@ -182,7 +186,11 @@ fn aarch64_generational_can_pre_touch_heap_at_startup() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"1\n");
-    assert_eq!(gc_stats(&stderr)["pretouched_bytes"], 192 << 20);
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["pretouched_bytes"], 192 << 20);
+    assert_eq!(stats["min_pause_ns"], 0);
+    assert_eq!(stats["unmarked_copied"], 0);
+    assert_eq!(stats["remset_flips"], 0);
 }
 
 #[test]

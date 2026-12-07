@@ -14,8 +14,8 @@
 //! descriptor is still zero).
 use super::{
     HEAP_BYTES, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
-    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_FULL, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
-    RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
+    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_CS_RESUME, RT_FULL, RT_HEAP_BASE, RT_NEXT_PAGE,
+    RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
     copy::{DESCRIPTOR, HEADER},
     d,
 };
@@ -25,6 +25,10 @@ use std::mem::offset_of;
 
 /// Lowest heap offset of a Young payload (first page + one header).
 const YOUNG_LOW: i32 = crate::gc_abi::HEAP_PAGE_BYTES as i32 + HEADER;
+const FIELDS_PER_BUDGET_UNIT: i32 = 32;
+const RESUME_A: u8 = 1;
+const RESUME_B: u8 = 2;
+const RESUME_OLD: u8 = 3;
 
 /// `dst = pages + index * 112`.
 pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
@@ -50,7 +54,7 @@ pub(super) fn rewind_chain_a<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(RT_CS_PAGE), R::V0);
 }
 
-/// Take one object from the scan budget, or jump to `paused`. Records that
+/// Take one unit from the scan budget, or jump to `paused`. Records that
 /// this pass made progress. Clobbers V9.
 pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
     a.load_ptr_disp32(R::V9, R::V3, d(RT_BUDGET));
@@ -62,10 +66,25 @@ pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
     a.store_ptr_disp32(R::V3, d(RT_PROGRESS), R::V9);
 }
 
+/// Charge one unit for each block after the first. The object's initial
+/// charge covers its first block. V7 is the current field index.
+pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
+    let trace = a.create_text_label();
+    a.cmp_reg_imm32(R::V7, FIELDS_PER_BUDGET_UNIT);
+    a.jcc_label(C::Below, trace);
+    a.mov_reg_reg(R::V8, R::V7);
+    a.and_reg_imm32(R::V8, FIELDS_PER_BUDGET_UNIT - 1);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::NotEqual, trace);
+    spend(a, paused);
+    a.bind_text_label(trace);
+}
+
 /// Point the chain-A cursor at the first to-space page and the chain-B
 /// cursor at the last one.
 pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     let start = d(offset_of!(AllocationPage, start));
+    super::store_rt_imm(a, RT_CS_RESUME, 0);
     rewind_chain_a(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.sub_reg_imm8(R::V0, 1);
@@ -84,8 +103,8 @@ pub(super) fn emit_cheneys<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
 }
 
 /// `cheney` (V3 = runtime): V0 = 1 when the scan is complete, 0 when the
-/// object budget ran out or a concurrent promotion has not published its
-/// descriptor. A later quantum resumes at the same Old frontier.
+/// budget ran out or a concurrent promotion has not published its
+/// descriptor. A later quantum can resume inside the same object.
 fn emit_cheney<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -97,10 +116,28 @@ fn emit_cheney<E: PortableAsm>(
     let top = d(offset_of!(AllocationPage, allocated_top));
     let pass = a.create_text_label();
     let paused = a.create_text_label();
+    let a_fields = a.create_text_label();
+    let b_fields = a.create_text_label();
+    let old_field = a.create_text_label();
+    let roots = a.create_text_label();
     a.bind_text_label(entry);
     a.bind_text_label(pass);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_PROGRESS), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_RESUME));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, roots);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V3, d(RT_CS_RESUME), R::V1);
+    for (kind, fields) in [
+        (RESUME_A, a_fields),
+        (RESUME_B, b_fields),
+        (RESUME_OLD, old_field),
+    ] {
+        a.cmp_reg_imm8(R::V0, kind as i8);
+        a.jcc_label(C::Equal, fields);
+    }
+    a.bind_text_label(roots);
 
     // Frame cells live at the pause.
     super::roots::scan_cells(a, l, fwd, paused);
@@ -139,7 +176,15 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(a_in);
     a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
     spend(a, paused);
-    scan_young_object(a, l, fwd, RT_CS_OFF, a_scanned);
+    scan_young_object(
+        a,
+        l,
+        fwd,
+        RT_CS_OFF,
+        a_scanned,
+        (RESUME_A, a_fields),
+        paused,
+    );
     a.bind_text_label(a_scanned);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
     top_slot(a, R::V0);
@@ -177,16 +222,16 @@ fn emit_cheney<E: PortableAsm>(
     a.jmp_label(b_page);
     a.bind_text_label(b_in);
     spend(a, paused);
-    scan_young_object(a, l, fwd, RT_CB_OFF, b_page);
+    scan_young_object(a, l, fwd, RT_CB_OFF, b_page, (RESUME_B, b_fields), paused);
     a.bind_text_label(b_done);
 
     // Objects promoted during this collection.
     let old_object = a.create_text_label();
     let old_done = a.create_text_label();
     let old_fields = a.create_text_label();
-    let old_field = a.create_text_label();
     let old_next_field = a.create_text_label();
     let old_next_object = a.create_text_label();
+    let old_field_paused = a.create_text_label();
     a.bind_text_label(old_object);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
@@ -226,6 +271,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V6, R::V3, d(RT_CS_COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, old_next_object);
+    spend_field_block(a, old_field_paused);
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
@@ -268,6 +314,10 @@ fn emit_cheney<E: PortableAsm>(
     advance(a, RT_OLD_SCAN);
     a.jmp_label(old_object);
 
+    a.bind_text_label(old_field_paused);
+    super::store_rt_imm(a, RT_CS_RESUME, u64::from(RESUME_OLD));
+    a.jmp_label(paused);
+
     a.bind_text_label(old_done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PROGRESS));
     a.test_reg_reg(R::V0, R::V0);
@@ -288,12 +338,15 @@ fn scan_young_object<E: PortableAsm>(
     fwd: E::TextLabel,
     cursor: usize,
     back: E::TextLabel,
+    resume: (u8, E::TextLabel),
+    paused: E::TextLabel,
 ) {
     let fields = a.create_text_label();
-    let field_loop = a.create_text_label();
+    let (kind, field_loop) = resume;
     let forward = a.create_text_label();
     let next_field = a.create_text_label();
     let next_object = a.create_text_label();
+    let field_paused = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
     // Reference-bearing descriptors: 2 and 4 (skip the list's length word).
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
@@ -315,6 +368,7 @@ fn scan_young_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V6, R::V3, d(RT_CS_COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, next_object);
+    spend_field_block(a, field_paused);
     field_address(a, R::V2, R::V7, cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
@@ -350,6 +404,9 @@ fn scan_young_object<E: PortableAsm>(
     a.bind_text_label(next_object);
     advance(a, cursor);
     a.jmp_label(back);
+    a.bind_text_label(field_paused);
+    super::store_rt_imm(a, RT_CS_RESUME, u64::from(kind));
+    a.jmp_label(paused);
 }
 
 /// `[cursor] += header + max(16, round_up(payload, 16))`.

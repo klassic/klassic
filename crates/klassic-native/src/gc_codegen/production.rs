@@ -45,7 +45,7 @@ mod weak;
 mod worker;
 
 use offsets::*;
-pub(crate) use stats::stat_offsets;
+pub(crate) use stats::log_fields;
 pub(crate) use threads::{MAX_THREADS, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
@@ -126,6 +126,7 @@ struct Runtime {
     cs_off: u64,
     cs_field: u64,
     cs_count: u64,
+    cs_resume: u64,
     forward_cell: u64,
     scan_new: u64,
     old_top: u64,

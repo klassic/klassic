@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use klassic_native::{NativeTarget, PlannedTarget, TargetRecognition};
+use klassic_native::{GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
@@ -34,6 +34,7 @@ pub struct ExecutionConfig {
     pub gc_poison: bool,
     /// `--gc=generational` selects the opt-in generational collector.
     pub gc_generational: bool,
+    pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
 
 impl ExecutionConfig {
@@ -50,6 +51,7 @@ impl ExecutionConfig {
             gc_pre_touch: false,
             gc_poison: false,
             gc_generational: false,
+            canonical_gc_options: None,
         }
     }
 }
@@ -96,6 +98,7 @@ pub enum CommandLineError {
     /// `--gc=<mode>` named something other than `legacy` or
     /// `generational`.
     UnknownGcMode(String),
+    InvalidGcOption(String),
 }
 
 pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineError> {
@@ -110,6 +113,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_pre_touch = false;
     let mut gc_poison = false;
     let mut gc_generational = false;
+    let mut canonical_gc_options = None;
     let mut others = Vec::new();
     let mut script_args = Vec::new();
     let mut seen_separator = false;
@@ -155,6 +159,28 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     "legacy" => gc_generational = false,
                     "generational" => gc_generational = true,
                     other => return Err(CommandLineError::UnknownGcMode(other.to_owned())),
+                }
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-hard-max=")
+                || flag.starts_with("--gc-soft-max=")
+                || flag.starts_with("--gc-min-heap=")
+                || flag.starts_with("--gc-uncommit-delay-ms=") =>
+            {
+                let (name, value) = flag.split_once('=').expect("GC option with value");
+                let invalid = || CommandLineError::InvalidGcOption(flag.to_owned());
+                let value = value.parse::<u64>().map_err(|_| invalid())?;
+                let config =
+                    canonical_gc_options.get_or_insert_with(GenerationalBackendConfig::default);
+                match name {
+                    "--gc-hard-max" => config.hard_max = value,
+                    "--gc-soft-max" => config.soft_max = value,
+                    "--gc-min-heap" => config.min_heap = value,
+                    "--gc-uncommit-delay-ms" => {
+                        config.uncommit_delay_ns =
+                            Some(value.checked_mul(1_000_000).ok_or_else(invalid)?);
+                    }
+                    _ => unreachable!("recognized GC option"),
                 }
                 index += 1;
             }
@@ -204,6 +230,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_pre_touch = gc_pre_touch;
     config.gc_poison = gc_poison;
     config.gc_generational = gc_generational;
+    config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
@@ -245,6 +272,9 @@ pub fn usage() -> String {
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
        --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
+       --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
+                          : heap bounds for generational C/LLVM builds\n\
+       --gc-uncommit-delay-ms=<ms> : delay free-page uncommit in generational C/LLVM builds\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\
@@ -289,6 +319,9 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
         CommandLineError::UnknownGcMode(argument) => format!(
             "error: unknown --gc mode '{argument}'\n  help: supported modes: legacy, generational\n"
         ),
+        CommandLineError::InvalidGcOption(argument) => {
+            format!("error: invalid GC option value in '{argument}'\n")
+        }
     }
 }
 

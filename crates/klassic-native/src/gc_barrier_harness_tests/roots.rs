@@ -5,9 +5,10 @@
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_full_collection, emit_is_old, emit_object_identity, emit_old_pressure,
-    emit_unpublished_promotion_probe,
+    Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
+    emit_old_pressure, emit_scan_budget, emit_unpublished_promotion_probe,
 };
+use crate::portable_asm::PortableAsm;
 use crate::{NativeCodeGenerator, Reg};
 
 const A: u32 = 0;
@@ -17,6 +18,46 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn relocation_resumes_inside_a_large_object() {
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.set_scalar(Src::Raw(B), 1, MAGIC_A);
+        h.store(Src::Raw(A), 1000, Src::Raw(B), true);
+        h.root(A);
+        if mode == 2 {
+            h.gc_until(1);
+            h.settle();
+            h.load(Src::Root(A), 1000);
+            h.keep(B);
+        }
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 2); // one frame root and the start of its object
+        h.g.call_label(if mode == 1 {
+            h.l.worker_cheney
+        } else {
+            h.l.cheney
+        });
+        h.g.call_label(h.l.unlock);
+        h.report("source", |h| h.value(Src::Raw(B)));
+        h.report("field_after_quantum", |h| h.load(Src::Root(A), 1000));
+        h.settle();
+        h.report("field_after_finish", |h| h.load(Src::Root(A), 1000));
+        h.report("holder_is_old", |h| h.is_old(Src::Root(A)));
+        h.report("payload", |h| h.deref_field(Src::Root(A), 1000, 1));
+    }
+    for mode in 0..3 {
+        let output = run(probe, mode, false);
+        assert_eq!(output.get("field_after_quantum"), output.get("source"));
+        assert_ne!(output.get("field_after_finish"), output.get("source"));
+        assert_eq!(output.get("holder_is_old"), i64::from(mode == 2));
+        assert_eq!(output.get("payload"), MAGIC_A as i64);
+    }
+}
 
 #[test]
 fn old_pressure_delays_promotion_across_young_cycles() {

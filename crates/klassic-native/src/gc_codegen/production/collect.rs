@@ -285,7 +285,12 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // scanning if it needs more work.
     a.mov_imm64(R::V0, if resume.is_some() { 1024 } else { u64::MAX });
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    let scan = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CS_RESUME));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, scan);
     super::scan::rewind_chain_a(a);
+    a.bind_text_label(scan);
     a.call_label(l.cheney);
     if let Some(resume) = resume {
         a.test_reg_reg(R::V0, R::V0);

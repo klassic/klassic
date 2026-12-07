@@ -180,45 +180,20 @@ impl Emitter {
             unreachable!("the runtime cell lives in __bss");
         };
         PortableAsm::call_label(&mut self.asm, verify);
-        let stats = production::stat_offsets();
         self.asm
             .emit_write_rodata(super::STDERR_FD, b"gc[generational]:");
-        for (name, offset) in [
-            (&b" collections="[..], stats.collections),
-            (&b" full_collections="[..], stats.full_collections),
-            (&b" healed="[..], stats.healed),
-            (&b" promoted_bytes="[..], stats.promoted),
-            (&b" allocated_bytes="[..], stats.allocated_bytes),
-            (&b" pages_used="[..], stats.pages_used),
-            (&b" pretouched_bytes="[..], stats.pretouched_bytes),
-            (&b" objects="[..], stats.objects),
-            (&b" published="[..], stats.published),
-            (&b" worker_scanned="[..], stats.worker_scanned),
-            (&b" worker_copies="[..], stats.worker_copies),
-            (&b" mark_cycles="[..], stats.mark_cycles),
-            (&b" mark_young_overlaps="[..], stats.mark_young_overlaps),
-            (&b" mark_trigger_pages="[..], stats.mark_trigger_pages),
-            (&b" marked="[..], stats.marked),
-            (&b" weak_handles="[..], stats.weak_handles),
-            (&b" weak_cleared="[..], stats.weak_cleared),
-            (&b" pauses="[..], stats.pauses),
-            (&b" max_pause_ns="[..], stats.pause_max),
-            (&b" total_pause_ns="[..], stats.pause_total),
-            (&b" pause_le_1us="[..], stats.pause_le_1us),
-            (&b" pause_le_10us="[..], stats.pause_le_10us),
-            (&b" pause_le_100us="[..], stats.pause_le_100us),
-            (&b" pause_le_1ms="[..], stats.pause_le_1ms),
-            (&b" pause_over_1ms="[..], stats.pause_over_1ms),
-            (&b" max_relocate_ns="[..], stats.pause_max_relocate),
-            (&b" max_quantum_ns="[..], stats.pause_max_quantum),
-            (&b" stalls="[..], stats.stalls),
-            (&b" total_stall_ns="[..], stats.stall_total),
-            (&b" max_stall_ns="[..], stats.stall_max),
-        ] {
+        for (name, offset, invert) in production::log_fields() {
             self.asm.emit_write_rodata(super::STDERR_FD, name);
             self.asm.load_data_address(Reg::X0, cell);
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
             PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
+            if invert {
+                let none = self.asm.new_label();
+                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+                self.asm.mov_imm64(Reg::X1, u64::MAX);
+                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.bind(none);
+            }
             self.asm.sub_sp_imm(32);
             self.asm.emit_int_digits(false);
             self.asm.add_reg_sp_imm(Reg::X2, 32);

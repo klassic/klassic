@@ -20,7 +20,6 @@ use super::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
-const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 const TRIGGER_STEP: i32 = 8;
 const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
 const LATEST_TRIGGER: i32 = HALF as i32 / 2;
@@ -346,7 +345,6 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     let top = a.create_text_label();
     let fields = a.create_text_label();
     let field_loop = a.create_text_label();
-    let trace_field = a.create_text_label();
     let object_done = a.create_text_label();
     let next_field = a.create_text_label();
     let empty = a.create_text_label();
@@ -409,16 +407,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.load_ptr_disp32(R::V6, R::V3, d(RT_M_COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, object_done);
-    // The object charge covers its first block of fields. Later blocks
-    // spend their own units and keep the current cursor when yielding.
-    a.cmp_reg_imm32(R::V7, FIELDS_PER_BUDGET_UNIT);
-    a.jcc_label(C::Below, trace_field);
-    a.mov_reg_reg(R::V8, R::V7);
-    a.and_reg_imm32(R::V8, FIELDS_PER_BUDGET_UNIT - 1);
-    a.test_reg_reg(R::V8, R::V8);
-    a.jcc_label(C::NotEqual, trace_field);
-    super::scan::spend(a, paused);
-    a.bind_text_label(trace_field);
+    super::scan::spend_field_block(a, paused);
     a.shl_reg_imm8(R::V7, 3);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);

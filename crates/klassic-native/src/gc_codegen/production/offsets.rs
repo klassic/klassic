@@ -36,6 +36,7 @@ pub(super) const RT_CS_PAGE: usize = offset_of!(Runtime, cs_page);
 pub(super) const RT_CS_OFF: usize = offset_of!(Runtime, cs_off);
 pub(super) const RT_CS_FIELD: usize = offset_of!(Runtime, cs_field);
 pub(super) const RT_CS_COUNT: usize = offset_of!(Runtime, cs_count);
+pub(super) const RT_CS_RESUME: usize = offset_of!(Runtime, cs_resume);
 pub(super) const RT_FORWARD_CELL: usize = offset_of!(Runtime, forward_cell);
 pub(super) const RT_SCAN_NEW: usize = offset_of!(Runtime, scan_new);
 pub(super) const RT_OLD_TOP: usize = offset_of!(Runtime, old_top);

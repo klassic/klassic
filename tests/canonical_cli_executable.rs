@@ -128,10 +128,24 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
     let expected = checked(Command::new(env!("CARGO_BIN_EXE_klassic")).arg(&input));
     for backend in ["c", "llvm"] {
         let binary = scratch.0.join(format!("{backend} executable"));
-        checked(command(backend, &input, &binary).arg("--gc-stress"));
+        checked(command(backend, &input, &binary).args([
+            "--gc-stress",
+            "--gc-log",
+            "--gc-hard-max=16777216",
+            "--gc-soft-max=8388608",
+            "--gc-min-heap=1048576",
+            "--gc-uncommit-delay-ms=250",
+        ]));
         let actual = execute(&binary);
         assert!(actual.status.success(), "{actual:?}");
         assert_eq!(actual.stdout, expected.stdout);
+        let stderr = String::from_utf8_lossy(&actual.stderr);
+        assert!(
+            stderr.contains("heap=16777216 soft=8388608 minimum=1048576"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("uncommit_delay_ns=250000000"), "{stderr}");
+        assert!(stderr.contains("Young cycle="), "{stderr}");
         let previous = std::fs::read(&binary).unwrap();
         for (key, missing) in [
             ("KLASSIC_GEN_CC", scratch.0.join("missing compiler")),
@@ -159,7 +173,7 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 .success()
         );
         assert_eq!(std::fs::read(&binary).unwrap(), previous);
-        for flag in ["--gc-poison", "--gc-log"] {
+        for flag in ["--gc-poison", "--gc-pre-touch"] {
             let result = command(backend, &input, &binary)
                 .arg(flag)
                 .output()

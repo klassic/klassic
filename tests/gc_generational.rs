@@ -191,6 +191,26 @@ fn pre_touch_requires_a_direct_generational_build() {
     }
 }
 
+#[test]
+fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
+    let stderr = build_failure_stderr(
+        "heap_option_value",
+        &["--gc=generational", "--backend", "c", "--gc-hard-max=abc"],
+        "println(1)\n",
+    );
+    assert!(stderr.contains("invalid GC option value"), "{stderr}");
+
+    let stderr = build_failure_stderr(
+        "heap_option_backend",
+        &["--gc=generational", "--gc-min-heap=1048576"],
+        "println(1)\n",
+    );
+    assert!(
+        stderr.contains("require a generational C/LLVM build"),
+        "{stderr}"
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;

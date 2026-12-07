@@ -41139,68 +41139,16 @@ impl NativeCodeGenerator {
         let verify = runtime.labels.verify;
         let cell = runtime.data.runtime;
         self.asm.call_label(verify);
-        let stats = gc_codegen::production::stat_offsets();
-        let worker = self.gc_worker_thread;
         let text = b"gc[generational]:";
         let label = self.asm.data_label_with_bytes(text);
         self.emit_write_data(self.platform.stderr_fd(), label, text.len());
-        for (name, offset) in [
-            (&b" collections="[..], stats.collections),
-            (&b" full_collections="[..], stats.full_collections),
-            (&b" healed="[..], stats.healed),
-            (&b" promoted_bytes="[..], stats.promoted),
-            (&b" allocated_bytes="[..], stats.allocated_bytes),
-            (&b" pages_used="[..], stats.pages_used),
-            (&b" pretouched_bytes="[..], stats.pretouched_bytes),
-            (&b" objects="[..], stats.objects),
-            (&b" published="[..], stats.published),
-            (&b" worker_scanned="[..], stats.worker_scanned),
-            (&b" worker_copies="[..], stats.worker_copies),
-            (&b" worker_lost="[..], stats.worker_lost),
-            (&b" mutator_copies="[..], stats.mutator_copies),
-            (&b" mutator_lost="[..], stats.mutator_lost),
-            (&b" mark_cycles="[..], stats.mark_cycles),
-            (&b" mark_young_overlaps="[..], stats.mark_young_overlaps),
-            (&b" mark_trigger_pages="[..], stats.mark_trigger_pages),
-            (&b" marked="[..], stats.marked),
-            (&b" mark_drains="[..], stats.mark_drains),
-            (&b" unmarked_copied="[..], stats.unmarked_copied),
-            (&b" remset_dropped="[..], stats.remset_dropped),
-            (&b" remset_len="[..], stats.remset_len),
-            (&b" remset_flips="[..], stats.remset_flips),
-            (&b" remset_flipped="[..], stats.remset_flipped),
-            (&b" remset_kept="[..], stats.remset_kept),
-            (&b" weak_handles="[..], stats.weak_handles),
-            (&b" weak_cleared="[..], stats.weak_cleared),
-            (&b" pauses="[..], stats.pauses),
-            (&b" max_pause_ns="[..], stats.pause_max),
-            (&b" min_pause_ns="[..], stats.pause_min_inverse),
-            (&b" total_pause_ns="[..], stats.pause_total),
-            (&b" pause_le_1us="[..], stats.pause_le_1us),
-            (&b" pause_le_10us="[..], stats.pause_le_10us),
-            (&b" pause_le_100us="[..], stats.pause_le_100us),
-            (&b" pause_le_1ms="[..], stats.pause_le_1ms),
-            (&b" pause_over_1ms="[..], stats.pause_over_1ms),
-            (&b" max_mark_start_ns="[..], stats.pause_max_mark_start),
-            (&b" max_relocate_ns="[..], stats.pause_max_relocate),
-            (&b" max_finish_ns="[..], stats.pause_max_finish),
-            (&b" max_quantum_ns="[..], stats.pause_max_quantum),
-            (&b" stalls="[..], stats.stalls),
-            (&b" total_stall_ns="[..], stats.stall_total),
-            (&b" max_stall_ns="[..], stats.stall_max),
-        ]
-        .into_iter()
-        .enumerate()
-        // Fields 8..18 are the worker's; the remembered-set ones always show.
-        .filter(|(index, _)| worker || !(8..18).contains(index))
-        .map(|(_, field)| field)
-        {
+        for (name, offset, invert) in gc_codegen::production::log_fields() {
             let label = self.asm.data_label_with_bytes(name);
             self.emit_write_data(self.platform.stderr_fd(), label, name.len());
             self.asm.mov_data_addr(Reg::Rdi, cell);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, offset);
-            if offset == stats.pause_min_inverse {
+            if invert {
                 // Stored inverted (zero = no pause yet): print the minimum.
                 let none = self.asm.create_text_label();
                 self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);

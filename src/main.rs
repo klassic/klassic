@@ -124,13 +124,17 @@ fn main() -> ExitCode {
 }
 
 fn run(command: ParsedCommand) -> Result<(), u8> {
+    let build = matches!(command.action, RunAction::BuildFile { .. });
+    let uses_canonical_gc =
+        command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
     if command.config.gc_pre_touch
-        && (!matches!(command.action, RunAction::BuildFile { .. })
-            || !command.config.gc_generational
-            || command.config.c_backend
-            || command.config.llvm_backend)
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
         eprintln!("error: --gc-pre-touch requires a direct --gc=generational build");
+        return Err(1);
+    }
+    if command.config.canonical_gc_options.is_some() && (!build || !uses_canonical_gc) {
+        eprintln!("error: GC heap bounds and uncommit delay require a generational C/LLVM build");
         return Err(1);
     }
     match command.action {
@@ -142,15 +146,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     return Err(1);
                 }
             };
-            if command.config.gc_generational
-                && (command.config.c_backend || command.config.llvm_backend)
-            {
+            if uses_canonical_gc {
                 if command.config.gc_poison {
                     eprintln!("error: --gc-poison is not accepted with --gc=generational");
-                    return Err(1);
-                }
-                if command.config.gc_log {
-                    eprintln!("error: --gc-log is not yet supported by canonical C/LLVM output");
                     return Err(1);
                 }
                 if command.config.native_target != NativeTarget::LinuxX86_64 {
@@ -177,8 +175,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     })
                     .collect::<Vec<_>>();
                 let config = GenerationalBackendConfig {
-                    flags: u64::from(command.config.gc_stress),
-                    ..Default::default()
+                    flags: u64::from(command.config.gc_stress)
+                        | (u64::from(command.config.gc_log) << 1),
+                    ..command.config.canonical_gc_options.unwrap_or_default()
                 };
                 let generated = if command.config.llvm_backend {
                     compile_source_to_llvm_generational_with_modules(

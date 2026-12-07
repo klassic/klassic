@@ -76,6 +76,7 @@ pub(crate) struct HarnessLabels<T> {
     pub lock: T,
     pub unlock: T,
     pub cheney: T,
+    pub worker_cheney: T,
     collect: T,
 }
 
@@ -96,6 +97,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         lock: w.lock,
         unlock: w.unlock,
         cheney: l.cheney,
+        worker_cheney: w.wcheney,
         collect: l.collect,
     }
 }
