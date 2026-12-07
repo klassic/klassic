@@ -1,0 +1,265 @@
+//! Runtime weak handles of `--gc=generational` (G14).
+//!
+//! `Runtime::weak` is a table of `WEAK_ENTRIES` entries, each the payload
+//! address of a heap object (0: free) and a generation. A handle is the
+//! entry's index with the generation it had when the handle was made in
+//! the upper half; clearing an entry bumps the generation, so the entry is
+//! reusable at once and every older handle to it reads as dead.
+//!
+//! The table is not a root. The collector clears an entry in two places,
+//! both on the mutator that holds the collector lock:
+//!
+//! * when a mark cycle is validated (the relocation pause, before the
+//!   flip): an entry whose referent the mark did not reach, in either
+//!   generation, is dead;
+//! * when a relocation phase finishes: an entry that still names an object
+//!   of the evacuated space takes the copy's address if the object was
+//!   forwarded, and is dead otherwise.
+//!
+//! `weak_get` hands the referent out as a strong reference, so it is a
+//! load barrier and a marking barrier at once: through `root_load` an
+//! object of the space being evacuated is relocated first (the entry is
+//! healed like a RootCell), and while a mark cycle is open the referent is
+//! marked, since nothing else would make the mark reach an object that was
+//! only weakly reachable when the snapshot was taken. `weak_alive` does
+//! neither, so asking does not keep the referent alive.
+//!
+//! Mutators run one at a time (`threads.rs`), and the worker never reads
+//! the table, so nothing here needs more than plain loads and stores.
+use super::{
+    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_DONE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
+    RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_LEN,
+    copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
+    d,
+    fields::heap_offset,
+    load_runtime,
+};
+use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+
+/// Entries of the weak table.
+pub(super) const WEAK_ENTRIES: usize = 4096;
+/// Words per entry: the referent's payload address, the generation.
+pub(super) const WEAK_WORDS: usize = 2;
+const GENERATION: i32 = 8;
+
+/// `entry = address of entry `index`` (`index` is clobbered).
+fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
+    a.shl_reg_imm8(index, 4);
+    a.mov_reg_reg(entry, R::V3);
+    a.add_reg_reg(entry, index);
+    a.add_reg_imm32(entry, d(RT_WEAK));
+}
+
+/// The entry at `entry` loses its referent and its handles.
+fn clear<E: PortableAsm>(a: &mut E, entry: R) {
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(entry, 0, R::V0);
+    a.load_ptr_disp32(R::V0, entry, GENERATION);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(entry, GENERATION, R::V0);
+    bump(a, RT_WEAK_CLEARED, R::V0);
+}
+
+/// Walk the live entries: `body` runs with V11 = the entry and V0 = its
+/// non-null referent, and may clobber everything but V10, V11 and V3.
+fn each<E: PortableAsm>(a: &mut E, body: impl FnOnce(&mut E, E::TextLabel)) {
+    let entries = a.create_text_label();
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_imm64(R::V10, 0);
+    a.bind_text_label(entries);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
+    a.cmp_reg_reg(R::V10, R::V0);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.mov_reg_reg(R::V0, R::V10);
+    entry_at(a, R::V11, R::V0);
+    a.load_ptr_disp32(R::V0, R::V11, 0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, next);
+    body(a, next);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V10, 1);
+    a.jmp_label(entries);
+    a.bind_text_label(done);
+}
+
+/// In the relocation pause, once the mark cycle is valid (V3 = runtime,
+/// lock held, before the flip): what the mark did not reach is dead.
+/// Clobbers the caller-saved registers.
+pub(super) fn clear_unmarked<E: PortableAsm>(a: &mut E) {
+    each(a, |a, next| {
+        heap_offset(a, R::V0, R::V2, next);
+        super::mark::test_mark(a, R::V2, R::V6, R::V7);
+        a.jcc_label(C::NotEqual, next);
+        clear(a, R::V11);
+    });
+}
+
+/// In `finish`, with the relocation scan complete and the evacuated ranges
+/// still set (V3 = runtime): follow the objects that moved, drop the ones
+/// that did not. Clobbers the caller-saved registers.
+pub(super) fn relocated<E: PortableAsm>(a: &mut E) {
+    each(a, |a, next| {
+        let moving = a.create_text_label();
+        let dead = a.create_text_label();
+        a.mov_reg_reg(R::V6, R::V0);
+        heap_offset(a, R::V0, R::V2, next);
+        for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
+            a.mov_reg_reg(R::V7, R::V2);
+            a.load_ptr_disp32(R::V8, R::V3, d(lo));
+            a.sub_reg_reg(R::V7, R::V8);
+            a.load_ptr_disp32(R::V9, R::V3, d(hi));
+            a.sub_reg_reg(R::V9, R::V8);
+            a.cmp_reg_reg(R::V7, R::V9);
+            a.jcc_label(C::Below, moving);
+        }
+        a.jmp_label(next);
+        a.bind_text_label(moving);
+        a.load_ptr_disp32(R::V0, R::V6, DESCRIPTOR);
+        unless_forwarded(a, R::V0, R::V1, dead);
+        forward_target(a, R::V0, R::V1);
+        a.shr_reg_imm8(R::V0, 16);
+        a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V0, R::V1);
+        a.store_ptr_disp32(R::V11, 0, R::V0);
+        a.jmp_label(next);
+        a.bind_text_label(dead);
+        clear(a, R::V11);
+    });
+}
+
+/// V0 = handle -> V1 = its entry, V0 = the referent; jumps to `dead` for a
+/// handle that is out of range, stale or cleared. Clobbers V2.
+fn lookup<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shl_reg_imm8(R::V1, 32);
+    a.shr_reg_imm8(R::V1, 32);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, 32);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, dead);
+    a.mov_reg_reg(R::V0, R::V1);
+    entry_at(a, R::V1, R::V0);
+    a.load_ptr_disp32(R::V0, R::V1, GENERATION);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, dead);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, dead);
+}
+
+fn push_all<E: PortableAsm>(a: &mut E, regs: &[R]) {
+    for reg in regs {
+        a.push_reg(*reg);
+    }
+}
+
+fn pop_all<E: PortableAsm>(a: &mut E, regs: &[R]) {
+    for reg in regs.iter().rev() {
+        a.pop_reg(*reg);
+    }
+}
+
+/// The entry points; each preserves every register but V0.
+pub(super) fn emit_weak<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    // weak_new: V0 = payload address -> V0 = handle, or all ones when the
+    // table is full.
+    let saved = [R::V1, R::V2, R::V6, R::V3];
+    let scan = a.create_text_label();
+    let append = a.create_text_label();
+    let take = a.create_text_label();
+    let full = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(l.weak_new);
+    push_all(a, &saved);
+    load_runtime(a, runtime);
+    a.mov_imm64(R::V1, 0);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_WEAK_LEN));
+    a.bind_text_label(scan);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, append);
+    a.mov_reg_reg(R::V6, R::V1);
+    a.shl_reg_imm8(R::V6, 4);
+    a.add_reg_reg(R::V6, R::V3);
+    a.load_ptr_disp32(R::V6, R::V6, d(RT_WEAK));
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, take);
+    a.add_reg_imm32(R::V1, 1);
+    a.jmp_label(scan);
+    a.bind_text_label(append);
+    a.cmp_reg_imm32(R::V1, WEAK_ENTRIES as i32);
+    a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V2, R::V1);
+    a.add_reg_imm32(R::V2, 1);
+    a.store_ptr_disp32(R::V3, d(RT_WEAK_LEN), R::V2);
+    a.bind_text_label(take);
+    a.mov_reg_reg(R::V2, R::V1);
+    entry_at(a, R::V6, R::V2);
+    a.store_ptr_disp32(R::V6, 0, R::V0);
+    a.load_ptr_disp32(R::V0, R::V6, GENERATION);
+    a.shl_reg_imm8(R::V0, 32);
+    a.or_reg_reg(R::V0, R::V1);
+    a.jmp_label(done);
+    a.bind_text_label(full);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.bind_text_label(done);
+    pop_all(a, &saved);
+    a.ret();
+
+    // weak_alive: V0 = handle -> V0 = 1 while the entry has its referent.
+    let saved = [R::V1, R::V2, R::V3];
+    let dead = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(l.weak_alive);
+    push_all(a, &saved);
+    load_runtime(a, runtime);
+    lookup(a, dead);
+    a.mov_imm64(R::V0, 1);
+    a.jmp_label(done);
+    a.bind_text_label(dead);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+    pop_all(a, &saved);
+    a.ret();
+
+    // weak_get: V0 = handle -> V0 = the referent's payload address, or
+    // null. The caller now holds a strong reference.
+    let saved = [R::V1, R::V2, R::V3];
+    let dead = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(l.weak_get);
+    push_all(a, &saved);
+    load_runtime(a, runtime);
+    lookup(a, dead);
+    // The entry is a cell of one raw address: relocate and heal it.
+    a.mov_reg_reg(R::V0, R::V1);
+    a.call_label(l.root_load);
+    if let Some(w) = &l.worker {
+        let marked = a.create_text_label();
+        let others = [R::V0, R::V6, R::V7, R::V8, R::V9];
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_ACTIVE));
+        a.test_reg_reg(R::V2, R::V2);
+        a.jcc_label(C::Equal, done);
+        push_all(a, &others);
+        heap_offset(a, R::V0, R::V2, marked);
+        a.call_label(w.lock);
+        a.call_label(w.mark_ref);
+        a.mov_imm64(R::V0, 0);
+        a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
+        super::worker::request_work(a);
+        a.call_label(w.unlock);
+        a.bind_text_label(marked);
+        pop_all(a, &others);
+    }
+    a.jmp_label(done);
+    a.bind_text_label(dead);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+    pop_all(a, &saved);
+    a.ret();
+}

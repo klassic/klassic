@@ -29,13 +29,6 @@ pub(super) fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
     a.bind_text_label(first);
 }
 
-/// `dst = cells + index * 32` for the root segment.
-pub(super) fn cell_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R) {
-    a.load_ptr_disp32(dst, R::V3, d(super::RT_CELLS));
-    a.shl_reg_imm8(index, 5);
-    a.add_reg_reg(dst, index);
-}
-
 pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     emit_phase(a, l);
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
@@ -206,15 +199,15 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
 
     // Frame roots are not evacuated here: the relocation scan visits the
-    // cells live now, [1, top], concurrently with the mutator, and the
+    // cells of every thread live now, concurrently with the mutators, and the
     // root load barrier covers a cell it has not reached (`roots.rs`).
     // Cell 0 is the scratch root, empty by now.
-    a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SCAN), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CELLS));
-    a.sub_reg_reg(R::V0, R::V1);
-    a.shr_reg_imm8(R::V0, 5);
-    a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SNAP), R::V0);
+    super::threads::snapshot(
+        a,
+        super::threads::TH_SNAP,
+        super::RT_ROOT_REC,
+        super::RT_ROOT_SCAN,
+    );
     // Old fields that point into Young are roots of a Young collection:
     // the relocation scan consumes the previous set from its start.
     a.mov_imm64(R::V0, 0);
@@ -296,6 +289,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
     clear_scratch(a, l);
+    // Weak handles follow the objects that moved and lose the rest.
+    super::weak::relocated(a);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

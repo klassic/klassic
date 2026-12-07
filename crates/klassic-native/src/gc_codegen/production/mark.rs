@@ -129,6 +129,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_MARK_VALID), R::V0);
+    // The mark is complete: a weak handle whose referent it did not reach
+    // is dead, in either generation.
+    super::weak::clear_unmarked(a);
     a.bind_text_label(none);
 }
 
@@ -183,14 +186,16 @@ fn emit_mark_loop<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, stack);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOT_SCAN));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_MROOT_SNAP));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Above, snapshot_done);
+    super::threads::peek(
+        a,
+        super::threads::TH_MSNAP,
+        super::RT_MROOT_REC,
+        super::RT_MROOT_SCAN,
+        snapshot_done,
+    );
     super::scan::spend(a, paused);
-    super::collect::cell_ptr(a, R::V1, R::V0);
-    a.atomic_load_acquire(R::V0, R::V1);
-    bump(a, super::RT_MROOT_SCAN, R::V1);
+    super::threads::advance(a, super::RT_MROOT_SCAN);
+    a.atomic_load_acquire(R::V0, R::V2);
     // A cell holds a raw word: a reference iff it addresses the heap.
     super::enums::heap_offset(a, R::V0, R::V2, top);
     a.call_label(mark_ref);
@@ -275,13 +280,13 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     // (`roots::satb_root`). Cells pushed later hold objects that are
     // reachable from the snapshot or born marked.
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SCAN), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_MROOTS_PENDING), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CELLS));
-    a.sub_reg_reg(R::V0, R::V1);
-    a.shr_reg_imm8(R::V0, 5);
-    a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SNAP), R::V0);
+    super::threads::snapshot(
+        a,
+        super::threads::TH_MSNAP,
+        super::RT_MROOT_REC,
+        super::RT_MROOT_SCAN,
+    );
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     a.call_label(l.literals);

@@ -3156,3 +3156,28 @@ RootCells hold raw payload addresses, and `load_value_slot`/`store_value_slot`
 emit the root barriers' fast paths inline (the phase and snapshot flags are
 tested with `jrcxz`, which leaves the flags alone); `root_load`/`root_store`
 are only the slow paths.
+
+`--gc=generational` threads and weak handles (2026-12-07, Linux x86-64):
+`thread(...)` clones an OS thread with its own mapped stack and RootCell
+array (`production/threads.rs`, `emit_generational_thread_leaves`); one
+mutator runs at a time under a ticket lock released at `sleep`, thread exit
+and the main program's join. A thread body is emitted out of line after the
+main program and starts on a copy of the spawning frame; captured variables
+are written back to that frame and re-read at every lock handoff, along the
+chain of spawners. The stack-overflow probe's floor is per thread. Other
+collectors and targets keep queued threads. `weakRef` / `weakGet` /
+`weakAlive` (type `Weak<a>`) use a weak table the collector clears from the
+mark bitmap and at phase finish (`production/weak.rs`); they are rejected
+without `--gc=generational`. The evaluator now rebinds a recursive `def`
+inside a thread's snapshot, so recursive functions can be called from
+threads.
+
+Real threads (`--gc=generational`, Linux x86-64) now give every thread a
+private image of the static data: the backend's per-site buffers
+(interpolated strings, records, lists) were shared by all threads, so two
+threads running the same function read each other's values across a `sleep`.
+The image is forked at spawn and swapped with the live data whenever the
+mutator lock changes hands; the random state and the buffers of string
+variables that exist once stay shared, assigning any other statically stored
+variable once a thread shares it is a build error, and the collector visits
+the collection-literal cells inside the images of parked threads.

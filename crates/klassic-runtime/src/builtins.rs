@@ -75,6 +75,21 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 1,
     },
     BuiltinDescriptor {
+        canonical: "weakRef",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "weakGet",
+        aliases: &[],
+        arity: 2,
+    },
+    BuiltinDescriptor {
+        canonical: "weakAlive",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
         canonical: "stopwatch",
         aliases: &[],
         arity: 1,

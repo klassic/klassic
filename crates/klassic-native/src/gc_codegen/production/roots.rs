@@ -10,8 +10,8 @@ use super::{
     HANDLE_CELL, Labels, ROOT_RESERVE, RT_ADOPT_SLOT, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
     RT_COLLECTING, RT_COPY_LOW, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE,
     RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO,
-    RT_ROOT_CELL, RT_ROOT_SCAN, RT_ROOT_SNAP, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END,
-    RT_VERIFIED, d, enums::heap_offset, load_runtime, root_step,
+    RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    enums::heap_offset, load_runtime, root_step,
 };
 use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -49,28 +49,6 @@ fn rest(saved: &[R]) -> Vec<R> {
         .into_iter()
         .filter(|reg| !saved.contains(reg))
         .collect()
-}
-
-/// `dst = address of frame cell `index`` (clobbers `index`).
-fn cell_at<E: PortableAsm>(a: &mut E, dst: R, index: R) {
-    a.load_ptr_disp32(dst, R::V3, d(RT_CELLS));
-    a.shl_reg_imm8(index, 5);
-    a.add_reg_reg(dst, index);
-}
-
-/// Trap unless `cell` addresses a reserved cell of the segment: a frame
-/// slot that still holds a raw address (a store that bypassed the root
-/// routines) fails here instead of being used as a cell. Clobbers V2, V6.
-fn check_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R) {
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELLS));
-    a.mov_reg_reg(R::V6, cell);
-    a.sub_reg_reg(R::V6, R::V2);
-    a.jcc_label(C::Below, l.fail);
-    a.and_reg_imm32(R::V6, 31);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELL_LIMIT));
-    a.cmp_reg_reg(cell, R::V2);
-    a.jcc_label(C::AboveOrEqual, l.fail);
 }
 
 /// Snapshot-at-the-beginning for frame roots (worker builds): while a mark
@@ -137,6 +115,13 @@ pub(super) fn emit_roots<E: PortableAsm>(
     pop_all(a, &saved);
     a.ret();
     a.bind_text_label(reserve);
+    // Only the main thread's cells grow by RESERVE; another thread has a
+    // fixed array, and running off its end is a stack overflow.
+    a.mov_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, d(super::RT_THREADS));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_CURRENT));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::NotEqual, l.fail);
     a.store_ptr_disp32(R::V3, d(RT_ADOPT_SLOT), R::V0);
     let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
     push_all(a, &others);
@@ -172,7 +157,6 @@ pub(super) fn emit_roots<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     a.load_ptr_disp32(R::V1, R::V1, 0);
-    check_cell(a, l, R::V1);
     // The slow path must also keep the value about to be stored (V0).
     let mut live = rest(&saved);
     live.push(R::V0);
@@ -194,7 +178,6 @@ pub(super) fn emit_roots<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     a.mov_reg_reg(R::V1, R::V0);
-    check_cell(a, l, R::V1);
     a.atomic_load_acquire(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V2, R::V2);
@@ -267,12 +250,15 @@ pub(super) fn scan_cells<E: PortableAsm>(
     let next = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(entry);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ROOT_SCAN));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_ROOT_SNAP));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Above, done);
+    super::threads::peek(
+        a,
+        super::threads::TH_SNAP,
+        super::RT_ROOT_REC,
+        RT_ROOT_SCAN,
+        done,
+    );
     super::scan::spend(a, paused);
-    cell_at(a, R::V2, R::V0);
+    super::threads::advance(a, RT_ROOT_SCAN);
     a.store_ptr_disp32(R::V3, d(RT_ROOT_CELL), R::V2);
     a.atomic_load_acquire(R::V0, R::V2);
     super::worker::remember_read(a, l);
@@ -288,9 +274,6 @@ pub(super) fn scan_cells<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(RT_ROOT_CELL));
     super::worker::heal(a, l, next);
     a.bind_text_label(next);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ROOT_SCAN));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_ROOT_SCAN), R::V0);
     a.jmp_label(entry);
     a.bind_text_label(done);
 }

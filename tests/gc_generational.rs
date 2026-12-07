@@ -764,3 +764,11 @@ mod pauses;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_generational/races.rs"]
 mod races;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "gc_generational/threads.rs"]
+mod threads;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "gc_generational/weak.rs"]
+mod weak;

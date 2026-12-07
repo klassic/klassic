@@ -68,6 +68,10 @@ enum ThreadValueSnapshot {
         bound_args: Vec<ThreadValueSnapshot>,
     },
     Function(Arc<ThreadFunctionSnapshot>),
+    /// A function met again while its own snapshot was being built (a
+    /// recursive `def` is bound under its own name in its environment):
+    /// the identity of that function, tied back to it on the thread side.
+    FunctionCycle(usize),
     Enum {
         enum_name: String,
         variant: String,
@@ -82,6 +86,8 @@ enum ThreadValueSnapshot {
 
 #[derive(Clone, Debug)]
 struct ThreadFunctionSnapshot {
+    /// Identity of the function this was taken from (see `FunctionCycle`).
+    id: usize,
     params: Vec<String>,
     param_annotations: Vec<Option<TypeAnnotation>>,
     constraints: Vec<TypeClassConstraint>,
@@ -117,6 +123,11 @@ thread_local! {
     /// entries pointing at the same Arc reuse the same `Rc` and we
     /// don't re-walk the same snapshot tree N times.
     static FUNCTION_RESTORE_CACHE: RefCell<HashMap<*const ThreadFunctionSnapshot, Rc<FunctionValue>>> = RefCell::new(HashMap::new());
+
+    /// Restored functions by the identity their snapshot carries, and the
+    /// bindings waiting for one of them (`ThreadValueSnapshot::FunctionCycle`).
+    static FUNCTION_RESTORE_BY_ID: RefCell<HashMap<usize, Rc<FunctionValue>>> = RefCell::new(HashMap::new());
+    static FUNCTION_CYCLE_BINDINGS: RefCell<Vec<(Rc<RefCell<Binding>>, usize)>> = const { RefCell::new(Vec::new()) };
 
     /// The `SourceFile` `evaluate_text_typed` is currently evaluating.
     /// Every `FunctionValue` created while it's set is tagged with a
@@ -188,8 +199,24 @@ impl Drop for CallNameGuard {
     }
 }
 
+/// The referent a weak handle made by `weakRef` carries.
+fn weak_referent<'a>(handle: &'a Value, name: &str, span: Span) -> Result<&'a Value, Diagnostic> {
+    match handle {
+        Value::Record {
+            name: record,
+            fields,
+        } if record == "Weak" && fields.len() == 1 => Ok(&fields[0].1),
+        _ => Err(Diagnostic::runtime(
+            span,
+            format!("{name} expects a weak handle"),
+        )),
+    }
+}
+
 fn clear_function_restore_cache() {
     FUNCTION_RESTORE_CACHE.with(|cache| cache.borrow_mut().clear());
+    FUNCTION_RESTORE_BY_ID.with(|by_id| by_id.borrow_mut().clear());
+    FUNCTION_CYCLE_BINDINGS.with(|pending| pending.borrow_mut().clear());
 }
 
 #[derive(Clone, Debug)]
@@ -310,19 +337,18 @@ fn snapshot_value_for_thread(value: &Value) -> ThreadValueSnapshot {
             let already_in_flight =
                 SNAPSHOTTING_FUNCTIONS.with(|set| !set.borrow_mut().insert(ptr));
             if already_in_flight {
-                // Cycle: emit a Unit placeholder so the snapshot
-                // terminates without cloning a body the thread will
-                // never execute. A recursive call into this binding
-                // from inside the spawned thread would fall over —
-                // accept that for now; the prelude's recursive defs
-                // are not normally re-entered from thread bodies.
-                return ThreadValueSnapshot::Unit;
+                // Cycle: name the function instead of snapshotting it
+                // again. The thread side binds the name back to the
+                // function once it exists, so a recursive `def` called
+                // from a thread body recurses as it does anywhere else.
+                return ThreadValueSnapshot::FunctionCycle(ptr as usize);
             }
             let env = snapshot_environment_for_thread(&function.env);
             SNAPSHOTTING_FUNCTIONS.with(|set| {
                 set.borrow_mut().remove(&ptr);
             });
             let snapshot = Arc::new(ThreadFunctionSnapshot {
+                id: ptr as usize,
                 params: function.params.clone(),
                 param_annotations: function.param_annotations.clone(),
                 constraints: function.constraints.clone(),
@@ -401,6 +427,9 @@ fn restore_thread_value(snapshot: ThreadValueSnapshot) -> Value {
                 bound_args: bound_args.into_iter().map(restore_thread_value).collect(),
             }))
         }
+        ThreadValueSnapshot::FunctionCycle(id) => FUNCTION_RESTORE_BY_ID
+            .with(|by_id| by_id.borrow().get(&id).cloned())
+            .map_or(Value::Unit, Value::Function),
         ThreadValueSnapshot::Function(function) => {
             // Arcs let multiple snapshot slots point at the same
             // function blob (e.g. the prelude appearing in many env
@@ -414,6 +443,7 @@ fn restore_thread_value(snapshot: ThreadValueSnapshot) -> Value {
                 return Value::Function(rc);
             }
             let inner = Arc::try_unwrap(function).unwrap_or_else(|arc| (*arc).clone());
+            let id = inner.id;
             let rc = Rc::new(FunctionValue {
                 params: inner.params,
                 param_annotations: inner.param_annotations,
@@ -425,6 +455,25 @@ fn restore_thread_value(snapshot: ThreadValueSnapshot) -> Value {
             FUNCTION_RESTORE_CACHE.with(|cache| {
                 cache.borrow_mut().insert(key, Rc::clone(&rc));
             });
+            // Bindings inside this function's own environment that named
+            // it (a recursive def) were left pending: tie them back now.
+            FUNCTION_RESTORE_BY_ID.with(|by_id| {
+                by_id.borrow_mut().insert(id, Rc::clone(&rc));
+            });
+            let pending = FUNCTION_CYCLE_BINDINGS.with(|pending| {
+                let mut pending = pending.borrow_mut();
+                let (ready, waiting) = std::mem::take(&mut *pending)
+                    .into_iter()
+                    .partition(|(_, wanted)| *wanted == id);
+                *pending = waiting;
+                ready
+            });
+            let pending: Vec<(Rc<RefCell<Binding>>, usize)> = pending;
+            for (binding, _) in pending {
+                binding
+                    .borrow_mut()
+                    .set_value(Value::Function(Rc::clone(&rc)));
+            }
             Value::Function(rc)
         }
         ThreadValueSnapshot::Enum {
@@ -494,15 +543,31 @@ fn restore_thread_environment(snapshot: ThreadEnvironmentSnapshot) -> Environmen
                 scope
                     .into_iter()
                     .map(|(name, binding)| {
+                        let mut cycle = None;
                         let binding = match binding {
                             ThreadBindingSnapshot::Local { mutable, value } => {
+                                if let ThreadValueSnapshot::FunctionCycle(id) = &value {
+                                    cycle = Some(*id);
+                                }
                                 Binding::with_value(mutable, restore_thread_value(value))
                             }
                             ThreadBindingSnapshot::Shared { mutable, value } => {
                                 Binding::with_shared_snapshot(mutable, value)
                             }
                         };
-                        (name, Rc::new(RefCell::new(binding)))
+                        let binding = Rc::new(RefCell::new(binding));
+                        // The function this binding names is still being
+                        // rebuilt (this is its own environment): it is
+                        // bound when that finishes.
+                        if let Some(id) = cycle
+                            && FUNCTION_RESTORE_BY_ID
+                                .with(|by_id| !by_id.borrow().contains_key(&id))
+                        {
+                            FUNCTION_CYCLE_BINDINGS.with(|pending| {
+                                pending.borrow_mut().push((Rc::clone(&binding), id));
+                            });
+                        }
+                        (name, binding)
                     })
                     .collect()
             })
@@ -2314,6 +2379,26 @@ fn eval_builtin(name: &str, arguments: &[Value], span: Span) -> Result<Value, Di
             let millis = expect_non_negative_int(&arguments[0], "sleep", span)? as u64;
             thread::sleep(Duration::from_millis(millis));
             Ok(Value::Unit)
+        }
+        // Weak handles. The evaluator has no collector to clear one, so a
+        // handle simply carries its referent: it is alive for as long as
+        // the handle is, which is one of the behaviours a collector may
+        // show (a referent is never *required* to be collected).
+        "weakRef" => {
+            ensure_arity(name, arguments, 1, span)?;
+            Ok(Value::Record {
+                name: "Weak".to_string(),
+                fields: vec![("referent".to_string(), arguments[0].clone())],
+            })
+        }
+        "weakGet" => {
+            ensure_arity(name, arguments, 2, span)?;
+            Ok(weak_referent(&arguments[0], name, span)?.clone())
+        }
+        "weakAlive" => {
+            ensure_arity(name, arguments, 1, span)?;
+            weak_referent(&arguments[0], name, span)?;
+            Ok(Value::Bool(true))
         }
         "thread" => {
             ensure_arity(name, arguments, 1, span)?;

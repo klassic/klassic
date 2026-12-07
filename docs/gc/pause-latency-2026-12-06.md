@@ -166,6 +166,42 @@ largest 13.4 us; `latency-old-pressure` 280 pauses, largest 6.2 us, 2.2-2.3 s
 (legacy 2.3 s). No pause above 100 us, no allocation quanta, `mark_drains`
 0. This replaces the earlier Windows paragraph.
 
+## Update 2026-12-07 (later): OS threads and weak handles
+
+`thread` bodies are OS threads under `--gc=generational` on Linux x86-64,
+each with its own stack and RootCell array, and `weakRef` / `weakGet` /
+`weakAlive` add a weak-handle table (`docs/book/src/native/concurrency.md`).
+One mutator runs at a time (a ticket lock handed over at `sleep`, thread
+exit and join), so a pause still stops exactly one running thread; the
+others are parked on the lock and their roots are read from their records.
+
+| Workload | Runs | Pauses | min | max | > 100 us | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| seven mutators (`collections_see_the_roots_of_every_thread` shape) | 20 | 420 | 550 ns | 18.9 us | 0 | output identical to the evaluator in every run |
+| weak handles (6000 referents dropped) | 10 | 3750 | 570 ns | 36.6 us | 0 | `weak_cleared=6000`, `unmarked_copied=0` |
+
+Cost for programs that start no thread: the collector now walks thread
+records (one, for the main thread) instead of one fixed root array, and
+`finish` and the mark drain visit the weak table's length word. Interleaved
+A/B on this host, eight runs each, twice, `latency-churn`:
+
+| Build | Pauses | mean | <= 1 us |
+|---|---:|---:|---:|
+| commit `656c009` | 2696 | 1.54 us, 1.58 us | 967, 1086 |
+| this tree | 2696 | 1.74 us, 1.75 us | 726, 661 |
+
+So about 0.2 us more per pause on average, and the share of pauses at most
+1 us fell from roughly 38 % to 26 % in this session (the host was busier
+than for the table above, where the same program read 0.99 us mean; only
+the A/B difference is meaningful). Moving the 64-record thread table and
+the weak table to different places in the runtime block did not change it
+beyond noise (three more A/B rounds with the table behind the scalars read
+1.54/1.71/1.64 us for the commit and 1.92/1.70/1.72 us for this tree); it
+was not investigated further.
+By kind, the median over runs of the largest mark-start pause rose from
+3.7-4.0 us to 4.7-5.1 us; relocation and finish stayed within run-to-run
+noise (15-18 us and 19-23 us in both builds).
+
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's
@@ -185,8 +221,12 @@ largest 13.4 us; `latency-old-pressure` 280 pauses, largest 6.2 us, 2.2-2.3 s
   now binds imports and emulates `clock_gettime` with a synthetic clock, so
   its pause times are not measurements), never on arm64 hardware.
 - The workloads are enum trees and heap strings: the only values that reach
-  this heap. Lists, maps, sets and records are not managed objects yet, and
-  native `thread` bodies do not run concurrently, so there is one mutator.
+  this heap. Lists, maps, sets and records are not managed objects yet.
+- Threads never run managed code in parallel: one holds the mutator lock at
+  a time and gives it up only at `sleep`, exit and join. There are no
+  safepoint polls, no handshakes and no per-thread TLABs, so nothing here
+  measures time-to-safepoint for N running mutators. Threads exist on Linux
+  x86-64 only.
 - A reference-bearing object larger than one 128 KiB page is still a
   run-time error under `--gc=generational`, and a string larger than one
   64 MiB Old half cannot be allocated.

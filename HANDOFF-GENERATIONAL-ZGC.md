@@ -476,5 +476,43 @@ Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
   901 tests pass, none fail. The emulator used to end silently with status
   0 at the first imported call (`clock_gettime`, i.e. any `--gc-log` pause):
   `tools/run-macho-aarch64.py` now binds imports.
-- Still true: one mutator, reference-bearing objects limited to a
-  page, AArch64 executed in the emulator only.
+- Still true: reference-bearing objects limited to a page, AArch64
+  executed in the emulator only.
+- 2026-12-07 (threads, Linux x86-64): `thread(...)` is a real OS thread
+  under `--gc=generational`. Model and traps, all in
+  `production/threads.rs` and `lib.rs` `emit_generational_thread_leaves`:
+  one mutator at a time (ticket lock; tickets are handed out by the
+  spawner so start order is spawn order); `Runtime::cells/cell_top/
+  cell_limit` always describe the running thread and are swapped with the
+  lock, so no root entry point knows about threads; the collector walks
+  every record (`threads::snapshot/peek/advance`). A thread body runs on a
+  *copy* of the spawning frame and captured variables are synchronised
+  with the *home* frame at every handoff (`sync`, up and down the chain of
+  spawners). Traps paid for: the child must move rsp below the copied
+  frame before its first push; the body must be emitted at the spawning
+  frame's depth (`SpawnedThread::frame_bytes`), not the depth current when
+  it is emitted; a thread must jump to `exit` *before* its scope is
+  popped, or the first `call` overwrites the variables its children still
+  read; a function frame that dies calls `detach`; the spawner must forget
+  what it knew statically about the variables a thread captured.
+- 2026-12-07 (weak handles): `production/weak.rs`. `weak_get` is a load
+  barrier and a marking barrier; `weak_alive` is neither, or polling would
+  keep the referent alive forever. Both clearing points run on the mutator
+  that holds the collector lock.
+- 2026-12-07 (static data and threads): the backend keeps interpolated
+  strings, records, lists and split results in per-site static buffers, so
+  two threads running the same site read each other's values across a
+  `sleep` (found by a probe; every gate was green). Each thread record now
+  owns an image of the whole static data (`TH_DATA`): forked from the live
+  data at spawn, saved at `block`/`join`, restored at `unblock`/child
+  start. `thread_shared_data` lists what stays common (the random state,
+  the buffers of string variables declared in code that runs once);
+  variables of any other static kind are frozen (`thread_frozen_vars`,
+  build error on assignment). Images contain collection-literal cells,
+  which are roots: `literals` visits them in every parked thread's image
+  (`emit_literal_cells_of_thread_images`). The same buffers make a
+  *recursive* function wrong without any thread or this collector (a local
+  interpolated string, record or list read after the recursive call holds
+  the innermost call's value): a default-backend bug, not fixed here.
+- Still not there: mutators in parallel (needs safepoint polls, per-thread
+  TLABs and barrier buffers), threads on Windows/Mach-O, pins.

@@ -38,10 +38,13 @@ mod startup;
 mod stats;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod threads;
+mod weak;
 mod worker;
 
 use offsets::*;
 pub(crate) use stats::stat_offsets;
+pub(crate) use threads::{MAX_THREADS, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
 /// Young pages prepared at startup (64 MiB of payload), split into two
@@ -150,12 +153,25 @@ struct Runtime {
     /// the cells live at the pause and the cell it is healing; the mark
     /// cycle's cursor over the cells live at mark start, and whether that
     /// snapshot is still being taken.
+    root_rec: u64,
     root_scan: u64,
-    root_snap: u64,
     root_cell: u64,
+    mroot_rec: u64,
     mroot_scan: u64,
-    mroot_snap: u64,
     mroots_pending: u64,
+    /// Mutator threads (`threads.rs`): the record of the running one, the
+    /// mutator lock's next ticket and the ticket being served (a futex
+    /// word), the number of live threads besides the main one (a futex
+    /// word) and how many of the first records have ever been used.
+    current: u64,
+    gil_next: u64,
+    gil_serving: u64,
+    live_threads: u64,
+    thread_high: u64,
+    /// Weak handles (`weak.rs`): entries in use and entries the collector
+    /// cleared (the table is at the end of the block).
+    weak_len: u64,
+    weak_cleared: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in
     /// the *previous* set (non-zero only inside a pause), and counters.
@@ -253,6 +269,9 @@ struct Runtime {
     /// fit Old), and whether that allocation already forced one.
     force_full: u64,
     large_retry: u64,
+    /// The thread records, after every scalar a pause reads so that they
+    /// keep the offsets (and pages) they had before threads existed.
+    threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
     marks: MarkArena,
     request: AllocationRequest,
     into: AllocationInto,
@@ -265,6 +284,9 @@ struct Runtime {
     /// Native bounce buffer: heap-string bytes are copied here before a
     /// blocking `write`, so no managed address reaches the kernel.
     copy_out: [u8; COPY_OUT_BYTES as usize],
+    /// The weak table, last: it is large and a program without weak
+    /// handles never touches it.
+    weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
 }
 
 const _: () = assert!(size_of::<u64>() * 25 == 200); // BuiltinDescriptors
@@ -439,6 +461,13 @@ pub(crate) struct Labels<T> {
     pub field_store: T,
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
+    /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
+    /// ones: the table is full). `weak_get`: V0 = handle -> V0 = payload
+    /// address or null. `weak_alive`: V0 = handle -> V0 = 0 or 1. Each
+    /// preserves every other register.
+    pub weak_new: T,
+    pub weak_get: T,
+    pub weak_alive: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
     pub forward_cell_entry: T,
@@ -506,6 +535,9 @@ impl<T: Copy> Labels<T> {
             field_load: create(),
             field_store: backend.field_store,
             deep_equal: backend.deep_equal,
+            weak_new: create(),
+            weak_get: create(),
+            weak_alive: create(),
             forward_cell_entry: create(),
             literals: backend.literals,
             zero: create(),
@@ -676,6 +708,7 @@ pub(crate) fn emit<E: PortableAsm>(
     mark::emit_mark(a, l);
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
+    weak::emit_weak(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);

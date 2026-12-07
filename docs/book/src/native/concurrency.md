@@ -18,6 +18,40 @@ finishes. The current native sample surface focuses on literal
 bodies and lambda values; future iterations will widen what can be
 launched from inside a thread.
 
+With `--gc=generational` on Linux x86-64 the body runs on a real OS
+thread instead (its own stack, its own GC roots), as in the evaluator:
+
+```kl
+mutable count = 1
+thread(() => {
+  count = count + 10        // shared with the main program
+  println("thread #{count}")
+})
+sleep(200)                  // the thread runs while the main program sleeps
+println("main #{count}")    // main 11
+```
+
+- One thread runs Klassic code at a time. A thread gives the others a
+  turn where it sleeps or ends, and the main program when it has finished
+  (it then waits for every thread). There is no preemption, so a thread
+  that never sleeps runs to its end first; the evaluator's threads run in
+  parallel, and a program whose output depends on that order may print
+  its lines in a different order.
+- Variables a thread captures are shared with the code that started it,
+  in both directions, including through nested threads. A thread started
+  inside a function keeps sharing that function's variables until the
+  function returns, and has its own copies from then on.
+- What is shared is a variable holding an Int, a Boolean, a Double, an enum
+  value or a string. A variable holding a list, a record, a map or a set
+  can be read by a thread, but assigning it once a thread shares it is a
+  build error (`assigning ... once a native thread shares it`): the thread
+  works on its own copy of such values, taken when it starts.
+- At most 63 threads exist at a time besides the main program
+  (`klassic: too many threads`). Deep recursion on a thread's 8 MiB stack
+  is reported as `klassic: stack overflow`.
+- A runtime error on a thread ends the program (the evaluator only ends
+  that thread).
+
 You can also pass a saved lambda value:
 
 ```kl
@@ -48,6 +82,32 @@ println("took #{elapsed} ms")
 value, runs the body, and returns the elapsed milliseconds as an
 `Int`. The native code lowers to `clock_gettime(CLOCK_MONOTONIC)`
 (Windows target: `QueryPerformanceCounter` / `QueryPerformanceFrequency`).
+
+## Weak handles
+
+```kl
+enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+
+val cache = weakRef(expensiveTree())          // Weak<Tree>
+// ...
+if (weakAlive(cache)) println("still there")
+val tree = weakGet(cache, Leaf(0))            // the tree, or Leaf(0)
+```
+
+`weakRef(x)` makes a handle of type `Weak<a>` that does not keep `x`
+alive. `weakGet(handle, fallback)` answers the referent while the
+collector has not reclaimed it and `fallback` afterwards;
+`weakAlive(handle)` asks without making the referent reachable again.
+
+- Native builds need `--gc=generational`; the referent and the fallback
+  must be heap objects (enum values and nominal records, not strings,
+  numbers or collection literals). At most 4096 referents can be weakly
+  held at once (`weakRef: too many weak handles`); a handle whose
+  referent died costs nothing.
+- A referent dies when a collection finds nothing else holding it, which
+  is some time after the last strong reference is gone. In the evaluator,
+  which has no collector, it never dies. Do not print a handle: its
+  representation differs between the two.
 
 ## Wall-clock time
 
