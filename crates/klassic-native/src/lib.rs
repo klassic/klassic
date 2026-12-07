@@ -40577,6 +40577,7 @@ impl NativeCodeGenerator {
             }
             self.asm.ret();
 
+            let resumed = self.asm.create_text_label();
             self.asm.bind_text_label(h.start);
             self.asm.push_reg(Reg::Rax);
             self.asm
@@ -40584,6 +40585,21 @@ impl NativeCodeGenerator {
             self.asm.sub_reg_imm8(Reg::Rax, 1);
             self.asm
                 .store_ptr_disp32(Reg::Rbx, o.pause_requested, Reg::Rax);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, resumed);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, resumed);
+            let args = [Reg::Rcx, Reg::Rdx, Reg::Rsi, Reg::Rdi, Reg::R10, Reg::R11];
+            for reg in args {
+                self.asm.push_reg(reg);
+            }
+            self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
+            futex(&mut self.asm, o.pause_requested, WAKE);
+            for reg in args.into_iter().rev() {
+                self.asm.pop_reg(reg);
+            }
+            self.asm.bind_text_label(resumed);
             self.asm.pop_reg(Reg::Rax);
             self.asm.ret();
 
@@ -40876,15 +40892,24 @@ impl NativeCodeGenerator {
             .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, enter);
+        let args = [Reg::Rdx, Reg::Rsi, Reg::Rdi, Reg::R10];
+        for reg in args {
+            self.asm.push_reg(reg);
+        }
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.store_fs_u64(o.running, Reg::Rax);
+        // The futex compares the pause depth before sleeping, so a pause
+        // that already ended cannot lose its wakeup.
         self.asm.bind_text_label(wait_pause);
-        self.asm.mov_imm64(Reg::Rax, 24); // sched_yield
-        self.asm.syscall();
+        futex(&mut self.asm, o.pause_requested, WAIT);
         self.asm
-            .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
-        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            .load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.pause_requested);
+        self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
         self.asm.jcc_label(Condition::NotEqual, wait_pause);
+        for reg in args.into_iter().rev() {
+            self.asm.pop_reg(reg);
+        }
         self.asm.jmp_label(retry);
         self.asm.bind_text_label(enter);
         self.asm.pop_reg(Reg::R11);

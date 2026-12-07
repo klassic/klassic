@@ -143,6 +143,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
     // Everything is promoted, so no Young survivor needs a remembered field:
     // both sets are discarded. Their slot bits all lie in the Old half
     // being abandoned, which nothing stores to from here on; the
@@ -155,6 +156,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(super::RT_FULL_COLLECTIONS), R::V0);
     a.jmp_label(decided);
     a.bind_text_label(young_only);
+    adjust_promotion_age(a);
     // G07: the current remembered set becomes the previous one.
     super::remset::emit_flip(a);
     a.mov_imm64(R::V0, 0);
@@ -336,6 +338,24 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         super::threads::start(a, l);
         a.ret();
     }
+}
+
+/// V0 is Old occupancy before Young relocation. Keep a survivor in Young
+/// for one more cycle when ordinary promotion approaches the full-collection
+/// trigger. To-space overflow still promotes regardless of age.
+fn adjust_promotion_age<E: PortableAsm>(a: &mut E) {
+    const LIMIT: u64 = super::OLD_HALF - super::YOUNG_SEMI_BYTES;
+    let raise = a.create_text_label();
+    let done = a.create_text_label();
+    a.cmp_reg_imm32(R::V0, imm(3 * LIMIT / 4));
+    a.jcc_label(C::AboveOrEqual, raise);
+    a.cmp_reg_imm32(R::V0, imm(LIMIT / 2));
+    a.jcc_label(C::Above, done);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
+    a.jmp_label(done);
+    a.bind_text_label(raise);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 2);
+    a.bind_text_label(done);
 }
 
 /// Publish the pending object, then empty the scratch root (cell 0).

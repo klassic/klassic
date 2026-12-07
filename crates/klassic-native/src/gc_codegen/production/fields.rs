@@ -100,8 +100,8 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.mov_reg_reg(R::V1, R::V0);
     a.pop_reg(R::V0);
     if l.worker.is_some() {
-        // Only the worker's own heal of the same field can intervene; it
-        // stores the same copy, so a failed CAS changes nothing.
+        // A concurrent store wins over healing. The load returns the
+        // resolved value it originally observed.
         a.atomic_compare_exchange(R::V10, R::V1);
     } else {
         a.store_ptr_disp32(R::V10, 0, R::V1);
@@ -131,27 +131,58 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     load_runtime(a, runtime);
     if let Some(w) = &l.worker {
         let direct = a.create_text_label();
+        let slow = a.create_text_label();
+        let retry = a.create_text_label();
         let store = a.create_text_label();
+        let restore = a.create_text_label();
+        let unlock = a.create_text_label();
         let stored = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, direct);
+        // A successful null replacement has no SATB referent. The CAS
+        // keeps this true even if another mutator is writing the slot.
+        // The remembered-set barrier below still runs.
+        a.load_ptr_disp32(R::V0, R::V7, 0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, slow);
+        a.atomic_compare_exchange(R::V7, R::V6);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, stored);
+        a.bind_text_label(slow);
         for reg in [R::V6, R::V7, R::V8, R::V9] {
             a.push_reg(reg);
         }
         // Serialize the SATB read and replacement with concurrent stores.
         a.call_label(w.lock);
+        a.bind_text_label(retry);
         a.load_ptr_disp32(R::V0, R::V7, 0);
-        heap_offset(a, R::V0, R::V2, store);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, store);
+        // A null slot is also writable by the fast path. If it just won
+        // the CAS, observe its value before trying to replace it.
+        a.atomic_compare_exchange(R::V7, R::V6);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, retry);
+        a.jmp_label(restore);
+        a.bind_text_label(store);
+        let replace = a.create_text_label();
+        heap_offset(a, R::V0, R::V2, replace);
         a.call_label(w.mark_ref);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
         super::worker::request_work(a);
-        a.bind_text_label(store);
+        a.bind_text_label(replace);
+        a.mov_imm64(R::V0, 1);
+        a.bind_text_label(restore);
         for reg in [R::V9, R::V8, R::V7, R::V6] {
             a.pop_reg(reg);
         }
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, unlock);
+        // A non-null observation excludes fast-path changes.
         a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.bind_text_label(unlock);
         a.call_label(w.unlock);
         a.jmp_label(stored);
         a.bind_text_label(direct);

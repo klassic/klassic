@@ -5,7 +5,7 @@
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_full_collection, emit_is_old, emit_object_identity,
+    Counter, emit_full_collection, emit_is_old, emit_object_identity, emit_old_pressure,
     emit_unpublished_promotion_probe,
 };
 use crate::{NativeCodeGenerator, Reg};
@@ -17,6 +17,39 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn old_pressure_delays_promotion_across_young_cycles() {
+    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        emit_old_pressure(h.g, pressure);
+        h.gc_until(1);
+        h.settle();
+        // At 62% the policy should retain the prior threshold.
+        emit_old_pressure(h.g, 62);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_after_two", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.gc_until(3);
+        h.settle();
+        h.report("old_after_three", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    let normal = run(probe, 0, false);
+    assert_eq!(normal.get("old_after_two"), 1);
+    let pressure = run(probe, 80, false);
+    assert_eq!(pressure.get("old_after_two"), 0);
+    assert_eq!(pressure.get("old_after_three"), 1);
+    assert_eq!(pressure.get("payload"), MAGIC_A as i64);
+}
 
 #[test]
 fn object_identity_survives_young_relocation_promotion_and_full_collection() {

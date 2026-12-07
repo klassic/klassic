@@ -18,6 +18,7 @@ pub(crate) enum Counter {
     Marked,
     MarkCycles,
     MarkActive,
+    MarkLockTickets,
     Unmarked,
     PhaseOpen,
     RemsetLen,
@@ -36,6 +37,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
         Counter::MarkActive => RT_MARK_ACTIVE,
+        Counter::MarkLockTickets => super::RT_LOCK_NEXT,
         Counter::Unmarked => RT_UNMARKED,
         Counter::PhaseOpen => RT_PHASE_OPEN,
         Counter::RemsetLen => RT_REMSET_LEN,
@@ -112,6 +114,15 @@ pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
 pub(crate) fn emit_full_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     super::store_rt_imm(a, super::RT_FORCE_FULL, 1);
     a.call_label(l.collect);
+}
+
+/// Set synthetic Old occupancy before a Young pause; the harness never
+/// walks the unpopulated prefix and promotion appends at its end.
+pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
+    let promotion_limit = super::OLD_HALF - super::YOUNG_SEMI_BYTES;
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0

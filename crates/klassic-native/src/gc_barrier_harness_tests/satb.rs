@@ -117,7 +117,10 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report_counter("marked_at_start", Counter::Marked);
     // Previous value null: nothing to mark.
     h.store(Src::Root(A), 0, Src::Null, true);
+    h.report_counter("tickets_before_null_store", Counter::MarkLockTickets);
     h.store(Src::Root(A), 0, Src::Root(C), true);
+    h.report_counter("tickets_after_null_store", Counter::MarkLockTickets);
+    h.report("a_f0_is_c", |h| h.field_is(Src::Root(A), 0, Src::Root(C)));
     // Previous value a scalar outside the heap: nothing to mark.
     h.store(Src::Root(A), 1, Src::Null, true);
     h.report_counter("marked_after_stores", Counter::Marked);
@@ -129,6 +132,11 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
     let o = run(overwrites_that_do_not_mark, 0, false);
     assert_eq!(o.get("b_marked_without_cycle"), 0, "{}", o.text());
     assert_eq!(o.get("marked_without_cycle"), 0);
+    assert_eq!(o.get("a_f0_is_c"), 1);
+    assert_eq!(
+        o.get("tickets_after_null_store"),
+        o.get("tickets_before_null_store")
+    );
     // Overwriting A.f0 (= C, already marked as a root) during the cycle is
     // the only SATB mark candidate, and it is already marked.
     assert_eq!(

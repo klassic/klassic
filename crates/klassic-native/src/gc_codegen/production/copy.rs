@@ -174,14 +174,16 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     }
     let promote = a.create_text_label();
     let claim = a.create_text_label();
-    // A Young object that already survived one collection is promoted.
+    // A full collection promotes every Young survivor. A Young-only
+    // collection keeps younger objects subject to its to-space reserve.
     a.load_ptr_disp32(R::V2, R::V3, d(RT_FULL));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, promote);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::NotEqual, promote);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PROMOTION_AGE));
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::AboveOrEqual, promote);
     // A Young copy that finds the semispace full is promoted instead: at
     // most one semispace of survivors exists and Old always has that much
     // room when a Young collection starts, so relocation cannot run out of
@@ -305,11 +307,9 @@ fn mutator_young_copy<E: PortableAsm>(
     c.src.load(a, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V1);
     a.rep_movsb();
-    // The copy has survived once: it carries the shared age-1 record.
     a.pop_reg(R::V1);
     a.pop_reg(R::V1);
-    a.mov_reg_reg(R::V2, R::V3);
-    a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
+    young_copy_age(a, c);
     a.store_ptr_disp32(R::V1, MARK_RECORD, R::V2);
     c.src.load(a, R::V2);
     a.load_ptr_disp32(R::V2, R::V2, identity::PAYLOAD_STATE);
@@ -376,8 +376,7 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V1);
-    a.mov_reg_reg(R::V2, R::V3);
-    a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
+    young_copy_age(a, c);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V2);
     c.src.load(a, R::V2);
     a.load_ptr_disp32(R::V2, R::V2, identity::PAYLOAD_STATE);
@@ -455,6 +454,22 @@ fn promote_copy<E: PortableAsm>(
     c.desc.load(a, R::V2);
     a.add_reg_imm32(R::V7, DESCRIPTOR);
     a.atomic_store_release(R::V7, R::V2);
+}
+
+/// Return the source's next shared age record in V2.
+fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    let first = a.create_text_label();
+    let done = a.create_text_label();
+    c.src.load(a, R::V2);
+    a.load_ptr_disp32(R::V2, R::V2, MARK_RECORD);
+    a.load_ptr_disp32(R::V2, R::V2, AGE);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, first);
+    super::lea_rt(a, R::V2, super::RT_SURVIVOR_TWICE);
+    a.jmp_label(done);
+    a.bind_text_label(first);
+    super::lea_rt(a, R::V2, RT_SURVIVOR);
+    a.bind_text_label(done);
 }
 
 /// Claim the source for the copy in `new` (CAS with a worker, a plain

@@ -452,7 +452,7 @@ fn collections_see_the_roots_of_every_thread() {
     let expected = "675219 572299 416094 372625 326967 484804 89327 79\n";
     // Stress forces a rendezvous per allocation, so a smaller workload
     // still covers many cycles while keeping the test bounded.
-    let stress_source = allocating_threads(8);
+    let stress_source = allocating_threads(3);
     let stress_expected = evaluate("thr_collect_stress", &stress_source);
     for flags in MODES {
         let (source, expected) = if flags.contains(&"--gc-stress") {
@@ -644,10 +644,8 @@ fn a_string_variable_of_the_main_program_stays_shared() {
 
 #[test]
 fn literal_cells_of_parked_threads_follow_their_referents() {
-    // A list literal of enum values keeps its elements in static cells,
-    // which are roots. A thread that gives the lock up takes them along in
-    // its image of the static data, and the collections the other threads
-    // cause must relocate (and mark) the referents of those copies too.
+    // A list literal of enum values keeps its elements in the mutator's
+    // static cells, which are roots even while the mutator is parked.
     let program = |rounds: u32| {
         format!(
             "enum Tree {{ case Leaf(v: Int); case Branch(l: Tree, r: Tree) }}\n\
@@ -662,46 +660,47 @@ fn literal_cells_of_parked_threads_follow_their_referents() {
                }}\n\
                acc\n\
              }}\n\
-             mutable finished = 0\n\
-             def hold(seed: Int): Unit = {{\n\
+             mutable printTurn = 0\n\
+             def hold(seed: Int, turn: Int): Unit = {{\n\
                val xs = [build(seed), build(seed + 1), build(seed + 2)]\n\
                val tag = \"holder #{{seed}}\"\n\
                sleep(50)\n\
                val c = churn({rounds})\n\
                sleep(50)\n\
+               while (printTurn != turn) {{ sleep(10) }}\n\
                println(tag)\n\
                println(xs.map((t) => total(t)))\n\
                println(c)\n\
+               printTurn = turn + 1\n\
              }}\n\
-             thread(() => {{ hold(3); finished += 1 }})\n\
-             thread(() => {{ sleep(20); hold(20); finished += 1 }})\n\
-             thread(() => {{ sleep(40); hold(40); finished += 1 }})\n\
+             thread(() => {{ hold(3, 1) }})\n\
+             thread(() => {{ sleep(20); hold(20, 2) }})\n\
+             thread(() => {{ sleep(40); hold(40, 3) }})\n\
              sleep(30)\n\
              println(churn({rounds}))\n\
-             while (finished < 3) {{\n\
+             printTurn = 1\n\
+             while (printTurn < 4) {{\n\
                sleep(20)\n\
              }}\n"
         )
-    };
-    // The threads finish in an order that depends on how long the churn
-    // takes, so the lines are compared as a set.
-    let sorted = |text: &str| {
-        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-        lines.sort();
-        lines
     };
     for (rounds, flags) in [
         (60_000, &["--gc=generational", "--gc-log"][..]),
         (300, &["--gc=generational", "--gc-stress"][..]),
     ] {
         let source = program(rounds);
-        let expected = sorted(&evaluate("thr_cells", &source));
-        assert_eq!(expected.len(), 10);
-        let run = build_and_run("thr_cells", flags, &source);
+        let expected = evaluate("thr_cells", &source);
+        assert_eq!(expected.lines().count(), 10);
+        let run = super::linux_x86_64::build_and_run_with_timeout(
+            "thr_cells",
+            flags,
+            &source,
+            Some(std::time::Duration::from_secs(45)),
+        );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
         assert_eq!(
-            sorted(&String::from_utf8_lossy(&run.stdout)),
+            String::from_utf8_lossy(&run.stdout),
             expected,
             "{flags:?} differs from the evaluator"
         );

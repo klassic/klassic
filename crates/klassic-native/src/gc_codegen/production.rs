@@ -260,8 +260,11 @@ struct Runtime {
     stall_start: u64,
     stall_total: u64,
     stall_max: u64,
-    /// Shared MarkRecord (age 1) of every Young copy.
+    /// Shared, read-only age records for Young copies.
     survivor: MarkRecord,
+    survivor_twice: MarkRecord,
+    /// Minimum source age for normal promotion, fixed for each cycle.
+    promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
     nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
