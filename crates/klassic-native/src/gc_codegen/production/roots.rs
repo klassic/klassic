@@ -293,9 +293,8 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.jcc_label(C::NotEqual, finish);
     a.call_label(l.publish_pending);
     let pages = a.create_text_label();
-    let objects = a.create_text_label();
+    let verify_range = a.create_text_label();
     let next_page = a.create_text_label();
-    let unpublished = a.create_text_label();
     let done = a.create_text_label();
     // Walk the current semispace: the TLAB's pages [space_base, next_page)
     // and the worker's pages [copy_low, space_end).
@@ -328,24 +327,67 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(walk);
     a.load_ptr_disp32(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
     a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
-    a.bind_text_label(objects);
+    a.call_label(verify_range);
+    a.bind_text_label(next_page);
+    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
+    a.add_reg_imm32(R::V9, 1);
+    a.jmp_label(pages);
+    a.bind_text_label(done);
+    a.store_ptr_disp32(R::V3, d(RT_OBJECTS), R::V10);
+    a.store_ptr_disp32(R::V3, d(RT_VERIFIED), R::V11);
+    // Old has a contiguous allocation range. The joined mutators and the
+    // closed relocation phase leave no unfinished reservations in it.
+    a.load_ptr_disp32(R::V6, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_OLD_TOP));
+    a.mov_imm64(R::V10, 0);
+    a.mov_imm64(R::V11, 0);
+    a.call_label(verify_range);
+    a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_objects)), R::V10);
+    a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_verified)), R::V11);
+    if l.verify_heap {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
+    super::worker::unlock(a, l);
+    a.pop_reg(R::V3);
+    a.ret();
+
+    // V6..V7 = occupied extent in heap offsets, V10/V11 = running counts.
+    let unpublished = a.create_text_label();
+    let descriptor_ok = a.create_text_label();
+    let complete = a.create_text_label();
+    let invalid_header = if l.verify_heap { l.fail } else { unpublished };
+    a.bind_text_label(verify_range);
     a.cmp_reg_reg(R::V6, R::V7);
-    a.jcc_label(C::AboveOrEqual, next_page);
+    a.jcc_label(C::Equal, complete);
+    a.jcc_label(C::Above, l.fail);
+    a.mov_reg_reg(R::V0, R::V7);
+    a.sub_reg_reg(R::V0, R::V6);
+    a.cmp_reg_imm32(R::V0, d(size_of::<ObjectHeader>() + 16));
+    a.jcc_label(C::Below, l.fail);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V6);
     a.add_reg_imm32(R::V10, 1);
     a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, unpublished);
+    for tag in [1, 2, 4] {
+        a.cmp_reg_imm8(R::V2, tag);
+        a.jcc_label(C::Equal, descriptor_ok);
+    }
+    a.jmp_label(invalid_header);
+    a.bind_text_label(descriptor_ok);
     a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, state)));
     a.and_reg_imm32(R::V2, super::identity::STATE_MASK);
     a.cmp_reg_imm8(R::V2, OBJECT_PUBLISHED as i8);
-    a.jcc_label(C::NotEqual, unpublished);
+    a.jcc_label(C::NotEqual, invalid_header);
     a.add_reg_imm32(R::V11, 1);
     a.bind_text_label(unpublished);
     // Next object: header + max(16, round_up(payload, 16)).
     let sized = a.create_text_label();
     a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.sub_reg_imm8(R::V0, size_of::<ObjectHeader>() as i8);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::Above, l.fail);
     a.add_reg_imm32(R::V2, 15);
     a.and_reg_imm32(R::V2, -16);
     a.test_reg_reg(R::V2, R::V2);
@@ -354,15 +396,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(sized);
     a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
     a.add_reg_reg(R::V6, R::V2);
-    a.jmp_label(objects);
-    a.bind_text_label(next_page);
-    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
-    a.add_reg_imm32(R::V9, 1);
-    a.jmp_label(pages);
-    a.bind_text_label(done);
-    a.store_ptr_disp32(R::V3, d(RT_OBJECTS), R::V10);
-    a.store_ptr_disp32(R::V3, d(RT_VERIFIED), R::V11);
-    super::worker::unlock(a, l);
-    a.pop_reg(R::V3);
+    a.jmp_label(verify_range);
+    a.bind_text_label(complete);
     a.ret();
 }

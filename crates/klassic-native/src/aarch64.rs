@@ -2436,6 +2436,7 @@ struct Emitter {
     /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
     gc_log: bool,
     gc_log_json: bool,
+    gc_verify: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_poison: bool,
@@ -14149,6 +14150,7 @@ pub(crate) fn emit_macho_program(
         lowered_enum_table,
         gc_log: config.gc_log || config.gc_log_json,
         gc_log_json: config.gc_log_json,
+        gc_verify: config.gc_verify,
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
         gc_poison: config.gc_poison,
@@ -14208,6 +14210,8 @@ pub(crate) fn emit_macho_program(
         emitter.emit_generational_log_report();
     } else if config.gc_log {
         emitter.emit_gc_log_report(&gc);
+    } else if config.gc_verify && config.gc_generational {
+        emitter.emit_generational_verify();
     }
     emitter.asm.emit_exit(0);
 

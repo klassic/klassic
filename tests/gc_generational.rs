@@ -131,6 +131,15 @@ fn gc_log_format_rejects_invalid_choices() {
     );
 }
 
+#[test]
+fn gc_verify_requires_a_generational_build() {
+    let stderr = build_failure_stderr("legacy_gc_verify", &["--gc-verify"], "1\n");
+    assert!(
+        stderr.contains("--gc-verify requires a --gc=generational build"),
+        "{stderr}"
+    );
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
 fn windows_generational_emits_a_json_summary() {
@@ -522,6 +531,22 @@ mod linux_x86_64 {
     }
 
     #[test]
+    fn generational_verifies_without_enabling_output() {
+        let run = build_and_run(
+            "gc_verify_silent",
+            &["--gc=generational", "--gc-stress", "--gc-verify"],
+            GC_JSON_SOURCE,
+        );
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, b"37\n");
+        assert!(run.stderr.is_empty());
+    }
+
+    #[test]
     fn generational_keeps_fields_of_a_record_larger_than_a_page() {
         use std::fmt::Write;
 
@@ -542,11 +567,17 @@ mod linux_x86_64 {
         );
         source.push_str(&"_, ".repeat(FIELDS - 1));
         source.push_str("last) => last })\n");
-        let run = build_and_run("wide_record", &["--gc=generational", "--gc-log"], &source);
+        let run = build_and_run(
+            "wide_record",
+            &["--gc=generational", "--gc-log", "--gc-verify"],
+            &source,
+        );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"15480000\n99\n");
         let stats = gc_stats(&stderr);
+        assert!(stats["old_objects"] > 0, "{stats:?}");
+        assert_eq!(stats["old_published"], stats["old_objects"], "{stats:?}");
         assert!(stats["remset_flipped"] >= FIELDS as u64, "{stats:?}");
         assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
     }

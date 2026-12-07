@@ -114,6 +114,8 @@ struct Runtime {
     published: u64,
     objects: u64,
     verified: u64,
+    old_objects: u64,
+    old_verified: u64,
     pages_used: u64,
     space_base: u64,
     space_end: u64,
@@ -521,6 +523,7 @@ pub(crate) struct Labels<T> {
     worker: Option<worker::WorkerLabels<T>>,
     /// `--gc-log`: time every pause (`pause.rs`).
     timing: bool,
+    pub(crate) verify_heap: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
 }
 
@@ -599,6 +602,7 @@ impl<T: Copy> Labels<T> {
             reclaim_all: create(),
             worker: None,
             timing: false,
+            verify_heap: false,
             mutators: None,
         }
     }

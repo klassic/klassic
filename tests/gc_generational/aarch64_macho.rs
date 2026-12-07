@@ -10,7 +10,12 @@ use super::*;
 fn aarch64_generational_emits_a_json_summary() {
     let Some(run) = build_and_emulate(
         "arm_gc_log_json",
-        &["--gc=generational", "--gc-log-format=json", "--gc-stress"],
+        &[
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-stress",
+            "--gc-verify",
+        ],
         GC_JSON_SOURCE,
     ) else {
         return;

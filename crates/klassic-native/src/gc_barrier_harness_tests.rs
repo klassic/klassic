@@ -373,12 +373,38 @@ pub(super) fn run(
     arg: u64,
     worker_thread: bool,
 ) -> Observed {
+    let output = run_output(body, arg, worker_thread, false);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
+        eprintln!("--- harness output ---\n{text}");
+    }
+    assert!(
+        output.status.success(),
+        "harness failed ({:?})\nstdout:\n{text}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let values = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(name, value)| Some((name.to_string(), value.trim().parse().ok()?)))
+        .collect();
+    Observed { values, text }
+}
+
+fn run_output(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
         klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
+    generator.gc_verify = verify;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,
@@ -404,22 +430,7 @@ pub(super) fn run(
         })
         .expect("harness ran");
     let _ = std::fs::remove_file(&path);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
-        eprintln!("--- harness output ---\n{text}");
-    }
-    assert!(
-        output.status.success(),
-        "harness failed ({:?})\nstdout:\n{text}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let values = text
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .filter_map(|(name, value)| Some((name.to_string(), value.trim().parse().ok()?)))
-        .collect();
-    Observed { values, text }
+    output
 }
 
 mod remset;

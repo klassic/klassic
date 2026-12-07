@@ -33,6 +33,8 @@ pub struct NativeCompilerConfig {
     pub gc_log: bool,
     /// Write the generational GC report as a JSON object.
     pub gc_log_json: bool,
+    /// Validate heap invariants at the end of a direct generational run.
+    pub gc_verify: bool,
     /// `--gc-stress`: the emitted `gc_alloc` runs a full collection
     /// before every allocation attempt. Turns any pointer left
     /// unrooted across an allocation into a deterministic crash rather
@@ -798,6 +800,7 @@ fn compile_internal(
             generator.variant_owner_enum = variant_owner_enum;
             generator.gc_log = config.gc_log || config.gc_log_json;
             generator.gc_log_json = config.gc_log_json;
+            generator.gc_verify = config.gc_verify;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_large_pages = config.gc_large_pages;
@@ -4669,6 +4672,7 @@ struct NativeCodeGenerator {
     /// when off.
     gc_log: bool,
     gc_log_json: bool,
+    gc_verify: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_large_pages: GcLargePages,
@@ -5146,6 +5150,7 @@ impl NativeCodeGenerator {
             gc_pause_start_ns,
             gc_log: false,
             gc_log_json: false,
+            gc_verify: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_large_pages: GcLargePages::Off,
@@ -5869,6 +5874,8 @@ impl NativeCodeGenerator {
             } else {
                 self.emit_gc_log_report();
             }
+        } else if let Some(runtime) = self.gc_gen.as_ref().filter(|_| self.gc_verify) {
+            self.asm.call_label(runtime.labels.verify);
         }
         self.emit_exit_success();
         self.emit_functions()?;
@@ -15181,9 +15188,8 @@ impl NativeCodeGenerator {
             // pointer-typed reads barrier -- an Int/Double read through
             // this same funnel must NOT strip (its high bits are data).
             self.asm.mov_reg_reg(Reg::R10, Reg::Rax); // field addr, for self-heal
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0); // colored value
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
             if let Some(runtime) = &self.gc_gen {
-                // Heap fields hold reference bits under --gc=generational.
                 let load = runtime.labels.field_load;
                 self.asm.call_label(load);
             } else {
@@ -15192,14 +15198,9 @@ impl NativeCodeGenerator {
                 // backend's callers hold.
                 portable_asm::emit_gc_load_barrier(self, slow);
             }
-        } else if let Some(runtime) = &self.gc_gen {
-            // Untyped (scalar) reads also see generic payload addresses, so
-            // they take the generational load barrier too.
-            let load = runtime.labels.field_load;
-            self.asm.mov_reg_reg(Reg::R10, Reg::Rax);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
-            self.asm.call_label(load);
         } else {
+            // The lowering uses scalar reads only on raw-byte boxes. The
+            // pointer to the box has already gone through its load barrier.
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
         }
         self.pop_scope();
@@ -40272,6 +40273,7 @@ impl NativeCodeGenerator {
         };
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
+        labels.verify_heap = self.gc_verify;
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
         }

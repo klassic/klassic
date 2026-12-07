@@ -18,6 +18,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
         ("objects", RT_OBJECTS),
         ("published", RT_VERIFIED),
+        ("old_objects", offset_of!(Runtime, old_objects)),
+        ("old_published", offset_of!(Runtime, old_verified)),
         ("worker_scanned", RT_WORKER_SCANNED),
         ("worker_copies", RT_WORKER_COPIES),
         ("worker_lost", RT_WORKER_LOST),

@@ -25,6 +25,7 @@ pub struct ExecutionConfig {
     /// exit.
     pub gc_log: bool,
     pub gc_log_json: bool,
+    pub gc_verify: bool,
     /// `--gc-stress`: emitted `gc_alloc` collects before every
     /// allocation (deterministic detector for pointers left unrooted
     /// across an allocation).
@@ -52,6 +53,7 @@ impl ExecutionConfig {
             explicit_target: false,
             gc_log: false,
             gc_log_json: false,
+            gc_verify: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_large_pages: GcLargePages::Off,
@@ -116,6 +118,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut explicit_target = false;
     let mut gc_log = false;
     let mut gc_log_json = false;
+    let mut gc_verify = false;
     let mut gc_stress = false;
     let mut gc_pre_touch = false;
     let mut gc_large_pages = GcLargePages::Off;
@@ -161,6 +164,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             "--gc-stress" => {
                 gc_stress = true;
+                index += 1;
+            }
+            "--gc-verify" => {
+                gc_verify = true;
                 index += 1;
             }
             "--gc-pre-touch" => {
@@ -253,6 +260,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
     config.gc_log_json = gc_log_json;
+    config.gc_verify = gc_verify;
     config.gc_stress = gc_stress;
     config.gc_pre_touch = gc_pre_touch;
     config.gc_large_pages = gc_large_pages;
@@ -302,6 +310,7 @@ pub fn usage() -> String {
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
+       --gc-verify        : validate generational heap invariants\n\
        --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
                           : heap bounds for generational C/LLVM builds\n\
        --gc-uncommit-delay-ms=<ms> : delay free-page uncommit in generational C/LLVM builds\n\

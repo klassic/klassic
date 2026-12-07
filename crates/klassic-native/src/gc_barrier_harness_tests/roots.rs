@@ -289,3 +289,73 @@ fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     assert_eq!(o.get("marked_after_drain"), 3, "{}", o.text());
     assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
 }
+#[test]
+fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
+    use crate::gc_codegen::production::test_support::emit_collection;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+    use crate::{NativeValue, Reg, Span, en_ident, en_int};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const REFERENT: u32 = 20;
+        const BOX: u32 = 21;
+        let mut h = H::begin(g);
+        h.alloc(1, 16, REFERENT);
+        h.alloc(1, 16, BOX);
+        h.value(Src::Raw(REFERENT));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(BOX));
+        h.g.store_ptr_disp32(R::V0, 0, R::V1);
+        h.g.push_scope();
+        let slot = h.g.allocate_slot("boxed".into(), NativeValue::HeapPointer);
+        h.value(Src::Raw(BOX));
+        h.g.store_var_slot(slot, Reg::Rax);
+        emit_collection(h.g, &h.l);
+        h.report("bits", |h| h.value(Src::Raw(REFERENT)));
+        let span = Span::new(0, 0);
+        let arguments = [en_ident("boxed", span), en_int(0, span)];
+        h.report("integer", |h| {
+            h.g.compile_gc_read(&arguments, span).expect("read Int");
+        });
+        h.report("double", |h| {
+            h.g.compile_gc_read_double(&arguments, span)
+                .expect("read Double");
+        });
+        h.g.pop_scope();
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("integer"), output.get("bits"));
+    assert_eq!(output.get("double"), output.get("bits"));
+}
+
+#[test]
+fn heap_verification_rejects_corrupt_young_and_old_headers() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+    use crate::portable_asm::{PortableAsm, Reg as R};
+    use std::mem::{offset_of, size_of};
+
+    fn corrupt(g: &mut NativeCodeGenerator, scenario: u64) {
+        let mut h = H::begin(g);
+        let size = if scenario == 0 { 16 } else { HEAP_PAGE_BYTES };
+        h.alloc(1, size, 0);
+        h.value(Src::Raw(0));
+        let (field, bad_value) = if scenario == 2 {
+            (offset_of!(ObjectHeader, payload_bytes), u64::MAX)
+        } else {
+            (offset_of!(ObjectHeader, descriptor_id), 99)
+        };
+        h.g.mov_imm64(R::V1, bad_value);
+        h.g.store_ptr_disp32(
+            R::V0,
+            field as i32 - size_of::<ObjectHeader>() as i32,
+            R::V1,
+        );
+    }
+
+    for scenario in 0..3 {
+        let output = super::run_output(corrupt, scenario, false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}

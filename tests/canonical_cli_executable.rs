@@ -112,7 +112,7 @@ fn execute(path: &Path) -> Output {
     }
 }
 #[test]
-fn canonical_gc_logs_json_startup_and_cycle_events() {
+fn canonical_gc_logs_json_startup_cycle_and_verification_events() {
     let scratch = Scratch::new();
     let input = scratch.0.join("json log.kl");
     std::fs::write(
@@ -122,7 +122,11 @@ fn canonical_gc_logs_json_startup_and_cycle_events() {
     .unwrap();
     for backend in ["c", "llvm"] {
         let binary = scratch.0.join(backend);
-        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-log-format=json"]));
+        checked(command(backend, &input, &binary).args([
+            "--gc-stress",
+            "--gc-log-format=json",
+            "--gc-verify",
+        ]));
         let output = execute(&binary);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
@@ -132,11 +136,14 @@ fn canonical_gc_logs_json_startup_and_cycle_events() {
         let first = lines.next().expect("startup event");
         assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
         let mut cycled = false;
+        let mut verified = false;
         for line in lines {
             assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
             cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
+            verified |= line.contains(r#""verify","roots":"#);
         }
         assert!(cycled, "{stderr}");
+        assert!(verified, "{stderr}");
     }
 }
 

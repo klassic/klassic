@@ -17,6 +17,7 @@ link against the host GNU libc.
 The CLI accepts `--gc-stress` and `--gc-log`. Use `--gc-log-format=json` for
 newline-delimited JSON startup, cycle and verification events on stderr.
 `--gc-log-format=text` selects the same text output as `--gc-log`.
+`--gc-verify` runs the native verifier after each completed collection cycle.
 Executable linking requires a Linux x86-64 host and target. The canonical
 runtime rejects `--gc-poison`.
 Module files are resolved beside the entry file and passed to the canonical

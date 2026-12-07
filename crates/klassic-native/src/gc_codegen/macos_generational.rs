@@ -61,9 +61,10 @@ impl Emitter {
             park: asm.new_label(),
             relax: asm.new_label(),
         };
-        let labels = Labels::new(|| asm.new_label(), map, alloc, backend)
+        let mut labels = Labels::new(|| asm.new_label(), map, alloc, backend)
             .with_timing(gc_log)
             .with_worker(hooks, || asm.new_label());
+        labels.verify_heap = self.gc_verify;
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -175,11 +176,10 @@ impl Emitter {
 
     /// `--gc-log`: publish/verify, then one line of runtime statistics.
     pub(super) fn emit_generational_log_report(&mut self) {
-        let verify = self.gen_labels().verify;
         let PortDataAddr::Bss(cell) = self.gc_gen.as_ref().expect("prepared").data.runtime else {
             unreachable!("the runtime cell lives in __bss");
         };
-        PortableAsm::call_label(&mut self.asm, verify);
+        self.emit_generational_verify();
         let (start, end) = production::log_delimiters(self.gc_log_json);
         self.asm.emit_write_rodata(super::STDERR_FD, start);
         for (name, offset, invert) in production::log_fields(self.gc_log_json) {
@@ -205,6 +205,11 @@ impl Emitter {
             self.asm.add_sp_imm(32);
         }
         self.asm.emit_write_rodata(super::STDERR_FD, end);
+    }
+
+    pub(super) fn emit_generational_verify(&mut self) {
+        let verify = self.gen_labels().verify;
+        PortableAsm::call_label(&mut self.asm, verify);
     }
 
     /// Emit the runtime, the Darwin mapping leaf and the root hook.

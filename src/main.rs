@@ -136,6 +136,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: --gc-log-format=json requires a --gc=generational build");
         return Err(1);
     }
+    if command.config.gc_verify && (!build || !command.config.gc_generational) {
+        eprintln!("error: --gc-verify requires a --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_pre_touch
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
@@ -195,6 +199,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 let config = GenerationalBackendConfig {
                     flags: u64::from(command.config.gc_stress)
                         | (u64::from(command.config.gc_log) << 1)
+                        | (u64::from(command.config.gc_verify) << 2)
                         | (u64::from(command.config.gc_log_json) << 3),
                     ..command.config.canonical_gc_options.unwrap_or_default()
                 };
@@ -280,6 +285,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 warn_trust: command.config.warn_trust,
                 gc_log: command.config.gc_log,
                 gc_log_json: command.config.gc_log_json,
+                gc_verify: command.config.gc_verify,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_large_pages: command.config.gc_large_pages,

@@ -1,10 +1,9 @@
 //! M-G3: heap objects that hold references (enum records and lists).
 //!
-//! Heap fields hold payload addresses, as on the legacy path: generic enum
-//! payloads are written and read through untyped (scalar) funnels, so a
-//! field cannot carry reference bits. Evacuation treats a field word as a
-//! reference exactly when it addresses the heap (the legacy range rule),
-//! and rewrites it with the copy's address. RootCells keep reference bits.
+//! Heap fields and frame RootCells hold payload addresses. Enum pointer
+//! slots use the pointer barriers. Boxed scalars are raw bytes and bypass
+//! these barriers. Evacuation uses the descriptor and heap range to find
+//! reference fields and rewrites them with the copy's address.
 //! This file composes heap-field barriers from `fields.rs`, remembered-set
 //! roots, collection-literal cells and structural equality. Copying is in
 //! `copy.rs`, the scan in `scan.rs`, marking in `mark.rs`.

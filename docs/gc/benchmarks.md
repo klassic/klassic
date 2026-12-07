@@ -20,6 +20,11 @@ the same counters as the text report. The canonical C and LLVM executables
 emit `startup`, `cycle` and `verify` objects when those events occur. All
 objects identify `collector` as `generational` and carry an `event` field.
 
+With `--gc-verify`, direct executables validate the object headers and
+published extents of both generations at exit and reject copies that a
+validated mark had missed. The C/LLVM adapter enables its per-cycle verifier
+with the same flag. Verification does not require logging.
+
 For the direct Linux x86-64 heap, `--gc-large-pages=try` requests a 2 MiB
 HugeTLB mapping and falls back to the ordinary mapping if Linux refuses it.
 `required` exits before running Klassic code if the mapping fails. `off` uses
