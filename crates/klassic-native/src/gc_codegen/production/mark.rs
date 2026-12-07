@@ -191,12 +191,8 @@ fn emit_mark_loop<E: PortableAsm>(
     super::collect::cell_ptr(a, R::V1, R::V0);
     a.atomic_load_acquire(R::V0, R::V1);
     bump(a, super::RT_MROOT_SCAN, R::V1);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, top);
-    a.bt_reg_imm8(R::V0, 0);
-    a.jcc_label(C::Below, top);
-    a.shr_reg_imm8(R::V0, 16);
-    a.mov_reg_reg(R::V2, R::V0);
+    // A cell holds a raw word: a reference iff it addresses the heap.
+    super::enums::heap_offset(a, R::V0, R::V2, top);
     a.call_label(mark_ref);
     a.jmp_label(top);
     a.bind_text_label(snapshot_done);
@@ -281,7 +277,10 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SCAN), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_MROOTS_PENDING), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_SP));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CELLS));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.shr_reg_imm8(R::V0, 5);
     a.store_ptr_disp32(R::V3, d(super::RT_MROOT_SNAP), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);

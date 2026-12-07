@@ -92,7 +92,12 @@ struct Runtime {
     next_page: u64,
     segment: u64,
     journal: u64,
-    cell_sp: u64,
+    /// The frame-root stack: the top live cell (cell 0, the scratch root,
+    /// when no frame root is live), the end of the reserved cells, and the
+    /// cell array itself.
+    cell_top: u64,
+    cell_limit: u64,
+    cells: u64,
     alloc_size: u64,
     adopt_slot: u64,
     bind_page: u64,
@@ -374,6 +379,14 @@ const REQUEST_VALUE: usize = offset_of!(RootRequest, value);
 /// Every M-G1 segment uses scope 1; it is never retired.
 const SEGMENT_SCOPE: u64 = 1;
 
+/// Offsets (in the runtime block) of the two flags the backend's inline
+/// frame-root fast paths test: a relocation phase is open (a root load
+/// must take the barrier), and a mark cycle is still taking its root
+/// snapshot (a root store must take the SATB barrier).
+pub(crate) fn root_flag_offsets() -> (i32, i32) {
+    (d(RT_PHASE_OPEN), d(RT_MROOTS_PENDING))
+}
+
 /// Offset of the copy-out buffer inside the runtime block.
 pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
@@ -519,6 +532,11 @@ impl<T: Copy> Labels<T> {
     pub(crate) fn with_worker(mut self, hooks: WorkerHooks<T>, create: impl FnMut() -> T) -> Self {
         self.worker = Some(worker::WorkerLabels::new(hooks, create));
         self
+    }
+
+    /// Whether a GC worker (and with it concurrent marking) is configured.
+    pub(crate) fn has_worker(&self) -> bool {
+        self.worker.is_some()
     }
 
     /// Entry of the worker thread (the backend's `spawn` jumps here).

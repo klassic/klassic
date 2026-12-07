@@ -39737,9 +39737,10 @@ impl NativeCodeGenerator {
     /// Windows leaves for the `--gc=generational` worker thread.
     /// `spawn`: `CreateThread` with the default stack on `entry`, which
     /// never returns (`ExitProcess` ends it); rax = 1 when the thread
-    /// exists. `park`: return at once unless `[rdi] == rsi`, else
-    /// `Sleep(1)`: like the Linux leaf it is a bounded wait, and the
-    /// mutator never has to wake the worker. `relax`: `Sleep(0)`, keeping
+    /// exists. `park`: return at once unless `[rdi] == rsi`, else a
+    /// bounded wait (a spin, or `Sleep(1)` once the worker has been idle):
+    /// like the Linux leaf, the mutator never has to wake the worker.
+    /// `relax`: `Sleep(0)`, keeping
     /// every register. The Win64 shims realign the stack themselves, so
     /// the worker's own code needs no particular alignment.
     fn emit_generational_windows_worker_leaves(
@@ -39774,14 +39775,56 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(done);
         self.emit_win_shim_epilogue();
 
+        // park. `Sleep(1)` really sleeps until the next timer tick (about
+        // 15 ms), which is as long as a whole collection cycle of a
+        // fast-allocating program: a worker that slept after every piece of
+        // work was late for the next one, and the mutator finished the mark
+        // or the phase in its pause. So after its last work the worker
+        // keeps watching the work sequence for `AWAKE_TICKS` of the
+        // time-stamp counter (some tens of milliseconds) and only then
+        // starts sleeping; an idle program costs it nothing more.
+        const AWAKE_TICKS: u64 = 150_000_000;
+        let idle = self.asm.data_label_with_i64s(&[0]);
         let changed = self.asm.create_text_label();
+        let sleep = self.asm.create_text_label();
+        let spin = self.asm.create_text_label();
+        let read_tsc = |asm: &mut Assembler| {
+            asm.bytes(&[0x0f, 0x31]); // rdtsc -> edx:eax
+            asm.shl_reg_imm8(Reg::Rdx, 32);
+            asm.or_reg_reg(Reg::Rax, Reg::Rdx);
+        };
         self.asm.bind_text_label(park);
+        self.asm.mov_data_addr(Reg::Rcx, idle);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 0);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, sleep);
+        read_tsc(&mut self.asm);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+        self.asm.bind_text_label(spin);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
+        self.asm.jcc_label(Condition::NotEqual, changed);
+        self.asm.bytes(&[0xf3, 0x90]); // pause
+        read_tsc(&mut self.asm);
+        self.asm.sub_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.mov_imm64(Reg::Rdx, AWAKE_TICKS);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rdx);
+        self.asm.jcc_label(Condition::Below, spin);
+        self.asm.mov_data_addr(Reg::Rcx, idle);
+        self.asm.mov_imm64(Reg::Rax, 1);
+        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
+        self.asm.ret();
+        self.asm.bind_text_label(sleep);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
         self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
         self.asm.jcc_label(Condition::NotEqual, changed);
         self.asm.mov_imm64(Reg::Rdi, 1);
         self.asm.call_label(self.windows_runtime().win_sleep);
+        self.asm.ret();
         self.asm.bind_text_label(changed);
+        self.asm.mov_data_addr(Reg::Rcx, idle);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
         self.asm.ret();
 
         self.asm.bind_text_label(relax);
@@ -40906,8 +40949,39 @@ impl NativeCodeGenerator {
             self.asm.store_rbp_slot(offset, src);
             return;
         };
-        // The replaced frame store was a plain `mov`, so flags and every
-        // register survive: pushfq / push rax, rcx around the call.
+        let (runtime, has_worker) = {
+            let runtime = self.gc_gen.as_ref().expect("generational runtime");
+            (runtime.data.runtime, runtime.labels.has_worker())
+        };
+        let (_, snapshot_pending) = gc_codegen::production::root_flag_offsets();
+        // The slot holds a RootCell pointer and the cell the raw address:
+        // the common case is two moves through rcx. Only while a mark
+        // cycle is still taking its root snapshot does the overwritten
+        // reference have to be marked first (`root_store`). The replaced
+        // frame store was a plain `mov`, so flags and every register
+        // survive: the flag is tested with `jrcxz`, which reads none.
+        let slow = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        if src != Reg::Rcx {
+            self.asm.push_reg(Reg::Rcx);
+            if has_worker {
+                self.asm.mov_data_addr(Reg::Rcx, runtime);
+                self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+                self.asm
+                    .load_ptr_disp32(Reg::Rcx, Reg::Rcx, snapshot_pending);
+                self.asm.bytes(&[0xe3, 0x05]); // jrcxz over the jmp
+                self.asm.jmp_label(slow);
+            }
+            self.asm.load_rbp_slot(Reg::Rcx, offset);
+            self.asm.store_ptr_disp32(Reg::Rcx, 0, src);
+            self.asm.pop_reg(Reg::Rcx);
+            if !has_worker {
+                return;
+            }
+            self.asm.jmp_label(done);
+            self.asm.bind_text_label(slow);
+            self.asm.pop_reg(Reg::Rcx);
+        }
         self.asm.bytes(&[0x9c]);
         self.asm.push_reg(Reg::Rax);
         self.asm.push_reg(Reg::Rcx);
@@ -40919,6 +40993,7 @@ impl NativeCodeGenerator {
         self.asm.pop_reg(Reg::Rcx);
         self.asm.pop_reg(Reg::Rax);
         self.asm.bytes(&[0x9d]);
+        self.asm.bind_text_label(done);
     }
 
     fn load_value_slot(&mut self, dst: Reg, offset: i32, value: NativeValue) {
@@ -40926,17 +41001,37 @@ impl NativeCodeGenerator {
             self.asm.load_rbp_slot(dst, offset);
             return;
         };
-        self.asm.bytes(&[0x9c]);
+        let runtime = self
+            .gc_gen
+            .as_ref()
+            .expect("generational runtime")
+            .data
+            .runtime;
+        let (phase_open, _) = gc_codegen::production::root_flag_offsets();
+        // The inline fast path of the root load barrier: cell pointer, then
+        // the raw address in the cell. Only while a relocation phase is
+        // open can the cell still name a from-space object; then
+        // `root_load` relocates it and heals the cell. `jrcxz` tests the
+        // flag without touching the flags the replaced `mov` preserved.
         if dst != Reg::Rax {
             self.asm.push_reg(Reg::Rax);
         }
         self.asm.load_rbp_slot(Reg::Rax, offset);
+        self.asm.push_reg(Reg::Rcx);
+        self.asm.mov_data_addr(Reg::Rcx, runtime);
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, phase_open);
+        self.asm.bytes(&[0xe3, 0x09]); // jrcxz fast
+        self.asm.bytes(&[0x9c]); // pushfq
         self.asm.call_label(load);
+        self.asm.bytes(&[0x9d]); // popfq
+        self.asm.bytes(&[0xeb, 0x03]); // jmp done
+        self.asm.bytes(&[0x48, 0x8b, 0x00]); // fast: mov rax, [rax]
+        self.asm.pop_reg(Reg::Rcx);
         if dst != Reg::Rax {
             self.asm.mov_reg_reg(dst, Reg::Rax);
             self.asm.pop_reg(Reg::Rax);
         }
-        self.asm.bytes(&[0x9d]);
     }
 
     /// The M-G1 root routine for a GC-managed slot value, or `None` on the

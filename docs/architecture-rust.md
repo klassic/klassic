@@ -3152,3 +3152,7 @@ finds the semispace full is promoted; a raw-bytes object larger than a page
 is allocated in Old (`alloc::emit_large`, one forced full collection if it
 does not fit); the root entry points save only what their common path uses;
 and the Windows build starts the GC worker with `CreateThread`.
+RootCells hold raw payload addresses, and `load_value_slot`/`store_value_slot`
+emit the root barriers' fast paths inline (the phase and snapshot flags are
+tested with `jrcxz`, which leaves the flags alone); `root_load`/`root_store`
+are only the slow paths.

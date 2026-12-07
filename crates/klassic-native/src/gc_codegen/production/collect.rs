@@ -10,9 +10,9 @@ use super::{
     CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_ALLOC_SIZE,
     RT_ALLOC_TAG, RT_COLLECTING, RT_COLLECTIONS, RT_CTX, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS,
     RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SAVED_DESCRIPTOR, RT_SAVED_ELEMENTS, RT_SAVED_SIZE,
-    RT_SAVED_TAG, RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
+    RT_SAVED_TAG, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
 };
-use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord, RootSegment};
+use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -31,8 +31,7 @@ pub(super) fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
 
 /// `dst = cells + index * 32` for the root segment.
 pub(super) fn cell_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R) {
-    a.load_ptr_disp32(dst, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(dst, dst, d(offset_of!(RootSegment, cells)));
+    a.load_ptr_disp32(dst, R::V3, d(super::RT_CELLS));
     a.shl_reg_imm8(index, 5);
     a.add_reg_reg(dst, index);
 }
@@ -207,11 +206,14 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
 
     // Frame roots are not evacuated here: the relocation scan visits the
-    // cells live now, [1, cell_sp], concurrently with the mutator, and the
+    // cells live now, [1, top], concurrently with the mutator, and the
     // root load barrier covers a cell it has not reached (`roots.rs`).
     // Cell 0 is the scratch root, empty by now.
     a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SCAN), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_SP));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CELL_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CELLS));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.shr_reg_imm8(R::V0, 5);
     a.store_ptr_disp32(R::V3, d(super::RT_ROOT_SNAP), R::V0);
     // Old fields that point into Young are roots of a Young collection:
     // the relocation scan consumes the previous set from its start.

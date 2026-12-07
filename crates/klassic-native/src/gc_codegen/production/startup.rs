@@ -171,6 +171,12 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_addr(a, RT_INTO + offset_of!(AllocationInto, root), RT_ALLOC_ROOT);
     // Cell 0 is the allocation scratch root; frame roots use cells 1...
     root_step(a, l, RT_ALLOC_ROOT, ROOT_RESERVE);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SEGMENT));
+    a.load_ptr_disp32(R::V1, R::V0, d(offset_of!(RootSegment, cells)));
+    a.store_ptr_disp32(R::V3, d(RT_CELLS), R::V1);
+    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
+    a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+    a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V1);
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();

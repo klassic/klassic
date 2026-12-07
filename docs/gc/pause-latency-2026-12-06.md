@@ -114,8 +114,17 @@ access and deferred publication) and about 25 % the four root entry points.
   `allocated_top` moves. Fresh objects share one age-0 mark record and Young
   copies one age-1 record, so there is no 168-byte record, forward cell or
   start bit per object, and the reclamation job has that much less to zero.
-- **Root entry points save only what their common path uses**; the slow
-  paths (cell reservation, root SATB, load-barrier relocation) save the rest.
+- **The root load barrier is inline** (`lib.rs` `load_value_slot`): a
+  RootCell holds the raw payload address, so a managed variable read is the
+  cell pointer, the address, and a test of the phase flag with `jrcxz`
+  (which leaves the flags alone, as the `mov` it replaces did); only while a
+  relocation phase is open does it call `root_load`. A store is two moves
+  unless a mark cycle is still taking its root snapshot. Before, every read
+  and write was `pushfq`, a call into a routine that saved ten registers
+  and decoded or encoded reference bits, and `popfq`.
+- **Scope entry and exit** (`root_adopt`, `root_pop`) work on a cached
+  top-of-stack cell pointer and limit instead of an index and two
+  indirections through the root segment.
 - **A Young copy that finds the semispace full is promoted.** Before, a
   collection whose survivors were still being copied when the mutator
   filled to-space died with `live data exceeds a young semispace`, although
@@ -126,41 +135,46 @@ access and deferred publication) and about 25 % the four root entry points.
 - **A raw-bytes object larger than a page is allocated in Old** (up to one
   Old half; a full collection is forced once if it does not fit).
   Reference-bearing objects stay limited to a page.
-- **Windows has the GC worker thread** (`CreateThread`; it parks with
-  `Sleep(1)`), so reclamation and relocation no longer run in allocation
-  quanta there.
+- **Windows has the GC worker thread** (`CreateThread`), so reclamation and
+  relocation no longer run in allocation quanta there. `Sleep(1)` really
+  sleeps about 15 ms, as long as a whole collection cycle of a fast
+  program, so the worker stays awake (watching the work sequence) for some
+  tens of milliseconds after its last work and only then sleeps.
 
 Same host and method, `pause-bench.sh 5`, final build:
 
 | Workload | Collections (full) | Pauses | min | mean | max | <= 1 us | <= 10 us | <= 100 us | > 100 us | wall per run | legacy wall |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `latency-churn` | 560 (0) | 1685 | 370 ns | 1.15 us | 19.1 us | 981 | 693 | 11 | 0 | 7.8 s | 3.1 s |
-| `latency-deep-stack` | 70 (0) | 215 | 410 ns | 1.16 us | 3.6 us | 106 | 109 | 0 | 0 | 0.75 s | 0.34 s |
-| `latency-old-pressure` | 465 (10) | 1400 | 420 ns | 1.21 us | 23.2 us | 757 | 634 | 9 | 0 | 4.8 s | 1.9 s |
-| `promote-long-lived` | 10 (0) | 35 | 510 ns | 0.98 us | 2.0 us | 22 | 13 | 0 | 0 | 0.19 s | 0.05 s |
-| `string-garbage-loop` | 5 (0) | 20 | 430 ns | 0.99 us | 3.5 us | 15 | 5 | 0 | 0 | 0.11 s | 0.03 s |
-| `enum-equality-stress` | 5 (0) | 15 | 570 ns | 0.97 us | 1.6 us | 10 | 5 | 0 | 0 | 0.09 s | 0.02 s |
-| all | 1115 (10) | 3370 | 370 ns | - | 23.2 us | 1891 | 1459 | 20 | 0 | | |
+| `latency-churn` | 560 (0) | 1685 | 410 ns | 0.99 us | 18.3 us | 1162 | 515 | 8 | 0 | 3.4 s | 3.1 s |
+| `latency-deep-stack` | 70 (0) | 215 | 420 ns | 1.26 us | 3.5 us | 95 | 120 | 0 | 0 | 0.37 s | 0.35 s |
+| `latency-old-pressure` | 465 (10) | 1400 | 420 ns | 1.23 us | 30.9 us | 761 | 627 | 12 | 0 | 2.3 s | 1.9 s |
+| `promote-long-lived` | 10 (0) | 35 | 450 ns | 0.86 us | 2.2 us | 25 | 10 | 0 | 0 | 0.11 s | 0.05 s |
+| `string-garbage-loop` | 5 (0) | 20 | 470 ns | 0.91 us | 1.7 us | 15 | 5 | 0 | 0 | 0.07 s | 0.03 s |
+| `enum-equality-stress` | 5 (0) | 15 | 550 ns | 1.13 us | 2.0 us | 8 | 7 | 0 | 0 | 0.07 s | 0.02 s |
+| all | 1115 (10) | 3370 | 410 ns | - | 30.9 us | 2066 | 1284 | 20 | 0 | | |
 
 Wall time per run was 26 s, 3 s and 18 s for the first three workloads
 before this update. The generational executables were built with `--gc-log`
 (two clock system calls per pause, a heap walk at exit); the legacy ones too.
+The three short programs are dominated by start-up (the runtime maps and
+touches its tables).
 
-Windows x86-64, native, one run each, final PE executables with the worker
-thread: `latency-churn` 337 pauses, 298 at most 1 us, largest 2.8 us;
-`latency-deep-stack` 42 pauses, largest 5.4 us; `latency-old-pressure` 280
-pauses, 278 at most 10 us, one of 224 us. No allocation quanta ran. This
-replaces the earlier Windows paragraph.
+Windows x86-64, native, three runs each of the final PE executables with the
+worker thread: `latency-churn` 337 pauses per run, 320-328 at most 1 us,
+largest 3.8 us, 3.2-3.3 s (legacy 3.3 s); `latency-deep-stack` 43 pauses,
+largest 13.4 us; `latency-old-pressure` 280 pauses, largest 6.2 us, 2.2-2.3 s
+(legacy 2.3 s). No pause above 100 us, no allocation quanta, `mark_drains`
+0. This replaces the earlier Windows paragraph.
 
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's
   section 11 asks for a dedicated machine, three platforms, 10,000-sample
   percentiles, stall, throughput and memory figures. None of that exists.
-- **Throughput is still lower than the legacy collector's**, by a factor of
-  about 2.5 on the larger workloads (see the update above; it was about 6).
-  What is left is the four root entry points, called at every managed
-  variable access and scope exit, against the legacy shadow-stack push.
+- **Throughput is now within about 10-20 % of the legacy collector's** on
+  the three larger workloads (see the update above; it was about six times
+  lower). The workloads are few and all of one kind; this is not a
+  benchmark suite.
 - A collection that arrives while the previous phase, its reclamation job
   or a mark cycle is unfinished completes it inside the pause. None of the
   workloads above allocate fast enough to do that (`mark_drains` stayed 0);

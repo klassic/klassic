@@ -466,7 +466,10 @@ Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
   TLAB bump; `RT_NURSERY`/`RT_SURVIVOR` are the only age records), a Young
   copy with no to-space left is promoted, raw-bytes objects above a page go
   to Old (`alloc::emit_large`), and Windows has the worker thread.
-- Still true: throughput is about 2.5 times below the legacy collector's
-  (root entry points), one mutator, reference-bearing objects limited to a
+- 2026-12-07 (later): RootCells hold raw addresses and the root load/store
+  fast paths are inline in `lib.rs` (`load_value_slot`/`store_value_slot`,
+  flag test by `jrcxz` so flags survive); `RT_CELL_TOP`/`RT_CELL_LIMIT`
+  replace the cell index. Throughput is near the legacy collector's.
+- Still true: one mutator, reference-bearing objects limited to a
   page, AArch64 not executed on the last host (no `unicorn`), and
   `cargo clippy` was not available there either.

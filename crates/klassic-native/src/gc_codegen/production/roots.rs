@@ -1,13 +1,19 @@
 //! Frame roots (LIFO RootCells, processed lazily by the relocation scan
 //! and guarded by a root load barrier) and the `--gc-log` heap walk.
+//!
+//! A cell holds the raw payload address (or null, or any non-heap word),
+//! so the backend reads and writes it inline: the routines here are the
+//! slow paths (`root_load` while a relocation phase is open, `root_store`
+//! while a mark cycle is taking its root snapshot) and the scope entry and
+//! exit. The collector recognises a reference by the heap range.
 use super::{
-    HANDLE_CELL, Labels, REQUEST_VALUE, ROOT_RESERVE, RT_ADOPT_SLOT, RT_CELL_SP, RT_COLLECTING,
-    RT_COPY_LOW, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE, RT_MROOTS_PENDING,
-    RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL,
-    RT_ROOT_SCAN, RT_ROOT_SNAP, RT_RY_HI, RT_RY_LO, RT_SEGMENT, RT_SPACE_BASE, RT_SPACE_END,
-    RT_VERIFIED, d, decode, encode, load_runtime, root_step,
+    HANDLE_CELL, Labels, ROOT_RESERVE, RT_ADOPT_SLOT, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
+    RT_COLLECTING, RT_COPY_LOW, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE,
+    RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO,
+    RT_ROOT_CELL, RT_ROOT_SCAN, RT_ROOT_SNAP, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END,
+    RT_VERIFIED, d, enums::heap_offset, load_runtime, root_step,
 };
-use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootSegment};
+use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -47,8 +53,7 @@ fn rest(saved: &[R]) -> Vec<R> {
 
 /// `dst = address of frame cell `index`` (clobbers `index`).
 fn cell_at<E: PortableAsm>(a: &mut E, dst: R, index: R) {
-    a.load_ptr_disp32(dst, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(dst, dst, d(offset_of!(RootSegment, cells)));
+    a.load_ptr_disp32(dst, R::V3, d(RT_CELLS));
     a.shl_reg_imm8(index, 5);
     a.add_reg_reg(dst, index);
 }
@@ -57,18 +62,14 @@ fn cell_at<E: PortableAsm>(a: &mut E, dst: R, index: R) {
 /// slot that still holds a raw address (a store that bypassed the root
 /// routines) fails here instead of being used as a cell. Clobbers V2, V6.
 fn check_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R) {
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V2, R::V2, d(offset_of!(RootSegment, cells)));
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELLS));
     a.mov_reg_reg(R::V6, cell);
     a.sub_reg_reg(R::V6, R::V2);
     a.jcc_label(C::Below, l.fail);
-    a.mov_reg_reg(R::V2, R::V6);
-    a.and_reg_imm32(R::V2, 31);
+    a.and_reg_imm32(R::V6, 31);
     a.jcc_label(C::NotEqual, l.fail);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V2, R::V2, d(offset_of!(RootSegment, used)));
-    a.shl_reg_imm8(R::V2, 5);
-    a.cmp_reg_reg(R::V6, R::V2);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELL_LIMIT));
+    a.cmp_reg_reg(cell, R::V2);
     a.jcc_label(C::AboveOrEqual, l.fail);
 }
 
@@ -89,12 +90,7 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     push_all(a, live);
     a.push_reg(cell);
     a.atomic_load_acquire(R::V0, cell);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
-    a.bt_reg_imm8(R::V0, 0);
-    a.jcc_label(C::Below, done);
-    a.mov_reg_reg(R::V2, R::V0);
-    a.shr_reg_imm8(R::V2, 16);
+    heap_offset(a, R::V0, R::V2, done);
     a.call_label(w.lock);
     a.call_label(w.mark_ref);
     a.mov_imm64(R::V0, 0);
@@ -116,60 +112,57 @@ pub(super) fn emit_roots<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
-    // root_adopt: V0 = slot address; slot holds a payload address or null.
-    let saved = [R::V0, R::V1, R::V2, R::V3];
+    // root_adopt: V0 = slot address (clobbered); the slot holds a payload
+    // address or null. The next cell above the top takes the value and the
+    // slot takes the cell. Cells are reused LIFO: only a push beyond the
+    // reserved cells goes through RESERVE (which never hands a cell out
+    // twice, so loops cannot exhaust the segment).
+    let saved = [R::V1, R::V2, R::V3];
+    let reserve = a.create_text_label();
+    let have = a.create_text_label();
     a.bind_text_label(l.root_adopt);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    a.store_ptr_disp32(R::V3, d(RT_ADOPT_SLOT), R::V0);
-    a.load_ptr_disp32(R::V1, R::V0, 0);
-    encode(a, R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE), R::V1);
-    // Frame cell k (k >= 1) is reused once reserved: RESERVE never hands a
-    // cell out twice, so LIFO reuse keeps loops from exhausting the segment.
-    let reuse = a.create_text_label();
-    let have = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
-    a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(RootSegment, used)));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, reuse);
-    let others = rest(&saved);
-    push_all(a, &others);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
-    pop_all(a, &others);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
-    a.jmp_label(have);
-    a.bind_text_label(reuse);
-    cell_at(a, R::V1, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_CELL_TOP));
+    a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELL_LIMIT));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, reserve);
     a.bind_text_label(have);
     // A popped (or fresh) cell is null, so nothing is overwritten.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FRAME_ROOT + REQUEST_VALUE));
-    a.atomic_store_release(R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_CELL_SP), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ADOPT_SLOT));
+    a.load_ptr_disp32(R::V2, R::V0, 0);
+    a.atomic_store_release(R::V1, R::V2);
+    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
     a.store_ptr_disp32(R::V0, 0, R::V1);
     pop_all(a, &saved);
     a.ret();
+    a.bind_text_label(reserve);
+    a.store_ptr_disp32(R::V3, d(RT_ADOPT_SLOT), R::V0);
+    let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+    push_all(a, &others);
+    root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
+    pop_all(a, &others);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_ADOPT_SLOT));
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
+    a.mov_reg_reg(R::V2, R::V1);
+    a.add_reg_imm32(R::V2, d(size_of::<RootCell>()));
+    a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V2);
+    a.jmp_label(have);
 
-    // root_pop: clear the top frame cell (cells[cell_sp]) and pop it.
+    // root_pop: clear the top frame cell and pop it.
     let saved = [R::V0, R::V1, R::V3];
     a.bind_text_label(l.root_pop);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, l.fail);
-    cell_at(a, R::V1, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_CELL_TOP));
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELLS));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, l.fail);
     satb_root(a, l, R::V1, R::V0, &rest(&saved));
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_SP));
-    a.sub_reg_imm8(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_CELL_SP), R::V0);
+    a.sub_reg_imm8(R::V1, size_of::<RootCell>() as i8);
+    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
     pop_all(a, &saved);
     a.ret();
 
@@ -180,7 +173,6 @@ pub(super) fn emit_roots<E: PortableAsm>(
     load_runtime(a, runtime);
     a.load_ptr_disp32(R::V1, R::V1, 0);
     check_cell(a, l, R::V1);
-    encode(a, R::V0, R::V2);
     // The slow path must also keep the value about to be stored (V0).
     let mut live = rest(&saved);
     live.push(R::V0);
@@ -207,14 +199,11 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, decoded);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, decoded);
-    a.bt_reg_imm8(R::V0, 0);
-    a.jcc_label(C::Below, decoded);
     push_all(a, &others);
     a.mov_reg_reg(R::V10, R::V1);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shr_reg_imm8(R::V1, 16);
+    // V1 = heap offset of the referent (anything else is not a reference).
+    a.mov_reg_reg(R::V7, R::V0);
+    heap_offset(a, R::V7, R::V1, settled);
     for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
         a.mov_reg_reg(R::V2, R::V1);
         a.load_ptr_disp32(R::V6, R::V3, d(lo));
@@ -230,7 +219,14 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.push_reg(R::V10);
     a.mov_imm64(R::V2, 1);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V2);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, super::color());
+    a.or_reg_reg(R::V0, R::V1);
     a.call_label(l.forward);
+    a.shr_reg_imm8(R::V0, 16);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V1, 0);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEALED));
@@ -250,7 +246,6 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(settled);
     pop_all(a, &others);
     a.bind_text_label(decoded);
-    decode(a, R::V0, R::V2);
     pop_all(a, &saved);
     a.ret();
 }
@@ -280,12 +275,16 @@ pub(super) fn scan_cells<E: PortableAsm>(
     cell_at(a, R::V2, R::V0);
     a.store_ptr_disp32(R::V3, d(RT_ROOT_CELL), R::V2);
     a.atomic_load_acquire(R::V0, R::V2);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, next);
-    a.bt_reg_imm8(R::V0, 0);
-    a.jcc_label(C::Below, next);
     super::worker::remember_read(a, l);
+    heap_offset(a, R::V0, R::V1, next);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, super::color());
+    a.or_reg_reg(R::V0, R::V1);
     a.call_label(fwd);
+    a.shr_reg_imm8(R::V0, 16);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_ROOT_CELL));
     super::worker::heal(a, l, next);
     a.bind_text_label(next);
