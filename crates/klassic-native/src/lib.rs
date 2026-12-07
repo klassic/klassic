@@ -5849,7 +5849,7 @@ impl NativeCodeGenerator {
     }
 
     fn emit_syscall_number(&mut self, syscall: PlatformSyscall) {
-        if self.gc_worker_thread && matches!(syscall, PlatformSyscall::Exit) {
+        if self.gc_worker_thread && !self.is_windows && matches!(syscall, PlatformSyscall::Exit) {
             // exit_group: the generational GC worker thread must end too.
             self.asm.mov_imm64(Reg::Rax, 231);
             return;
@@ -39655,15 +39655,17 @@ impl NativeCodeGenerator {
         };
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
-        if !self.is_windows {
-            // M-G6: relocation runs on a GC worker thread (clone + futex).
+        {
+            // M-G6: relocation runs on a GC worker thread (Linux: clone +
+            // futex; Windows: CreateThread + Sleep).
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 park: self.asm.create_text_label(),
                 relax: self.asm.create_text_label(),
             };
             labels = labels.with_worker(hooks, || self.asm.create_text_label());
-            // A second thread outlives `exit`; every exit must end the group.
+            // On Linux a second thread outlives `exit`; every exit must end
+            // the group. `ExitProcess` already does.
             self.gc_worker_thread = true;
         }
         let data = Data {
@@ -39708,24 +39710,88 @@ impl NativeCodeGenerator {
         {
             let (spawn, park) = (hooks.spawn, hooks.park);
             let relax = hooks.relax;
-            self.emit_generational_worker_leaves(spawn, park, entry, runtime.labels.map);
-            // relax: sched_yield, keeping every register.
-            self.asm.bind_text_label(relax);
-            for reg in [Reg::Rax, Reg::Rcx, Reg::R11] {
-                self.asm.push_reg(reg);
+            if self.is_windows {
+                self.emit_generational_windows_worker_leaves(spawn, park, relax, entry);
+            } else {
+                self.emit_generational_worker_leaves(spawn, park, entry, runtime.labels.map);
+                // relax: sched_yield, keeping every register.
+                self.asm.bind_text_label(relax);
+                for reg in [Reg::Rax, Reg::Rcx, Reg::R11] {
+                    self.asm.push_reg(reg);
+                }
+                self.asm.mov_imm64(Reg::Rax, 24);
+                self.asm.syscall();
+                for reg in [Reg::R11, Reg::Rcx, Reg::Rax] {
+                    self.asm.pop_reg(reg);
+                }
+                self.asm.ret();
             }
-            self.asm.mov_imm64(Reg::Rax, 24);
-            self.asm.syscall();
-            for reg in [Reg::R11, Reg::Rcx, Reg::Rax] {
-                self.asm.pop_reg(reg);
-            }
-            self.asm.ret();
         }
         let stderr_fd = self.platform.stderr_fd();
         let stress = self.gc_stress;
         gc_codegen::production::emit(self, &runtime.labels, &runtime.data, stderr_fd, stress);
         self.emit_generational_write_heap_string(runtime.write_heap_string, runtime.data.runtime);
         self.gc_gen = Some(runtime);
+    }
+
+    /// Windows leaves for the `--gc=generational` worker thread.
+    /// `spawn`: `CreateThread` with the default stack on `entry`, which
+    /// never returns (`ExitProcess` ends it); rax = 1 when the thread
+    /// exists. `park`: return at once unless `[rdi] == rsi`, else
+    /// `Sleep(1)`: like the Linux leaf it is a bounded wait, and the
+    /// mutator never has to wake the worker. `relax`: `Sleep(0)`, keeping
+    /// every register. The Win64 shims realign the stack themselves, so
+    /// the worker's own code needs no particular alignment.
+    fn emit_generational_windows_worker_leaves(
+        &mut self,
+        spawn: TextLabel,
+        park: TextLabel,
+        relax: TextLabel,
+        entry: TextLabel,
+    ) {
+        let failed = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.asm.bind_text_label(spawn);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        // Shadow space plus the two stack arguments.
+        self.emit_win_shim_align_stack(0x30);
+        self.asm.mov_imm64(Reg::Rcx, 0); // lpThreadAttributes
+        self.asm.mov_imm64(Reg::Rdx, 0); // dwStackSize: the default
+        self.asm.lea_text_addr(Reg::R8, entry); // lpStartAddress
+        self.asm.mov_imm64(Reg::R9, 0); // lpParameter
+        self.asm.mov_imm64(Reg::R10, 0);
+        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // dwCreationFlags
+        self.asm.store_ptr_disp32(Reg::Rsp, 0x28, Reg::R10); // lpThreadId
+        self.asm.call_import(ImportSymbol::CreateThread);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+        self.asm.mov_imm64(Reg::Rax, 1);
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(failed);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.bind_text_label(done);
+        self.emit_win_shim_epilogue();
+
+        let changed = self.asm.create_text_label();
+        self.asm.bind_text_label(park);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
+        self.asm.jcc_label(Condition::NotEqual, changed);
+        self.asm.mov_imm64(Reg::Rdi, 1);
+        self.asm.call_label(self.windows_runtime().win_sleep);
+        self.asm.bind_text_label(changed);
+        self.asm.ret();
+
+        self.asm.bind_text_label(relax);
+        self.asm.push_reg(Reg::Rax);
+        self.asm.push_reg(Reg::Rdi);
+        self.asm.mov_imm64(Reg::Rdi, 0);
+        self.asm.call_label(self.windows_runtime().win_sleep);
+        self.asm.pop_reg(Reg::Rdi);
+        self.asm.pop_reg(Reg::Rax);
+        self.asm.ret();
     }
 
     /// Linux leaves for the `--gc=generational` worker thread.

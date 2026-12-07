@@ -462,6 +462,11 @@ Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
   re-register it (the winner may be the load barrier, which does not);
   `RT_SURVIVOR.age` must be 1; a wake-up system call from the mutator can cost
   milliseconds; `pkill -f` patterns match the shell that runs them.
-- Still true: throughput is several times below the legacy collector's, one
-  mutator, no large objects, AArch64 not executed on the last host (no
-  `unicorn`), and `cargo clippy` was not available there either.
+- 2026-12-07: `alloc_raw` no longer calls `alloc_into`/publish (a direct
+  TLAB bump; `RT_NURSERY`/`RT_SURVIVOR` are the only age records), a Young
+  copy with no to-space left is promoted, raw-bytes objects above a page go
+  to Old (`alloc::emit_large`), and Windows has the worker thread.
+- Still true: throughput is about 2.5 times below the legacy collector's
+  (root entry points), one mutator, reference-bearing objects limited to a
+  page, AArch64 not executed on the last host (no `unicorn`), and
+  `cargo clippy` was not available there either.

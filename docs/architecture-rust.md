@@ -3145,3 +3145,10 @@ objects larger than a region (`emit_gc_reuse_free_run`) and sizes its mark
 worklist to the reservation, so legacy output bytes change on every target.
 Heap-string concatenation scopes its operand slots, and a statically
 evaluated lambda call keeps its scope when the returned closure captures it.
+
+`--gc=generational` allocation (2026-12-07): `alloc_raw` is a TLAB bump that
+writes a complete header and shares one age-0 mark record; a Young copy that
+finds the semispace full is promoted; a raw-bytes object larger than a page
+is allocated in Old (`alloc::emit_large`, one forced full collection if it
+does not fit); the root entry points save only what their common path uses;
+and the Windows build starts the GC worker with `CreateThread`.

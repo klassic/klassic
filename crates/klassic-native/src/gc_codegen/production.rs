@@ -35,11 +35,13 @@ mod remset;
 mod roots;
 mod scan;
 mod startup;
+mod stats;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod worker;
 
 use offsets::*;
+pub(crate) use stats::stat_offsets;
 pub(crate) use worker::WorkerHooks;
 
 /// Young pages prepared at startup (64 MiB of payload), split into two
@@ -58,8 +60,11 @@ const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 const ROOT_CELLS: u64 = 1 << 20;
 /// Root journal entries; M-G1 has no consumer and drains on FLUSH.
 const JOURNAL_ENTRIES: u64 = 4096;
-/// Largest payload one page can hold.
+/// Largest payload one page can hold. A larger raw-bytes object (a heap
+/// string) is allocated in Old directly.
 pub(crate) const MAX_PAYLOAD: u64 = HEAP_PAGE_BYTES - size_of::<ObjectHeader>() as u64;
+/// Largest payload of an object allocated in Old directly.
+pub(crate) const MAX_LARGE_PAYLOAD: u64 = OLD_HALF - 4096;
 /// Bytes the print path copies out of the heap per `write`.
 pub(crate) const COPY_OUT_BYTES: u64 = 4096;
 /// Synthetic owner metadata-lease token for readiness publication; it is
@@ -69,9 +74,6 @@ const PUBLISH_LEASE_TOKEN: u64 = (1 << 32) | 1;
 const ROOT_RESERVE: u64 = 0;
 const ROOT_STORE: u64 = 1;
 const ROOT_FLUSH: i32 = 3;
-const ALLOC_REFILL: i32 = 1;
-const ALLOC_METADATA_REFILL: i32 = 4;
-const ALLOC_ROOT_FLUSH: i32 = 5;
 const SOURCE_ENTER: u64 = 0;
 const SOURCE_EXIT: u64 = 1;
 
@@ -236,8 +238,16 @@ struct Runtime {
     pause_max_relocate: u64,
     pause_max_finish: u64,
     pause_max_quantum: u64,
-    /// Shared MarkRecord (age 1) of every worker copy.
+    /// Shared MarkRecord (age 1) of every Young copy.
     survivor: MarkRecord,
+    /// Shared MarkRecord (age 0) of every freshly allocated object.
+    nursery: MarkRecord,
+    /// Reference bits of the object `alloc_raw` returned last.
+    last_ref: u64,
+    /// The next collection must be a full one (a large allocation did not
+    /// fit Old), and whether that allocation already forced one.
+    force_full: u64,
+    large_retry: u64,
     marks: MarkArena,
     request: AllocationRequest,
     into: AllocationInto,
@@ -364,89 +374,9 @@ const REQUEST_VALUE: usize = offset_of!(RootRequest, value);
 /// Every M-G1 segment uses scope 1; it is never retired.
 const SEGMENT_SCOPE: u64 = 1;
 
-/// Stats readable by the backend's `--gc-log` report, as offsets into the
-/// runtime block.
-pub(crate) struct StatOffsets {
-    pub collections: i32,
-    pub full_collections: i32,
-    pub healed: i32,
-    pub promoted: i32,
-    pub allocated_bytes: i32,
-    pub pages_used: i32,
-    pub objects: i32,
-    pub published: i32,
-    pub worker_scanned: i32,
-    pub worker_copies: i32,
-    pub worker_lost: i32,
-    pub mutator_copies: i32,
-    pub mutator_lost: i32,
-    pub mark_cycles: i32,
-    pub marked: i32,
-    pub mark_drains: i32,
-    pub unmarked_copied: i32,
-    pub remset_dropped: i32,
-    pub remset_len: i32,
-    pub remset_flips: i32,
-    pub remset_flipped: i32,
-    pub remset_kept: i32,
-    pub pauses: i32,
-    pub pause_max: i32,
-    pub pause_min_inverse: i32,
-    pub pause_total: i32,
-    pub pause_le_1us: i32,
-    pub pause_le_10us: i32,
-    pub pause_le_100us: i32,
-    pub pause_le_1ms: i32,
-    pub pause_over_1ms: i32,
-    pub pause_max_mark_start: i32,
-    pub pause_max_relocate: i32,
-    pub pause_max_finish: i32,
-    pub pause_max_quantum: i32,
-}
-
 /// Offset of the copy-out buffer inside the runtime block.
 pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
-}
-
-pub(crate) fn stat_offsets() -> StatOffsets {
-    StatOffsets {
-        collections: d(RT_COLLECTIONS),
-        full_collections: d(RT_FULL_COLLECTIONS),
-        healed: d(RT_HEALED),
-        promoted: d(RT_PROMOTED),
-        allocated_bytes: d(RT_CTX + offset_of!(MutatorContext, allocated_bytes)),
-        pages_used: d(RT_PAGES_USED),
-        objects: d(RT_OBJECTS),
-        published: d(RT_VERIFIED),
-        worker_scanned: d(RT_WORKER_SCANNED),
-        worker_copies: d(RT_WORKER_COPIES),
-        worker_lost: d(RT_WORKER_LOST),
-        mutator_copies: d(RT_MUTATOR_COPIES),
-        mutator_lost: d(RT_MUTATOR_LOST),
-        mark_cycles: d(RT_MARK_CYCLES),
-        marked: d(RT_MARKED),
-        mark_drains: d(RT_MARK_DRAINS),
-        unmarked_copied: d(RT_UNMARKED),
-        remset_dropped: d(RT_REMSET_DROPPED),
-        remset_len: d(RT_REMSET_LEN),
-        remset_flips: d(RT_REMSET_FLIPS),
-        remset_flipped: d(RT_REMSET_FLIPPED),
-        remset_kept: d(RT_REMSET_KEPT),
-        pauses: d(RT_PAUSE_COUNT),
-        pause_max: d(RT_PAUSE_MAX),
-        pause_min_inverse: d(RT_PAUSE_MIN_INVERSE),
-        pause_total: d(RT_PAUSE_TOTAL),
-        pause_le_1us: d(RT_PAUSE_LE_1US),
-        pause_le_10us: d(RT_PAUSE_LE_10US),
-        pause_le_100us: d(RT_PAUSE_LE_100US),
-        pause_le_1ms: d(RT_PAUSE_LE_1MS),
-        pause_over_1ms: d(RT_PAUSE_OVER_1MS),
-        pause_max_mark_start: d(RT_PAUSE_MAX_MARK_START),
-        pause_max_relocate: d(RT_PAUSE_MAX_RELOCATE),
-        pause_max_finish: d(RT_PAUSE_MAX_FINISH),
-        pause_max_quantum: d(RT_PAUSE_MAX_QUANTUM),
-    }
 }
 
 /// Entry points and leaf subroutines, all created by the backend.
@@ -608,7 +538,7 @@ pub(crate) const OOM_TEXT: &[u8] =
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
-    b"klassic gc: object larger than one --gc=generational page (M-G1 limit)\n";
+    b"klassic gc: object too large for --gc=generational (reference-bearing objects are limited to one page, raw bytes to the Old generation)\n";
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.

@@ -102,16 +102,65 @@ relocation pauses at most 6 us. The quanta above 1 ms were not investigated
 (a quantum relocates up to 64 objects, and the machine was busy). The clock
 there ticks in 100 ns, so the smallest samples read 0.
 
+## Update 2026-12-07: allocation path, overflow promotion, large strings, Windows worker
+
+A sampling profile of `latency-churn` showed no single hot spot: about 30 %
+of the time was the generic component path every allocation took
+(`alloc_into`, the root step with its journal entry and division, source
+access and deferred publication) and about 25 % the four root entry points.
+
+- **Allocation is a TLAB bump** (`production/alloc.rs`): header (payload
+  size, descriptor, shared age record, PUBLISHED) written before the page's
+  `allocated_top` moves. Fresh objects share one age-0 mark record and Young
+  copies one age-1 record, so there is no 168-byte record, forward cell or
+  start bit per object, and the reclamation job has that much less to zero.
+- **Root entry points save only what their common path uses**; the slow
+  paths (cell reservation, root SATB, load-barrier relocation) save the rest.
+- **A Young copy that finds the semispace full is promoted.** Before, a
+  collection whose survivors were still being copied when the mutator
+  filled to-space died with `live data exceeds a young semispace`, although
+  Old had room: an out-of-memory error that depended on how fast the worker
+  ran (seen once, under load, with 21 MB live). Old always has one
+  semispace of headroom when a Young collection starts, so the overflow
+  fits.
+- **A raw-bytes object larger than a page is allocated in Old** (up to one
+  Old half; a full collection is forced once if it does not fit).
+  Reference-bearing objects stay limited to a page.
+- **Windows has the GC worker thread** (`CreateThread`; it parks with
+  `Sleep(1)`), so reclamation and relocation no longer run in allocation
+  quanta there.
+
+Same host and method, `pause-bench.sh 5`, final build:
+
+| Workload | Collections (full) | Pauses | min | mean | max | <= 1 us | <= 10 us | <= 100 us | > 100 us | wall per run | legacy wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-churn` | 560 (0) | 1685 | 370 ns | 1.15 us | 19.1 us | 981 | 693 | 11 | 0 | 7.8 s | 3.1 s |
+| `latency-deep-stack` | 70 (0) | 215 | 410 ns | 1.16 us | 3.6 us | 106 | 109 | 0 | 0 | 0.75 s | 0.34 s |
+| `latency-old-pressure` | 465 (10) | 1400 | 420 ns | 1.21 us | 23.2 us | 757 | 634 | 9 | 0 | 4.8 s | 1.9 s |
+| `promote-long-lived` | 10 (0) | 35 | 510 ns | 0.98 us | 2.0 us | 22 | 13 | 0 | 0 | 0.19 s | 0.05 s |
+| `string-garbage-loop` | 5 (0) | 20 | 430 ns | 0.99 us | 3.5 us | 15 | 5 | 0 | 0 | 0.11 s | 0.03 s |
+| `enum-equality-stress` | 5 (0) | 15 | 570 ns | 0.97 us | 1.6 us | 10 | 5 | 0 | 0 | 0.09 s | 0.02 s |
+| all | 1115 (10) | 3370 | 370 ns | - | 23.2 us | 1891 | 1459 | 20 | 0 | | |
+
+Wall time per run was 26 s, 3 s and 18 s for the first three workloads
+before this update. The generational executables were built with `--gc-log`
+(two clock system calls per pause, a heap walk at exit); the legacy ones too.
+
+Windows x86-64, native, one run each, final PE executables with the worker
+thread: `latency-churn` 337 pauses, 298 at most 1 us, largest 2.8 us;
+`latency-deep-stack` 42 pauses, largest 5.4 us; `latency-old-pressure` 280
+pauses, 278 at most 10 us, one of 224 us. No allocation quanta ran. This
+replaces the earlier Windows paragraph.
+
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's
   section 11 asks for a dedicated machine, three platforms, 10,000-sample
   percentiles, stall, throughput and memory figures. None of that exists.
-- **Throughput is much lower than the legacy collector's**: `latency-churn`
-  takes about 26 s per run against 4.4 s, `latency-old-pressure` 18 s against
-  2.9 s. The cost is per allocation and per root operation (publication of
-  every object through the component protocol, 168 bytes of mark record per
-  object), not pauses.
+- **Throughput is still lower than the legacy collector's**, by a factor of
+  about 2.5 on the larger workloads (see the update above; it was about 6).
+  What is left is the four root entry points, called at every managed
+  variable access and scope exit, against the legacy shadow-stack push.
 - A collection that arrives while the previous phase, its reclamation job
   or a mark cycle is unfinished completes it inside the pause. None of the
   workloads above allocate fast enough to do that (`mark_drains` stayed 0);
@@ -123,5 +172,6 @@ there ticks in 100 ns, so the smallest samples read 0.
 - The workloads are enum trees and heap strings: the only values that reach
   this heap. Lists, maps, sets and records are not managed objects yet, and
   native `thread` bodies do not run concurrently, so there is one mutator.
-- An object larger than one 128 KiB page is still a run-time error under
-  `--gc=generational`.
+- A reference-bearing object larger than one 128 KiB page is still a
+  run-time error under `--gc=generational`, and a string larger than one
+  64 MiB Old half cannot be allocated.

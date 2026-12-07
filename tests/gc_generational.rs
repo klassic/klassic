@@ -416,26 +416,50 @@ mod linux_x86_64 {
     }
 
     #[test]
-    fn generational_live_data_beyond_a_semispace_is_an_honest_oom() {
-        // Recursion keeps every intermediate string live (~36 MB), which
-        // cannot fit one 32 MiB semispace; the legacy heap holds it. Each
-        // frame reads its string again after the call returns: frame roots
-        // are relocated lazily, and one that is popped before the scan
-        // reaches it is never copied, so the strings must stay in use.
+    fn generational_survivors_beyond_a_semispace_overflow_into_old() {
+        // Recursion keeps every intermediate string live (~36 MB), more
+        // than one 32 MiB semispace. Each frame reads its string again
+        // after the call returns: frame roots are relocated lazily, and one
+        // that is popped before the scan reaches it is never copied, so the
+        // strings must stay in use. A Young copy that finds the semispace
+        // full is promoted, so this is no longer an out-of-memory error
+        // (and it never depended on how fast the worker copied).
         let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
                         println(churn(\"\", k + 6000))\n\
                         k += 1\n\
                       }\n";
-        let legacy = build_and_run("oom_legacy", &[], source);
+        let legacy = build_and_run("overflow_legacy", &[], source);
         assert_eq!(String::from_utf8_lossy(&legacy.stdout), "12000\n");
+        for flags in [
+            &["--gc=generational", "--gc-log"][..],
+            &["--gc=generational", "--gc-log", "--gc-stress"],
+        ] {
+            let run = build_and_run("overflow", flags, source);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "12000\n");
+            let stats = gc_stats(&stderr);
+            assert!(stats["promoted_bytes"] > 0, "{flags:?}: {stats:?}");
+            assert_eq!(stats["objects"], stats["published"], "{stats:?}");
+        }
+    }
+
+    #[test]
+    fn generational_live_data_beyond_old_is_an_honest_oom() {
+        // ~90 MB of live strings cannot fit Young plus one 64 MiB Old half.
+        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                      mutable k = 0\n\
+                      while(k < 1) {\n\
+                        println(churn(\"\", k + 9500))\n\
+                        k += 1\n\
+                      }\n";
         let run = build_and_run("oom", &["--gc=generational"], source);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "stderr:\n{stderr}");
         assert!(
-            stderr
-                .contains("out of memory (--gc=generational live data exceeds a young semispace)"),
+            stderr.contains("out of memory (--gc=generational live data exceeds an Old semispace)"),
             "stderr:\n{stderr}"
         );
     }
@@ -457,23 +481,72 @@ mod linux_x86_64 {
     }
 
     #[test]
-    fn generational_rejects_objects_larger_than_a_page_at_run_time() {
-        // 8 * 2^15 = 262144 bytes, larger than one 128 KiB Young page.
+    fn generational_allocates_strings_larger_than_a_page_in_old() {
+        // 8 * 2^15 = 262144 bytes, larger than one 128 KiB Young page: a
+        // raw-bytes object of that size is allocated in Old directly.
         let source = "def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + s, n - 1)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
                         println(length(grow(\"abcdefgh\", k + 15)))\n\
                         k += 1\n\
                       }\n";
-        let legacy = build_and_run("large_legacy", &[], source);
-        assert_eq!(String::from_utf8_lossy(&legacy.stdout), "262144\n");
-        let run = build_and_run("large", &["--gc=generational"], source);
+        for flags in [
+            &["--gc=generational"][..],
+            &["--gc=generational", "--gc-stress"],
+        ] {
+            let run = build_and_run("large", flags, source);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "262144\n");
+        }
+    }
+
+    #[test]
+    fn generational_collects_old_when_large_strings_fill_it() {
+        // A 4 MiB string stays live while sixty 1 MiB temporaries are
+        // allocated in Old: Old (one 64 MiB half) fills, a full collection
+        // is forced, and the live string moves with its bytes intact.
+        let source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
+                      val keep = dbl(\"0123456789abcdef\", 18)\n\
+                      mutable i = 0\n\
+                      mutable a = 0\n\
+                      while (i < 60) {\n\
+                        val s = dbl(\"abcdefgh\", 17) + \"x#{i}\"\n\
+                        a = a + length(s) + length(keep)\n\
+                        i = i + 1\n\
+                      }\n\
+                      println(a)\n\
+                      println(keep == dbl(\"0123456789abcdef\", 18))\n";
+        for flags in [
+            &["--gc=generational", "--gc-log"][..],
+            &["--gc=generational", "--gc-log", "--gc-stress"],
+        ] {
+            let run = build_and_run("large_old", flags, source);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                "314572970\ntrue\n",
+                "{flags:?}"
+            );
+            let stats = gc_stats(&stderr);
+            assert!(stats["full_collections"] >= 1, "{flags:?}: {stats:?}");
+        }
+    }
+
+    #[test]
+    fn generational_rejects_a_string_larger_than_old() {
+        // 2 * 2^26 = 128 MiB cannot fit a 64 MiB Old half.
+        let source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
+                      mutable k = 0\n\
+                      while(k < 1) {\n\
+                        println(length(dbl(\"ab\", k + 26)))\n\
+                        k += 1\n\
+                      }\n";
+        let run = build_and_run("huge", &["--gc=generational"], source);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "stderr:\n{stderr}");
-        assert!(
-            stderr.contains("object larger than one --gc=generational page (M-G1 limit)"),
-            "stderr:\n{stderr}"
-        );
+        assert!(stderr.contains("klassic gc: "), "stderr:\n{stderr}");
     }
 
     #[test]

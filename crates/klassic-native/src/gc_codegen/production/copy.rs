@@ -15,9 +15,9 @@
 use super::{
     HEAP_BYTES, L, Labels, OLD_HALF, RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_BOUNDS, RT_COPY_LOW, RT_FULL,
     RT_HEAP_BASE, RT_M_COPYING, RT_MARK_VALID, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PENDING_REF, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SCAN_NEW,
-    RT_SCAN_OLD, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
-    RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
+    RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SCAN_NEW, RT_SCAN_OLD,
+    RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC,
+    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
 };
 use crate::gc_abi::{AllocationPage, MarkRecord, OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -183,12 +183,19 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.load_ptr_disp32(R::V2, R::V2, AGE);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, promote);
+    // A Young copy that finds the semispace full is promoted instead: at
+    // most one semispace of survivors exists and Old always has that much
+    // room when a Young collection starts, so relocation cannot run out of
+    // space because the mutator allocated faster than the copier copied.
+    let overflow = a.create_text_label();
     if c.worker {
-        worker_young_copy(a, l, c);
+        worker_young_copy(a, c, overflow);
     } else {
-        mutator_young_copy(a, l, c);
+        mutator_young_copy(a, l, c, overflow);
     }
     a.jmp_label(claim);
+    a.bind_text_label(overflow);
+    a.load_ptr_disp32(R::V0, R::V3, d(c.src));
     a.bind_text_label(promote);
     promote_copy(a, l, c, concurrent);
     a.bind_text_label(claim);
@@ -226,6 +233,7 @@ fn mutator_young_copy<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     c: &Copier<E::TextLabel>,
+    overflow: E::TextLabel,
 ) {
     if l.worker.is_some() {
         // Before alloc_raw publishes the slot: see `scan::copy_in_flight`.
@@ -235,19 +243,21 @@ fn mutator_young_copy<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
     a.store_ptr_disp32(R::V3, d(RT_ALLOC_SIZE), R::V1);
     a.call_label(l.alloc_raw);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, overflow);
     a.mov_reg_reg(R::V7, R::V0);
     a.push_reg(R::V0);
     a.push_reg(R::V0);
     a.load_ptr_disp32(R::V6, R::V3, d(c.src));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_ALLOC_SIZE));
     a.rep_movsb();
-    // The copy has survived once.
+    // The copy has survived once: it carries the shared age-1 record.
     a.pop_reg(R::V1);
     a.pop_reg(R::V1);
-    a.load_ptr_disp32(R::V1, R::V1, MARK_RECORD);
-    a.mov_imm64(R::V2, 1);
-    a.store_ptr_disp32(R::V1, AGE, R::V2);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PENDING_REF));
+    a.mov_reg_reg(R::V2, R::V3);
+    a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
+    a.store_ptr_disp32(R::V1, MARK_RECORD, R::V2);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_LAST_REF));
     a.store_ptr_disp32(R::V3, d(c.new), R::V0);
 }
 
@@ -255,11 +265,7 @@ fn mutator_young_copy<E: PortableAsm>(
 /// (taking a new page from the top of the semispace when it is full),
 /// write a published header and the payload, descriptor last, then advance
 /// the page's `allocated_top`. Leaves the copy's bits in `new`.
-fn worker_young_copy<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    c: &Copier<E::TextLabel>,
-) {
+fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overflow: E::TextLabel) {
     let fit = a.create_text_label();
     let reserve = a.create_text_label();
     let retry = a.create_text_label();
@@ -287,7 +293,7 @@ fn worker_young_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 32);
     a.cmp_reg_reg(R::V1, R::V2);
-    a.jcc_label(C::AboveOrEqual, l.oom);
+    a.jcc_label(C::AboveOrEqual, overflow);
     a.mov_reg_reg(R::V8, R::V0);
     a.mov_reg_reg(R::V6, R::V0);
     a.mov_imm64(R::V9, 1 << 32);

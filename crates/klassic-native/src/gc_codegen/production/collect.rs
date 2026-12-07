@@ -132,11 +132,19 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // flip Old too and evacuate every live object into the new Old half.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    // A large allocation that did not fit Old asks for one outright.
+    let forced = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FORCE_FULL));
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, forced);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
     a.jcc_label(C::Below, young_only);
+    a.bind_text_label(forced);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);

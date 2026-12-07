@@ -34,70 +34,102 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.ret();
 
     // alloc_raw: V3 = runtime, size in alloc_size -> V0 = payload address.
+    //
+    // A bump allocation in the bound TLAB page. The header is complete
+    // (payload size, descriptor, age record, PUBLISHED) before the page's
+    // `allocated_top` moves past it, which is all the relocation scan and
+    // the heap walk need; a fresh object carries the shared age-0 record.
+    // (This used to go through `alloc_into` and a deferred publication:
+    // several hundred instructions, a journal entry and a 168-byte mark
+    // record per object.)
+    let large = a.create_text_label();
+    let no_space = a.create_text_label();
     a.bind_text_label(l.alloc_raw);
-    // Publish the previous object before its page can close, then empty the
-    // scratch root that alloc_into requires.
-    a.call_label(l.publish_pending);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_ROOT + REQUEST_VALUE), R::V0);
-    root_step(a, l, RT_ALLOC_ROOT, ROOT_STORE);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
     a.mov_imm64(R::V1, MAX_PAYLOAD);
     a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Above, l.too_large);
-    // Descriptor and element count from the tag: raw bytes count bytes,
-    // records count reference words, lists add one fixed length word.
-    let record = a.create_text_label();
-    let list = a.create_text_label();
-    let chosen = a.create_text_label();
+    a.jcc_label(C::Above, large);
+    // Legacy shape tags equal the builtin descriptor ids: 1 raw bytes, 2
+    // pointer record, 4 pointer list.
+    let known = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_ALLOC_TAG));
-    a.cmp_reg_imm8(R::V1, 2);
-    a.jcc_label(C::Equal, record);
-    a.cmp_reg_imm8(R::V1, 4);
-    a.jcc_label(C::Equal, list);
-    a.cmp_reg_imm8(R::V1, 1);
-    a.jcc_label(C::NotEqual, l.fail);
-    lea_rt(a, R::V2, RT_BUILTINS + 8);
-    a.jmp_label(chosen);
-    a.bind_text_label(record);
-    lea_rt(a, R::V2, RT_BUILTINS + 72);
-    a.shr_reg_imm8(R::V0, 3);
-    a.jmp_label(chosen);
-    a.bind_text_label(list);
-    lea_rt(a, R::V2, RT_BUILTINS + 136);
-    a.sub_reg_imm8(R::V0, 8);
-    a.shr_reg_imm8(R::V0, 3);
-    a.bind_text_label(chosen);
-    a.store_ptr_disp32(
-        R::V3,
-        d(RT_REQUEST + offset_of!(AllocationRequest, descriptor)),
-        R::V2,
-    );
-    a.store_ptr_disp32(
-        R::V3,
-        d(RT_REQUEST + offset_of!(AllocationRequest, elements)),
-        R::V0,
-    );
+    for tag in [1, 2, 4] {
+        a.cmp_reg_imm8(R::V1, tag);
+        a.jcc_label(C::Equal, known);
+    }
+    a.jmp_label(l.fail);
+    a.bind_text_label(known);
     let attempt = a.create_text_label();
-    let done = a.create_text_label();
     let refill = a.create_text_label();
-    let not_refill = a.create_text_label();
     let bind = a.create_text_label();
+    let sized = a.create_text_label();
+    let raw = a.create_text_label();
+    let tlab_top = d(RT_CTX + offset_of!(MutatorContext, tlab_top));
+    let tlab_end = d(RT_CTX + offset_of!(MutatorContext, tlab_end));
+    let allocated = d(RT_CTX + offset_of!(MutatorContext, allocated_bytes));
     a.bind_text_label(attempt);
-    lea_rt(a, R::V7, RT_CTX);
-    lea_rt(a, R::V6, RT_INTO);
-    a.call_label(l.alloc_into);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
-    a.cmp_reg_imm8(R::V0, ALLOC_REFILL as i8);
+    // V2 = footprint = header + max(16, round_up(payload, 16)).
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_ALLOC_SIZE));
+    a.add_reg_imm32(R::V2, 15);
+    a.and_reg_imm32(R::V2, -16);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, sized);
+    a.mov_imm64(R::V2, 16);
+    a.bind_text_label(sized);
+    a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
+    // V6 = header address, V7 = new top.
+    a.load_ptr_disp32(R::V6, R::V3, tlab_top);
+    a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, refill);
-    a.bind_text_label(not_refill);
-    a.cmp_reg_imm8(R::V0, ALLOC_METADATA_REFILL as i8);
-    a.jcc_label(C::Equal, l.oom);
-    a.cmp_reg_imm8(R::V0, ALLOC_ROOT_FLUSH as i8);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.call_label(l.drain);
-    a.jmp_label(attempt);
+    a.mov_reg_reg(R::V7, R::V6);
+    a.add_reg_reg(R::V7, R::V2);
+    a.load_ptr_disp32(R::V1, R::V3, tlab_end);
+    a.cmp_reg_reg(R::V7, R::V1);
+    a.jcc_label(C::Above, refill);
+    // Reference-bearing shapes hold whole words.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_ALLOC_TAG));
+    a.cmp_reg_imm8(R::V1, 1);
+    a.jcc_label(C::Equal, raw);
+    a.and_reg_imm32(R::V0, -8);
+    a.bind_text_label(raw);
+    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
+    lea_rt(a, R::V0, RT_NURSERY);
+    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.mov_imm64(R::V0, crate::gc_abi::OBJECT_PUBLISHED);
+    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
+    a.store_ptr_disp32(R::V3, tlab_top, R::V7);
+    // Publish the object to scanners: the page's allocated_top.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V7, R::V1);
+    a.load_ptr_disp32(
+        R::V8,
+        R::V3,
+        d(RT_REQUEST + offset_of!(AllocationRequest, page)),
+    );
+    a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
+    a.atomic_store_release(R::V8, R::V7);
+    a.load_ptr_disp32(R::V0, R::V3, allocated);
+    a.add_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V3, allocated, R::V0);
+    // V0 = the object's reference bits.
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(R::V0, d(size_of::<ObjectHeader>()));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, color());
+    a.or_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(RT_LAST_REF), R::V0);
+    mark::alloc_black(a, l);
+    decode(a, R::V0, R::V1);
+    a.ret();
+    // A relocation copy found the semispace full: answer null, and the
+    // copier promotes the object instead (`copy.rs`).
+    a.bind_text_label(no_space);
+    a.mov_imm64(R::V0, 0);
+    a.ret();
+    emit_large(a, l, large);
     // Refill: close the current page (if any) and bind the next prepared one.
     a.bind_text_label(refill);
     a.load_ptr_disp32(
@@ -155,7 +187,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     // while evacuating) means the live data does not fit.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTING));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.oom);
+    a.jcc_label(C::NotEqual, no_space);
     a.call_label(l.collect);
     // Evacuation may have bound a to-space page into the TLAB already, so
     // retry the allocation instead of binding another page here.
@@ -188,31 +220,90 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         R::V0,
     );
     a.jmp_label(attempt);
-    // Success: remember the object for publication and answer its address.
-    a.bind_text_label(done);
-    a.load_ptr_disp32(
-        R::V0,
-        R::V3,
-        d(RT_RESULT + offset_of!(AllocationResult, reference)),
-    );
-    a.store_ptr_disp32(R::V3, d(RT_PENDING_REF), R::V0);
-    a.load_ptr_disp32(
-        R::V1,
-        R::V3,
-        d(RT_REQUEST + offset_of!(AllocationRequest, page)),
-    );
-    a.store_ptr_disp32(R::V3, d(RT_PENDING_PAGE), R::V1);
-    // The object's forward cell is the table's last used cell.
-    a.load_ptr_disp32(R::V1, R::V1, d(offset_of!(AllocationPage, forward_table)));
-    a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ForwardTable, used)));
-    a.sub_reg_imm8(R::V2, 1);
-    a.shl_reg_imm8(R::V2, 5);
-    a.load_ptr_disp32(R::V1, R::V1, d(offset_of!(ForwardTable, cells)));
-    a.add_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, d(RT_PENDING_CELL), R::V1);
+}
+
+/// A raw-bytes object larger than a page (V0 = payload bytes, V3 =
+/// runtime) is bump-allocated in the current Old half: reserved by a CAS on
+/// `old_top` (the worker promotes there too), header complete and the
+/// descriptor written last, as for a promotion, so the relocation scan of
+/// the promoted range parses it or waits. If Old cannot hold it, one full
+/// collection is forced and the allocation retried in the new half.
+/// Reference-bearing objects stay limited to a page: their fields are
+/// initialised by stores that do not all pass the remembered-set barrier.
+fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
+    let attempt = a.create_text_label();
+    let retry = a.create_text_label();
+    let collect = a.create_text_label();
+    let allocated = d(RT_CTX + offset_of!(MutatorContext, allocated_bytes));
+    a.bind_text_label(entry);
+    a.mov_imm64(R::V1, MAX_LARGE_PAYLOAD);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Above, l.too_large);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_ALLOC_TAG));
+    a.cmp_reg_imm8(R::V1, 1);
+    a.jcc_label(C::NotEqual, l.too_large);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTING));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, l.fail);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(RT_LARGE_RETRY), R::V0);
+    a.bind_text_label(attempt);
+    // V2 = footprint.
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_ALLOC_SIZE));
+    a.add_reg_imm32(R::V2, 15);
+    a.and_reg_imm32(R::V2, -16);
+    a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
+    a.mov_reg_reg(R::V8, R::V3);
+    a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
+    a.bind_text_label(retry);
+    a.load_ptr_disp32(R::V6, R::V3, d(RT_OLD_TOP));
+    a.mov_reg_reg(R::V7, R::V6);
+    a.add_reg_reg(R::V7, R::V2);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
+    a.add_reg_imm32(R::V9, OLD_HALF as i32);
+    a.cmp_reg_reg(R::V7, R::V9);
+    a.jcc_label(C::Above, collect);
+    if l.worker.is_some() {
+        a.mov_reg_reg(R::V0, R::V6);
+        a.atomic_compare_exchange(R::V8, R::V7);
+        a.cmp_reg_reg(R::V0, R::V6);
+        a.jcc_label(C::NotEqual, retry);
+    } else {
+        a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V7);
+    }
+    // V8 = header address, V6 = header offset.
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, R::V6);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
+    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    lea_rt(a, R::V0, RT_SURVIVOR);
+    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.mov_imm64(R::V0, crate::gc_abi::OBJECT_PUBLISHED);
+    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, state)), R::V0);
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, allocated);
+    a.add_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V3, allocated, R::V0);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(R::V0, d(size_of::<ObjectHeader>()));
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, color());
+    a.or_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(RT_LAST_REF), R::V0);
     mark::alloc_black(a, l);
     decode(a, R::V0, R::V1);
     a.ret();
+    // Old is full: force one full collection, then the object must fit.
+    a.bind_text_label(collect);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_LARGE_RETRY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, l.old_full);
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(RT_LARGE_RETRY), R::V0);
+    a.store_ptr_disp32(R::V3, d(RT_FORCE_FULL), R::V0);
+    a.call_label(l.collect);
+    a.jmp_label(attempt);
 }
 
 fn source_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, op: u64) {
