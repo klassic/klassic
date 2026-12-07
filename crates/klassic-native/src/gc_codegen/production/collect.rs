@@ -173,6 +173,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(decided);
+    // Every mutator published its buffered slots before either set changed.
+    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
     super::fields::publish_field_color(a);
     // From-space ranges: exactly the objects this collection moves.
     let full_range = a.create_text_label();

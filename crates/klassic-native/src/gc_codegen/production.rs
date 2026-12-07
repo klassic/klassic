@@ -198,6 +198,7 @@ struct Runtime {
     /// the *previous* set (non-zero only inside a pause), and counters.
     remset_base: u64,
     remset_prev_len: u64,
+    remset_epoch: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,

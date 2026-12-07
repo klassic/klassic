@@ -38,7 +38,7 @@ pub struct ExecutionConfig {
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path runs on every load.
     pub gc_poison: bool,
-    /// `--gc=generational` selects the opt-in generational collector.
+    /// Whether the selected build uses the generational collector.
     pub gc_generational: bool,
     pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
@@ -126,7 +126,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_pre_touch = false;
     let mut gc_large_pages = GcLargePages::Off;
     let mut gc_poison = false;
-    let mut gc_generational = false;
+    let mut gc_mode = None;
     let mut canonical_gc_options = None;
     let mut others = Vec::new();
     let mut script_args = Vec::new();
@@ -197,8 +197,8 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             mode if mode.starts_with("--gc=") => {
                 match &mode["--gc=".len()..] {
-                    "legacy" => gc_generational = false,
-                    "generational" => gc_generational = true,
+                    "legacy" => gc_mode = Some(false),
+                    "generational" => gc_mode = Some(true),
                     other => return Err(CommandLineError::UnknownGcMode(other.to_owned())),
                 }
                 index += 1;
@@ -274,7 +274,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_pre_touch = gc_pre_touch;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
-    config.gc_generational = gc_generational;
     config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
@@ -296,6 +295,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         _ => return Err(CommandLineError::Usage),
     };
+    config.gc_generational = gc_mode.unwrap_or(
+        matches!(action, RunAction::BuildFile { .. })
+            && !c_backend
+            && !llvm_backend
+            && !gc_poison
+            && native_target == NativeTarget::LinuxX86_64
+            && (explicit_target || NativeTarget::host() == Some(native_target)),
+    );
 
     Ok(ParsedCommand {
         action,
@@ -315,7 +322,7 @@ pub fn usage() -> String {
        --target <target>  : native build target (supported: {})\n\
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
-       --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
+       --gc=<mode>        : legacy or generational (default for direct Linux x86-64 builds)\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
@@ -493,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn gc_flags_default_off() {
+    fn gc_flags_default_to_the_host_collector_without_diagnostics() {
         let args = vec![
             "build".to_string(),
             "sample.kl".to_string(),
@@ -504,7 +511,10 @@ mod tests {
         assert!(!parsed.config.gc_log);
         assert!(!parsed.config.gc_stress);
         assert!(!parsed.config.gc_poison);
-        assert!(!parsed.config.gc_generational);
+        assert_eq!(
+            parsed.config.gc_generational,
+            NativeTarget::host() == Some(NativeTarget::LinuxX86_64)
+        );
     }
 
     #[test]
@@ -521,6 +531,7 @@ mod tests {
             let parsed = parse_command_line(&args).expect("build command should parse");
             assert_eq!(parsed.config.native_target, NativeTarget::LinuxX86_64);
             assert!(parsed.config.explicit_target);
+            assert!(parsed.config.gc_generational);
             match parsed.action {
                 RunAction::BuildFile { input, output } => {
                     assert_eq!(input.to_string_lossy(), "sample.kl");

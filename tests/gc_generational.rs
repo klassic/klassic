@@ -156,7 +156,11 @@ fn unknown_gc_mode_is_rejected() {
 fn gc_log_format_rejects_invalid_choices() {
     let stderr = build_failure_stderr("bad_gc_log_format", &["--gc-log-format=xml"], "1\n");
     assert!(stderr.contains("--gc-log-format=xml"), "{stderr}");
-    let stderr = build_failure_stderr("legacy_json_log", &["--gc-log-format=json"], "1\n");
+    let stderr = build_failure_stderr(
+        "legacy_json_log",
+        &["--gc=legacy", "--gc-log-format=json"],
+        "1\n",
+    );
     assert!(
         stderr.contains("requires a --gc=generational build"),
         "{stderr}"
@@ -165,7 +169,7 @@ fn gc_log_format_rejects_invalid_choices() {
 
 #[test]
 fn gc_verify_requires_a_generational_build() {
-    let stderr = build_failure_stderr("legacy_gc_verify", &["--gc-verify"], "1\n");
+    let stderr = build_failure_stderr("legacy_gc_verify", &["--gc=legacy", "--gc-verify"], "1\n");
     assert!(
         stderr.contains("--gc-verify requires a --gc=generational build"),
         "{stderr}"
@@ -175,7 +179,7 @@ fn gc_verify_requires_a_generational_build() {
 #[test]
 fn gc_pause_samples_require_a_direct_generational_build() {
     for flags in [
-        &["--gc-pause-samples"][..],
+        &["--gc=legacy", "--gc-pause-samples"][..],
         &["--gc=generational", "--gc-pause-samples", "--backend", "c"],
     ] {
         let stderr = build_failure_stderr("gc_pause_samples_mode", flags, "1\n");
@@ -274,6 +278,7 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
           while (i < 16) { text = text + text; i += 1 }
           i = 0
           while (i < 8) { println(text); i += 1 }
+          ()
         }
         thread(() => { write(\"x\") })
         write(\"y\")
@@ -389,7 +394,7 @@ fn generational_rejects_legacy_gc_debug_flags() {
 #[test]
 fn pre_touch_requires_a_direct_generational_build() {
     for flags in [
-        &["--gc-pre-touch"][..],
+        &["--gc=legacy", "--gc-pre-touch"][..],
         &["--gc=generational", "--gc-pre-touch", "--backend", "c"],
         &["--gc=generational", "--gc-pre-touch", "--backend", "llvm"],
     ] {
@@ -403,7 +408,7 @@ fn pre_touch_requires_a_direct_generational_build() {
 #[test]
 fn gc_large_pages_require_a_direct_linux_generational_build() {
     for flags in [
-        &["--gc-large-pages=try"][..],
+        &["--gc=legacy", "--gc-large-pages=try"][..],
         &[
             "--gc=generational",
             "--gc-large-pages=try",
@@ -572,15 +577,58 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
+fn native_allocating_child_reports_oom_for_live_old_data() {
+    let source = "
+        enum Chain { case End; case Link(text: String, prev: Chain) }
+        def fill(seed: String, n: Int, roots: Chain): Chain =
+          if (n == 0) roots else fill(seed, n - 1, Link(seed + seed, roots))
+        def count(roots: Chain): Int = roots match {
+          case End => 0
+          case Link(text, prev) => length(text) + count(prev)
+        }
+        mutable seed = \"x\"
+        mutable i = 0
+        while (i < 19) { seed = seed + seed; i += 1 }
+        val input = seed
+        thread(() => { println(count(fill(input, 160, End))) })
+    ";
+    let source_path = write_source("native_child_oom", source);
+    let executable = temp_path(
+        "native_child_oom",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let result = build(&["--gc=generational"], &source_path, &executable);
+    let _ = fs::remove_file(source_path);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(run.stdout.is_empty(), "{:?}", run.stdout);
+    assert!(stderr.contains("out of memory"), "{stderr}");
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
 fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
     let input = write_source("native_mutators", source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
-    let result = build(
-        &["--gc=generational", "--gc-log", "--gc-verify"],
-        &input,
-        &output,
-    );
+    let mut flags = vec!["--gc-log", "--gc-verify"];
+    if !cfg!(target_os = "linux") {
+        flags.push("--gc=generational");
+    }
+    let result = build(&flags, &input, &output);
     let _ = fs::remove_file(input);
     assert!(
         result.status.success(),
@@ -601,6 +649,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
         let stats = gc_stats(&stderr);
+        assert_eq!(stats["remset_epoch"], stats["collections"], "{stats:?}");
         assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
         assert!(
             stats["full_collections"] > 0,

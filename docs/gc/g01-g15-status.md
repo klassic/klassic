@@ -35,8 +35,12 @@ Met: 0. Partial: 15 (G01-G15). Open: 0.
 
 ## Linux x86-64 acceptance
 
-The direct backend is the Linux baseline. The canonical C emitter rejected a
-minimal `thread` closure assigning a shared local, and it could not lower the
+The direct backend is the Linux baseline and the default for direct Linux
+x86-64 CLI builds. `--gc=legacy` explicitly selects the legacy collector,
+and `--gc-poison` selects it when no collector is specified. Windows and
+Mach-O CLI builds still require `--gc=generational` for their generational
+path. The canonical C emitter rejected a minimal `thread` closure assigning
+a shared local, and it could not lower the
 enum traversal in the allocation workload. Using it for this workload would
 require expanding its language lowering as well as connecting its mutator ABI.
 
@@ -49,9 +53,15 @@ allocation totals, shared tree checksum, a surviving weak reference and a
 cleared weak reference. It requires Young flips, Old collections and Young
 flips during Old marking, with zero copies of unmarked objects.
 `generational_live_data_beyond_old_is_an_honest_oom` checks the failure case.
+`native_allocating_child_reports_oom_for_live_old_data` runs the OOM test
+inside a managed child instead of the main mutator.
 The direct backend copies loop-local bindings at native spawn. It rejects
 indirect captures of dynamic loop locals through other callables, whose slots
 may outlive the parent's scope without a corresponding child RootCell.
+
+Every Young or Full flip advances `remset_epoch`. A mutator records that
+epoch when it begins a remembered-slot batch. The runtime checks the stamp
+when publishing the batch, including at the rendezvous before a flip.
 
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
 runs each recorded 63 Young flips and 5 Old collections. They recorded 30,

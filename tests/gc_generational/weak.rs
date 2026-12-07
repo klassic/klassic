@@ -284,7 +284,7 @@ fn a_full_weak_table_is_a_runtime_error() {
 fn weak_handles_need_the_generational_collector_and_a_heap_referent() {
     let stderr = build_failure_stderr(
         "weak_legacy",
-        &[],
+        &["--gc=legacy"],
         &format!("{PRELUDE}val w = weakRef(build(3))\nprintln(weakAlive(w))\n"),
     );
     assert!(

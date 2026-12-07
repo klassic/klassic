@@ -39,6 +39,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("remset_dropped", RT_REMSET_DROPPED),
         ("remset_len", RT_REMSET_LEN),
         ("remset_flips", RT_REMSET_FLIPS),
+        ("remset_epoch", RT_REMSET_EPOCH),
         ("remset_flipped", RT_REMSET_FLIPPED),
         ("remset_kept", RT_REMSET_KEPT),
         ("weak_handles", RT_WEAK_LEN),

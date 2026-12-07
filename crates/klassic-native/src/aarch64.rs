@@ -4351,16 +4351,15 @@ impl Emitter {
         self.asm.svc_0x80();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to open file\n");
-        self.emit_read_fd_to_string();
+        self.emit_read_fd_to_string(true);
     }
 
-    /// Read everything left on the descriptor in x0 into a fresh string
-    /// object, left in x0, and close it. Standard input is a descriptor
-    /// nobody opened, which is why this is separate from opening a file.
-    fn emit_read_fd_to_string(&mut self) {
+    /// Read the descriptor in x0 into a fresh string, returned in x0.
+    /// Close owned file descriptors and leave standard input open.
+    fn emit_read_fd_to_string(&mut self, close_fd: bool) {
         const READ_CAP: u64 = 1_048_576;
         if self.gc_gen.is_some() {
-            self.emit_generational_read_fd_to_string(READ_CAP);
+            self.emit_generational_read_fd_to_string(READ_CAP, close_fd);
             return;
         }
 
@@ -4383,15 +4382,13 @@ impl Emitter {
         // x0 = bytes actually read
         self.asm.push(Reg::X0); // bytes_read
         self.asm.push(Reg::X5); // scratch buffer ptr
-        self.asm.push(Reg::X3); // fd
-
-        self.asm.mov_reg(Reg::X0, Reg::X3);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
-
-        self.asm.pop(Reg::X3); // fd, discarded
+        if close_fd {
+            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
+            self.asm.svc_0x80();
+            self.asm
+                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+        }
         self.asm.pop(Reg::X5); // scratch buffer ptr
         self.asm.pop(Reg::X2); // bytes_read (content length)
 
@@ -9054,12 +9051,17 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Never))
             }
+            ("StandardInput#all", 0) => {
+                self.asm.mov_imm64(Reg::X0, 0); // stdin
+                self.emit_read_fd_to_string(false);
+                Ok(Some(ValueType::Str))
+            }
             // `StandardInput#lines()`: everything on standard input, split the
             // way `FileInput#lines` splits a file -- no trailing empty line.
             ("StandardInput#lines", 0) => {
                 let mark = self.open_temp_roots();
                 self.asm.mov_imm64(Reg::X0, 0); // fd 0
-                self.emit_read_fd_to_string();
+                self.emit_read_fd_to_string(false);
                 let text = self.declare_local("__stdin_text", ValueType::Str);
                 self.asm.store_local(Reg::X0, text);
                 self.emit_root_frame_slot(text);

@@ -20,11 +20,13 @@
 //! are in either set, so a slot is appended at most once however often it is
 //! stored to: a set is bounded by the number of distinct Old slots, and
 //! consuming an entry clears its bit before a kept one is re-registered.
-use super::threads::{REMEMBERED_CAPACITY, TH_REMEMBERED_SLOTS, TH_REMEMBERED_TOP, TH_SELF};
+use super::threads::{
+    REMEMBERED_CAPACITY, TH_REMEMBERED_EPOCH, TH_REMEMBERED_SLOTS, TH_REMEMBERED_TOP, TH_SELF,
+};
 use super::{
     L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_MARK_VALID, RT_REMSET_BASE, RT_REMSET_DROPPED,
-    RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_REMSET_PREV_LEN,
-    RT_RS_INDEX, RT_RS_SLOT, YOUNG_END,
+    RT_REMSET_EPOCH, RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN,
+    RT_REMSET_PREV_LEN, RT_RS_INDEX, RT_RS_SLOT, YOUNG_END,
     copy::bump,
     d,
     fields::{forward_field, young_field_offset},
@@ -43,11 +45,12 @@ pub(super) fn record_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         return;
     }
     let append = a.create_text_label();
+    let stamp = a.create_text_label();
     let done = a.create_text_label();
     a.load_mutator_word(R::V1, R::V3, 0, TH_REMEMBERED_TOP);
     a.load_mutator_word(R::V2, R::V3, 0, TH_SELF);
     a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, append);
+    a.jcc_label(C::Equal, stamp);
     // A tight loop often writes the same slot repeatedly.
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 3);
@@ -59,6 +62,9 @@ pub(super) fn record_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::Below, append);
     a.call_label(l.flush_remembered);
     a.mov_imm64(R::V1, 0);
+    a.bind_text_label(stamp);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
+    a.store_mutator_word(R::V3, 0, TH_REMEMBERED_EPOCH, R::V0);
     a.bind_text_label(append);
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 3);
@@ -87,6 +93,10 @@ pub(super) fn emit_flush_remembered<E: PortableAsm>(
         a.load_mutator_word(R::V8, R::V3, 0, TH_REMEMBERED_TOP);
         a.test_reg_reg(R::V8, R::V8);
         a.jcc_label(C::Equal, done);
+        a.load_mutator_word(R::V7, R::V3, 0, TH_REMEMBERED_EPOCH);
+        a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+        a.cmp_reg_reg(R::V7, R::V1);
+        a.jcc_label(C::NotEqual, l.fail);
         a.load_mutator_word(R::V10, R::V3, 0, TH_SELF);
         a.add_reg_imm32(R::V10, TH_REMEMBERED_SLOTS);
         a.bind_text_label(next);

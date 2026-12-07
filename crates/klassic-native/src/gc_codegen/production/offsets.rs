@@ -66,6 +66,7 @@ pub(super) const RT_RS_INDEX: usize = offset_of!(Runtime, rs_index);
 pub(super) const RT_RS_SLOT: usize = offset_of!(Runtime, rs_slot);
 pub(super) const RT_REMSET_BASE: usize = offset_of!(Runtime, remset_base);
 pub(super) const RT_REMSET_PREV_LEN: usize = offset_of!(Runtime, remset_prev_len);
+pub(super) const RT_REMSET_EPOCH: usize = offset_of!(Runtime, remset_epoch);
 pub(super) const RT_REMSET_FLIPS: usize = offset_of!(Runtime, remset_flips);
 pub(super) const RT_REMSET_FLIPPED: usize = offset_of!(Runtime, remset_flipped);
 pub(super) const RT_REMSET_KEPT: usize = offset_of!(Runtime, remset_kept);
