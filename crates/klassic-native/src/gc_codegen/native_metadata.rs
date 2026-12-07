@@ -6,6 +6,15 @@ use crate::{Condition, NativeCodeGenerator, Reg};
 /// `(bytes) -> zeroed_page_aligned_pointer_or_null`; bytes is a page multiple.
 #[allow(dead_code)]
 pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
+    emit_linux_anonymous_map(out, 0);
+}
+
+pub(crate) fn emit_linux_hugetlb_map(out: &mut NativeCodeGenerator) {
+    // MAP_HUGETLB | MAP_HUGE_2MB. The caller rounds length to 2 MiB.
+    emit_linux_anonymous_map(out, 0x40000 | (21 << 26));
+}
+
+fn emit_linux_anonymous_map(out: &mut NativeCodeGenerator, flags: u64) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     a.test_reg_reg(Reg::Rdi, Reg::Rdi);
@@ -16,7 +25,7 @@ pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
     a.mov_reg_reg(Reg::Rsi, Reg::Rdi);
     a.mov_imm64(Reg::Rdi, 0);
     a.mov_imm64(Reg::Rdx, 3); // PROT_READ | PROT_WRITE
-    a.mov_imm64(Reg::R10, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+    a.mov_imm64(Reg::R10, 0x22 | flags); // MAP_PRIVATE | MAP_ANONYMOUS
     a.mov_imm64(Reg::R8, u64::MAX); // fd=-1
     a.mov_imm64(Reg::R9, 0);
     a.mov_imm64(Reg::Rax, 9); // mmap

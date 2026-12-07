@@ -20,6 +20,13 @@ the same counters as the text report. The canonical C and LLVM executables
 emit `startup`, `cycle` and `verify` objects when those events occur. All
 objects identify `collector` as `generational` and carry an `event` field.
 
+For the direct Linux x86-64 heap, `--gc-large-pages=try` requests a 2 MiB
+HugeTLB mapping and falls back to the ordinary mapping if Linux refuses it.
+`required` exits before running Klassic code if the mapping fails. `off` uses
+the ordinary mapping and is the default. `hugetlb_bytes` reports the size of
+the explicit HugeTLB mapping, including the unused prefix and alignment tail.
+The option leaves metadata and collector stacks on their ordinary mappings.
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from

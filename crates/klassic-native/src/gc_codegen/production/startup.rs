@@ -20,7 +20,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.store_ptr_disp32(R::V1, 0, R::V3);
     // Heap mapping: offset 0 is never a page, so page i starts at (i+1) pages.
     a.mov_imm64(R::V7, HEAP_BYTES);
-    a.call_label(l.map);
+    a.call_label(l.heap_map.unwrap_or(l.map));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);

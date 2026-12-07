@@ -258,6 +258,33 @@ fn pre_touch_requires_a_direct_generational_build() {
 }
 
 #[test]
+fn gc_large_pages_require_a_direct_linux_generational_build() {
+    for flags in [
+        &["--gc-large-pages=try"][..],
+        &[
+            "--gc=generational",
+            "--gc-large-pages=try",
+            "--backend",
+            "llvm",
+        ],
+        &[
+            "--gc=generational",
+            "--gc-large-pages=required",
+            "--target",
+            "aarch64-apple-darwin",
+        ],
+    ] {
+        let stderr = build_failure_stderr("hugetlb_mode", flags, "println(1)\n");
+        assert!(
+            stderr.contains("require a direct Linux x86-64 generational build"),
+            "{stderr}"
+        );
+    }
+    let stderr = build_failure_stderr("hugetlb_bad", &["--gc-large-pages=never"], "1\n");
+    assert!(stderr.contains("--gc-large-pages=never"), "{stderr}");
+}
+
+#[test]
 fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
     let stderr = build_failure_stderr(
         "heap_option_value",
@@ -280,6 +307,43 @@ fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
+
+    #[test]
+    fn generational_huge_page_policy_reports_actual_backing() {
+        const MAPPED_BYTES: u64 = 194 << 20;
+        for mode in ["off", "try", "required"] {
+            let run = build_and_run(
+                "hugetlb",
+                &[
+                    "--gc=generational",
+                    "--gc-log",
+                    "--gc-stress",
+                    &format!("--gc-large-pages={mode}"),
+                ],
+                GC_JSON_SOURCE,
+            );
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            if mode == "required" && !run.status.success() {
+                assert_eq!(run.status.code(), Some(1), "{stderr}");
+                assert!(run.stdout.is_empty());
+                assert!(
+                    stderr.contains("required Linux 2 MiB huge pages are unavailable"),
+                    "{stderr}"
+                );
+                continue;
+            }
+            assert!(run.status.success(), "{stderr}");
+            assert_eq!(run.stdout, b"37\n");
+            let stats = gc_stats(&stderr);
+            assert!(stats["collections"] > 0, "{stats:?}");
+            match mode {
+                "off" => assert_eq!(stats["hugetlb_bytes"], 0),
+                "try" => assert!([0, MAPPED_BYTES].contains(&stats["hugetlb_bytes"])),
+                "required" => assert_eq!(stats["hugetlb_bytes"], MAPPED_BYTES),
+                _ => unreachable!(),
+            }
+        }
+    }
 
     #[test]
     fn generational_can_pre_touch_heap_at_startup() {

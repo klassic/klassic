@@ -20,8 +20,9 @@ Loop and function polls, allocation, and native blocking brackets feed
 the pause rendezvous. Linux mutators waiting for a pause to end sleep on
 its futex. A mutator copy advances its page frontier after
 finishing the copy or filler, and the collector tracks progress per page.
-See the capability scoreboard for remaining work, including Windows and
-Mach-O threads, per-mutator barrier buffers, and relocation policy.
+Linux mutators buffer SATB referents and remembered slots privately. See the
+capability scoreboard for remaining work, including Windows and Mach-O
+mutators, multiple GC workers, and relocation policy.
 The direct allocator now preserves object identity through promotion and
 full collection. Old occupancy can defer promotion from the second to
 the third Young collection. Mach-O starts its GC worker on a pthread.
@@ -31,6 +32,10 @@ An unfinished mark can now survive Young relocation with its pending
 objects remapped before tracing resumes. `--gc-log` reports
 `mark_young_overlaps`. `--gc-pre-touch` touches the direct heap at startup
 and reports the bytes covered when logging is enabled.
+Large pointer records now allocate directly in Old and register their
+initial Young edges. The Linux direct heap supports explicit 2 MiB HugeTLB
+mappings. `--gc-log-format=json` enables machine-readable GC data for the
+direct and canonical C/LLVM builds.
 Sections 1-6 below describe the original handoff and pre-change baseline.
 
 ## 1. The decision that sets the direction

@@ -41,6 +41,7 @@ pub struct NativeCompilerConfig {
     pub gc_stress: bool,
     /// Touch the direct generational heap before managed execution.
     pub gc_pre_touch: bool,
+    pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
     /// unbarriered dereference faults on a non-canonical address.
@@ -59,6 +60,14 @@ pub struct NativeCompilerConfig {
     /// alternative is a C build that renders every Double. Declining at build
     /// time degrades; trapping at run time does not.
     pub fallback_backend_available: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GcLargePages {
+    #[default]
+    Off,
+    Try,
+    Required,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -709,6 +718,18 @@ fn compile_internal(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
+    if config.gc_large_pages != GcLargePages::Off
+        && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
+    {
+        return Err(NativeCompileError::with_view(
+            source,
+            user_view,
+            Diagnostic::compile(
+                Span::new(0, 0),
+                "GC large pages require a direct Linux x86-64 generational build",
+            ),
+        ));
+    }
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -779,6 +800,7 @@ fn compile_internal(
             generator.gc_log_json = config.gc_log_json;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
+            generator.gc_large_pages = config.gc_large_pages;
             generator.gc_poison = config.gc_poison;
             generator.gc_generational = config.gc_generational;
             let object = generator.compile(&expr).map_err(|diagnostic| {
@@ -4649,6 +4671,7 @@ struct NativeCodeGenerator {
     gc_log_json: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
+    gc_large_pages: GcLargePages,
     /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path is exercised on every load.
@@ -5125,6 +5148,7 @@ impl NativeCodeGenerator {
             gc_log_json: false,
             gc_stress: false,
             gc_pre_touch: false,
+            gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             // Evacuation is ON: the collector moves live objects out of
             // sparse regions (heap compaction). Set true to degrade to
@@ -40248,6 +40272,9 @@ impl NativeCodeGenerator {
         };
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
+        if self.gc_large_pages != GcLargePages::Off {
+            labels.heap_map = Some(self.asm.create_text_label());
+        }
         if self.can_spawn_mutators {
             labels.mutators = Some(gc_codegen::production::MutatorHooks {
                 enter_gate: self.asm.create_text_label(),
@@ -40316,6 +40343,9 @@ impl NativeCodeGenerator {
         } else {
             gc_codegen::native_metadata::emit_linux_map(self);
         }
+        if let Some(heap_map) = runtime.labels.heap_map {
+            self.emit_generational_linux_heap_map(heap_map, runtime.labels.map);
+        }
         if let (Some(hooks), Some(entry)) =
             (runtime.labels.worker_hooks(), runtime.labels.worker_entry())
         {
@@ -40364,6 +40394,35 @@ impl NativeCodeGenerator {
             self.emit_generational_thread_leaves(threads, runtime.data.runtime, &runtime.labels);
         }
         self.gc_gen = Some(runtime);
+    }
+
+    fn emit_generational_linux_heap_map(&mut self, entry: TextLabel, regular: TextLabel) {
+        use gc_codegen::production::{HEAP_BYTES, hugetlb_bytes_offset};
+        const HUGE_PAGE: u64 = 2 * 1024 * 1024;
+        let mapped_bytes = HEAP_BYTES.next_multiple_of(HUGE_PAGE);
+        let large = self.asm.create_text_label();
+        let success = self.asm.create_text_label();
+        self.asm.bind_text_label(entry);
+        self.asm.mov_imm64(Reg::Rdi, mapped_bytes);
+        self.asm.call_label(large);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, success);
+        if self.gc_large_pages == GcLargePages::Required {
+            let text = b"klassic gc: required Linux 2 MiB huge pages are unavailable\n";
+            let data = self.asm.data_label_with_bytes(text);
+            self.emit_write_data(self.platform.stderr_fd(), data, text.len());
+            self.emit_exit_code(1);
+        } else {
+            self.asm.mov_imm64(Reg::Rdi, HEAP_BYTES);
+            self.asm.jmp_label(regular);
+        }
+        self.asm.bind_text_label(success);
+        self.asm.mov_imm64(Reg::Rdx, mapped_bytes);
+        self.asm
+            .store_ptr_disp32(Reg::Rbx, hugetlb_bytes_offset(), Reg::Rdx);
+        self.asm.ret();
+        self.asm.bind_text_label(large);
+        gc_codegen::native_metadata::emit_linux_hugetlb_map(self);
     }
 
     /// Windows leaves for the `--gc=generational` worker thread.

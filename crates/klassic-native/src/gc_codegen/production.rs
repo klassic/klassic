@@ -94,6 +94,7 @@ struct Runtime {
     builtins: [u64; 25],
     heap_base: u64,
     pretouched_bytes: u64,
+    hugetlb_bytes: u64,
     pages: u64,
     next_page: u64,
     segment: u64,
@@ -379,7 +380,7 @@ pub(super) const OLD_HALF: u64 = 64 << 20;
 pub(super) const OLD_BYTES: u64 = 2 * OLD_HALF;
 /// A Young collection may promote at most one Young semispace.
 pub(super) const YOUNG_SEMI_BYTES: u64 = (PAGES / 2) * HEAP_PAGE_BYTES;
-pub(super) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
+pub(crate) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
 /// Capacity of each of the two remembered sets (current/previous): Old
 /// fields that hold Young payload addresses.
 pub(super) const REMSET_ENTRIES: u64 = 1 << 20;
@@ -431,6 +432,10 @@ pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
 }
 
+pub(crate) fn hugetlb_bytes_offset() -> i32 {
+    d(offset_of!(Runtime, hugetlb_bytes))
+}
+
 /// Entry points and leaf subroutines, all created by the backend.
 pub(crate) struct Labels<T> {
     /// `() -> ()`: map and prepare the runtime; preserves rbx.
@@ -456,6 +461,8 @@ pub(crate) struct Labels<T> {
     pub verify: T,
     /// `(V7 = bytes) -> V0 = zeroed mapping or 0` (backend supplied).
     pub map: T,
+    /// Optional alternative for the payload heap only, with V3 = runtime.
+    pub heap_map: Option<T>,
     step: T,
     tlab_page: T,
     pub(crate) close_tlab: T,
@@ -552,6 +559,7 @@ impl<T: Copy> Labels<T> {
             root_load: create(),
             verify: create(),
             map,
+            heap_map: None,
             step: create(),
             tlab_page: create(),
             close_tlab: create(),

@@ -12,8 +12,8 @@ use cli::{
 };
 use klassic_eval::{Evaluator, EvaluatorConfig, set_script_args};
 use klassic_native::{
-    GenerationalBackendConfig, GenerationalModuleSource, NativeBackend, NativeCompilerConfig,
-    NativeTarget, UserModuleSource, compile_source_to_c,
+    GcLargePages, GenerationalBackendConfig, GenerationalModuleSource, NativeBackend,
+    NativeCompilerConfig, NativeTarget, UserModuleSource, compile_source_to_c,
     compile_source_to_c_generational_with_modules, compile_source_to_llvm,
     compile_source_to_llvm_generational_with_modules,
     compile_source_with_prelude_and_modules_for_target,
@@ -125,6 +125,11 @@ fn main() -> ExitCode {
 
 fn run(command: ParsedCommand) -> Result<(), u8> {
     let build = matches!(command.action, RunAction::BuildFile { .. });
+    let direct_target = if command.config.explicit_target {
+        Some(command.config.native_target)
+    } else {
+        NativeTarget::host()
+    };
     let uses_canonical_gc =
         command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
     if command.config.gc_log_json && (!build || !command.config.gc_generational) {
@@ -135,6 +140,15 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
         eprintln!("error: --gc-pre-touch requires a direct --gc=generational build");
+        return Err(1);
+    }
+    if command.config.gc_large_pages != GcLargePages::Off
+        && (!build
+            || !command.config.gc_generational
+            || uses_canonical_gc
+            || direct_target != Some(NativeTarget::LinuxX86_64))
+    {
+        eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
     if command.config.canonical_gc_options.is_some() && (!build || !uses_canonical_gc) {
@@ -257,12 +271,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             // the direct Mach-O backend, Linux x86_64 → direct ELF);
             // an explicit --target selects a cross build. Hosts with
             // no direct backend route through the portable C path.
-            let target = if command.config.explicit_target {
-                Some(command.config.native_target)
-            } else {
-                NativeTarget::host()
-            };
-            let Some(target) = target else {
+            let Some(target) = direct_target else {
                 return build_with_c_backend(&input, &text, &output);
             };
             let config = NativeCompilerConfig {
@@ -273,6 +282,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_log_json: command.config.gc_log_json,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
+                gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
                 // Kept in step with the fallback branch below: a backend that

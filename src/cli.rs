@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use klassic_native::{GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition};
+use klassic_native::{
+    GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
@@ -29,6 +31,7 @@ pub struct ExecutionConfig {
     pub gc_stress: bool,
     /// Touch the direct generational heap before the program starts.
     pub gc_pre_touch: bool,
+    pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored BAD, so any
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path runs on every load.
@@ -51,6 +54,7 @@ impl ExecutionConfig {
             gc_log_json: false,
             gc_stress: false,
             gc_pre_touch: false,
+            gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             gc_generational: false,
             canonical_gc_options: None,
@@ -114,6 +118,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_log_json = false;
     let mut gc_stress = false;
     let mut gc_pre_touch = false;
+    let mut gc_large_pages = GcLargePages::Off;
     let mut gc_poison = false;
     let mut gc_generational = false;
     let mut canonical_gc_options = None;
@@ -160,6 +165,15 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             "--gc-pre-touch" => {
                 gc_pre_touch = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-large-pages=") => {
+                gc_large_pages = match &flag["--gc-large-pages=".len()..] {
+                    "off" => GcLargePages::Off,
+                    "try" => GcLargePages::Try,
+                    "required" => GcLargePages::Required,
+                    _ => return Err(CommandLineError::InvalidGcOption(flag.to_owned())),
+                };
                 index += 1;
             }
             "--gc-poison" => {
@@ -241,6 +255,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_log_json = gc_log_json;
     config.gc_stress = gc_stress;
     config.gc_pre_touch = gc_pre_touch;
+    config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
     config.gc_generational = gc_generational;
     config.canonical_gc_options = canonical_gc_options;
@@ -285,6 +300,7 @@ pub fn usage() -> String {
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
        --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
+       --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
        --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
                           : heap bounds for generational C/LLVM builds\n\
