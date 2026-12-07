@@ -17,8 +17,9 @@
 //! the spawning frame exits. Immutable qwords are copied directly.
 //!
 //! Per-site static storage (interpolated strings, records, lists) lives in
-//! each thread's own data region, copied from the spawner at spawn. The
-//! backend's `literals` routine visits collection-literal cells there.
+//! each thread's own data region, copied from the spawner at spawn.
+//! Collection-literal slots point at RootCells copied into the child's
+//! root array before the new mutator is published.
 //!
 //! The backend emits spawn, exit, the blocking bracket and join against
 //! `thread_offsets` (`lib.rs`, Linux x86-64).

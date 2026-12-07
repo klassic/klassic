@@ -706,6 +706,47 @@ fn a_string_variable_of_the_main_program_stays_shared() {
 }
 
 #[test]
+fn native_spawn_rejects_indirect_captures_of_dynamic_loop_locals() {
+    let source = "
+        enum Item { case Box(value: Int) }
+        def value(x: Item): Int = x match { case Box(n) => n }
+        mutable i = 0
+        while (i < 1) {
+          val item = Box(i)
+          val read = () => value(item)
+          {
+            val item = Box(i + 1)
+            thread(() => { println(read()); println(value(item)) })
+          }
+          i += 1
+        }
+    ";
+    let stderr = build_failure_stderr("thr_indirect_capture", &["--gc=generational"], source);
+    assert!(
+        stderr.contains("native thread capturing loop locals through a callable"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn guarded_foreach_drops_the_parent_roots_after_native_spawn() {
+    let source = "
+        enum Item { case Box(value: Int) }
+        def value(x: Item): Int = x match { case Box(n) => n }
+        mutable result = 0
+        val items = if (size(CommandLine#args()) == 0) [7] else [8, 9]
+        foreach (item in items) {
+          mutable capture = Box(item)
+          thread(() => { result = value(capture) })
+        }
+        val later = Box(10)
+        while (result == 0) { sleep(1) }
+        println(result + value(later))
+    ";
+    assert_eq!(matches_evaluator("thr_foreach_guarded", source), "17\n");
+}
+
+#[test]
 fn nested_threads_inherit_private_literal_roots() {
     let source = "
         enum Item { case Box(value: Int) }

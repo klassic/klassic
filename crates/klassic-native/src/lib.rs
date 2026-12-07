@@ -15499,6 +15499,36 @@ impl NativeCodeGenerator {
             self.queued_threads.push(queued_thread);
             return Ok(NativeValue::Unit);
         };
+        if let Some(base) = self
+            .loop_body_scope_base_offsets
+            .first()
+            .copied()
+            .or_else(|| {
+                (self.dynamic_control_depth > 0)
+                    .then(|| self.scope_base_offsets.last().copied())
+                    .flatten()
+            })
+        {
+            let indirect = queued_thread
+                .captures
+                .iter()
+                .filter(|(_, value)| self.static_value_escapes_loop_scope(value, base))
+                .map(|(name, _)| name.clone())
+                .chain(
+                    queued_thread
+                        .runtime_captures
+                        .iter()
+                        .filter(|(_, slot)| self.native_value_escapes_loop_scope(slot.value, base))
+                        .map(|(name, _)| name.clone()),
+                )
+                .collect();
+            if expr_references_any_name(&queued_thread.body, &indirect) {
+                return Err(unsupported(
+                    span,
+                    "native thread capturing loop locals through a callable",
+                ));
+            }
+        }
         // Copy the frame. Each captured heap value (including a mutable
         // binding's shared box) needs a RootCell owned by the child.
         let mut heap_slots: Vec<i64> = queued_thread
@@ -15562,10 +15592,8 @@ impl NativeCodeGenerator {
         self.spawned_threads.push(SpawnedThread {
             entry,
             frame_bytes: self.next_stack_offset,
-            thread: queued_thread.clone(),
+            thread: queued_thread,
         });
-        // Keeps the scopes the body names allocated until it is emitted.
-        self.queued_threads.push(queued_thread);
         Ok(NativeValue::Unit)
     }
 

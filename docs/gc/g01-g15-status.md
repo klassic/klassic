@@ -49,6 +49,9 @@ allocation totals, shared tree checksum, a surviving weak reference and a
 cleared weak reference. It requires Young flips, Old collections and Young
 flips during Old marking, with zero copies of unmarked objects.
 `generational_live_data_beyond_old_is_an_honest_oom` checks the failure case.
+The direct backend copies loop-local bindings at native spawn. It rejects
+indirect captures of dynamic loop locals through other callables, whose slots
+may outlive the parent's scope without a corresponding child RootCell.
 
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
 runs each recorded 63 Young flips and 5 Old collections. They recorded 30,
