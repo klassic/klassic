@@ -282,6 +282,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(l.verify);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
+    a.call_label(l.flush_remembered);
     super::worker::lock(a, l);
     let finish = a.create_text_label();
     a.bind_text_label(finish);

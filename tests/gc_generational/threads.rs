@@ -375,6 +375,41 @@ println(leftBad + rightBad)
 }
 
 #[test]
+fn a_mutator_publishes_remembered_stores_before_blocking() {
+    let source = r#"
+enum Sample { case Reading(n: Int) }
+def number(s: Sample): Int = s match { case Reading(n) => n }
+mutable sample = Reading(7)
+mutable start = false
+mutable stored = false
+mutable leave = false
+thread(() => {
+    while (!start) { sleep(1) }
+    sample = Reading(97)
+    stored = true
+    while (!leave) { sleep(1) }
+})
+mutable i = 0
+while (i < 4) { i = number(Reading(i)) + 1 }
+start = true
+while (!stored) { sleep(1) }
+while (i < 50) { i = number(Reading(i)) + 1 }
+println(number(sample))
+leave = true
+"#;
+    let run = super::linux_x86_64::build_and_run_with_timeout(
+        "thr_remembered_publish",
+        &["--gc=generational", "--gc-stress", "--gc-log"],
+        source,
+        Some(std::time::Duration::from_secs(15)),
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"97\n");
+    assert!(gc_stats(&stderr)["remset_flipped"] > 0, "{stderr}");
+}
+
+#[test]
 fn blocked_stdin_does_not_hold_up_a_collection() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;

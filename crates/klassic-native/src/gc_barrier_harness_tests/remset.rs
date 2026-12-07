@@ -3,7 +3,7 @@
 //! `field_store` writes into them.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::{Counter, emit_full_collection};
+use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_full_collection};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const X: u32 = 0;
@@ -19,6 +19,52 @@ const MAGIC_B: u64 = 0x6262;
 fn young(h: &mut H, slot: u32, magic: u64) {
     h.alloc(2, 16, slot);
     h.set_scalar(Src::Raw(slot), 1, magic);
+}
+
+#[test]
+fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.report_counter("registered_before_pause", Counter::RemsetLen);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_flip", Counter::RemsetFlipped);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 0, 1));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("registered_before_pause"), 0);
+    assert_eq!(output.get("entries_at_flip"), 1);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
+}
+
+#[test]
+fn a_full_mutator_buffer_publishes_without_losing_slots() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 256, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        for field in 0..20 {
+            h.store(Src::Root(X), field, Src::Raw(Y), true);
+        }
+        h.report_counter("published_on_overflow", Counter::RemsetLen);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_flip", Counter::RemsetFlipped);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 19, 1));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("published_on_overflow"), 16);
+    assert_eq!(output.get("entries_at_flip"), 20);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
 }
 
 /// Two Old objects X and W; stores into X.
@@ -38,6 +84,7 @@ fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report("y_old", |h| h.is_old(Src::Raw(Y)));
     // Old field <- Young referent: registered.
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_young_store", Counter::RemsetLen);
     h.report("entry0_is_x_f0", |h| h.entry_is_slot(0, Src::Root(X), 0));
     // Old field <- null, a non-heap word, an Old object; Young field <-
@@ -49,12 +96,14 @@ fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report_counter("len_after_other_stores", Counter::RemsetLen);
     // The same slot stored a thousand times is still one entry.
     h.repeat(1000, |h| h.store(Src::Root(X), 0, Src::Raw(Y), true));
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_repeats", Counter::RemsetLen);
     // Two slots stored alternately: two entries, however long it runs.
     h.repeat(500, |h| {
         h.store(Src::Root(X), 0, Src::Raw(Y), true);
         h.store(Src::Root(X), 1, Src::Raw(Y), true);
     });
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_alternating", Counter::RemsetLen);
 }
 
@@ -91,6 +140,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
     h.store(Src::Root(X), 1, Src::Raw(Y), true);
     h.store(Src::Root(X), 1, Src::Null, true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_before", Counter::RemsetLen);
     h.report_counter("flips_before", Counter::RemsetFlips);
     h.report_counter("flipped_before", Counter::RemsetFlipped);
@@ -118,6 +168,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     young(&mut h, Y, MAGIC_A);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
     h.store(Src::Root(X), 0, Src::Null, true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_5_before", Counter::RemsetLen);
     h.gc_until(5);
     h.settle();
@@ -127,6 +178,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     // through it.
     young(&mut h, Y, MAGIC_B);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_6_before", Counter::RemsetLen);
     h.gc_until(6);
     h.settle();
@@ -180,6 +232,7 @@ fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
     h.settle();
     young(&mut h, Y, MAGIC_Y);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_before", Counter::RemsetLen);
     h.pop_root();
     h.mark_start();

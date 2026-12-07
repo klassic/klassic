@@ -197,7 +197,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     young_offset(a, R::V6, R::V0, done);
-    super::remset::remember(a, l, R::V7, R::V1, R::V2);
+    super::remset::record_store(a, l);
     a.bind_text_label(done);
     a.load_ptr_disp32(R::V6, R::V7, 0);
     a.pop_reg(R::V3);

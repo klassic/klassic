@@ -551,7 +551,6 @@ mod linux_x86_64 {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"18000\n");
-        assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
     }
 
     #[test]

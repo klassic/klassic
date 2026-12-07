@@ -28,7 +28,7 @@ use super::{
     RT_LAST_REF, RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD,
     RT_THREAD_HIGH, RT_THREADS, d,
 };
-use crate::gc_abi::{ABI_VERSION, AllocationRequest, MutatorContext, RootCell};
+use crate::gc_abi::{ABI_VERSION, AllocationRequest, BufferCursor, MutatorContext, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -82,9 +82,14 @@ struct Scratch {
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
 const TH_CONTEXT: usize = 256;
+pub(super) const REMEMBERED_CAPACITY: i32 = 16;
+pub(super) const TH_REMEMBERED_TOP: i32 =
+    (TH_CONTEXT + offset_of!(MutatorContext, remembered) + offset_of!(BufferCursor, top)) as i32;
+pub(super) const TH_REMEMBERED_SLOTS: i32 = (TH_CONTEXT + size_of::<MutatorContext>()) as i32;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -200,6 +205,7 @@ pub(super) fn close_all_tlabs<E: PortableAsm>(a: &mut E, l: &super::Labels<E::Te
 pub(crate) struct ThreadOffsets {
     pub threads: i32,
     pub record_bytes: i32,
+    pub remembered_top: i32,
     pub state: i32,
     pub cells: i32,
     pub top: i32,
@@ -227,6 +233,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
     ThreadOffsets {
         threads: d(RT_THREADS),
         record_bytes: 1 << RECORD_SHIFT,
+        remembered_top: TH_REMEMBERED_TOP,
         state: TH_STATE,
         cells: TH_CELLS,
         top: TH_TOP,

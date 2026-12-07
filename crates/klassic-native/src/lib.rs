@@ -40879,6 +40879,14 @@ impl NativeCodeGenerator {
 
         // ---- block and unblock: leave and re-enter the managed heap. ----
         self.asm.bind_text_label(t.block);
+        if hooks.is_some() {
+            let empty = self.asm.create_text_label();
+            self.asm.load_fs_u64(Reg::Rax, o.remembered_top);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, empty);
+            self.asm.call_label(labels.flush_remembered);
+            self.asm.bind_text_label(empty);
+        }
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.store_fs_u64(o.running, Reg::Rax);
         self.asm.ret();

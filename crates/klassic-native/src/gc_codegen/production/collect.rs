@@ -66,6 +66,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::stall::emit(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
+    a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
     // The stall completed the previous phase and its reclamation; the worker

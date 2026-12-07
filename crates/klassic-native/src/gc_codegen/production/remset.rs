@@ -4,8 +4,9 @@
 //! field's address. Two arrays of `REMSET_ENTRIES` words exist; `remset_base`
 //! names the *current* one. Mutators (`field_store`) and the relocation
 //! scan (promoted objects whose children stay Young) append to the current
-//! set. A Young collection *flips* at its start: the current set becomes the
-//! previous one and an empty set becomes current. The relocation scan that
+//! set. Linux mutators batch stores and publish their buffer before leaving
+//! managed execution. At a Young flip the current set becomes the previous
+//! one and an empty set becomes current. The relocation scan that
 //! follows the pause consumes the previous set concurrently with the
 //! mutator (`scan_entries`, a part of every Cheney pass) -- each referent
 //! is forwarded, and an entry whose slot still holds a Young address is
@@ -13,14 +14,13 @@
 //! the cycle lands in a set the scan is not reading, and a live Young
 //! referent is kept for the next cycle. The load barrier covers a slot the
 //! scan has not reached. When the phase finishes the previous set is
-//! empty. A full collection promotes every
-//! survivor and moves every Old object, so both sets are discarded instead
-//! (their slot addresses are in the half being evacuated).
+//! empty. A full collection rebuilds both sets as Old objects move.
 //!
 //! A slot bitmap (`rbits`, one bit per 8-byte heap word) records which slots
 //! are in either set, so a slot is appended at most once however often it is
 //! stored to: a set is bounded by the number of distinct Old slots, and
 //! consuming an entry clears its bit before a kept one is re-registered.
+use super::threads::{REMEMBERED_CAPACITY, TH_REMEMBERED_SLOTS, TH_REMEMBERED_TOP, TH_SELF};
 use super::{
     L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_MARK_VALID, RT_REMSET_BASE, RT_REMSET_DROPPED,
     RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_REMSET_PREV_LEN,
@@ -30,6 +30,77 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 /// Sum of the two arrays' offsets: `other = SUM - current`.
 const SUM: u64 = L.remset + L.remset2;
+
+/// Record a mutator store to the current Old half. Linux batches the slot
+/// addresses locally while their owner is running. The owner publishes
+/// them before a pause can move Old slots or flip the remembered set.
+pub(super) fn record_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if !a.mutator_uses_tls() {
+        remember(a, l, R::V7, R::V1, R::V2);
+        return;
+    }
+    let append = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_mutator_word(R::V1, R::V3, 0, TH_REMEMBERED_TOP);
+    a.load_mutator_word(R::V2, R::V3, 0, TH_SELF);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, append);
+    // A tight loop often writes the same slot repeatedly.
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V2);
+    a.load_ptr_disp32(R::V0, R::V0, TH_REMEMBERED_SLOTS - 8);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::Equal, done);
+    a.cmp_reg_imm32(R::V1, REMEMBERED_CAPACITY);
+    a.jcc_label(C::Below, append);
+    a.call_label(l.flush_remembered);
+    a.mov_imm64(R::V1, 0);
+    a.bind_text_label(append);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V2, R::V0);
+    a.store_ptr_disp32(R::V2, TH_REMEMBERED_SLOTS, R::V7);
+    a.add_reg_imm32(R::V1, 1);
+    a.store_mutator_word(R::V3, 0, TH_REMEMBERED_TOP, R::V1);
+    a.bind_text_label(done);
+}
+
+/// Publish the calling mutator's buffer, preserving every register.
+pub(super) fn emit_flush_remembered<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    a.bind_text_label(l.flush_remembered);
+    if a.mutator_uses_tls() {
+        let regs = [R::V0, R::V1, R::V2, R::V3, R::V7, R::V8, R::V10];
+        for reg in regs {
+            a.push_reg(reg);
+        }
+        super::load_runtime(a, runtime);
+        let next = a.create_text_label();
+        let done = a.create_text_label();
+        a.load_mutator_word(R::V8, R::V3, 0, TH_REMEMBERED_TOP);
+        a.test_reg_reg(R::V8, R::V8);
+        a.jcc_label(C::Equal, done);
+        a.load_mutator_word(R::V10, R::V3, 0, TH_SELF);
+        a.add_reg_imm32(R::V10, TH_REMEMBERED_SLOTS);
+        a.bind_text_label(next);
+        a.load_ptr_disp32(R::V7, R::V10, 0);
+        remember(a, l, R::V7, R::V1, R::V2);
+        a.add_reg_imm32(R::V10, 8);
+        a.sub_reg_imm8(R::V8, 1);
+        a.test_reg_reg(R::V8, R::V8);
+        a.jcc_label(C::NotEqual, next);
+        a.store_mutator_word(R::V3, 0, TH_REMEMBERED_TOP, R::V8);
+        a.bind_text_label(done);
+        for reg in regs.into_iter().rev() {
+            a.pop_reg(reg);
+        }
+    }
+    a.ret();
+}
 
 /// Address of the slot-bit word of `slot` in `word` and its mask in `mask`
 /// (V3 = runtime). Clobbers V0 and V1 (the shift count).
