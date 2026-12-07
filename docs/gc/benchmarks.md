@@ -29,6 +29,15 @@ footprint to the page containing its header. `old_mark_covered_pages`
 counts each physical page touched by marked Old objects once, including
 pages occupied only by a large object's continuation.
 
+`old_candidate_page` is the heap-relative byte offset of the sparsest
+eligible Old page found by reclamation after a validated mark.
+`old_candidate_live_bytes` counts its marked object footprints including
+headers and padding. Both counters are zero if there is no eligible page
+or the selection was invalidated. A page must be fully inside the snapshot,
+at most 25% occupied by marked objects, and have no live object crossing
+either boundary. These fields describe selection. The collector still uses
+whole-half Old relocation.
+
 The direct summary includes `global_stops`, plus total and maximum times for
 two intervals. `safepoint` runs from the request probe until all mutators have
 acknowledged the request. `stopped` runs from acknowledgment to just before
@@ -169,6 +178,15 @@ Each platform recorded 5,626 Young collections. Young collections during Old
 marking numbered 4,785 on Linux, 5,481 on Windows, and 4,541 on Apple Silicon.
 This long benchmark keeps a single tree live. The native 1/2/8-mutator
 acceptance workload exercises Full collection separately.
+
+The [hosted run after Old-tail reuse](https://github.com/klassic/klassic/actions/runs/47914602594)
+also completed two workloads per platform on commit `845cea0`.
+
+| Runner | Post-warmup stops | Stopped p99.9 | Stopped max | Safepoint p99.9 | Longest allocation stall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux x86-64 | 11,591 | 18.938 us | 109.195 us | 173.953 us | 55.956 ms |
+| Windows x86-64 | 11,131 | 23.700 us | 41.000 us | 108.600 us | 250.465 ms |
+| Apple Silicon | 11,800 | 322.667 us | 10.404 ms | 10.022 ms | 118.031 ms |
 
 ## C/LLVM aggregate timing boundaries
 

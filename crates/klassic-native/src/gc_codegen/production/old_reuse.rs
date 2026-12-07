@@ -334,6 +334,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     copy::bump(a, SPLIT, R::V0);
 
     a.bind_text_label(reused);
+    super::reclaim::reset_old_candidate(a, true);
     if l.discard_payload.is_some() {
         forget_discarded_pages(a, R::V6, R::V2);
     }
@@ -385,6 +386,7 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, scan);
     remove_extent(a);
+    super::reclaim::reset_old_candidate(a, true);
 
     // The payload was already cleared. Retire the directory entry and
     // object start, then clear the header before exposing the bump room.

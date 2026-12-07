@@ -15,8 +15,8 @@
 //!
 //! The job is seven (cursor, limit) pairs in `Runtime::rc`: two page ranges
 //! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
-//! (stages 3-7). Explicit physical discard adds a bounded walk of eligible
-//! pages in the active Old half.
+//! (stages 3-7). Stage 8 walks the marked portion of the active Old half to
+//! select a relocation candidate and, where supported, discard dead pages.
 use super::{
     HALF, L, Labels, MBITS_WORDS, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE,
     RT_RC, RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS,
@@ -30,14 +30,18 @@ use std::mem::offset_of;
 pub(super) const WORKER_CHUNK: u64 = 8192;
 /// Fewest qwords a mutator-side step zeroes (512 B).
 const MIN_PACE: u64 = 64;
-const STAGES: i32 = 7;
-const DEAD_OLD_STAGE: i32 = STAGES + 1;
+const OLD_PAGE_STAGE: i32 = 8;
 const FIRST_ZERO_STAGE: i8 = 3;
 const MARK_BITMAP_STAGE: i8 = 5;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
 const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
 const OLD_END: usize = offset_of!(super::Runtime, rc_old_end);
 const OLD_LIVE_END: usize = offset_of!(super::Runtime, rc_old_live_end);
+pub(super) const OLD_CANDIDATE_PAGE: usize = offset_of!(super::Runtime, old_candidate_page);
+pub(super) const OLD_CANDIDATE_LIVE_BYTES: usize =
+    offset_of!(super::Runtime, old_candidate_live_bytes);
+const OLD_CANDIDATE_BLOCKED: usize = offset_of!(super::Runtime, old_candidate_blocked);
+const MAX_CANDIDATE_BYTES: i32 = (HEAP_PAGE_BYTES / 4) as i32;
 
 fn pair(index: usize) -> (i32, i32) {
     (d(RT_RC + index * 16), d(RT_RC + index * 16 + 8))
@@ -161,9 +165,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(young_only);
     a.store_ptr_disp32(R::V3, limit, R::V1);
-    if l.discard_payload.is_some() {
-        open_dead_old_job(a);
-    }
+    open_old_page_job(a);
     super::old_reuse::open(a);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
@@ -172,7 +174,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
 }
 
-fn open_dead_old_job<E: PortableAsm>(a: &mut E) {
+fn open_old_page_job<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
     super::store_rt_imm(a, OLD_END, 0);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
@@ -188,6 +190,46 @@ fn open_dead_old_job<E: PortableAsm>(a: &mut E) {
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
     a.bind_text_label(done);
+}
+
+/// Reset at mark validation. Reuse, trimming or a Full flip invalidates the
+/// plan, including one whose page walk has not begun. Clobbers V0.
+pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
+    if blocked {
+        a.mov_imm64(R::V0, 1);
+    }
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_BLOCKED), R::V0);
+}
+
+/// With the worker lock held, freeze the completed walk's result for
+/// the exit log. Clobbers V0 and V1.
+pub(super) fn snapshot_old_candidate<E: PortableAsm>(a: &mut E) {
+    let incomplete = a.create_text_label();
+    let save = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CURSOR));
+    a.load_ptr_disp32(R::V1, R::V3, d(OLD_END));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, incomplete);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_PAGE));
+    a.load_ptr_disp32(R::V1, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
+    a.jmp_label(save);
+    a.bind_text_label(incomplete);
+    a.mov_imm64(R::V0, 0);
+    a.mov_imm64(R::V1, 0);
+    a.bind_text_label(save);
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, old_candidate_report_page)),
+        R::V0,
+    );
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, old_candidate_report_live_bytes)),
+        R::V1,
+    );
 }
 
 /// Set the qword budget of the next `reclaim_step`. Clobbers V0.
@@ -231,7 +273,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let work = a.create_text_label();
     let fits = a.create_text_label();
     let fits_range = a.create_text_label();
-    let dead_old = l.discard_payload.map(|_| a.create_text_label());
+    let old_pages = a.create_text_label();
     a.bind_text_label(l.reclaim_step);
     a.bind_text_label(top);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
@@ -240,10 +282,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RC_BUDGET));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, spent);
-    if let Some(dead_old) = dead_old {
-        a.cmp_reg_imm32(R::V0, DEAD_OLD_STAGE);
-        a.jcc_label(C::Equal, dead_old);
-    }
+    a.cmp_reg_imm32(R::V0, OLD_PAGE_STAGE);
+    a.jcc_label(C::Equal, old_pages);
     let clear_stage = a.create_text_label();
     a.cmp_reg_imm8(R::V0, MARK_BITMAP_STAGE);
     a.jcc_label(C::NotEqual, clear_stage);
@@ -395,22 +435,13 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     discard_or_zero(a, l, RT_RC_STAGE, 4);
     a.jmp_label(top);
 
-    if let (Some(dead_old), Some(discard)) = (dead_old, l.discard_payload) {
-        a.bind_text_label(dead_old);
-        discard_dead_old_page(a, discard, next_stage);
-        a.jmp_label(top);
-    }
+    a.bind_text_label(old_pages);
+    walk_old_page(a, l, next_stage);
+    a.jmp_label(top);
     a.bind_text_label(next_stage);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.add_reg_imm32(R::V0, 1);
-    a.cmp_reg_imm32(
-        R::V0,
-        if dead_old.is_some() {
-            DEAD_OLD_STAGE
-        } else {
-            STAGES
-        },
-    );
+    a.cmp_reg_imm32(R::V0, OLD_PAGE_STAGE);
     a.jcc_label(C::LessEqual, set_stage);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(set_stage);
@@ -434,20 +465,24 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.ret();
 }
 
-/// Discard only whole pages of dead payload. A live span from an earlier
-/// page protects its continuation, and the header tags protect every
-/// object header, including headers of dead allocations. Keeping the
-/// headers lets the Old arena remain iterable until its next relocation.
-fn discard_dead_old_page<E: PortableAsm>(a: &mut E, discard: E::TextLabel, finished: E::TextLabel) {
-    let covered = a.create_text_label();
-    let check_header = a.create_text_label();
+/// Walk whole pages from the validated snapshot. A header-page charge counts
+/// the entire object. Keep the end of each live span to distinguish a low
+/// charge from low occupancy when an object starts on an earlier page.
+fn walk_old_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, finished: E::TextLabel) {
+    let budget = a.create_text_label();
+    let empty = a.create_text_label();
+    let contained = a.create_text_label();
     let next = a.create_text_label();
 
     a.load_ptr_disp32(R::V8, R::V3, d(OLD_CURSOR));
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, finished);
-    a.sub_reg_imm8(R::V2, 1);
+    a.cmp_reg_imm32(R::V2, 32);
+    a.jcc_label(C::AboveOrEqual, budget);
+    a.mov_imm64(R::V2, 32);
+    a.bind_text_label(budget);
+    a.sub_reg_imm8(R::V2, 32);
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
 
     a.mov_reg_reg(R::V9, R::V8);
@@ -455,26 +490,16 @@ fn discard_dead_old_page<E: PortableAsm>(a: &mut E, discard: E::TextLabel, finis
     a.shr_reg_imm8(R::V9, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V9, 3);
     a.add_reg_reg(R::V9, R::V3);
-    // The same payload can survive several Young flips without reuse.
-    a.load_ptr_disp32(R::V0, R::V9, L.old_discards as i32);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
-    a.add_reg_imm32(R::V2, 1);
-    a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::Equal, next);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_MARK_CYCLES));
-    a.load_ptr_disp32(R::V0, R::V9, L.old_mark_pages as i32);
+    a.load_ptr_disp32(R::V1, R::V9, L.old_mark_pages as i32);
+    a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::Equal, covered);
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
-    a.cmp_reg_reg(R::V8, R::V0);
-    a.jcc_label(C::AboveOrEqual, check_header);
-    a.jmp_label(next);
-    a.bind_text_label(covered);
+    a.jcc_label(C::NotEqual, empty);
     a.load_ptr_disp32(R::V0, R::V9, L.old_mark_span_ends as i32);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::NotEqual, next);
+    a.jcc_label(C::NotEqual, contained);
     a.load_ptr_disp32(R::V0, R::V9, L.old_mark_span_ends as i32);
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
@@ -482,9 +507,54 @@ fn discard_dead_old_page<E: PortableAsm>(a: &mut E, discard: E::TextLabel, finis
     a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
     a.jmp_label(next);
 
-    a.bind_text_label(check_header);
+    a.bind_text_label(contained);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
+    a.cmp_reg_reg(R::V8, R::V0);
+    a.jcc_label(C::Below, next);
+    a.shl_reg_imm8(R::V1, 32);
+    a.shr_reg_imm8(R::V1, 32);
+    consider_old_page(a, next);
+    a.jmp_label(next);
+
+    a.bind_text_label(empty);
+    if let Some(discard) = l.discard_payload {
+        a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
+        a.cmp_reg_reg(R::V8, R::V0);
+        a.jcc_label(C::Below, next);
+        discard_dead_old_payload(a, discard, next);
+    }
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, HEAP_PAGE_BYTES as i32);
+    a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
+}
+
+/// Keep the cheapest nonempty source from this snapshot. The page's marked
+/// objects fit inside its boundaries. This does not yet retire its storage.
+fn consider_old_page<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
+    a.cmp_reg_imm32(R::V1, MAX_CANDIDATE_BYTES);
+    a.jcc_label(C::Above, next);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_BLOCKED));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, next);
+    let select = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, select);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, next);
+    a.bind_text_label(select);
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V8);
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V1);
+}
+
+/// Header pages, even those containing only dead objects, stay readable
+/// so that the Old arena remains iterable.
+fn discard_dead_old_payload<E: PortableAsm>(a: &mut E, discard: E::TextLabel, next: E::TextLabel) {
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V2, 1);
+    a.load_ptr_disp32(R::V0, R::V9, L.old_discards as i32);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::Equal, next);
     a.load_ptr_disp32(R::V0, R::V9, L.old_headers as i32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Equal, next);
@@ -504,9 +574,6 @@ fn discard_dead_old_page<E: PortableAsm>(a: &mut E, discard: E::TextLabel, finis
         R::V2,
     );
     super::store_rt_imm(a, RT_RC_BUDGET, 0);
-    a.bind_text_label(next);
-    a.add_reg_imm32(R::V8, HEAP_PAGE_BYTES as i32);
-    a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
 }
 
 /// Only payload bytes may be discarded. Metadata may share OS pages with

@@ -623,6 +623,112 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
 }
 
 #[test]
+fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
+    use crate::portable_asm::Reg as R;
+
+    const PAGE: u64 = HEAP_PAGE_BYTES;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const DENSE: u32 = 4;
+    const SPARSE: u32 = 5;
+    const TIE: u32 = 6;
+    const OUTGOING: u32 = 7;
+
+    fn collect(h: &mut H) {
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+    }
+
+    fn promote(h: &mut H, bytes: u64, slot: u32) {
+        h.alloc(2, bytes, slot);
+        h.root(slot);
+        collect(h);
+        collect(h);
+    }
+
+    fn dead_extent(h: &mut H, footprint: u64) {
+        h.alloc(1, footprint - HEADER, C);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, PAGE + 16, A);
+        h.root(A);
+        // Page 1 has a small live header and the end of a live object
+        // owned by page 0. Page 9 has a live object that extends into
+        // page 10.
+        promote(&mut h, 16, B);
+        dead_extent(&mut h, 2 * PAGE - 2 * (HEADER + 16));
+        promote(&mut h, 128, DENSE);
+        dead_extent(&mut h, 2 * PAGE - (HEADER + 128));
+        promote(&mut h, 64, SPARSE);
+        dead_extent(&mut h, 2 * PAGE - (HEADER + 64));
+        promote(&mut h, 64, TIE);
+        dead_extent(&mut h, 3 * PAGE - (HEADER + 64) - 16);
+        promote(&mut h, 16, OUTGOING);
+
+        h.report_counter("before_mark", Counter::OldCandidatePage);
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report_counter("selected_page", Counter::OldCandidatePage);
+        h.report_counter("selected_bytes", Counter::OldCandidateLiveBytes);
+        h.report("sparse_offset", |h| {
+            h.value(Src::Root(SPARSE));
+            h.g.mov_reg_reg(R::V6, R::V0);
+            super::emit_field_bits(h.g);
+            h.g.mov_reg_reg(R::V0, R::V6);
+            h.g.shr_reg_imm8(R::V0, 16);
+        });
+        match mode {
+            0 => {
+                // Only the live span and the object behind it survive.
+                for _ in 0..4 {
+                    h.pop_root();
+                }
+                h.mark_start();
+                h.drain_marks();
+                collect(&mut h);
+            }
+            1 => h.alloc(1, PAGE, C),
+            2 => {
+                emit_full_collection(h.g, &h.l);
+                h.settle();
+                h.g.call_label(h.l.reclaim_all);
+            }
+            3 => {
+                // Reuse after validation also invalidates a snapshot
+                // that the page walk has yet to visit.
+                h.mark_start();
+                h.drain_marks();
+                emit_mark_validation(h.g);
+                h.alloc(1, PAGE, C);
+                collect(&mut h);
+            }
+            _ => unreachable!(),
+        }
+        h.report_counter("invalidated", Counter::OldCandidatePage);
+        h.report_counter("invalidated_bytes", Counter::OldCandidateLiveBytes);
+    }
+
+    for discard in [false, true] {
+        for mode in 0..4 {
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            assert_eq!(output.get("before_mark"), 0, "{}", output.text());
+            assert_eq!(
+                output.get("selected_page"),
+                output.get("sparse_offset") - HEADER as i64,
+                "{}",
+                output.text()
+            );
+            assert_eq!(output.get("selected_bytes"), (HEADER + 64) as i64);
+            assert_eq!(output.get("invalidated"), 0, "{}", output.text());
+            assert_eq!(output.get("invalidated_bytes"), 0, "{}", output.text());
+        }
+    }
+}
+
+#[test]
 fn a_full_satb_buffer_publishes_without_losing_referents() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

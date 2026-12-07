@@ -211,6 +211,11 @@ struct Runtime {
     old_mark_covered_pages: u64,
     old_mark_footprint_bytes: u64,
     old_mark_limit: u64,
+    old_candidate_page: u64,
+    old_candidate_live_bytes: u64,
+    old_candidate_blocked: u64,
+    old_candidate_report_page: u64,
+    old_candidate_report_live_bytes: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -242,7 +247,7 @@ struct Runtime {
     rc_done: u64,
     rc_budget: u64,
     rc_pace: u64,
-    /// Bounds and live-span cursor for the optional Old discard pass.
+    /// Bounds and live-span cursor for the Old page walk.
     rc_old_cursor: u64,
     rc_old_end: u64,
     rc_old_live_end: u64,

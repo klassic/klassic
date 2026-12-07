@@ -75,10 +75,13 @@ remembered bits, so it cannot certify a later store across a parity wrap.
 Each Old allocation is charged once to its header page when marked.
 The charge is tagged with the mark epoch, so starting a new mark needs no
 page-table clear in a pause. Promotion and born-marked allocation use the
-same accounting. Selecting pages for evacuation still requires tracking
-which physically covered pages can move together. The mark records any
-span past a header page's boundary so its continuation pages remain visible
-to that selection.
+same accounting. After mark validation and weak processing, the background
+reclamation job selects the least occupied nonempty Old page with at most
+25% marked bytes. It skips partial pages and pages with a live object
+crossing either boundary, and favors the lower address on a tie. Reuse of
+an Old extent, a bump frontier trim, or a Full flip invalidates the
+selection. Using the selection to relocate the live objects and retire
+their source page remains open.
 
 With Linux physical discard enabled, a completed mark also lets the
 background job return whole pages of dead continuation payload in the

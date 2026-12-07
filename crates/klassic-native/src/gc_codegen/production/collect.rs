@@ -140,6 +140,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         super::mark::drain(a, true);
         a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     }
+    super::reclaim::reset_old_candidate(a, true);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);

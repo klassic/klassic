@@ -36,6 +36,8 @@ pub(crate) enum Counter {
     Healed,
     WeakCleared,
     DiscardedDeadOldBytes,
+    OldCandidatePage,
+    OldCandidateLiveBytes,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -65,6 +67,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::DiscardedDeadOldBytes => {
             std::mem::offset_of!(super::Runtime, discarded_dead_old_bytes)
         }
+        Counter::OldCandidatePage => super::reclaim::OLD_CANDIDATE_PAGE,
+        Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
     })
 }
 

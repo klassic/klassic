@@ -299,6 +299,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
         d(offset_of!(super::Runtime, old_mark_covered_pages)),
         R::V10,
     );
+    super::reclaim::snapshot_old_candidate(a);
     super::worker::unlock(a, l);
     a.pop_reg(R::V3);
     a.ret();
@@ -459,6 +460,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, full: bool) {
     a.store_ptr_disp32(R::V3, d(RT_MARK_VALID), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_mark_limit)), R::V0);
+    super::reclaim::reset_old_candidate(a, false);
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
     super::weak::publish_mark(a);
