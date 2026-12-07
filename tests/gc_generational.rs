@@ -640,7 +640,12 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
     let input = write_source("native_mutators", source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
-    let result = build(&["--gc-log", "--gc-verify"], &input, &output);
+    let log_dir = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from);
+    let mut flags = vec!["--gc-log-format=json", "--gc-verify"];
+    if log_dir.is_some() {
+        flags.push("--gc-pause-samples");
+    }
+    let result = build(&flags, &input, &output);
     let _ = fs::remove_file(input);
     assert!(
         result.status.success(),
@@ -660,7 +665,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
-        let stats = gc_stats(&stderr);
+        let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         assert_eq!(stats["remset_epoch"], stats["collections"], "{stats:?}");
         assert!(
             stats["old_mark_covered_pages"] >= stats["old_mark_start_pages"]
@@ -682,6 +687,12 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["unmarked_copied"], 0,
             "{mutators} mutators: {stats:?}"
         );
+        if let Some(dir) = &log_dir {
+            assert_pause_samples(&stderr);
+            fs::create_dir_all(dir).expect("create GC acceptance artifact directory");
+            fs::write(dir.join(format!("mutators-{mutators}.jsonl")), run.stderr)
+                .expect("write GC acceptance samples");
+        }
     }
 }
 

@@ -26,7 +26,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
       - name: Build release binary
         run: cargo build --release
@@ -55,7 +64,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
       - name: Generational pause times on arm64 hardware
         # A measurement, not a speed gate: it fails only when a workload
@@ -84,7 +102,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
   # --------------------------------------------------------------------
   # Cross-execution guarantee.

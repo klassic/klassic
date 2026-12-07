@@ -52,6 +52,12 @@ maximum in nanoseconds. Use `--warmup-parks` to discard initial park events.
 python3 docs/gc/repro/global-pause-samples.py --warmup-samples 200 run-*.jsonl
 ```
 
+Each native CI test job uploads a `gc-acceptance-<OS>-<arch>` artifact with
+the JSON summary and pause and park records for the same 1-, 2- and
+8-mutator acceptance workload. These shared-runner traces provide functional
+evidence and timing samples. The acceptance workload is shorter than the
+10,000-stop performance runs in section 11.
+
 ### Shared WSL measurement, 2026-12-07
 
 The `mark-young-overlap.kl` workload was run with 180,000 allocations per
