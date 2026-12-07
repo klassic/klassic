@@ -174,6 +174,18 @@ fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
 }
 
 #[test]
+fn aarch64_generational_can_pre_touch_heap_at_startup() {
+    let flags = ["--gc=generational", "--gc-log", "--gc-pre-touch"];
+    let Some(run) = build_and_emulate("a64_pre_touch", &flags, "println(1)\n") else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"1\n");
+    assert_eq!(gc_stats(&stderr)["pretouched_bytes"], 192 << 20);
+}
+
+#[test]
 fn aarch64_generational_stress_roots_print_cursors_and_paths() {
     // Printing a nested list allocates each inner list's text while the
     // outer cursor waits (it must be a root under a moving collection), and

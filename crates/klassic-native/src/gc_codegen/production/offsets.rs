@@ -5,6 +5,7 @@ use std::mem::offset_of;
 pub(super) const RT_CTX: usize = offset_of!(Runtime, ctx);
 pub(super) const RT_BUILTINS: usize = offset_of!(Runtime, builtins);
 pub(super) const RT_HEAP_BASE: usize = offset_of!(Runtime, heap_base);
+pub(super) const RT_PRETOUCHED_BYTES: usize = offset_of!(Runtime, pretouched_bytes);
 pub(super) const RT_PAGES: usize = offset_of!(Runtime, pages);
 pub(super) const RT_NEXT_PAGE: usize = offset_of!(Runtime, next_page);
 pub(super) const RT_SEGMENT: usize = offset_of!(Runtime, segment);

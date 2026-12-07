@@ -6,6 +6,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
+    pre_touch: bool,
 ) {
     a.bind_text_label(l.startup);
     a.push_reg(R::V3);
@@ -23,6 +24,9 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);
+    if pre_touch {
+        emit_pre_touch(a);
+    }
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);
@@ -182,4 +186,21 @@ pub(super) fn emit_startup<E: PortableAsm>(
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();
+}
+
+/// Touch the heap mapping before workers start. A 4 KiB stride also
+/// covers native pages larger than 4 KiB. Offset zero stays reserved.
+fn emit_pre_touch<E: PortableAsm>(a: &mut E) {
+    const STRIDE: i32 = 4096;
+    let touch = a.create_text_label();
+    a.mov_reg_reg(R::V1, R::V0);
+    a.add_reg_imm32(R::V1, imm(HEAP_BYTES));
+    a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
+    a.mov_imm64(R::V2, 0);
+    a.bind_text_label(touch);
+    a.store_ptr_disp32(R::V0, 0, R::V2);
+    a.add_reg_imm32(R::V0, STRIDE);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, touch);
+    store_rt_imm(a, RT_PRETOUCHED_BYTES, HEAP_BYTES - HEAP_PAGE_BYTES);
 }

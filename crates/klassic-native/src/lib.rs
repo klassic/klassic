@@ -37,13 +37,13 @@ pub struct NativeCompilerConfig {
     /// than a size-dependent heisenbug — the standing bug-shaker for
     /// the collector's staging invariants.
     pub gc_stress: bool,
+    /// Touch the direct generational heap before managed execution.
+    pub gc_pre_touch: bool,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
     /// unbarriered dereference faults on a non-canonical address.
     pub gc_poison: bool,
-    /// `--gc=generational`: route heap strings through the generational
-    /// GC ABI (M-G1 integration scaffold; never collects). Direct x86-64
-    /// ELF only; the driver rejects every other target and backend.
+    /// `--gc=generational`: select the opt-in generational collector.
     pub gc_generational: bool,
     /// Whether the driver will retry through the portable C backend if this
     /// build reports a `Diagnostic` -- true for the aarch64 host default,
@@ -775,6 +775,7 @@ fn compile_internal(
             generator.variant_owner_enum = variant_owner_enum;
             generator.gc_log = config.gc_log;
             generator.gc_stress = config.gc_stress;
+            generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_poison = config.gc_poison;
             generator.gc_generational = config.gc_generational;
             let object = generator.compile(&expr).map_err(|diagnostic| {
@@ -790,11 +791,7 @@ fn compile_internal(
                 &mono_enum_field_annotations,
                 &variant_owner_enum,
             ),
-            config.gc_log,
-            config.gc_stress,
-            config.gc_poison,
-            config.gc_generational,
-            config.fallback_backend_available,
+            config,
         )
         .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic)),
     }
@@ -4647,6 +4644,7 @@ struct NativeCodeGenerator {
     /// when off.
     gc_log: bool,
     gc_stress: bool,
+    gc_pre_touch: bool,
     /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path is exercised on every load.
@@ -5121,6 +5119,7 @@ impl NativeCodeGenerator {
             gc_pause_start_ns,
             gc_log: false,
             gc_stress: false,
+            gc_pre_touch: false,
             gc_poison: false,
             // Evacuation is ON: the collector moves live objects out of
             // sparse regions (heap compaction). Set true to degrade to
@@ -40336,7 +40335,15 @@ impl NativeCodeGenerator {
         }
         let stderr_fd = self.platform.stderr_fd();
         let stress = self.gc_stress;
-        gc_codegen::production::emit(self, &runtime.labels, &runtime.data, stderr_fd, stress);
+        let pre_touch = self.gc_pre_touch;
+        gc_codegen::production::emit(
+            self,
+            &runtime.labels,
+            &runtime.data,
+            stderr_fd,
+            stress,
+            pre_touch,
+        );
         if let Some(threads) = runtime
             .threads
             .filter(|_| runtime.labels.mutators.is_some())
@@ -41144,6 +41151,7 @@ impl NativeCodeGenerator {
             (&b" promoted_bytes="[..], stats.promoted),
             (&b" allocated_bytes="[..], stats.allocated_bytes),
             (&b" pages_used="[..], stats.pages_used),
+            (&b" pretouched_bytes="[..], stats.pretouched_bytes),
             (&b" objects="[..], stats.objects),
             (&b" published="[..], stats.published),
             (&b" worker_scanned="[..], stats.worker_scanned),

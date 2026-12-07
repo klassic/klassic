@@ -2436,6 +2436,7 @@ struct Emitter {
     /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
     gc_log: bool,
     gc_stress: bool,
+    gc_pre_touch: bool,
     gc_poison: bool,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
@@ -14140,19 +14141,16 @@ pub(crate) fn emit_macho_program(
     expr: &Expr,
     lowered_enums: std::collections::HashSet<String>,
     lowered_enum_table: LoweredEnumTable,
-    gc_log: bool,
-    gc_stress: bool,
-    gc_poison: bool,
-    gc_generational: bool,
-    fallback_backend_available: bool,
+    config: crate::NativeCompilerConfig,
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter {
         lowered_enums,
         lowered_enum_table,
-        gc_log,
-        gc_stress,
-        gc_poison,
-        fallback_backend_available,
+        gc_log: config.gc_log,
+        gc_stress: config.gc_stress,
+        gc_pre_touch: config.gc_pre_touch,
+        gc_poison: config.gc_poison,
+        fallback_backend_available: config.fallback_backend_available,
         ..Emitter::default()
     };
     emitter.scopes.push(HashMap::new());
@@ -14179,7 +14177,7 @@ pub(crate) fn emit_macho_program(
     // (it only reserves __bss cells / rodata / labels), so calling it here
     // and emitting the routine bodies after main is unchanged.
     let gc = emitter.reserve_gc_state();
-    if gc_generational {
+    if config.gc_generational {
         emitter.prepare_generational();
         emitter.emit_generational_startup(gc.shadow_stack);
     } else {
@@ -14204,9 +14202,9 @@ pub(crate) fn emit_macho_program(
         return Err(unsupported(expr.span(), "this many local variables"));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
-    if gc_log && gc_generational {
+    if config.gc_log && config.gc_generational {
         emitter.emit_generational_log_report();
-    } else if gc_log {
+    } else if config.gc_log {
         emitter.emit_gc_log_report(&gc);
     }
     emitter.asm.emit_exit(0);
@@ -14249,7 +14247,7 @@ pub(crate) fn emit_macho_program(
     }
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
-    if gc_generational {
+    if config.gc_generational {
         emitter.emit_generational_runtime(gc.shadow_stack, gc.shadow_stack_top);
     } else {
         emitter.emit_gc_runtime(&gc);
@@ -14433,11 +14431,7 @@ mod tests {
                     &expr,
                     Default::default(),
                     Default::default(),
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
+                    crate::NativeCompilerConfig::default(),
                 )
                 .unwrap();
                 let filename = format!("{name}_{count}.macho");

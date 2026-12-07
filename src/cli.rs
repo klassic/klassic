@@ -26,15 +26,13 @@ pub struct ExecutionConfig {
     /// allocation (deterministic detector for pointers left unrooted
     /// across an allocation).
     pub gc_stress: bool,
+    /// Touch the direct generational heap before the program starts.
+    pub gc_pre_touch: bool,
     /// `--gc-poison`: heap-stored pointers are colored BAD, so any
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path runs on every load.
     pub gc_poison: bool,
-    /// `--gc=generational`: the direct x86-64 ELF backend routes heap
-    /// strings through the generational GC ABI (M-G1 integration
-    /// scaffold: offset references, RootCells, TLAB allocation, no
-    /// collection). `--gc=legacy` (the default) keeps the existing
-    /// collector.
+    /// `--gc=generational` selects the opt-in generational collector.
     pub gc_generational: bool,
 }
 
@@ -49,6 +47,7 @@ impl ExecutionConfig {
             explicit_target: false,
             gc_log: false,
             gc_stress: false,
+            gc_pre_touch: false,
             gc_poison: false,
             gc_generational: false,
         }
@@ -108,6 +107,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut explicit_target = false;
     let mut gc_log = false;
     let mut gc_stress = false;
+    let mut gc_pre_touch = false;
     let mut gc_poison = false;
     let mut gc_generational = false;
     let mut others = Vec::new();
@@ -140,6 +140,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             "--gc-stress" => {
                 gc_stress = true;
+                index += 1;
+            }
+            "--gc-pre-touch" => {
+                gc_pre_touch = true;
                 index += 1;
             }
             "--gc-poison" => {
@@ -197,6 +201,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
     config.gc_stress = gc_stress;
+    config.gc_pre_touch = gc_pre_touch;
     config.gc_poison = gc_poison;
     config.gc_generational = gc_generational;
     let action = match others.as_slice() {
@@ -239,6 +244,7 @@ pub fn usage() -> String {
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
        --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
+       --gc-pre-touch     : touch the direct generational heap at startup\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\

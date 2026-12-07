@@ -177,9 +177,40 @@ fn generational_rejects_legacy_gc_debug_flags() {
     );
 }
 
+#[test]
+fn pre_touch_requires_a_direct_generational_build() {
+    for flags in [
+        &["--gc-pre-touch"][..],
+        &["--gc=generational", "--gc-pre-touch", "--backend", "c"],
+        &["--gc=generational", "--gc-pre-touch", "--backend", "llvm"],
+    ] {
+        assert!(
+            build_failure_stderr("pre_touch_mode", flags, "println(1)\n")
+                .contains("--gc-pre-touch requires a direct --gc=generational build")
+        );
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
+
+    #[test]
+    fn generational_can_pre_touch_heap_at_startup() {
+        for (flags, touched) in [
+            (&["--gc=generational", "--gc-log"][..], 0),
+            (
+                &["--gc=generational", "--gc-log", "--gc-pre-touch"],
+                192 << 20,
+            ),
+        ] {
+            let run = build_and_run("pre_touch", flags, "println(1)\n");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{stderr}");
+            assert_eq!(run.stdout, b"1\n");
+            assert_eq!(gc_stats(&stderr)["pretouched_bytes"], touched);
+        }
+    }
 
     /// Build `source` with `flags`, run it, and return the executable's
     /// output. The build itself must succeed.

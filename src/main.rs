@@ -124,6 +124,15 @@ fn main() -> ExitCode {
 }
 
 fn run(command: ParsedCommand) -> Result<(), u8> {
+    if command.config.gc_pre_touch
+        && (!matches!(command.action, RunAction::BuildFile { .. })
+            || !command.config.gc_generational
+            || command.config.c_backend
+            || command.config.llvm_backend)
+    {
+        eprintln!("error: --gc-pre-touch requires a direct --gc=generational build");
+        return Err(1);
+    }
     match command.action {
         RunAction::BuildFile { input, output } => {
             let text = match fs::read_to_string(&input) {
@@ -258,6 +267,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 warn_trust: command.config.warn_trust,
                 gc_log: command.config.gc_log,
                 gc_stress: command.config.gc_stress,
+                gc_pre_touch: command.config.gc_pre_touch,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
                 // Kept in step with the fallback branch below: a backend that
@@ -284,9 +294,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     // the host default (not an explicit --target) a
                     // program outside its subset falls back to the
                     // portable C backend, which covers more today.
-                    if !command.config.explicit_target
-                        && target.backend() == NativeBackend::DirectAarch64
-                    {
+                    if config.fallback_backend_available {
                         return build_with_c_backend(&input, &text, &output);
                     }
                     eprintln!("{error}");

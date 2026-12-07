@@ -27,6 +27,10 @@ full collection. Old occupancy can defer promotion from the second to
 the third Young collection. Mach-O starts its GC worker on a pthread.
 Apple Silicon CI verified relocation during mutator sleep; Unicorn
 exercises the worker startup failure path.
+An unfinished mark can now survive Young relocation with its pending
+objects remapped before tracing resumes. `--gc-log` reports
+`mark_young_overlaps`. `--gc-pre-touch` touches the direct heap at startup
+and reports the bytes covered when logging is enabled.
 Sections 1-6 below describe the original handoff and pre-change baseline.
 
 ## 1. The decision that sets the direction

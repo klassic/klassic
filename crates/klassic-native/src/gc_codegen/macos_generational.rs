@@ -190,6 +190,7 @@ impl Emitter {
             (&b" promoted_bytes="[..], stats.promoted),
             (&b" allocated_bytes="[..], stats.allocated_bytes),
             (&b" pages_used="[..], stats.pages_used),
+            (&b" pretouched_bytes="[..], stats.pretouched_bytes),
             (&b" objects="[..], stats.objects),
             (&b" published="[..], stats.published),
             (&b" worker_scanned="[..], stats.worker_scanned),
@@ -253,6 +254,7 @@ impl Emitter {
             &runtime.data,
             super::STDERR_FD,
             self.gc_stress,
+            self.gc_pre_touch,
         );
         self.gc_gen = Some(runtime);
     }

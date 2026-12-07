@@ -93,6 +93,7 @@ struct Runtime {
     ctx: MutatorContext,
     builtins: [u64; 25],
     heap_base: u64,
+    pretouched_bytes: u64,
     pages: u64,
     next_page: u64,
     segment: u64,
@@ -727,10 +728,11 @@ pub(crate) fn emit<E: PortableAsm>(
     data: &Data<E::DataLabel>,
     stderr_fd: u64,
     stress: bool,
+    pre_touch: bool,
 ) {
     emit_leaves(a, l);
     worker::emit_worker(a, l, data.runtime);
-    startup::emit_startup(a, l, data.runtime);
+    startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
     collect::emit_collect(a, l);
     reclaim::emit_reclaim(a, l);
