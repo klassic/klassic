@@ -238,8 +238,7 @@ pub fn usage() -> String {
        --target <target>  : native build target (supported: {})\n\
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
-       --gc=<mode>        : `build` collector: legacy (default) or generational \
-(Linux x86-64 only; M-G1 scaffold that never collects)\n\
+       --gc=<mode>        : build with the legacy collector (default) or generational GC\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\

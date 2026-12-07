@@ -145,6 +145,35 @@ fn aarch64_generational_survives_stress_collections() {
 }
 
 #[test]
+fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
+    let source = "record Sample { value: Int }\n\
+                  def value(s: Sample): Int = s.value\n\
+                  def make(n: Int): Weak<Sample> = weakRef(#Sample(n))\n\
+                  val kept = #Sample(23)\n\
+                  val live = weakRef(kept)\n\
+                  val dead = make(17)\n\
+                  mutable i = 0\n\
+                  while (i < 80) { i = value(#Sample(i)) + 1 }\n\
+                  println(weakAlive(live))\n\
+                  println(value(weakGet(live, #Sample(-1))))\n\
+                  println(weakAlive(dead))\n\
+                  println(value(weakGet(dead, #Sample(-2))))\n\
+                  println(value(kept))\n";
+    let flags = ["--gc=generational", "--gc-log", "--gc-stress"];
+    let Some(run) = build_and_emulate("a64_weak", &flags, source) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\n23\nfalse\n-2\n23\n",
+        "stderr:\n{stderr}",
+    );
+    assert_eq!(gc_stats(&stderr)["weak_cleared"], 1);
+}
+
+#[test]
 fn aarch64_generational_stress_roots_print_cursors_and_paths() {
     // Printing a nested list allocates each inner list's text while the
     // outer cursor waits (it must be a root under a moving collection), and

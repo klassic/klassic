@@ -2,13 +2,59 @@
 //! emitted runtime.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_codegen::production::test_support::{Counter, emit_mark_validation};
+use crate::portable_asm::PortableAsm;
 
 const A: u32 = 0;
 const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn a_mark_quantum_can_resume_inside_a_large_object() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(2); // one root and the beginning of its object
+        h.report("near_after_first_step", |h| h.marked(Src::Raw(B)));
+        h.report("far_after_first_step", |h| h.marked(Src::Raw(C)));
+        h.drain_marks();
+        h.report("far_after_resume", |h| h.marked(Src::Raw(C)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("near_after_first_step"), 1);
+    assert_eq!(output.get("far_after_first_step"), 0);
+    assert_eq!(output.get("far_after_resume"), 1);
+}
+
+#[test]
+fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(2);
+        // A has been popped, and its only child lies beyond the cursor.
+        h.g.call_label(h.l.lock);
+        emit_mark_validation(h.g);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("mark_valid", Counter::MarkValid);
+        h.report_counter("mark_drains", Counter::MarkDrains);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("mark_valid"), 0);
+    assert_eq!(output.get("mark_drains"), 1);
+}
 
 /// A.f0 = B (B reachable only through A); a mark cycle starts; the mutator
 /// picks B up through A.f0 into a *new* root (created after the snapshot, so
@@ -29,6 +75,7 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.mark_start();
     h.report("b_marked_at_start", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_at_start", Counter::Marked);
+    h.report_counter("requests_at_start", Counter::WorkRequests);
     h.report_counter("mark_active", Counter::MarkActive);
     h.load(Src::Root(A), 0);
     h.keep(B_AGAIN);
@@ -36,6 +83,7 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.store(Src::Root(A), 0, Src::Root(C), barrier);
     h.report("b_marked_after_store", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_after_store", Counter::Marked);
+    h.report_counter("requests_after_store", Counter::WorkRequests);
     h.drain_marks();
     h.report("b_marked_after_drain", |h| h.marked(Src::Raw(B)));
     h.report("c_marked_after_drain", |h| h.marked(Src::Root(C)));
@@ -58,6 +106,10 @@ fn satb_prebarrier_marks_the_overwritten_referent() {
     assert_eq!(o.get("b_marked_at_start"), 0);
     // The overwrite marks B (and counts it) before the store lands.
     assert_eq!(o.get("b_marked_after_store"), 1);
+    assert_eq!(
+        o.get("requests_after_store"),
+        o.get("requests_at_start") + 1
+    );
     assert_eq!(
         o.get("marked_after_store"),
         o.get("marked_at_start") + 1,
@@ -115,6 +167,7 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
     // visit the roots (A and C) before the stores below.
     h.drain_marks();
     h.report_counter("marked_at_start", Counter::Marked);
+    h.report_counter("requests_at_start", Counter::WorkRequests);
     // Previous value null: nothing to mark.
     h.store(Src::Root(A), 0, Src::Null, true);
     h.report_counter("tickets_before_null_store", Counter::MarkLockTickets);
@@ -124,6 +177,7 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
     // Previous value a scalar outside the heap: nothing to mark.
     h.store(Src::Root(A), 1, Src::Null, true);
     h.report_counter("marked_after_stores", Counter::Marked);
+    h.report_counter("requests_after_stores", Counter::WorkRequests);
     h.report("b_marked_after_stores", |h| h.marked(Src::Raw(B)));
 }
 
@@ -132,6 +186,7 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
     let o = run(overwrites_that_do_not_mark, 0, false);
     assert_eq!(o.get("b_marked_without_cycle"), 0, "{}", o.text());
     assert_eq!(o.get("marked_without_cycle"), 0);
+    assert_eq!(o.get("requests_after_stores"), o.get("requests_at_start"));
     assert_eq!(o.get("a_f0_is_c"), 1);
     assert_eq!(
         o.get("tickets_after_null_store"),

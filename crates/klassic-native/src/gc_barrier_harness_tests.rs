@@ -12,7 +12,7 @@
 //! so every interleaving is deterministic; the worker code is still emitted.
 use crate::gc_codegen::production::test_support::{
     Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry, emit_is_old,
-    emit_marked, emit_unbounded_budget, harness_labels,
+    emit_marked, emit_scan_budget, harness_labels,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use crate::{
@@ -154,8 +154,12 @@ impl<'a> H<'a> {
     /// Finish the mark, as the worker would before the next collection (a
     /// mark still unfinished at the relocation pause is abandoned).
     pub(super) fn drain_marks(&mut self) {
+        self.mark_step(u64::MAX);
+    }
+
+    pub(super) fn mark_step(&mut self, budget: u64) {
         self.g.call_label(self.l.lock);
-        emit_unbounded_budget(self.g);
+        emit_scan_budget(self.g, budget);
         self.g.call_label(self.l.mark_loop);
         self.g.call_label(self.l.unlock);
     }

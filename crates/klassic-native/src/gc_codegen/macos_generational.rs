@@ -196,6 +196,8 @@ impl Emitter {
             (&b" worker_copies="[..], stats.worker_copies),
             (&b" mark_cycles="[..], stats.mark_cycles),
             (&b" marked="[..], stats.marked),
+            (&b" weak_handles="[..], stats.weak_handles),
+            (&b" weak_cleared="[..], stats.weak_cleared),
             (&b" pauses="[..], stats.pauses),
             (&b" max_pause_ns="[..], stats.pause_max),
             (&b" total_pause_ns="[..], stats.pause_total),

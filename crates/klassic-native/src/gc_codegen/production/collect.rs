@@ -73,8 +73,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // collection that reaches here some other way.
     a.call_label(l.finish);
     a.call_label(l.reclaim_all);
-    // A mark cycle ends here; the stall completed it.
-    super::mark::drain(a, l);
+    if l.worker.is_some() {
+        super::mark::drain(a);
+    }
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);

@@ -1,6 +1,5 @@
-//! `--gc=generational` (M-G1): the opt-in generational GC integration on
-//! the direct x86-64 ELF backend. M-G1 never collects; these tests pin the
-//! selector, its rejections, and evaluator == native output under the flag.
+//! Integration tests for the opt-in generational collector, including target
+//! selection, output parity with the evaluator, and collection under load.
 
 use std::fs;
 use std::path::{Path, PathBuf};

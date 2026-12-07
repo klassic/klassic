@@ -3,16 +3,12 @@
 //! A short mark-start pause (the worker stopped) marks the referents of
 //! the collection-literal cells and records which frame cells are live.
 //! The worker then marks those cells and traces the heap in budgeted quanta
-//! while the mutator runs; the mark bitmap was cleared in the background by
-//! the reclamation job of the previous cycle. Snapshot-at-the-beginning: objects allocated while
-//! marking are marked at allocation (`alloc_black`), and `field_store`
-//! marks the reference it overwrites (SATB pre-barrier, under the
-//! collector lock). The relocation pause finishes whatever the worker left
-//! (counted), and the relocation that follows uses the mark: remembered
-//! fields whose referent is unmarked are dropped instead of evacuated, and
-//! copying an unmarked object is counted as an invariant violation. Marking
-//! and relocation never overlap: marking starts only with no phase open,
-//! and the relocation pause ends it.
+//! while the mutator runs. The previous reclamation job clears the bitmap.
+//! Objects allocated during marking are born marked, and the SATB barrier
+//! marks overwritten references. The relocation pause validates completed
+//! marks and abandons unfinished ones. A validated mark lets the collector
+//! drop dead remembered-set entries and count copies of unmarked objects.
+//! Marking and relocation occupy separate phases.
 use super::{
     L, Labels, MARK_TRIGGER_PAGES, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT,
     RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
@@ -22,6 +18,8 @@ use super::{
     d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+
+const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 
 /// `word` = the bitmap word of payload offset `off`, `bit` = its mask;
 /// then `test word, bit` (NotEqual: marked). Clobbers V1.
@@ -108,10 +106,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// mark, as the first one does: nothing is dropped from the remembered set
 /// and no weak handle is cleared by it. The bitmap is cleared by the
 /// reclamation job before the next cycle starts.
-pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    if l.worker.is_none() {
-        return;
-    }
+pub(super) fn drain<E: PortableAsm>(a: &mut E) {
     let none = a.create_text_label();
     let drained = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
@@ -119,6 +114,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, none);
     let work = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, work);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, work);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
@@ -132,6 +130,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         RT_MARK_DONE,
         RT_MARK_VALID,
         RT_MSTACK_LEN,
+        RT_M_COUNT,
         super::RT_MROOTS_PENDING,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
@@ -153,8 +152,8 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let Some(w) = &l.worker else {
         return;
     };
-    // mark_ref: V2 = payload offset (preserved). Mark it; if it was not
-    // marked, push it. Caller holds the lock. Clobbers V0, V1, V6..V9.
+    // mark_ref: V2 = payload offset (preserved). Return nonzero in V0 if
+    // it was queued. Caller holds the lock. Clobbers V1, V6..V9.
     let known = a.create_text_label();
     a.bind_text_label(w.mark_ref);
     set_mark(a, R::V2, R::V6, R::V7);
@@ -170,31 +169,44 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V1, L.mstack as i32, R::V2);
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_MSTACK_LEN), R::V0);
+    a.ret();
     a.bind_text_label(known);
+    a.mov_imm64(R::V0, 0);
     a.ret();
 
-    emit_mark_loop(a, l, w.mark_loop, w.mark_ref);
+    emit_mark_loop(a, w.mark_loop, w.mark_ref);
     emit_mark_start(a, l, w.mark_start);
+}
+
+/// Mark an overwritten or weakly loaded reference. Rearm a drained
+/// marker only if it has work. The caller holds the collector lock.
+pub(super) fn enqueue_barrier<E: PortableAsm>(a: &mut E, mark_ref: E::TextLabel) {
+    let known = a.create_text_label();
+    a.call_label(mark_ref);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, known);
+    super::store_rt_imm(a, RT_MARK_DONE, 0);
+    super::worker::request_work(a);
+    a.bind_text_label(known);
 }
 
 /// mark_loop: pop and trace objects until the stack is empty (V0 = 1) or
 /// the budget runs out (V0 = 0). Caller holds the lock.
-fn emit_mark_loop<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    entry: E::TextLabel,
-    mark_ref: E::TextLabel,
-) {
-    let _ = l;
+fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::TextLabel) {
     let top = a.create_text_label();
     let fields = a.create_text_label();
     let field_loop = a.create_text_label();
+    let trace_field = a.create_text_label();
+    let object_done = a.create_text_label();
     let next_field = a.create_text_label();
     let empty = a.create_text_label();
     let paused = a.create_text_label();
     let stack = a.create_text_label();
     let snapshot_done = a.create_text_label();
     a.bind_text_label(entry);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COUNT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, field_loop);
     a.bind_text_label(top);
     // The root snapshot first: one live-at-start cell per budget unit.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
@@ -233,7 +245,6 @@ fn emit_mark_loop<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V1, DESCRIPTOR);
     a.load_ptr_disp32(R::V6, R::V1, PAYLOAD);
     a.shr_reg_imm8(R::V6, 3);
-    a.store_ptr_disp32(R::V3, d(RT_M_COUNT), R::V6);
     a.mov_imm64(R::V7, 0);
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Equal, fields);
@@ -241,12 +252,23 @@ fn emit_mark_loop<E: PortableAsm>(
     a.jcc_label(C::NotEqual, top);
     a.mov_imm64(R::V7, 1);
     a.bind_text_label(fields);
+    a.store_ptr_disp32(R::V3, d(RT_M_COUNT), R::V6);
     a.store_ptr_disp32(R::V3, d(RT_M_FIELD), R::V7);
     a.bind_text_label(field_loop);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_M_FIELD));
     a.load_ptr_disp32(R::V6, R::V3, d(RT_M_COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
-    a.jcc_label(C::AboveOrEqual, top);
+    a.jcc_label(C::AboveOrEqual, object_done);
+    // The object charge covers its first block of fields. Later blocks
+    // spend their own units and keep the current cursor when yielding.
+    a.cmp_reg_imm32(R::V7, FIELDS_PER_BUDGET_UNIT);
+    a.jcc_label(C::Below, trace_field);
+    a.mov_reg_reg(R::V8, R::V7);
+    a.and_reg_imm32(R::V8, FIELDS_PER_BUDGET_UNIT - 1);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::NotEqual, trace_field);
+    super::scan::spend(a, paused);
+    a.bind_text_label(trace_field);
     a.shl_reg_imm8(R::V7, 3);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);
@@ -260,6 +282,9 @@ fn emit_mark_loop<E: PortableAsm>(
     a.add_reg_imm32(R::V7, 1);
     a.store_ptr_disp32(R::V3, d(RT_M_FIELD), R::V7);
     a.jmp_label(field_loop);
+    a.bind_text_label(object_done);
+    super::store_rt_imm(a, RT_M_COUNT, 0);
+    a.jmp_label(top);
     a.bind_text_label(empty);
     a.mov_imm64(R::V0, 1);
     a.ret();
@@ -282,7 +307,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     // The bitmap is already clear: fresh from the mapping, or zeroed by
     // the reclamation job of the phase that used it.
     a.mov_imm64(R::V0, 0);
-    for field in [RT_MSTACK_LEN, RT_MARK_DONE, RT_MARK_VALID] {
+    for field in [RT_MSTACK_LEN, RT_M_COUNT, RT_MARK_DONE, RT_MARK_VALID] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
     a.mov_imm64(R::V0, 1);

@@ -18,7 +18,10 @@ pub(crate) enum Counter {
     Marked,
     MarkCycles,
     MarkActive,
+    MarkDrains,
+    MarkValid,
     MarkLockTickets,
+    WorkRequests,
     Unmarked,
     PhaseOpen,
     RemsetLen,
@@ -37,7 +40,10 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
         Counter::MarkActive => RT_MARK_ACTIVE,
+        Counter::MarkDrains => super::RT_MARK_DRAINS,
+        Counter::MarkValid => super::RT_MARK_VALID,
         Counter::MarkLockTickets => super::RT_LOCK_NEXT,
+        Counter::WorkRequests => super::RT_WORK_SEQ,
         Counter::Unmarked => RT_UNMARKED,
         Counter::PhaseOpen => RT_PHASE_OPEN,
         Counter::RemsetLen => RT_REMSET_LEN,
@@ -176,8 +182,12 @@ pub(crate) fn emit_current_entry<E: PortableAsm>(a: &mut E, index: u32) {
     a.load_ptr_disp32(R::V0, R::V1, (index * 8) as i32);
 }
 
-/// Let `mark_loop` run until its stack is empty (V3 = runtime; clobbers V0).
-pub(crate) fn emit_unbounded_budget<E: PortableAsm>(a: &mut E) {
-    a.mov_imm64(R::V0, u64::MAX);
+/// Set a scan quantum (V3 = runtime; clobbers V0).
+pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
+    a.mov_imm64(R::V0, budget);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+}
+
+pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
+    mark::drain(a);
 }

@@ -8,9 +8,9 @@
 //! exit. The collector recognises a reference by the heap range.
 use super::{
     HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_COPY_LOW,
-    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE, RT_MROOTS_PENDING, RT_NEXT_PAGE,
-    RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN,
-    RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS,
+    RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI,
+    RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
@@ -72,10 +72,7 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     a.atomic_load_acquire(R::V0, cell);
     heap_offset(a, R::V0, R::V2, done);
     a.call_label(w.lock);
-    a.call_label(w.mark_ref);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
-    super::worker::request_work(a);
+    super::mark::enqueue_barrier(a, w.mark_ref);
     a.call_label(w.unlock);
     a.bind_text_label(done);
     a.pop_reg(cell);

@@ -27,8 +27,8 @@
 //! Entry allocation is serialized between mutators. A rendezvous stops
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_DONE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
-    RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_LEN,
+    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
+    RT_WEAK_CLEARED, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -265,10 +265,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
         push_all(a, &others);
         heap_offset(a, R::V0, R::V2, marked);
         a.call_label(w.lock);
-        a.call_label(w.mark_ref);
-        a.mov_imm64(R::V0, 0);
-        a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
-        super::worker::request_work(a);
+        super::mark::enqueue_barrier(a, w.mark_ref);
         a.call_label(w.unlock);
         a.bind_text_label(marked);
         pop_all(a, &others);
