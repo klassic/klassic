@@ -13,9 +13,9 @@
 //! allocation that pays for it). The next flip (`collect`) runs whatever
 //! is left (`reclaim_all`); mark start waits for the job to end.
 //!
-//! The job is six (cursor, limit) pairs in `Runtime::rc`: two page ranges
-//! `[index, end)` (stages 1-2) and four zero ranges `(address, qwords)`
-//! (stages 3-6).
+//! The job is seven (cursor, limit) pairs in `Runtime::rc`: two page ranges
+//! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
+//! (stages 3-7).
 use super::{
     HALF, L, Labels, MBITS_WORDS, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE,
     RT_RC, RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS,
@@ -29,7 +29,7 @@ use std::mem::offset_of;
 pub(super) const WORKER_CHUNK: u64 = 8192;
 /// Fewest qwords a mutator-side step zeroes (512 B).
 const MIN_PACE: u64 = 64;
-const STAGES: i32 = 6;
+const STAGES: i32 = 7;
 const FIRST_ZERO_STAGE: i8 = 3;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
 
@@ -135,6 +135,26 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.bind_text_label(clean);
     }
     a.store_ptr_disp32(R::V3, limit, R::V1);
+    // Retire Old's published starts. Young's starts are reclaimed together
+    // with the rest of each used page's metadata.
+    let (cursor, limit) = pair(6);
+    let young_only = a.create_text_label();
+    a.mov_imm64(R::V1, 0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, young_only);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_FROM));
+    a.shr_reg_imm8(R::V2, 10);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM_END));
+    a.add_reg_imm32(R::V1, 1023);
+    a.shr_reg_imm8(R::V1, 10);
+    a.sub_reg_reg(R::V1, R::V2);
+    a.shl_reg_imm8(R::V2, 3);
+    a.add_reg_reg(R::V2, R::V3);
+    a.add_reg_imm32(R::V2, d(L.object_starts as usize));
+    a.store_ptr_disp32(R::V3, cursor, R::V2);
+    a.bind_text_label(young_only);
+    a.store_ptr_disp32(R::V3, limit, R::V1);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
@@ -178,6 +198,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let payload = a.create_text_label();
     let starts = a.create_text_label();
     let cells = a.create_text_label();
+    let published_starts = a.create_text_label();
     let have = a.create_text_label();
     let work = a.create_text_label();
     let fits = a.create_text_label();
@@ -199,7 +220,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::AboveOrEqual, zero_stage);
 
     // A page range: the page at the cursor is zeroed part by part (payload,
-    // start bits, forward cells), then made READY under a new incarnation.
+    // start bits, forward cells, published starts), then made READY under a
+    // new incarnation.
     a.load_ptr_disp32(R::V0, R::V9, cursor);
     a.load_ptr_disp32(R::V1, R::V9, limit);
     a.cmp_reg_reg(R::V0, R::V1);
@@ -212,6 +234,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::Equal, starts);
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Equal, cells);
+    a.cmp_reg_imm8(R::V0, 3);
+    a.jcc_label(C::Equal, published_starts);
     a.load_ptr_disp32(
         R::V7,
         R::V8,
@@ -267,6 +291,21 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V7, R::V0, d(offset_of!(ForwardTable, cells)));
     a.load_ptr_disp32(R::V1, R::V0, d(offset_of!(ForwardTable, used)));
     a.shl_reg_imm8(R::V1, 2);
+    a.jmp_label(have);
+    a.bind_text_label(published_starts);
+    a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, start)));
+    a.shr_reg_imm8(R::V7, 10);
+    a.load_ptr_disp32(
+        R::V1,
+        R::V8,
+        page(offset_of!(AllocationPage, allocated_top)),
+    );
+    a.add_reg_imm32(R::V1, 1023);
+    a.shr_reg_imm8(R::V1, 10);
+    a.sub_reg_reg(R::V1, R::V7);
+    a.shl_reg_imm8(R::V7, 3);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, d(L.object_starts as usize));
     a.bind_text_label(have);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_DONE));
     a.sub_reg_reg(R::V1, R::V0);

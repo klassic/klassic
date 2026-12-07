@@ -7,6 +7,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
     [
         ("collections", RT_COLLECTIONS),
         ("full_collections", RT_FULL_COLLECTIONS),
+        ("young_from_bytes", RT_YOUNG_FROM_BYTES),
         ("healed", RT_HEALED),
         ("promoted_bytes", RT_PROMOTED),
         (

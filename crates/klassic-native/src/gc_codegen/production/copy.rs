@@ -157,6 +157,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     }
     a.jmp_label(not_ref);
     a.bind_text_label(moving);
+    super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
     let copy = a.create_text_label();
     a.shr_reg_imm8(R::V0, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -375,6 +376,12 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.atomic_compare_exchange(R::V7, R::V6);
     a.cmp_reg_reg(R::V0, R::V8);
     a.jcc_label(C::NotEqual, retry);
+    let first_page = a.create_text_label();
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_W_PAGE));
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::Equal, first_page);
+    super::alloc::account_closed_young_page(a, R::V8, super::RT_YOUNG_WORKER_CLOSED_BYTES);
+    a.bind_text_label(first_page);
     a.sub_reg_imm8(R::V2, 1);
     a.store_ptr_disp32(R::V3, d(RT_COPY_LOW), R::V2);
     super::scan::page_ptr(a, R::V8, R::V2, R::V1);
@@ -497,6 +504,8 @@ fn emit_claim<E: PortableAsm>(
     promoted: bool,
 ) {
     let lost = concurrent.then(|| a.create_text_label());
+    c.new.load(a, R::V0);
+    super::starts::publish(a, promoted);
     c.new.load(a, R::V6);
     a.and_reg_imm32(R::V6, -0x10000);
     a.mov_imm64(R::V1, FWD16 as u64);
@@ -526,6 +535,10 @@ fn emit_claim<E: PortableAsm>(
     if let Some(lost) = lost {
         // V0 = the winner's forwarding word.
         a.bind_text_label(lost);
+        a.push_reg(R::V0);
+        c.new.load(a, R::V0);
+        super::starts::cancel_copy(a, promoted);
+        a.pop_reg(R::V0);
         a.mov_reg_reg(R::V2, R::V0);
         c.new.load(a, R::V1);
         a.shr_reg_imm8(R::V1, 16);

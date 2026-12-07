@@ -40,7 +40,7 @@ fn remembered_sets_flip_once_per_young_collection() {
 }
 
 #[test]
-fn remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them() {
+fn remembered_sets_stay_bounded_under_stress() {
     let expected = evaluate("remset_stress_eval", PROGRAM);
     let run = build_and_run(
         "remset_stress",
@@ -51,7 +51,6 @@ fn remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them()
     assert!(run.status.success(), "stderr:\n{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
     let stats = gc_stats(&stderr);
-    assert!(stats["full_collections"] >= 1, "stats: {stats:?}");
     assert_eq!(
         stats["remset_flips"] + stats["full_collections"],
         stats["collections"],

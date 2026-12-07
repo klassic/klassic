@@ -308,6 +308,7 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // it was queued. Caller holds the lock. Clobbers V1, V6..V9.
     let known = a.create_text_label();
     a.bind_text_label(w.mark_ref);
+    super::starts::require(a, R::V2, R::V6, R::V7, l.fail);
     set_mark(a, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);

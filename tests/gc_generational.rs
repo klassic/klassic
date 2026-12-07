@@ -483,10 +483,10 @@ mod linux_x86_64 {
     }
 
     #[test]
-    fn generational_promotes_long_lived_data_and_collects_old() {
+    fn generational_promotes_long_lived_data() {
         // A long-lived tree is promoted to Old and stays reachable while
-        // Young churns; under stress every survivor is promoted, so Old
-        // fills and full collections compact it.
+        // Young churns. Full Old relocation is exercised separately by
+        // generational_collects_old_when_large_strings_fill_it.
         let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                       def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
                       def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
@@ -517,7 +517,7 @@ mod linux_x86_64 {
         assert!(run.status.success(), "stderr:\n{stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
         let stats = gc_stats(&stderr);
-        assert!(stats["full_collections"] >= 1, "stats: {stats:?}");
+        assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
     }
 
     #[test]

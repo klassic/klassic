@@ -154,6 +154,8 @@ pub(super) fn emit_field_load<E: PortableAsm>(
 ) {
     let decode = a.create_text_label();
     let done = a.create_text_label();
+    let settled = a.create_text_label();
+    let old = a.create_text_label();
     a.bind_text_label(l.field_load);
     a.push_reg(R::V3);
     a.push_reg(R::V1);
@@ -164,9 +166,12 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.bt_reg_imm8(R::V0, 0);
     a.jcc_label(C::Below, decode);
     field_offset(a, R::V0, R::V1, l.fail);
+    a.push_reg(R::V7);
+    super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
+    a.pop_reg(R::V7);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, decode);
+    a.jcc_label(C::Equal, settled);
     a.push_reg(R::V0); // the expected word for the healing CAS
     for reg in [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11] {
         a.push_reg(reg);
@@ -188,6 +193,27 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     }
     a.mov_reg_reg(R::V0, R::V1);
     a.increment_shared_word(R::V3, d(super::RT_HEALED), R::V1);
+    a.jmp_label(decode);
+
+    // The retired ranges lose their start bits during background reclaim.
+    // Until that job reaches them, only the active halves may be decoded.
+    a.bind_text_label(settled);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 16);
+    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+    a.jcc_label(C::AboveOrEqual, old);
+    a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(R::V1, 1); // guard page
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::HALF as i32);
+    a.jcc_label(C::AboveOrEqual, l.fail);
+    a.jmp_label(decode);
+    a.bind_text_label(old);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::OLD_HALF as i32);
+    a.jcc_label(C::AboveOrEqual, l.fail);
     a.bind_text_label(decode);
     decode_field(a, R::V0, R::V1);
     a.bind_text_label(done);

@@ -422,16 +422,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
 /// Object-start bitmap address and bit for a heap payload offset.
 /// Clobbers the shift-count register V1.
 fn verify_start_bit<E: PortableAsm>(a: &mut E, offset: R, address: R, mask: R) {
-    a.mov_reg_reg(R::V1, offset);
-    a.shr_reg_imm8(R::V1, 4);
-    a.and_reg_imm32(R::V1, 63);
-    a.mov_imm64(mask, 1);
-    a.shl_reg_count(mask);
-    a.mov_reg_reg(address, offset);
-    a.shr_reg_imm8(address, 10);
-    a.shl_reg_imm8(address, 3);
-    a.add_reg_reg(address, R::V3);
-    a.add_reg_imm32(address, d(super::L.verify_starts as usize));
+    super::starts::location(a, super::L.verify_starts, offset, address, mask);
 }
 
 /// At exit, first index every active object by its payload address, then
@@ -455,6 +446,9 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(R::V0, HEADER);
+    super::starts::require(a, R::V0, R::V0, R::V2, l.fail);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
     verify_start_bit(a, R::V0, R::V0, R::V2);

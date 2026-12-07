@@ -36,6 +36,7 @@ mod remset;
 mod roots;
 mod scan;
 mod stall;
+mod starts;
 mod startup;
 mod stats;
 #[cfg(test)]
@@ -135,6 +136,9 @@ struct Runtime {
     forward_cell: u64,
     scan_new: u64,
     old_top: u64,
+    young_mutator_closed_bytes: u64,
+    young_worker_closed_bytes: u64,
+    young_from_bytes: u64,
     promote_locks: [u64; 64],
     old_base: u64,
     old_from: u64,
@@ -217,7 +221,7 @@ struct Runtime {
     /// Background reclamation of the evacuated space (`reclaim.rs`): the
     /// stage in progress (0 = none) and six (cursor, limit) pairs.
     rc_stage: u64,
-    rc: [u64; 12],
+    rc: [u64; 14],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.
@@ -347,6 +351,7 @@ struct Layout {
     rbits: u64,
     mbits: u64,
     mstack: u64,
+    object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
     total: u64,
@@ -370,7 +375,8 @@ const fn layout() -> Layout {
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
-    let verify_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let object_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let total = round_up(
         pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
@@ -389,6 +395,7 @@ const fn layout() -> Layout {
         rbits,
         mbits,
         mstack,
+        object_starts,
         verify_starts,
         pause_samples,
         total,

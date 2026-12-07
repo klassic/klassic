@@ -15,6 +15,7 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 pub(crate) enum Counter {
     Collections,
     FullCollections,
+    YoungFromBytes,
     Marked,
     MarkCycles,
     MarkYoungOverlaps,
@@ -39,6 +40,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
     d(match counter {
         Counter::Collections => RT_COLLECTIONS,
         Counter::FullCollections => RT_FULL_COLLECTIONS,
+        Counter::YoungFromBytes => super::RT_YOUNG_FROM_BYTES,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
         Counter::MarkYoungOverlaps => super::RT_MARK_YOUNG_OVERLAPS,

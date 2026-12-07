@@ -40,6 +40,11 @@ pub(super) const RT_CS_RESUME: usize = offset_of!(Runtime, cs_resume);
 pub(super) const RT_FORWARD_CELL: usize = offset_of!(Runtime, forward_cell);
 pub(super) const RT_SCAN_NEW: usize = offset_of!(Runtime, scan_new);
 pub(super) const RT_OLD_TOP: usize = offset_of!(Runtime, old_top);
+pub(super) const RT_YOUNG_MUTATOR_CLOSED_BYTES: usize =
+    offset_of!(Runtime, young_mutator_closed_bytes);
+pub(super) const RT_YOUNG_WORKER_CLOSED_BYTES: usize =
+    offset_of!(Runtime, young_worker_closed_bytes);
+pub(super) const RT_YOUNG_FROM_BYTES: usize = offset_of!(Runtime, young_from_bytes);
 pub(super) const RT_PROMOTE_LOCKS: usize = offset_of!(Runtime, promote_locks);
 pub(super) const RT_OLD_BASE: usize = offset_of!(Runtime, old_base);
 pub(super) const RT_OLD_FROM: usize = offset_of!(Runtime, old_from);

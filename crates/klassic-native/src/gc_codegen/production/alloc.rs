@@ -177,14 +177,13 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
-    if l.worker.is_some() {
-        let copied = a.create_text_label();
-        threads::COPY_TOP.load(a, R::V1);
-        a.test_reg_reg(R::V1, R::V1);
-        a.jcc_label(C::NotEqual, copied);
-        mark::alloc_black(a, l);
-        a.bind_text_label(copied);
-    }
+    let copying = a.create_text_label();
+    threads::COPY_TOP.load(a, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, copying);
+    super::starts::publish(a, false);
+    mark::alloc_black(a, l);
+    a.bind_text_label(copying);
     decode(a, R::V0, R::V1);
     a.ret();
     // A relocation copy found the semispace full: answer null, and the
@@ -198,6 +197,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     threads::TLAB_PAGE.load(a, R::V6);
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, closed);
+    account_closed_young_page(a, R::V6, RT_YOUNG_MUTATOR_CLOSED_BYTES);
     threads::tlab_context(a);
     a.mov_imm64(R::V2, 1);
     a.call_label(l.tlab_page);
@@ -305,6 +305,15 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jmp_label(attempt);
 }
 
+/// Add the published footprint of an about-to-close Young page. The
+/// owner calls once, before replacing the page pointer. Clobbers V0/V1/V7.
+pub(super) fn account_closed_young_page<E: PortableAsm>(a: &mut E, page: R, total: usize) {
+    a.load_ptr_disp32(R::V0, page, d(offset_of!(AllocationPage, allocated_top)));
+    a.load_ptr_disp32(R::V1, page, d(offset_of!(AllocationPage, start)));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.add_shared_word(R::V3, d(total), R::V0, R::V7);
+}
+
 /// A raw-bytes object or pointer record larger than a page (V0 = payload
 /// bytes, V3 = runtime) is bump-allocated in the current Old half. A CAS on
 /// `old_top` reserves space (the worker promotes there too), and the
@@ -335,6 +344,22 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V0, 0);
     super::threads::LARGE_RETRY.store(a, R::V0);
     a.bind_text_label(attempt);
+    // Old to-space belongs to the in-flight relocation until it closes.
+    // Keep this allocation's request across the collector's copy calls.
+    let settled = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, settled);
+    threads::ALLOC_SIZE.load(a, R::V0);
+    a.push_reg(R::V0);
+    threads::ALLOC_TAG.load(a, R::V0);
+    a.push_reg(R::V0);
+    super::stall::emit(a, l);
+    a.pop_reg(R::V0);
+    threads::ALLOC_TAG.store(a, R::V0);
+    a.pop_reg(R::V0);
+    threads::ALLOC_SIZE.store(a, R::V0);
+    a.bind_text_label(settled);
     // V2 = footprint.
     super::threads::ALLOC_SIZE.load(a, R::V2);
     a.add_reg_imm32(R::V2, 15);
@@ -377,6 +402,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
+    super::starts::publish(a, l.worker.is_some());
     mark::alloc_black(a, l);
     decode(a, R::V0, R::V1);
     a.ret();

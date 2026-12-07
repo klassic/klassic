@@ -292,6 +292,107 @@ fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
 }
 #[test]
+fn barriers_reject_interiors_and_retired_payloads() {
+    use crate::gc_codegen::production::test_support::emit_collection;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+
+    fn invalid(g: &mut NativeCodeGenerator, scenario: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 32, 0);
+        if scenario == 0 {
+            // Raw RootCells must not let an unaligned interior alias an
+            // object's start bit when the concurrent marker reads them.
+            h.value(Src::Raw(0));
+            h.g.add_reg_imm32(R::V0, 8);
+            h.keep(0);
+            h.root(0);
+            h.mark_start();
+            h.drain_marks();
+        } else {
+            h.alloc(2, 16, 1);
+            h.root(1);
+            if scenario == 1 {
+                h.value(Src::Raw(0));
+                h.g.add_reg_imm32(R::V0, 16);
+                h.keep(0);
+            } else {
+                emit_collection(h.g, &h.l);
+                h.settle();
+            }
+            h.store(Src::Root(1), 0, Src::Raw(0), true);
+            h.load_barriered(Src::Root(1), 0);
+        }
+    }
+
+    for scenario in 0..3 {
+        let output = super::run_output(invalid, scenario, false, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_large_allocation_retries_after_the_full_relocation_closes() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 24 << 20, 0);
+        h.set_scalar(Src::Raw(0), 0, MAGIC_A);
+        h.root(0);
+        h.report("before", |h| h.value(Src::Root(0)));
+        h.alloc(1, 28 << 20, 1);
+        h.alloc(1, 24 << 20, 2);
+        h.report_counter("full", Counter::FullCollections);
+        h.report_counter("phase_open", Counter::PhaseOpen);
+        h.report("after", |h| h.value(Src::Root(0)));
+        h.report("kept_payload", |h| h.load(Src::Root(0), 0));
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("full"), 1);
+    assert_eq!(output.get("phase_open"), 0);
+    assert_ne!(output.get("before"), output.get("after"));
+    assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+}
+
+#[test]
+fn young_promotion_reserve_excludes_unused_page_tails() {
+    use crate::gc_abi::ObjectHeader;
+    use crate::gc_codegen::production::test_support::emit_collection;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 40 * 1024 * 1024, 0);
+        h.root(0);
+        h.report("old_before", |h| h.value(Src::Root(0)));
+        for _ in 0..3 {
+            h.alloc(1, 65_536, 1); // only one of these fits in each Young page
+        }
+        h.alloc(2, 16, 2);
+        h.root(2);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("first_source_bytes", Counter::YoungFromBytes);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("second_source_bytes", Counter::YoungFromBytes);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("old_after", |h| h.value(Src::Root(0)));
+    }
+
+    let observed = run(probe, 0, false);
+    let header = size_of::<ObjectHeader>() as i64;
+    assert_eq!(
+        observed.get("first_source_bytes"),
+        3 * (65_536 + header) + 16 + header
+    );
+    // The copied survivor plus the allocation used to settle the phase.
+    assert_eq!(observed.get("second_source_bytes"), 2 * (16 + header));
+    assert_eq!(observed.get("full"), 0, "{}", observed.text());
+    assert_eq!(observed.get("old_before"), observed.get("old_after"));
+}
+
+#[test]
 fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
     use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};

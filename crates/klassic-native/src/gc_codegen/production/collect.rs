@@ -78,6 +78,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
+    close_young_footprint(a, l);
 
     // Flip: remember from-space, allocate from the other half. Pages
     // [space_base, next_page) were bound by the TLAB, [copy_low,
@@ -110,8 +111,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
-    // Full collection when Old could not absorb a worst-case promotion:
-    // flip Old too and evacuate every live object into the new Old half.
+    // Flip Old too if it cannot absorb the footprint of every occupied
+    // source block in Young. Closing pages accounts their used bytes, so
+    // page-tail slack need not be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
     // A large allocation that did not fit Old asks for one outright.
@@ -124,7 +126,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::NotEqual, forced);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
+    a.add_reg_reg(R::V2, R::V0);
+    a.cmp_reg_imm32(R::V2, imm(super::OLD_HALF));
     a.jcc_label(C::Below, young_only);
     a.bind_text_label(forced);
     if l.worker.is_some() {
@@ -236,6 +240,23 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
+}
+
+fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.worker.is_some() {
+        let done = a.create_text_label();
+        a.load_ptr_disp32(R::V6, R::V3, d(super::RT_W_PAGE));
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, done);
+        super::alloc::account_closed_young_page(a, R::V6, super::RT_YOUNG_WORKER_CLOSED_BYTES);
+        a.bind_text_label(done);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_YOUNG_WORKER_CLOSED_BYTES));
+    a.add_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_FROM_BYTES), R::V0);
+    super::store_rt_imm(a, super::RT_YOUNG_MUTATOR_CLOSED_BYTES, 0);
+    super::store_rt_imm(a, super::RT_YOUNG_WORKER_CLOSED_BYTES, 0);
 }
 
 /// `finish`: close an open relocation phase with all mutators stopped;

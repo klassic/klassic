@@ -36,6 +36,31 @@ nearest-rank p50, p99, p99.9 and maximum in nanoseconds.
 python3 docs/gc/repro/global-pause-samples.py --warmup-samples 200 run-*.jsonl
 ```
 
+### Shared WSL measurement, 2026-12-07
+
+The `mark-young-overlap.kl` workload was run with 180,000 allocations per
+mutator on four mutators. Each run printed `47185920000` and `3342336`. The
+host had a Ryzen 9 5900X with 24 logical CPUs. Workspace tests ran on the
+same shared host. The first 200 global stops per run were excluded from
+the pause percentiles. The table pools two runs for each implementation.
+
+| Metric | Fixed semispace reservation (`ec98ea7`) | Published Young footprint |
+| --- | ---: | ---: |
+| Global stop samples | 10,856 | 12,340 |
+| Stopped p99.9 / max | 105.4 / 703.4 us | 86.8 / 190.8 us |
+| Time to safepoint p99.9 / max | 20.4 / 151.1 us | 702.5 / 1,244.9 us |
+| Young or full collections per run | 2,813 | 2,813 |
+| Full collections per run | 2,809 | 0 |
+| Allocation stalls per run | 2,810 | 1 |
+| Longest allocation stall | 271.9 ms | 134.9 ms |
+| Wall time per run | 131.90–142.00 s | 24.58–28.32 s |
+| Peak RSS per run | 151,872 KiB | 118,656–119,232 KiB |
+
+The shorter 15,000-allocation-per-mutator legacy run timed out at 90 seconds,
+so it yields no comparable legacy throughput. These are shared Linux
+measurements. The section 11 dedicated-machine matrix and per-mutator park
+samples remain open.
+
 With `--gc-verify`, direct executables validate headers and published extents
 in both generations at exit. A second walk checks colored pointer fields and
 remembered slots against an object-start bitmap built by the first walk.

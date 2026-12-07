@@ -29,7 +29,26 @@ fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, super::imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
+    // Closed pages have exact sizes. Each registered mutator can still
+    // contribute at most one open page. Allow for the bootstrap mutator and
+    // the worker even when there is no parallel mutator registry.
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_THREAD_HIGH));
+    a.add_reg_imm32(R::V1, 2);
+    a.shl_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
+    for field in [
+        super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
+        super::RT_YOUNG_WORKER_CLOSED_BYTES,
+    ] {
+        a.load_ptr_disp32(R::V2, R::V3, d(field));
+        a.add_reg_reg(R::V1, R::V2);
+    }
+    let sized = a.create_text_label();
+    a.cmp_reg_imm32(R::V1, super::imm(super::YOUNG_SEMI_BYTES));
+    a.jcc_label(C::Below, sized);
+    a.mov_imm64(R::V1, super::YOUNG_SEMI_BYTES);
+    a.bind_text_label(sized);
+    a.add_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, super::imm(super::OLD_HALF));
     a.jcc_label(C::Below, target);
     a.bind_text_label(full);
 }

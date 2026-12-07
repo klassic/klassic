@@ -188,7 +188,9 @@ pub(super) fn close_all_tlabs<E: PortableAsm>(a: &mut E, l: &super::Labels<E::Te
     a.jcc_label(C::Equal, next);
     a.push_reg(R::V0);
     a.push_reg(R::V1);
-    a.mov_reg_reg(R::V7, R::V0);
+    a.mov_reg_reg(R::V9, R::V0);
+    super::alloc::account_closed_young_page(a, R::V6, super::RT_YOUNG_MUTATOR_CLOSED_BYTES);
+    a.mov_reg_reg(R::V7, R::V9);
     a.add_reg_imm32(R::V7, d(TH_CONTEXT));
     a.mov_imm64(R::V2, 1);
     a.call_label(l.tlab_page);
