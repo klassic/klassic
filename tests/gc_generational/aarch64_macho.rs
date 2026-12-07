@@ -128,17 +128,61 @@ enum Wrapped { case Text(bytes: String) }
 def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
 def branch(take: Bool): Int = {
   val kept = Text("keep")
-  if (take) val optional = Text("skip")
-  sizeOf(kept)
+  if (take cleanup val condition = Text("cond")) val optional = Text("skip")
+  sizeOf(kept) + sizeOf(condition)
 }
 def repeat(): Int = {
   mutable steps = 0
   while ({ steps += 1; steps <= 50 }) val last = Text("live")
   sizeOf(last)
 }
+def repeatCleanup(): Int = {
+  mutable steps = 0
+  while ({ steps += 1; steps <= 50 } cleanup val last = Text("live")) {}
+  sizeOf(last)
+}
+def expressionBranch(take: Bool): Int = {
+  val length = if (take) (4 cleanup val optional = Text("skip")) else 3
+  length
+}
+def shortCircuit(take: Bool): Bool = {
+  val answer = take && (true cleanup val optional = Text("skip"))
+  answer
+}
+def lambdaArgument(): Int = {
+  val identity = (n: Int) => n
+  if (identity((1 cleanup val retained = Text("test"))) == 1) val other = Text("new")
+  sizeOf(retained) + sizeOf(other)
+}
+def mapDefault(key: String): Int = {
+  val entries = Map#put(Map#empty(), "present", 9)
+  val value = Map#getOrElse(entries, key, (0 cleanup val optional = Text("skip")))
+  value
+}
+def make(s: String) = (i: Int) => length(s) + i
+def returnedLambda(take: Bool): Int = {
+  val value = if (take) (1 cleanup val add = make("fun")) else 0
+  value
+}
+def useReturnedLambda(): Int = {
+  val add = make("fun")
+  val extra = Text("extra")
+  add(sizeOf(extra))
+}
 println(branch(false))
 println(branch(true))
 println(repeat())
+println(repeatCleanup())
+println(expressionBranch(false))
+println(expressionBranch(true))
+println(shortCircuit(false))
+println(shortCircuit(true))
+println(lambdaArgument())
+println(mapDefault("present"))
+println(mapDefault("absent"))
+println(returnedLambda(false))
+println(returnedLambda(true))
+println(useReturnedLambda())
 "#;
     let Some(run) = build_and_emulate(
         "control_flow_roots",
@@ -152,7 +196,10 @@ println(repeat())
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(run.stdout, b"4\n4\n4\n");
+    assert_eq!(
+        run.stdout,
+        b"8\n8\n4\n4\n3\n4\nfalse\ntrue\n7\n9\n0\n0\n1\n8\n"
+    );
 }
 
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,

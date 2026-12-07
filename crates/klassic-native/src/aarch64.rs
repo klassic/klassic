@@ -446,6 +446,15 @@ impl Assembler {
         }
     }
 
+    fn patch_jump(&mut self, at: usize, label: Label) {
+        self.code[at..at + 4].copy_from_slice(&0x1400_0000_u32.to_le_bytes());
+        self.branches.push(BranchFixup {
+            code_offset: at,
+            label,
+            kind: BranchKind::Unconditional,
+        });
+    }
+
     /// Resolve every recorded branch against its bound label.
     fn finish(&mut self) {
         for fixup in &self.branches {
@@ -3525,8 +3534,20 @@ impl Emitter {
 
     /// Hand slots back: the offset shrinks, the high-water mark does not.
     fn release_locals_to(&mut self, offset: u32) {
+        // An argument's cleanup can declare a root in the caller's scope.
+        let offset = self
+            .cell_slots
+            .iter()
+            .map(|slot| slot + 8)
+            .fold(offset, u32::max);
         self.next_local_offset = offset;
         self.boxed_mutable_slots.retain(|slot| *slot < offset);
+    }
+
+    fn declare_local(&mut self, name: &str, ty: ValueType) -> u32 {
+        let offset = self.reserve_locals(8);
+        self.bind_local(name, ty, offset);
+        offset
     }
 
     fn bind_local(&mut self, name: &str, ty: ValueType, offset: u32) {
@@ -3536,10 +3557,34 @@ impl Emitter {
             .insert(name.to_string(), (offset, ty));
     }
 
-    fn declare_local(&mut self, name: &str, ty: ValueType) -> u32 {
-        let offset = self.reserve_locals(8);
-        self.bind_local(name, ty, offset);
-        offset
+    /// Keep the value in x0 in a frame slot until the current scope ends.
+    fn store_scoped_value(&mut self, rooted: bool) -> u32 {
+        let deferred_root = rooted
+            && self
+                .deferred_cells
+                .as_ref()
+                .is_some_and(|cells| cells.depth == self.cell_scope_bases.len());
+        if deferred_root {
+            // The entry code fills this slot before any branch or temporary
+            // runs. Use a slot no previous code can touch.
+            self.next_local_offset = self.max_local_offset;
+        }
+        let slot = self.reserve_locals(8);
+        if deferred_root {
+            self.deferred_cells
+                .as_mut()
+                .expect("deferred root cells")
+                .roots
+                .push(slot);
+            self.cell_slots.push(slot);
+            self.emit_store_cell(slot);
+        } else {
+            self.asm.store_local(Reg::X0, slot);
+            if rooted {
+                self.adopt_binding_root(slot);
+            }
+        }
+        slot
     }
 
     fn load_binding(&mut self, offset: u32) {
@@ -3603,6 +3648,21 @@ impl Emitter {
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        if matches!(
+            expr,
+            Expr::If { .. }
+                | Expr::Binary {
+                    op: BinaryOp::LogicalAnd | BinaryOp::LogicalOr,
+                    ..
+                }
+        ) {
+            self.with_deferred_cells(|emitter| emitter.expression_inner(expr))
+        } else {
+            self.expression_inner(expr)
+        }
+    }
+
+    fn expression_inner(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
         match expr {
             Expr::Int { value, .. } => {
                 self.asm.mov_imm64(Reg::X0, *value as u64);
@@ -8944,18 +9004,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             // fallback otherwise -- so unlike `get` this answers with the
             // value's own type. The fallback is only evaluated when it is
             // needed, which is what the stdlib's own definition does.
-            ("getOrElse", 3) | ("Map#getOrElse", 3) => {
-                let map_ty = self.expression(&arguments[0])?;
+            ("getOrElse", 3) | ("Map#getOrElse", 3) => self.with_deferred_cells(|emitter| {
+                let map_ty = emitter.expression(&arguments[0])?;
                 let (key_elem, value_elem) = match map_ty {
                     ValueType::Map(key, value) => (key, value),
                     ValueType::EmptyMap => {
-                        self.expression(&arguments[1])?;
-                        return Ok(Some(self.expression(&arguments[2])?));
+                        emitter.expression(&arguments[1])?;
+                        return Ok(Some(emitter.expression(&arguments[2])?));
                     }
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                self.push_rooted(Reg::X0);
-                let key_ty = self.expression(&arguments[1])?;
+                emitter.push_rooted(Reg::X0);
+                let key_ty = emitter.expression(&arguments[1])?;
                 if list_elem_of(key_ty) != Some(key_elem) {
                     return Err(unsupported(
                         arguments[1].span(),
@@ -8963,31 +9023,31 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     ));
                 }
                 if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
+                    emitter.emit_box_scalar();
                 }
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
-                self.emit_map_lookup(key_elem);
-                let absent = self.asm.new_label();
-                let end = self.asm.new_label();
+                emitter.asm.mov_reg(Reg::X1, Reg::X0);
+                emitter.pop_rooted(Reg::X0);
+                emitter.emit_map_lookup(key_elem);
+                let absent = emitter.asm.new_label();
+                let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
-                self.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 8);
+                emitter.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
+                emitter.emit_gc_load_ptr(Reg::X0, 8);
                 if is_boxed_scalar(value_ty) {
-                    self.emit_unbox_scalar();
+                    emitter.emit_unbox_scalar();
                 }
-                self.asm.branch(end, BranchKind::Unconditional);
-                self.asm.bind(absent);
-                let fallback_ty = self.expression(&arguments[2])?;
+                emitter.asm.branch(end, BranchKind::Unconditional);
+                emitter.asm.bind(absent);
+                let fallback_ty = emitter.expression(&arguments[2])?;
                 if !assignable(fallback_ty, value_ty) {
                     return Err(unsupported(
                         arguments[2].span(),
                         "a fallback of a different type than the map's values",
                     ));
                 }
-                self.asm.bind(end);
+                emitter.asm.bind(end);
                 Ok(Some(value_ty))
-            }
+            }),
             // `CommandLine#args()`: the arguments this binary was run with,
             // as a list of strings, taken from the `argv` the entry point
             // stashed. Skips element 0, the program name, like the
@@ -12271,11 +12331,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             let mut captured = Vec::with_capacity(arguments.len());
             for (param, argument) in lambda_params.iter().zip(arguments) {
                 let ty = self.expression(argument)?;
-                let slot = self.reserve_locals(8);
-                self.asm.store_local(Reg::X0, slot);
-                if is_heap_pointer(ty) {
-                    self.emit_root_frame_slot(slot);
-                }
+                let slot = self.store_scoped_value(is_heap_pointer(ty));
                 captured.push((param.clone(), slot, ty));
             }
             return Ok(Some(self.intern_lambda_capturing(
@@ -12319,11 +12375,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let mut captured = Vec::with_capacity(arguments.len());
         for (param, argument) in function.params.iter().zip(arguments) {
             let ty = self.expression(argument)?;
-            let slot = self.reserve_locals(8);
-            self.asm.store_local(Reg::X0, slot);
-            if is_heap_pointer(ty) {
-                self.emit_root_frame_slot(slot);
-            }
+            let slot = self.store_scoped_value(is_heap_pointer(ty));
             captured.push((param.clone(), slot, ty));
         }
         Ok(Some(self.intern_lambda_capturing(
@@ -13133,46 +13185,58 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
+            self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
+        } else {
+            self.statement_inner(expr)
+        }
+    }
+
+    fn with_deferred_cells<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
         let depth = self.cell_scope_bases.len();
-        if self.gc_gen.is_some()
-            && matches!(expr, Expr::If { .. } | Expr::While { .. })
-            && !self
+        if self.gc_gen.is_none()
+            || self
                 .deferred_cells
                 .as_ref()
                 .is_some_and(|cells| cells.depth == depth)
-            && let count @ 1.. = enclosing_scope_declarations(expr)
         {
-            // An unbraced declaration belongs to the enclosing scope. Give
-            // it one empty cell even if its initializer runs zero times or
-            // repeatedly. Reserve its frame slot before either branch can
-            // use it as temporary storage. Only the typed roots need entry code.
-            let first_offset = self.reserve_locals(count * 8);
+            return emit(self);
+        }
+        // A declaration in the enclosing scope gets one cell even if its
+        // initializer is conditional or runs on every iteration. Discover
+        // these roots while emitting the body, then wire up the entry jump.
+        let entry = self.asm.code.len();
+        self.asm.word(0xd503_201f); // nop
+        let body = self.asm.new_label();
+        self.asm.bind(body);
+        let outer = self.deferred_cells.replace(DeferredCells {
+            depth,
+            roots: Vec::new(),
+        });
+        let result = emit(self);
+        let cells =
+            std::mem::replace(&mut self.deferred_cells, outer).expect("deferred root cells");
+        let result = result?;
+        if !cells.roots.is_empty() {
             let init = self.asm.new_label();
-            let body = self.asm.new_label();
             let done = self.asm.new_label();
-            self.asm.branch(init, BranchKind::Unconditional);
-            self.asm.bind(body);
-            let outer = self.deferred_cells.replace(DeferredCells {
-                depth,
-                next_offset: first_offset,
-                roots: Vec::new(),
-            });
-            self.statement_inner(expr)?;
-            let cells =
-                std::mem::replace(&mut self.deferred_cells, outer).expect("deferred root cells");
-            debug_assert_eq!(cells.next_offset, first_offset + count * 8);
+            self.asm.patch_jump(entry, init);
             self.asm.branch(done, BranchKind::Unconditional);
             self.asm.bind(init);
+            self.asm.push(Reg::X0);
+            self.asm.mov_imm64(Reg::X0, 0);
             for offset in cells.roots {
-                self.asm.mov_imm64(Reg::X0, 0);
                 self.asm.store_local(Reg::X0, offset);
                 self.emit_adopt_cell(offset);
             }
+            self.asm.pop(Reg::X0);
             self.asm.branch(body, BranchKind::Unconditional);
             self.asm.bind(done);
-            return Ok(());
         }
-        self.statement_inner(expr)
+        Ok(result)
     }
 
     fn statement_inner(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
@@ -13217,13 +13281,6 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 mutable,
                 ..
             } => {
-                let deferred_offset = self.deferred_cells.as_mut()
-                    .filter(|cells| cells.depth == self.cell_scope_bases.len())
-                    .map(|cells| {
-                        let offset = cells.next_offset;
-                        cells.next_offset += 8;
-                        offset
-                    });
                 // Remember a string literal's text for the builtins that need
                 // it at compile time, and forget any older binding of this name
                 // so a shadowing one does not inherit the wrong text.
@@ -13378,13 +13435,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 // assignments are already in the tree, so the slot's type is
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
-                let offset = if let Some(offset) = deferred_offset {
-                    self.bind_local(name, ty, offset);
-                    offset
-                } else {
-                    self.declare_local(name, ty)
-                };
-                if *mutable && self.box_mutable_captures {
+                let boxed = *mutable && self.box_mutable_captures;
+                if boxed {
                     if is_heap_pointer(ty) {
                         self.push_rooted(Reg::X0);
                         self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
@@ -13395,18 +13447,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     } else {
                         self.emit_box_scalar();
                     }
-                    self.boxed_mutable_slots.insert(offset);
                 }
-                let rooted = is_heap_pointer(ty) || self.boxed_mutable_slots.contains(&offset);
-                if rooted && deferred_offset.is_some() {
-                    self.deferred_cells.as_mut().expect("deferred root cells").roots.push(offset);
-                    self.cell_slots.push(offset);
-                    self.emit_store_cell(offset);
-                } else {
-                    self.asm.store_local(Reg::X0, offset);
-                    if rooted {
-                        self.adopt_binding_root(offset);
-                    }
+                let offset = self.store_scoped_value(is_heap_pointer(ty) || boxed);
+                self.bind_local(name, ty, offset);
+                if boxed {
+                    self.boxed_mutable_slots.insert(offset);
                 }
                 Ok(())
             }
@@ -13530,26 +13575,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
 
 struct DeferredCells {
     depth: usize,
-    next_offset: u32,
     roots: Vec<u32>,
-}
-
-fn enclosing_scope_declarations(expr: &Expr) -> u32 {
-    match expr {
-        Expr::VarDecl { .. } => 1,
-        Expr::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            enclosing_scope_declarations(then_branch)
-                + else_branch
-                    .as_deref()
-                    .map_or(0, enclosing_scope_declarations)
-        }
-        Expr::While { body, .. } => enclosing_scope_declarations(body),
-        _ => 0,
-    }
 }
 
 /// Register every monomorphic, fully annotated top-level record
