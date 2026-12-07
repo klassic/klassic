@@ -768,6 +768,75 @@ println(substring(joined, 0, 4) == "pppp")
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
+fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
+    let source = r#"
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+def build(depth: Int): Tree =
+  if (depth == 0) Leaf(depth) else Branch(build(depth - 1), build(depth - 1))
+def nodes(tree: Tree): Int = tree match {
+  case Leaf(value) => value + 1
+  case Branch(left, right) => nodes(left) + nodes(right)
+}
+def doubles(input: String, steps: Int): String =
+  if (steps == 0) input else doubles(input + input, steps - 1)
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+def prime(input: String): Tree = {
+  val keep = Leaf(346)
+  val dead = build(16)
+  println(churn(input, 20000))
+  println(nodes(dead))
+  keep
+}
+val input = doubles("s", 13)
+val keep = prime(input)
+println(churn(input, 21000))
+sleep(100)
+println(nodes(keep))
+"#;
+    let input = write_source("sparse_old_page", source);
+    let executable = temp_path("sparse_old_page", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &["--gc-log-format=json", "--gc-verify"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"327680000\n65536\n344064000\n347\n");
+    let gc = json_gc_summary(&stderr);
+    let page_size = klassic_native::gc_abi::HEAP_PAGE_BYTES;
+    assert_eq!(gc["full_collections"], 0, "{gc:?}");
+    let page = gc["old_candidate_page"];
+    let live_bytes = gc["old_candidate_live_bytes"];
+    assert!(page > 0 && page.is_multiple_of(page_size), "{gc:?}");
+    assert!((1..=page_size / 4).contains(&live_bytes), "{gc:?}");
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
 fn native_allocating_child_reports_oom_for_live_old_data() {
     let source = "
         enum Chain { case End; case Link(text: String, prev: Chain) }
