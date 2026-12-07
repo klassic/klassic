@@ -29991,3 +29991,127 @@ println(n.values())
         assert_eq!(stdout, expected, "flags={flags:?}");
     }
 }
+
+/// The evaluator's output for `source`, and the native build's under the
+/// default collector and `--gc=generational`, each also with `--gc-stress`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic_{tag}_{stamp}.kl"));
+    fs::write(&source_path, source).expect("temp source file should write");
+    let expected = Command::new(klassic_bin())
+        .arg(source_path.to_str().expect("path should be utf-8"))
+        .output()
+        .expect("evaluator should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(expected.status.success());
+    let expected = String::from_utf8_lossy(&expected.stdout).into_owned();
+    for flags in [
+        vec![],
+        vec!["--gc-stress"],
+        vec!["--gc=generational"],
+        vec!["--gc=generational", "--gc-stress"],
+    ] {
+        let (stdout, _) = build_and_run_gc_program(source, &flags);
+        assert_eq!(stdout, expected, "flags={flags:?}");
+    }
+}
+
+/// Locals of a recursive function whose values live in static storage --
+/// an interpolated string, a record, a list literal, a `split` result --
+/// have one buffer per binding site, shared by every activation. Read after
+/// the recursive call they used to hold the innermost call's value
+/// (`n=0` three times, `p 0 0`, a sum of 0). The call now saves and
+/// restores them.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_recursive_function_keeps_its_static_locals_across_the_call() {
+    assert_recursive_program_matches_evaluator(
+        "rec_static_locals",
+        concat!(
+            "def f(n: Int): Int = {\n",
+            "  val s = \"n=#{n}\"\n",
+            "  if (n <= 0) 0 else { val r = f(n - 1); println(s); r + 1 }\n",
+            "}\n",
+            "println(f(3))\n",
+            "def g(n: Int): Int = {\n",
+            "  val p = record { x: n; y: n * 2 }\n",
+            "  if (n <= 0) 0 else { val r = g(n - 1); println(\"p #{p.x} #{p.y}\"); r + p.x }\n",
+            "}\n",
+            "println(g(3))\n",
+            "def h(n: Int): Int = {\n",
+            "  val xs = [n, n + 1, n + 2]\n",
+            "  if (n <= 0) 0 else { val r = h(n - 1); println(\"xs #{xs}\"); r + head(xs) }\n",
+            "}\n",
+            "println(h(3))\n",
+            "def q(n: Int): Int = {\n",
+            "  val parts = split(\"a#{n},b#{n}\", \",\")\n",
+            "  if (n <= 0) 0 else { val r = q(n - 1); println(join(parts, \"|\")); r + size(parts) }\n",
+            "}\n",
+            "println(q(3))\n",
+        ),
+    );
+}
+
+/// The same through mutual recursion: `even` and `odd` each overwrite the
+/// other's buffers only through the other.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mutually_recursive_functions_keep_their_static_locals() {
+    assert_recursive_program_matches_evaluator(
+        "rec_mutual_locals",
+        concat!(
+            "def even(n: Int): Int = {\n",
+            "  val s = \"e#{n}\"\n",
+            "  if (n <= 0) 0 else { val r = odd(n - 1); println(s); r + 1 }\n",
+            "}\n",
+            "def odd(n: Int): Int = {\n",
+            "  val p = record { k: n; d: n * 10 }\n",
+            "  if (n <= 0) 0 else { val r = even(n - 1); println(\"o #{p.k} #{p.d}\"); r + p.k }\n",
+            "}\n",
+            "println(even(4))\n",
+        ),
+    );
+}
+
+/// A list literal cell that holds an enum is a collector root, and a loop
+/// local is bound once per iteration: the saved copy of the cell has to
+/// follow the object if the collector moves it during the call (hence the
+/// stress runs), and the loop local has to survive a call made in the same
+/// iteration.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
+    assert_recursive_program_matches_evaluator(
+        "rec_enum_loop_locals",
+        concat!(
+            "enum T { case L(v: Int); case N(l: T, r: T) }\n",
+            "def depth(t: T): Int = t match { case L(v) => v; case N(l, r) => depth(l) + depth(r) }\n",
+            "def build(n: Int): Int = {\n",
+            "  val parts = [L(n), L(n * 2)]\n",
+            "  if (n <= 0) 0 else {\n",
+            "    val r = build(n - 1)\n",
+            "    r + depth(N(head(parts), head(tail(parts))))\n",
+            "  }\n",
+            "}\n",
+            "println(build(5))\n",
+            "def loopy(n: Int): Int = {\n",
+            "  mutable i = 0\n",
+            "  mutable acc = 0\n",
+            "  while (i < 2) {\n",
+            "    val s = \"#{n}:#{i}\"\n",
+            "    if (n > 0) {\n",
+            "      acc += loopy(n - 1)\n",
+            "    }\n",
+            "    println(s)\n",
+            "    i += 1\n",
+            "  }\n",
+            "  acc + 1\n",
+            "}\n",
+            "println(loopy(2))\n",
+        ),
+    );
+}

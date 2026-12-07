@@ -9162,12 +9162,205 @@ impl NativeCodeGenerator {
                 ),
             ));
         }
+        if self.inside_recursive_function() && self.recursive_function_names.contains(name) {
+            return self.compile_call_preserving_frame_statics(&function, arguments, span);
+        }
+        self.compile_out_of_line_call(&function, arguments, span)
+    }
+
+    /// A call that can come back into the function being compiled, directly
+    /// or through others. Locals of that function whose values live in
+    /// static storage (interpolated strings, line lists, record and list
+    /// cells) have one buffer per binding site, shared by every activation,
+    /// so the inner activation would leave its own values there and a local
+    /// read after the call saw the innermost call's value. Their contents
+    /// are saved in this frame before the arguments are evaluated (the
+    /// arguments may be written into the same buffers) and put back after
+    /// the call: bytes as a heap string, cells in frame slots, both rooted
+    /// where they can hold a reference, since the collector may move what
+    /// a saved cell points at while the call runs.
+    fn compile_call_preserving_frame_statics(
+        &mut self,
+        function: &NativeFunction,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let statics = self.frame_statics();
+        if statics.is_empty() {
+            return self.compile_out_of_line_call(function, arguments, span);
+        }
+        self.push_scope();
+        let result_slot = match function.return_value {
+            NativeValue::Int | NativeValue::Bool | NativeValue::RuntimeDouble => {
+                Some(self.allocate_anonymous_slot(NativeValue::Int))
+            }
+            NativeValue::HeapPointer | NativeValue::HeapString => {
+                Some(self.allocate_anonymous_slot(function.return_value))
+            }
+            _ => None,
+        };
+        let saved: Vec<(FrameStatic, VarSlot)> = statics
+            .into_iter()
+            .map(|item| {
+                let kind = match item {
+                    FrameStatic::Bytes { .. } => NativeValue::HeapString,
+                    FrameStatic::Word {
+                        value: NativeValue::HeapPointer,
+                        ..
+                    } => NativeValue::HeapPointer,
+                    FrameStatic::Word { .. } => NativeValue::Int,
+                };
+                (item, self.allocate_anonymous_slot(kind))
+            })
+            .collect();
+        for (item, slot) in &saved {
+            match *item {
+                FrameStatic::Bytes { data, len } => {
+                    self.emit_runtime_string_to_heap_string(data, len);
+                }
+                FrameStatic::Word { cell, .. } => {
+                    self.asm.mov_data_addr(Reg::R10, cell);
+                    self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+                }
+            }
+            self.store_var_slot(*slot, Reg::Rax);
+        }
+        let result = match self.compile_out_of_line_call(function, arguments, span) {
+            Ok(result) => result,
+            Err(error) => {
+                self.pop_scope();
+                return Err(error);
+            }
+        };
+        if let Some(slot) = result_slot {
+            self.store_var_slot(slot, Reg::Rax);
+        }
+        for (item, slot) in &saved {
+            self.load_var_slot(Reg::Rax, *slot);
+            match *item {
+                FrameStatic::Bytes { data, len } => {
+                    let offset = self.asm.data_label_with_i64s(&[0]);
+                    self.emit_reset_runtime_buffer_offset_label(offset);
+                    self.emit_append_heap_string_to_runtime_buffer_offset_label(
+                        data,
+                        offset,
+                        span,
+                        "a string saved across a recursive call exceeds 65536 bytes",
+                    );
+                    self.emit_store_runtime_string_len_from_offset(len, offset);
+                }
+                FrameStatic::Word { cell, .. } => self.emit_store_rax_to_data_slot(cell),
+            }
+        }
+        if let Some(slot) = result_slot {
+            self.load_var_slot(Reg::Rax, slot);
+        }
+        self.pop_scope();
+        Ok(result)
+    }
+
+    /// The static storage behind the locals in scope in the function being
+    /// compiled (not the top-level values it captures, which an inner
+    /// activation cannot change), each buffer or cell once, in binding
+    /// order so that the emitted code does not depend on hash order.
+    fn frame_statics(&self) -> Vec<FrameStatic> {
+        let captured = self
+            .active_function_name
+            .as_ref()
+            .and_then(|name| self.functions.get(name))
+            .map(|function| function.captured_top_level_names.clone())
+            .unwrap_or_default();
+        let mut slots: Vec<VarSlot> = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.iter())
+            .filter(|(name, _)| !captured.contains(*name))
+            .map(|(_, slot)| *slot)
+            .collect();
+        slots.sort_by_key(|slot| slot.id);
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for slot in slots {
+            self.collect_frame_statics(slot.value, &mut out, &mut seen);
+        }
+        out
+    }
+
+    fn collect_frame_statics(
+        &self,
+        value: NativeValue,
+        out: &mut Vec<FrameStatic>,
+        seen: &mut HashSet<(u8, usize)>,
+    ) {
+        match value {
+            NativeValue::RuntimeString { data, len }
+            | NativeValue::RuntimeLinesList { data, len } => {
+                if seen.insert((0, data.0)) {
+                    out.push(FrameStatic::Bytes { data, len });
+                }
+            }
+            NativeValue::RuntimeList { label } => {
+                if !seen.insert((1, label.0)) {
+                    return;
+                }
+                let list = &self.runtime_lists[label.0];
+                if let RuntimeListLength::Dynamic(cell) = list.length
+                    && seen.insert((3, cell.0))
+                {
+                    out.push(FrameStatic::Word {
+                        cell,
+                        value: NativeValue::Int,
+                    });
+                }
+                let elements = list.elements.clone();
+                for element in elements {
+                    match element {
+                        CompiledLiteralValue::Native(value) => {
+                            self.collect_frame_statics(value, out, seen)
+                        }
+                        CompiledLiteralValue::Scalar { value, slot } => {
+                            if seen.insert((3, slot.0)) {
+                                out.push(FrameStatic::Word { cell: slot, value });
+                            }
+                        }
+                    }
+                }
+            }
+            NativeValue::RuntimeRecord { label } => {
+                if !seen.insert((2, label.0)) {
+                    return;
+                }
+                let fields = self.runtime_records[label.0].fields.clone();
+                for (_, field) in fields {
+                    match field {
+                        RuntimeRecordField::Static(_) => {}
+                        RuntimeRecordField::Runtime(value) => {
+                            self.collect_frame_statics(value, out, seen)
+                        }
+                        RuntimeRecordField::Scalar { value, slot } => {
+                            if seen.insert((3, slot.0)) {
+                                out.push(FrameStatic::Word { cell: slot, value });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn compile_out_of_line_call(
+        &mut self,
+        function: &NativeFunction,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
         if function
             .param_values
             .iter()
             .any(|value| matches!(value, NativeValue::HeapPointer | NativeValue::HeapString))
         {
-            return self.compile_pointer_abi_function_call(&function, arguments, span);
+            return self.compile_pointer_abi_function_call(function, arguments, span);
         }
         let mut staged_runtime_arguments = Vec::new();
         let mut staged_record_arguments = Vec::new();
@@ -42360,6 +42553,16 @@ struct VarSlot {
     id: usize,
     offset: i32,
     value: NativeValue,
+}
+
+/// Static storage that a recursive call would overwrite
+/// (`compile_call_preserving_frame_statics`).
+#[derive(Clone, Copy, Debug)]
+enum FrameStatic {
+    /// A string or line-list buffer and its length cell.
+    Bytes { data: DataLabel, len: DataLabel },
+    /// One qword cell: a record field, list element or list length.
+    Word { cell: DataLabel, value: NativeValue },
 }
 
 #[derive(Clone, Debug)]

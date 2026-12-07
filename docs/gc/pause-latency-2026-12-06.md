@@ -276,6 +276,29 @@ CPU busy, relocation pause at most 18.7 us there). Wall times on this busy
 host do not resolve a difference from the pre-assist figures (2.3 s for
 `latency-old-pressure` was read in a quieter session); no A/B was run.
 
+## Update 2026-12-07: first pause times on arm64 hardware
+
+`docs/gc/repro/pause-report.sh 3` ran in the `test-macos` job of CI run
+47772065842 (GitHub `macos-26-arm64` runner, Darwin arm64, commit
+`cda7c42`). It is a shared virtual machine and the Mach-O clock reads in
+whole microseconds, so a sample below 1 us reads 0 or 1000 ns. The Mach-O
+port has no worker thread: every allocation that leaves its TLAB while a
+phase is open runs a mutator quantum, which is why the sample counts are in
+the millions. Three runs each, every output correct, `objects == published`:
+
+| Workload | Pauses per run | <= 1 us | <= 10 us | <= 100 us | <= 1 ms | > 1 ms | max (three runs) | relocation max | total per run |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-churn` | 7397738 | 99.97 % | 1074-1610 | 182-275 | 1-8 | 0, 4, 1 | 0.43, 9.5, 2.1 ms | 5-11 us | 509-535 ms |
+| `latency-deep-stack` | 924796 | 99.99 % | 33-37 | 14-21 | 2 | 0 | 0.20-0.23 ms | 196-228 us | 58-62 ms |
+| `latency-old-pressure` | 6342790 | 99.57 % | 26806-27005 | 245-344 | 4-15 | 0, 0, 3 | 0.23, 0.49, 3.7 ms | 7-44 us | 521-530 ms |
+
+The largest samples are mutator quanta (`max_quantum_ns`); on
+`latency-deep-stack` they are relocation pauses, which forward the shadow
+stack of 5000 frames inside the pause on this port. Samples above 1 ms
+appeared in some runs and not in others with identical work, the signature
+of the host rather than of the collector, but nothing here separates the
+two. This is a first reading, not the spec's section 11 measurement.
+
 ## Update 2026-12-07 (later): OS threads and weak handles
 
 `thread` bodies are OS threads under `--gc=generational` on Linux x86-64,
@@ -341,9 +364,12 @@ noise (15-18 us and 19-23 us in both builds).
   hardware it has only been checked for correctness: the three
   `aarch64_macho` tests (evaluator equality, `--gc-stress`, `--gc-log`
   invariants) run the image itself on the GitHub `macos-26-arm64` runner
-  since 2026-12-07 and pass. No pause time was measured there; the unicorn
+  since 2026-12-07 and pass. Pause times there are in the arm64 update
+  above: one CI run, a shared virtual machine, a 1 us clock. The unicorn
   emulator used on Linux (`tools/run-macho-aarch64.py`) has a synthetic
-  clock, so its pause times are not measurements either.
+  clock, so its pause times are not measurements.
+- `latency-live-burst` runs out of memory on the Mach-O port (it did so
+  before the assist changes too), so the arm64 table lacks it.
 - The workloads are enum trees and heap strings: the only values that reach
   this heap. Lists, maps, sets and records are not managed objects yet.
 - Threads never run managed code in parallel: one holds the mutator lock at

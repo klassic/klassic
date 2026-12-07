@@ -3196,3 +3196,14 @@ the last eighth of the semispace), so that workload abandons no mark. The
 relocation assist is paced by the backlog (`worker::unless_behind`: free
 pages below twice the unscanned pages plus a margin), not by a fixed share
 of to-space, so programs whose worker keeps up are not assisted at all.
+
+A call that can re-enter the function being compiled (both in
+`recursive_function_names`) now preserves the static storage of that
+function's locals: interpolated strings, line lists, and the cells of
+record and list literals have one buffer per binding site, so an inner
+activation overwrote them and a local read after a recursive call held the
+innermost call's value. `compile_call_preserving_frame_statics` copies the
+bytes into a heap string and the cells into frame slots (rooted when they
+hold a reference) before evaluating the arguments, and copies them back
+after the call. The Linux and Windows x86-64 paths share it; the Mach-O
+backend did not have the defect.

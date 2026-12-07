@@ -354,20 +354,22 @@ fn static_storage_is_private_to_each_thread() {
 fn a_string_variable_of_the_main_program_stays_shared() {
     // Its buffer is static data too, but there is one such variable, so it
     // is kept out of the per-thread images; a list variable is not, and
-    // assigning it once a thread shares it is refused, not miscompiled.
+    // assigning it once a thread shares it is refused, not miscompiled. The
+    // sleeps are 800 ms apart: 200 ms let the evaluator thread start late on
+    // a busy host.
     let source = "mutable label = \"m\"\n\
                   val fixed = [1, 2]\n\
                   thread(() => {\n\
                     label = label + \"+t\"\n\
                     println(\"thread \" + label)\n\
                     println(fixed)\n\
-                    sleep(400)\n\
+                    sleep(1600)\n\
                     println(\"thread again \" + label)\n\
                   })\n\
-                  sleep(200)\n\
+                  sleep(800)\n\
                   label = label + \"+m\"\n\
                   println(\"main \" + label)\n\
-                  sleep(400)\n";
+                  sleep(1600)\n";
     assert_eq!(
         matches_evaluator("thr_shared_string", source),
         "thread m+t\n[1, 2]\nmain m+t+m\nthread again m+t+m\n"
