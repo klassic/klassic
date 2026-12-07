@@ -292,10 +292,30 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);
     a.call_label(l.publish_pending);
+    let walk_heap = a.create_text_label();
+    if l.verify_heap {
+        super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 0);
+        super::lea_rt(a, R::V7, super::L.verify_starts as usize);
+        a.mov_imm64(R::V1, super::MBITS_WORDS);
+        a.call_label(l.zero);
+    }
+    a.call_label(walk_heap);
+    if l.verify_heap {
+        super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 1);
+        a.call_label(walk_heap);
+        verify_remembered(a, l);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
+    super::worker::unlock(a, l);
+    a.pop_reg(R::V3);
+    a.ret();
+
     let pages = a.create_text_label();
     let verify_range = a.create_text_label();
-    let next_page = a.create_text_label();
     let done = a.create_text_label();
+    a.bind_text_label(walk_heap);
     // Walk the current semispace: the TLAB's pages [space_base, next_page)
     // and the worker's pages [copy_low, space_end).
     a.load_ptr_disp32(R::V9, R::V3, d(RT_SPACE_BASE)); // page index
@@ -328,7 +348,6 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.load_ptr_disp32(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
     a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.call_label(verify_range);
-    a.bind_text_label(next_page);
     a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(pages);
@@ -344,13 +363,6 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.call_label(verify_range);
     a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_objects)), R::V10);
     a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_verified)), R::V11);
-    if l.verify_heap {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, l.fail);
-    }
-    super::worker::unlock(a, l);
-    a.pop_reg(R::V3);
     a.ret();
 
     // V6..V7 = occupied extent in heap offsets, V10/V11 = running counts.
@@ -395,8 +407,157 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.mov_imm64(R::V2, 16);
     a.bind_text_label(sized);
     a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
+    if l.verify_heap {
+        verify_object(a, l);
+    }
     a.add_reg_reg(R::V6, R::V2);
     a.jmp_label(verify_range);
     a.bind_text_label(complete);
     a.ret();
+}
+
+/// Object-start bitmap address and bit for a heap payload offset.
+/// Clobbers the shift-count register V1.
+fn verify_start_bit<E: PortableAsm>(a: &mut E, offset: R, address: R, mask: R) {
+    a.mov_reg_reg(R::V1, offset);
+    a.shr_reg_imm8(R::V1, 4);
+    a.and_reg_imm32(R::V1, 63);
+    a.mov_imm64(mask, 1);
+    a.shl_reg_count(mask);
+    a.mov_reg_reg(address, offset);
+    a.shr_reg_imm8(address, 10);
+    a.shl_reg_imm8(address, 3);
+    a.add_reg_reg(address, R::V3);
+    a.add_reg_imm32(address, d(super::L.verify_starts as usize));
+}
+
+/// At exit, first index every active object by its payload address, then
+/// validate pointer fields against that complete inventory. V1 = header
+/// address, V2 = footprint, V6 = header offset. Preserves the walk state.
+fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    use super::copy::{HEADER, PAYLOAD};
+
+    let scan = a.create_text_label();
+    let field = a.create_text_label();
+    let next = a.create_text_label();
+    let restore = a.create_text_label();
+    let done = a.create_text_label();
+    a.push_reg(R::V1);
+    a.push_reg(R::V2);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, verify_fields)));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, scan);
+    // A lost relocation attempt leaves a published filler with identity zero.
+    a.load_ptr_disp32(R::V0, R::V1, d(offset_of!(ObjectHeader, state)));
+    a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(R::V0, HEADER);
+    verify_start_bit(a, R::V0, R::V0, R::V2);
+    a.load_ptr_disp32(R::V1, R::V0, 0);
+    a.or_reg_reg(R::V1, R::V2);
+    a.store_ptr_disp32(R::V0, 0, R::V1);
+    a.jmp_label(done);
+
+    a.bind_text_label(scan);
+    a.load_ptr_disp32(R::V0, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.cmp_reg_imm8(R::V0, 1);
+    a.jcc_label(C::Equal, done);
+    for reg in [R::V8, R::V9, R::V10] {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(R::V8, R::V1);
+    a.add_reg_imm32(R::V8, HEADER);
+    a.load_ptr_disp32(R::V9, R::V8, PAYLOAD);
+    a.and_reg_imm32(R::V9, -8);
+    a.add_reg_reg(R::V9, R::V8);
+    a.cmp_reg_imm8(R::V0, 4);
+    a.jcc_label(C::NotEqual, field);
+    a.add_reg_imm32(R::V8, 8); // the list length is a scalar
+    a.bind_text_label(field);
+    a.cmp_reg_reg(R::V8, R::V9);
+    a.jcc_label(C::AboveOrEqual, restore);
+    a.load_ptr_disp32(R::V0, R::V8, 0);
+    verify_reference(a, l, next, false);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, 8);
+    a.jmp_label(field);
+    a.bind_text_label(restore);
+    for reg in [R::V10, R::V9, R::V8] {
+        a.pop_reg(reg);
+    }
+    a.bind_text_label(done);
+    a.pop_reg(R::V2);
+    a.pop_reg(R::V1);
+}
+
+/// Verify every slot still tracked by the current remembered set. Dead
+/// Old holders can stay resident with untracked stale Young references.
+fn verify_remembered<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let entry = a.create_text_label();
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V8, R::V3, d(super::RT_REMSET_BASE));
+    a.add_reg_reg(R::V8, R::V3);
+    a.load_ptr_disp32(R::V9, R::V3, d(super::RT_REMSET_LEN));
+    a.cmp_reg_imm32(R::V9, super::REMSET_ENTRIES as i32);
+    a.jcc_label(C::Above, l.fail);
+    a.bind_text_label(entry);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V2, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V1, super::copy::HEADER);
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::Below, l.fail);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::AboveOrEqual, l.fail);
+    a.load_ptr_disp32(R::V0, R::V0, 0);
+    verify_reference(a, l, next, true);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, 8);
+    a.sub_reg_imm8(R::V9, 1);
+    a.jmp_label(entry);
+    a.bind_text_label(done);
+}
+
+/// V0 = field bits. Clobbers V0, V1, V2, V10. An ordinary field check
+/// takes V6 = holder offset. Only the remembered set can prove which
+/// Old-to-Young slots are still tracked after dropping dead holders.
+fn verify_reference<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    done: E::TextLabel,
+    remembered: bool,
+) {
+    let external = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.bt_reg_imm8(R::V0, 0);
+    a.jcc_label(C::Below, external);
+    super::fields::field_offset(a, R::V0, R::V2, l.fail);
+    if !remembered {
+        let check = a.create_text_label();
+        a.cmp_reg_imm32(R::V6, super::YOUNG_END as i32);
+        a.jcc_label(C::Below, check);
+        a.cmp_reg_imm32(R::V2, super::YOUNG_END as i32);
+        a.jcc_label(C::Below, done);
+        a.bind_text_label(check);
+    }
+    verify_start_bit(a, R::V2, R::V0, R::V10);
+    a.load_ptr_disp32(R::V1, R::V0, 0);
+    a.test_reg_reg(R::V1, R::V10);
+    a.jcc_label(C::Equal, l.fail);
+    a.jmp_label(done);
+    a.bind_text_label(external);
+    a.shr_reg_imm8(R::V0, 1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, l.fail);
+    super::fields::heap_offset(a, R::V0, R::V2, done);
+    a.jmp_label(l.fail);
 }

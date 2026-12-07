@@ -397,6 +397,29 @@ fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
 }
 
 #[test]
+fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+
+    fn corrupt(g: &mut NativeCodeGenerator, ptr_bytes: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, ptr_bytes, 0);
+        h.alloc(2, ptr_bytes, 1);
+        h.value(Src::Raw(0));
+        h.g.add_reg_imm32(R::V0, 16); // aligned, but not an object start
+        h.keep(2);
+        h.store(Src::Raw(1), 0, Src::Raw(2), true);
+    }
+
+    for size in [32, HEAP_PAGE_BYTES] {
+        let output = super::run_output(corrupt, size, false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}
+
+#[test]
 fn heap_verification_rejects_corrupt_young_and_old_headers() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
     use crate::portable_asm::{PortableAsm, Reg as R};

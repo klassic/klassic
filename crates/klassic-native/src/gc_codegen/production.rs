@@ -116,6 +116,7 @@ struct Runtime {
     verified: u64,
     old_objects: u64,
     old_verified: u64,
+    verify_fields: u64,
     pages_used: u64,
     space_base: u64,
     space_end: u64,
@@ -334,6 +335,7 @@ struct Layout {
     rbits: u64,
     mbits: u64,
     mstack: u64,
+    verify_starts: u64,
     total: u64,
 }
 
@@ -355,7 +357,8 @@ const fn layout() -> Layout {
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
-    let total = round_up(mstack + MSTACK_ENTRIES * 8, 4096);
+    let verify_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let total = round_up(verify_starts + MBITS_WORDS * 8, 4096);
     Layout {
         pages,
         starts,
@@ -369,6 +372,7 @@ const fn layout() -> Layout {
         rbits,
         mbits,
         mstack,
+        verify_starts,
         total,
     }
 }
