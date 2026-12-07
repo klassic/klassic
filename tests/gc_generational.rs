@@ -112,7 +112,8 @@ fn assert_pause_samples(stderr: &str) -> u64 {
                 .and_then(|fields| fields.split_once(r#", "park_ns":"#))
                 .expect("park sample");
             assert!(slot.parse::<u64>().expect("mutator slot") < 64);
-            assert!(duration.parse::<u64>().expect("park duration") > 0);
+            // Start and end can fall on the same tick of the platform clock.
+            duration.parse::<u64>().expect("park duration");
             parks += 1;
             continue;
         }
@@ -136,6 +137,22 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     assert_eq!(summary["park_samples"], parks);
     assert!(count > 0);
     parks
+}
+
+#[test]
+fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
+    let log = concat!(
+        r#"{"collector":"generational","event":"summary","collections":1,"pauses":1,"min_pause_ns":4000,"max_pause_ns":4000,"#,
+        r#""pause_samples":1,"pause_samples_dropped":0,"global_stops":1,"safepoint_total_ns":2000,"stopped_total_ns":4000,"park_samples":2,"park_samples_dropped":0}"#,
+        "\n",
+        r#"{"collector":"generational","event":"pause","safepoint_ns":2000, "stopped_ns":4000}"#,
+        "\n",
+        r#"{"collector":"generational","event":"park","mutator_slot":1, "park_ns":0}"#,
+        "\n",
+        r#"{"collector":"generational","event":"park","mutator_slot":2, "park_ns":5000}"#,
+        "\n",
+    );
+    assert_eq!(assert_pause_samples(log), 2);
 }
 
 const GC_JSON_SOURCE: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -615,7 +632,7 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
 ))]
 #[test]
 fn native_old_mark_reuses_and_splits_large_extents() {
-    let source = r#"
+    let definitions = r#"
 enum Holder { case Text(bytes: String) }
 def dbl(s: String, n: Int): String = {
     mutable value = s
@@ -626,7 +643,6 @@ def dbl(s: String, n: Int): String = {
     }
     value
 }
-def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
 def churn(part: String): Int = {
     mutable total = 0
     mutable i = 0
@@ -637,17 +653,42 @@ def churn(part: String): Int = {
     }
     total
 }
+"#;
+    let source = format!(
+        r#"{definitions}
+def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
 val keep = dbl("kept", 20)
 val dropped = abandoned()
 val part = dbl("x", 15)
 println(churn(part))
 println(weakAlive(dropped))
 println(keep == dbl("kept", 20))
-"#;
+"#
+    );
     let mut flags = vec!["--gc-log", "--gc-verify"];
     if cfg!(target_os = "linux") {
         flags.push("--gc-uncommit-delay-ms=0");
     }
+    let run_fixture = |program: &str| {
+        let input = write_source("old_extents", program);
+        let executable = temp_path("old_extents", if cfg!(windows) { "exe" } else { "bin" });
+        let result = build(&flags, &input, &executable);
+        let _ = fs::remove_file(input);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let _ = fs::remove_file(executable);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success(),
+            "{stderr}\n{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        (run.stdout, gc_stats(&stderr))
+    };
     for replacement in [
         None,
         Some(("r", 23, 8_388_608, false)),
@@ -667,24 +708,7 @@ println(length(pad1) + length(pad2))
         } else {
             source.to_owned()
         };
-        let input = write_source("old_extents", &program);
-        let executable = temp_path("old_extents", if cfg!(windows) { "exe" } else { "bin" });
-        let result = build(&flags, &input, &executable);
-        let _ = fs::remove_file(input);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
-        let _ = fs::remove_file(executable);
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(
-            run.status.success(),
-            "replacement {replacement:?}: {stderr}\n{}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let stats = gc_stats(&stderr);
+        let (stdout, stats) = run_fixture(&program);
         if cfg!(target_os = "linux") {
             let discarded = stats["discarded_dead_old_bytes"];
             let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
@@ -695,7 +719,7 @@ println(length(pad1) + length(pad2))
         }
         if let Some((_, _, expected_bytes, split)) = replacement {
             assert_eq!(
-                run.stdout,
+                stdout,
                 format!("150732800\nfalse\ntrue\n{expected_bytes}\ntrue\n46137344\n").as_bytes()
             );
             assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
@@ -704,10 +728,36 @@ println(length(pad1) + length(pad2))
                 assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");
             }
         } else {
-            assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
+            assert_eq!(stdout, b"150732800\nfalse\ntrue\n");
             assert_eq!(stats["full_collections"], 0, "{stats:?}");
         }
     }
+
+    // Age the seed before creating the Old tail so a later promotion
+    // cannot append it after the dead extent.
+    let tail = format!(
+        r#"{definitions}
+def abandonTail(): Weak<Holder> = weakRef(Text(dbl("ddddd", 20)))
+val seed = dbl("s", 15)
+println(churn(seed))
+val keep = dbl("ppppppp", 21)
+val released = abandonTail()
+println(churn(seed))
+sleep(30)
+println(weakAlive(released))
+val joined = keep + keep
+println(length(keep))
+println(length(joined))
+println(substring(joined, 0, 4) == "pppp")
+"#
+    );
+    let (stdout, stats) = run_fixture(&tail);
+    assert_eq!(
+        stdout,
+        b"150732800\n150732800\nfalse\n14680064\n29360128\ntrue\n"
+    );
+    assert!(stats["old_trimmed_bytes"] > 0, "{stats:?}");
+    assert_eq!(stats["full_collections"], 0, "{stats:?}");
 }
 
 #[cfg(any(

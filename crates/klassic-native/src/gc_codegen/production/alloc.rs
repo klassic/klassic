@@ -418,11 +418,14 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.ret();
     // Old is full: force one full collection, then the object must fit.
     a.bind_text_label(collect);
-    // Finish background reclamation before deciding whether another flip
-    // is necessary. It may already have an exact-size extent for this request.
+    // Finish reclamation before forcing a flip. A prepared extent may
+    // satisfy the request itself or extend the bump room at the tail.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, wait);
+    a.call_label(l.trim_old_tail);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, attempt);
     super::threads::LARGE_RETRY.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, l.old_full);

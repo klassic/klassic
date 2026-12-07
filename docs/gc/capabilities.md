@@ -1980,8 +1980,10 @@ No latency or real Windows conformance claim follows from API-model execution.
   without imports preserve the earlier zero-fill-only layout.
 - ARM64 import calls use ADRP/ADD/LDR/BLR through x16. The assembler deduplicates
   repeated symbol references. The clock uses `_clock_gettime` with Darwin's
-  `CLOCK_MONOTONIC = 6`, stack-local timespec storage, and checked nanosecond
-  conversion. It saves volatile GPRs, all vector registers and FP/LR around the
+  `CLOCK_MONOTONIC_RAW = 4`, stack-local timespec storage, and checked nanosecond
+  conversion. The raw clock uses Mach ticks with finer resolution than Darwin's
+  microsecond `CLOCK_MONOTONIC`. Equal readings still produce a valid zero-duration
+  sample. It saves volatile GPRs, all vector registers and FP/LR around the
   foreign call. API failure or invalid/overflowing time aborts with a diagnostic
   instead of publishing a zero timestamp.
 - The AArch64 GC's `timing = false` and clock stub are removed. A cross-host

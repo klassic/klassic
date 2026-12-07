@@ -21,7 +21,7 @@ const STEP_OBJECTS: u64 = 1024;
 
 /// Jump to `target` when this allocation can carry a mark into a Young flip.
 /// Call after any pending phase has finished adding promotions to Old.
-fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+pub(super) fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     let full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);

@@ -64,7 +64,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V0, R::V3, descriptor);
     a.push_reg(R::V0);
     // Work the previous cycle left is done before the pause, as a stall.
+    trim_for_promotion_reserve(a, l);
     super::stall::emit(a, l);
+    trim_for_promotion_reserve(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);
@@ -244,6 +246,18 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
+}
+
+/// Make cleared tail bytes available to the promotion reserve before the
+/// stop. Check again after stalling, since a job may have prepared the tail.
+fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    super::stall::unless_full(a, done);
+    a.call_label(l.trim_old_tail);
+    a.bind_text_label(done);
 }
 
 fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {

@@ -7,7 +7,8 @@
 //! with a fresh object identity. RawBytes adds no remembered slots.
 use super::{
     L, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID, RT_OLD_BASE,
-    RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark, starts, store_rt_imm, threads,
+    RT_OLD_TOP, RT_PHASE_OPEN, RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark,
+    starts, store_rt_imm, threads,
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -22,6 +23,7 @@ const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
+pub(super) const TRIMMED: usize = offset_of!(Runtime, old_trimmed_bytes);
 pub(super) const RAW_BYTES: i8 = 1;
 const CLEAR_BIT: i32 = 1;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
@@ -309,12 +311,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V6);
     a.jmp_label(scan);
     a.bind_text_label(exact);
-    a.sub_reg_imm8(R::V8, 1);
-    a.store_ptr_disp32(R::V3, d(LEN), R::V8);
-    a.shl_reg_imm8(R::V8, 3);
-    a.add_reg_reg(R::V8, R::V3);
-    a.load_ptr_disp32(R::V0, R::V8, EXTENTS);
-    a.store_ptr_disp32(R::V1, EXTENTS, R::V0);
+    remove_extent(a);
     a.jmp_label(reused);
 
     a.bind_text_label(split);
@@ -343,6 +340,85 @@ pub(super) fn take_extent<E: PortableAsm>(
     copy::bump(a, REUSED, R::V0);
     a.jmp_label(found);
     a.bind_text_label(miss);
+}
+
+/// Remove the pool entry at V1 + EXTENTS. V8 is the current pool length.
+fn remove_extent<E: PortableAsm>(a: &mut E) {
+    a.sub_reg_imm8(R::V8, 1);
+    a.store_ptr_disp32(R::V3, d(LEN), R::V8);
+    a.shl_reg_imm8(R::V8, 3);
+    a.add_reg_reg(R::V8, R::V3);
+    a.load_ptr_disp32(R::V0, R::V8, EXTENTS);
+    a.store_ptr_disp32(R::V1, EXTENTS, R::V0);
+}
+
+/// Return one cleared trailing extent to the Old bump allocator. The
+/// mutator holds the registry gate, and an idle phase and reclaim job
+/// exclude worker reservations and pool changes. Returns 1 on a trim.
+pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let scan = a.create_text_label();
+    let miss = a.create_text_label();
+    let bounded = a.create_text_label();
+    a.bind_text_label(l.trim_old_tail);
+    for field in [RT_PHASE_OPEN, RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, miss);
+    }
+    a.load_ptr_disp32(R::V8, R::V3, d(LEN));
+    a.mov_reg_reg(R::V9, R::V8);
+    a.bind_text_label(scan);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, miss);
+    a.sub_reg_imm8(R::V9, 1);
+    a.mov_reg_reg(R::V1, R::V9);
+    a.shl_reg_imm8(R::V1, 3);
+    a.add_reg_reg(R::V1, R::V3);
+    a.load_ptr_disp32(R::V6, R::V1, EXTENTS);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V6);
+    a.load_ptr_disp32(R::V0, R::V7, PAYLOAD);
+    copy::footprint(a, R::V2, R::V0);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_reg(R::V0, R::V2);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_OLD_TOP));
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, scan);
+    remove_extent(a);
+
+    // The payload was already cleared. Retire the directory entry and
+    // object start, then clear the header before exposing the bump room.
+    directory_entry(a, R::V6, R::V9);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V9, 8, R::V0);
+    a.push_reg(R::V6);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(R::V0, HEADER);
+    a.shl_reg_imm8(R::V0, 16);
+    starts::unpublish(a, l.worker.is_some());
+    a.pop_reg(R::V6);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V6);
+    a.mov_imm64(R::V1, (HEADER / 8) as u64);
+    a.call_label(l.zero);
+    if l.discard_payload.is_some() {
+        // Future bump allocations may write into pages discarded by
+        // the previous mark. They must be eligible for discard again.
+        forget_discarded_pages(a, R::V6, R::V2);
+    }
+    let mark_limit = d(offset_of!(Runtime, old_mark_limit));
+    a.load_ptr_disp32(R::V0, R::V3, mark_limit);
+    a.cmp_reg_reg(R::V6, R::V0);
+    a.jcc_label(C::AboveOrEqual, bounded);
+    a.store_ptr_disp32(R::V3, mark_limit, R::V6);
+    a.bind_text_label(bounded);
+    a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V6);
+    a.add_shared_word(R::V3, d(TRIMMED), R::V2, R::V0);
+    a.mov_imm64(R::V0, 1);
+    a.ret();
+    a.bind_text_label(miss);
+    a.mov_imm64(R::V0, 0);
+    a.ret();
 }
 
 /// Clear the discard stamps of the pages the caller will write.

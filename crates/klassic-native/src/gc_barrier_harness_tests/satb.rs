@@ -388,6 +388,86 @@ fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
 }
 
 #[test]
+fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
+    const MIB: u64 = 1024 * 1024;
+    const LATE_HOLDER: u32 = 4;
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 31 * MIB, A);
+        h.set_scalar(Src::Raw(A), 0, 149);
+        h.root(A);
+        h.report("live_before", |h| h.value(Src::Root(A)));
+        h.alloc(1, 25 * MIB, B);
+        h.report("old_tail", |h| h.value(Src::Raw(B)));
+        h.set_scalar(Src::Raw(B), 0, 251);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        if mode == 0 {
+            // Young's footprint exceeds the original 8 MiB Old headroom.
+            h.repeat(100, |h| h.alloc(1, 96 * 1024, C));
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.report_counter("young_footprint", Counter::YoungFromBytes);
+        } else if mode == 2 {
+            // A later live object turns the prepared tail into an interior
+            // hole before the new request reaches the slow path.
+            h.alloc(2, MIB, LATE_HOLDER);
+            h.store(Src::Raw(LATE_HOLDER), 0, Src::Root(A), true);
+            h.root(LATE_HOLDER);
+        }
+        // This request fits neither the original tail room nor the cleared
+        // extent by itself. Bumping from their combined start can fit it.
+        h.alloc(1, 30 * MIB, C);
+        h.report("new_allocation", |h| h.value(Src::Raw(C)));
+        h.report("initial_word", |h| h.load(Src::Raw(C), 0));
+        h.root(C);
+        h.report("live_after", |h| h.value(Src::Root(A)));
+        h.report("live_value", |h| h.load(Src::Root(A), 0));
+        h.report("old_weak", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report_counter("full", Counter::FullCollections);
+        if mode == 2 {
+            h.report("late_holder_edge", |h| {
+                h.field_is(Src::Root(LATE_HOLDER), 0, Src::Root(A))
+            });
+        }
+    }
+
+    for mode in [0, 1, 2] {
+        let output = super::observe(super::run_configured(probe, mode, false, true, true));
+        if mode == 0 {
+            assert!(
+                output.get("young_footprint") > (8 * MIB) as i64,
+                "{}",
+                output.text()
+            );
+        }
+        if mode == 2 {
+            assert_eq!(output.get("full"), 1, "{}", output.text());
+            assert_eq!(output.get("late_holder_edge"), 1);
+            assert_ne!(output.get("old_tail"), output.get("new_allocation"));
+        } else {
+            assert_eq!(output.get("full"), 0, "{}", output.text());
+            assert_eq!(output.get("live_before"), output.get("live_after"));
+            assert_eq!(output.get("old_tail"), output.get("new_allocation"));
+        }
+        assert_eq!(output.get("live_value"), 149);
+        assert_eq!(output.get("initial_word"), 0);
+        assert_eq!(output.get("old_weak"), 0);
+    }
+}
+
+#[test]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;

@@ -255,6 +255,7 @@ struct Runtime {
     old_split_allocations: u64,
     old_coalesced_extents: u64,
     old_hole_promotions: u64,
+    old_trimmed_bytes: u64,
     /// A mark cycle set bits the next reclamation job must clear.
     mbits_dirty: u64,
     cb_page: u64,
@@ -584,6 +585,7 @@ pub(crate) struct Labels<T> {
     alloc_raw: T,
     alloc_copy: T,
     fresh_identity: T,
+    trim_old_tail: T,
     collect: T,
     forward: T,
     cheney: T,
@@ -689,6 +691,7 @@ impl<T: Copy> Labels<T> {
             alloc_raw: create(),
             alloc_copy: create(),
             fresh_identity: create(),
+            trim_old_tail: create(),
             collect: create(),
             forward: create(),
             cheney: create(),
@@ -878,6 +881,7 @@ pub(crate) fn emit<E: PortableAsm>(
     worker::emit_worker(a, l, data.runtime);
     startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
+    old_reuse::emit_trim_tail(a, l);
     collect::emit_collect(a, l);
     reclaim::emit_reclaim(a, l);
     enums::emit_enums(a, l, data.runtime);

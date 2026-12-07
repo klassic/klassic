@@ -334,7 +334,7 @@ impl Assembler {
                     | (pair * 2),
             );
         }
-        self.mov_imm64(Reg::X0, 6); // Darwin CLOCK_MONOTONIC, not Linux's clock id
+        self.mov_imm64(Reg::X0, 4); // Darwin CLOCK_MONOTONIC_RAW
         self.add_reg_sp_imm(Reg::X1, 656);
         self.call_import(macho::ImportSymbol::ClockGettime);
         self.word(0x2a00_03e0); // mov w0, w0: C int result's upper half is unspecified
