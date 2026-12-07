@@ -3,8 +3,50 @@ name: CI
 on:
   pull_request:
   push:
+  workflow_dispatch:
+    inputs:
+      gc_performance:
+        description: Collect long GC traces on GitHub-hosted runners
+        type: boolean
+        default: false
 
 jobs:
+  gc-performance:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            python: python3
+            compiler: target/release/klassic
+          - runner: windows-latest
+            python: python
+            compiler: target/release/klassic.exe
+          - runner: macos-latest
+            python: python3
+            compiler: target/release/klassic
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compiler
+        run: cargo build --release
+      - name: Measure native collector
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
+          ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
+      - name: Upload GC performance traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-performance-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/klassic-gc-performance/*.json
+            ${{ runner.temp }}/klassic-gc-performance/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/*.kl
+
   test:
     runs-on: ubuntu-latest
     steps:

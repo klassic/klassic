@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Measure the direct collector on a standard GitHub-hosted runner."""
+
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+from time import perf_counter
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("output", type=Path)
+    arguments = parser.parse_args()
+    compiler = arguments.compiler.resolve()
+    output = arguments.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    source = output / "parallel-load.kl"
+    workload = (here / "mark-young-overlap.kl").read_text(encoding="utf-8")
+    source.write_text(workload.replace("churn(input, 3000)", "churn(input, 180000)"),
+                      encoding="utf-8")
+    binary = output / ("parallel-load.exe" if os.name == "nt" else "parallel-load")
+    subprocess.run([compiler, "build", "--gc-log-format=json", "--gc-pause-samples",
+                    source, "-o", binary], check=True)
+
+    warmup = 200
+    required = 10_000
+    pauses = 0
+    runs = []
+    logs = []
+    for run in range(1, 7):
+        log = output / f"run-{run}.jsonl"
+        with log.open("wb") as stderr:
+            start = perf_counter()
+            result = subprocess.run([binary], stdout=subprocess.PIPE, stderr=stderr,
+                                    timeout=180, check=True)
+            elapsed = perf_counter() - start
+        if result.stdout.splitlines() != [b"47185920000", b"3342336"]:
+            raise RuntimeError(f"unexpected workload output in run {run}: {result.stdout!r}")
+        with log.open(encoding="utf-8") as stderr:
+            summary = json.loads(next(stderr))
+        if (
+            summary["remset_flips"] == 0
+            or summary["mark_young_overlaps"] == 0
+            or summary["unmarked_copied"] != 0
+        ):
+            raise RuntimeError(f"unexpected collector counters in run {run}: {summary}")
+        logs.append(log)
+        runs.append({
+            "wall_seconds": elapsed,
+            "young_collections": summary["remset_flips"],
+            "full_collections": summary["full_collections"],
+            "mark_young_overlaps": summary["mark_young_overlaps"],
+            "allocation_stalls": summary["stalls"],
+            "max_stall_ns": summary["max_stall_ns"],
+        })
+        pauses += max(0, summary["global_stops"] - warmup)
+        if pauses >= required:
+            break
+
+    analysis = subprocess.run(
+        [sys.executable, here / "global-pause-samples.py", "--warmup-samples", str(warmup),
+         "--warmup-parks", str(warmup), "--min-samples", str(required), *logs],
+        stdout=subprocess.PIPE, check=False, text=True,
+    )
+    if analysis.returncode not in (0, 1):
+        analysis.check_returncode()
+    report = {
+        "environment": os.environ.get("RUNNER_ENVIRONMENT", "local"),
+        "platform": platform.platform(),
+        "logical_cpus": os.cpu_count(),
+        "mutators": 4,
+        "runs": runs,
+        "timing": json.loads(analysis.stdout),
+    }
+    data = json.dumps(report, indent=2) + "\n"
+    (output / "report.json").write_text(data, encoding="utf-8")
+    print(data, end="")
+
+
+if __name__ == "__main__":
+    main()

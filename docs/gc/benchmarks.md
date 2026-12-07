@@ -141,6 +141,16 @@ that contain only dead continuation payload. The bounded reclamation job
 checks live spans and preserves object headers. `discarded_dead_old_bytes`
 counts these bytes once per Old-half incarnation.
 
+### GitHub-hosted measurements
+
+Run the `CI` workflow with `gc_performance=true` to collect longer traces on
+Linux x86-64, Windows x86-64, and Apple Silicon. The `gc-performance-*`
+artifacts contain the workload, the raw traces, and `report.json`. The script
+checks the workload output and trace counters, then records global stops,
+mutator parks, and allocation stalls. It targets 10,000 stops after warmup and
+reports if the sample count is short. These shared-runner measurements do not
+evaluate the dedicated-machine thresholds in section 11.
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from
