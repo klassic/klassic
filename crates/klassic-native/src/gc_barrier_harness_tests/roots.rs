@@ -254,11 +254,13 @@ fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report("a_marked_at_start", |h| h.marked(Src::Raw(A_RAW)));
     // Pop B's cell: the reference it loses is marked first.
     h.pop_root();
+    h.g.call_label(h.l.flush_satb);
     h.report("b_marked_after_pop", |h| h.marked(Src::Raw(B_RAW)));
     // Overwrite A's cell with C: A is marked first; C is not (a new value
     // is marked when the marker visits the cell).
     h.value(Src::Raw(C_RAW));
     h.set_root(A);
+    h.g.call_label(h.l.flush_satb);
     h.report("a_marked_after_store", |h| h.marked(Src::Raw(A_RAW)));
     h.report("c_marked_after_store", |h| h.marked(Src::Raw(C_RAW)));
     h.report_counter("marked_after_store", Counter::Marked);

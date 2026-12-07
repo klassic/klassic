@@ -479,6 +479,8 @@ pub(crate) struct Labels<T> {
     /// address, V6 = payload address or null.
     pub field_store: T,
     pub flush_remembered: T,
+    pub flush_satb: T,
+    flush_satb_locked: T,
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
     /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
@@ -569,6 +571,8 @@ impl<T: Copy> Labels<T> {
             field_load: create(),
             field_store: backend.field_store,
             flush_remembered: create(),
+            flush_satb: create(),
+            flush_satb_locked: create(),
             deep_equal: backend.deep_equal,
             weak_new: create(),
             weak_get: create(),
@@ -744,6 +748,7 @@ pub(crate) fn emit<E: PortableAsm>(
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);
     mark::emit_mark(a, l);
+    mark::emit_satb_flush(a, l, data.runtime);
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);

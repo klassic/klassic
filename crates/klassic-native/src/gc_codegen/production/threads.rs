@@ -86,10 +86,14 @@ pub(super) const REMEMBERED_CAPACITY: i32 = 16;
 pub(super) const TH_REMEMBERED_TOP: i32 =
     (TH_CONTEXT + offset_of!(MutatorContext, remembered) + offset_of!(BufferCursor, top)) as i32;
 pub(super) const TH_REMEMBERED_SLOTS: i32 = (TH_CONTEXT + size_of::<MutatorContext>()) as i32;
+pub(super) const SATB_CAPACITY: i32 = 16;
+pub(super) const TH_SATB_TOP: i32 =
+    (TH_CONTEXT + offset_of!(MutatorContext, satb) + offset_of!(BufferCursor, top)) as i32;
+pub(super) const TH_SATB_SLOTS: i32 = TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_SATB_SLOTS + SATB_CAPACITY * 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -206,6 +210,7 @@ pub(crate) struct ThreadOffsets {
     pub threads: i32,
     pub record_bytes: i32,
     pub remembered_top: i32,
+    pub satb_top: i32,
     pub state: i32,
     pub cells: i32,
     pub top: i32,
@@ -234,6 +239,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         threads: d(RT_THREADS),
         record_bytes: 1 << RECORD_SHIFT,
         remembered_top: TH_REMEMBERED_TOP,
+        satb_top: TH_SATB_TOP,
         state: TH_STATE,
         cells: TH_CELLS,
         top: TH_TOP,

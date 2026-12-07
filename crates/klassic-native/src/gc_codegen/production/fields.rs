@@ -113,8 +113,8 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.ret();
 }
 
-/// field_store: the SATB pre-barrier (while marking, the overwritten
-/// reference is marked), the store, then the generational write barrier:
+/// field_store: the SATB pre-barrier records an overwritten reference
+/// during marking, then stores and applies the generational write barrier:
 /// an Old field that now holds a Young payload address joins the remset.
 pub(super) fn emit_field_store<E: PortableAsm>(
     a: &mut E,
@@ -167,7 +167,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.bind_text_label(store);
         let replace = a.create_text_label();
         heap_offset(a, R::V0, R::V2, replace);
-        super::mark::enqueue_barrier(a, w.mark_ref);
+        super::mark::record_previous(a, l, w.mark_ref);
         a.bind_text_label(replace);
         a.mov_imm64(R::V0, 1);
         a.bind_text_label(restore);

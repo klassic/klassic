@@ -40862,6 +40862,9 @@ impl NativeCodeGenerator {
         self.asm.call_label(labels.root_pop);
         self.asm.jmp_label(clear);
         self.asm.bind_text_label(cleared);
+        if hooks.is_some() {
+            self.asm.call_label(labels.flush_satb);
+        }
         self.asm.mov_imm64(Reg::Rdx, 0);
         self.asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rdx);
         self.asm.store_ptr_disp32(Reg::R15, o.running, Reg::Rdx);
@@ -40880,6 +40883,12 @@ impl NativeCodeGenerator {
         // ---- block and unblock: leave and re-enter the managed heap. ----
         self.asm.bind_text_label(t.block);
         if hooks.is_some() {
+            let no_satb = self.asm.create_text_label();
+            self.asm.load_fs_u64(Reg::Rax, o.satb_top);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, no_satb);
+            self.asm.call_label(labels.flush_satb);
+            self.asm.bind_text_label(no_satb);
             let empty = self.asm.create_text_label();
             self.asm.load_fs_u64(Reg::Rax, o.remembered_top);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);

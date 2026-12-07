@@ -15,6 +15,48 @@ const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
 
 #[test]
+fn a_full_satb_buffer_publishes_without_losing_referents() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 160, A);
+        h.root(A);
+        for field in 0..20 {
+            h.alloc(2, 16, B);
+            h.store(Src::Root(A), field, Src::Raw(B), true);
+        }
+        h.mark_start();
+        for field in 0..20 {
+            h.store(Src::Root(A), field, Src::Null, true);
+        }
+        h.report_counter("published_on_overflow", Counter::Marked);
+        h.g.call_label(h.l.flush_satb);
+        h.report_counter("published_after_flush", Counter::Marked);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("published_on_overflow"), 16);
+    assert_eq!(output.get("published_after_flush"), 20);
+}
+
+#[test]
+fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(2, 16, B);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.root(A);
+        h.mark_start();
+        h.store(Src::Root(A), 0, Src::Null, true);
+        h.report("private", |h| h.marked(Src::Raw(B)));
+        emit_collection(h.g, &h.l);
+        h.report("published", |h| h.marked(Src::Raw(B)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("private"), 0);
+    assert_eq!(output.get("published"), 1);
+}
+
+#[test]
 fn an_unfinished_old_mark_survives_a_young_collection() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -248,6 +290,8 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.keep(B_AGAIN);
     h.root(B_AGAIN);
     h.store(Src::Root(A), 0, Src::Root(C), barrier);
+    h.report("b_marked_before_flush", |h| h.marked(Src::Raw(B)));
+    h.g.call_label(h.l.flush_satb);
     h.report("b_marked_after_store", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_after_store", Counter::Marked);
     h.report_counter("requests_after_store", Counter::WorkRequests);
@@ -271,7 +315,8 @@ fn satb_prebarrier_marks_the_overwritten_referent() {
     assert_eq!(o.get("mark_active"), 1, "{}", o.text());
     // B is only reachable through A.f0 and A has not been traced yet.
     assert_eq!(o.get("b_marked_at_start"), 0);
-    // The overwrite marks B (and counts it) before the store lands.
+    assert_eq!(o.get("b_marked_before_flush"), 0);
+    // Publishing the mutator's batch marks B once.
     assert_eq!(o.get("b_marked_after_store"), 1);
     assert_eq!(
         o.get("requests_after_store"),

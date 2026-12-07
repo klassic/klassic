@@ -151,9 +151,9 @@ impl<'a> H<'a> {
         self.g.call_label(self.l.mark_start);
     }
 
-    /// Finish the mark, as the worker would before the next collection (a
-    /// mark still unfinished at the relocation pause is abandoned).
+    /// Publish this mutator's buffer and finish the current mark work.
     pub(super) fn drain_marks(&mut self) {
+        self.g.call_label(self.l.flush_satb);
         self.mark_step(u64::MAX);
     }
 

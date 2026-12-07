@@ -69,6 +69,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
+    a.call_label(l.flush_satb_locked);
     // The stall completed the previous phase and its reclamation; the worker
     // cannot have opened new work since. These are the fallback for a
     // collection that reaches here some other way.
@@ -281,6 +282,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
+    a.call_label(l.flush_satb_locked);
     // Other mutators may have published copies since the worker's last
     // complete pass. Give the closing pass a budget and reopen concurrent
     // scanning if it needs more work.
