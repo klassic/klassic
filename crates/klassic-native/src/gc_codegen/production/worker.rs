@@ -22,6 +22,8 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
+/// Objects a mutator mark assist traces per allocation.
+const MARK_ASSIST_OBJECTS: u64 = 256;
 
 /// Backend leaves the worker needs (platform threads and futexes).
 pub(crate) struct WorkerHooks<T> {
@@ -159,6 +161,45 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.jmp_label(done);
     a.bind_text_label(mutator);
+}
+
+/// In `quantum`, nothing to relocate or reclaim: while a mark cycle is
+/// unfinished and the semispace is in its last eighth, every allocation
+/// traces one bounded quantum itself (larger than a relocation quantum:
+/// taking the lock costs more than tracing 64 objects), so the cycle ends before the
+/// relocation pause that would otherwise abandon it. Falls through.
+pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let Some(w) = &l.worker else {
+        return;
+    };
+    let skip = a.create_text_label();
+    let out = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, skip);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, skip);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, skip);
+    unless_short(a, super::HALF / 8, skip);
+    super::pause::begin(a, l);
+    lock(a, l);
+    // The worker had the lock in between.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, out);
+    a.mov_imm64(R::V0, MARK_ASSIST_OBJECTS);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(w.mark_loop);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, out);
+    a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
+    a.bind_text_label(out);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.bind_text_label(skip);
 }
 
 /// In `quantum`: with a live worker the mutator finishes a phase the

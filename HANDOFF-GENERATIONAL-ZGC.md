@@ -87,7 +87,10 @@ mutator assists relocation at allocation when less than half of to-space is
 free (`worker::quantum_handoff`; copies made then are promoted). Workload:
 `docs/gc/repro/latency-live-burst.kl`; numbers and the cost on the other
 workloads are in `docs/gc/pause-latency-2026-12-06.md` (latest update).
-Open: assists are bounded by object count, not time; a mark can starve.
+The mutator also assists the marker in the last eighth of the semispace
+(`worker::mark_handoff`), so the burst workload abandons no mark. Open:
+assists are bounded by object count, not time, and cost ~6 us each before
+any work; the jitter of the host hides every maximum below a millisecond.
 
 ---
 

@@ -179,6 +179,9 @@ fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
         stats["max_relocate_ns"] < 10_000_000,
         "a relocation pause completed a phase: {stats:?}"
     );
+    // The mutator helps the marker too, so no mark cycle is abandoned.
+    assert!(stats["mark_cycles"] >= 2, "stats: {stats:?}");
+    assert_eq!(stats["mark_drains"], 0, "stats: {stats:?}");
     assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
 }

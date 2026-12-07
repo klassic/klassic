@@ -215,6 +215,39 @@ for the common case, and the common-case cost has not been tuned.
 (`tests/gc_generational/pauses.rs`) keeps the relocation pause of this
 workload below 10 ms.
 
+## Update 2026-12-07 (latest, second part): mark assist
+
+Abandoning an overtaken mark cycle meant a program that keeps allocating
+could never complete one. The mutator now helps the marker as well: while
+a cycle is unfinished and the semispace is in its last eighth, every
+allocation traces 256 objects under the collector lock
+(`worker::mark_handoff`). On `latency-live-burst` the marker then reaches
+1.1 million objects instead of 0.3 million and `mark_drains` is 0 (50 runs,
+30 of them with every CPU busy); the test asserts it.
+
+`docs/gc/repro/pause-bench.sh 5` again (the figures of one script run; a
+run before this tuning, with a 64-object mark assist from the last quarter,
+read 18329 samples and 3.8 s per run for `latency-old-pressure`):
+
+| Workload | Pauses | mean | max | <= 10 us | <= 100 us | <= 1 ms | > 1 ms | wall per run |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-live-burst` | 34056 | 10.6 us | 260 us | 22648 | 11328 | 80 | 0 | 0.32 s |
+| `latency-churn` | 1685 | 2.5 us | 66 us | 1658 | 27 | 0 | 0 | 3.9 s |
+| `latency-deep-stack` | 890 | 24.4 us | 167 us | 209 | 677 | 4 | 0 | 0.46 s |
+| `latency-old-pressure` | 6331 | 21.2 us | 332 us | 1914 | 4378 | 39 | 0 | 2.9 s |
+
+`latency-old-pressure` is now about 25 % slower than before any assist
+(2.3 s) and `latency-live-burst` spends about 70 ms of its 0.32 s in
+assists. `latency-deep-stack` read 211 samples in one script run and 890 in
+the next: whether the worker keeps up, and so whether the mutator assists
+at all, depends on scheduling.
+
+What the long assists are not: with the clock started after the lock is
+held the 0.1-0.6 ms samples remain, so they are not lock waits; with an
+8-object quantum the maximum is unchanged, so they are not the object
+count; transparent huge pages are off (`madvise`). See the limitation
+below about the jitter of this host.
+
 ## Update 2026-12-07 (later): OS threads and weak handles
 
 `thread` bodies are OS threads under `--gc=generational` on Linux x86-64,
@@ -261,17 +294,19 @@ noise (15-18 us and 19-23 us in both builds).
   lower). The workloads are few and all of one kind; this is not a
   benchmark suite.
 - A collection that arrives while the previous phase is unfinished still
-  completes it inside the pause, but the mutator now keeps that from
-  happening by assisting before the semispace fills (see the allocation
-  assist update); an unfinished mark cycle is abandoned at the relocation
-  pause instead of finished there (`mark_drains` counts those), so under
-  sustained pressure a mark may never complete and remembered-set garbage
-  is then kept until a later cycle. `--gc-stress` still completes a phase
-  at every allocation, by design.
-- Allocation assists are pauses of up to 64 objects each, taken under the
-  collector lock. Most are below 100 us; the largest seen were 0.3-1.4 ms,
-  probably the wait for a descheduled worker that holds the lock (not
-  verified). They are not yet bounded by time.
+  completes it inside the pause, and one that overtakes a mark cycle
+  abandons it (`mark_drains` counts those); the allocation assists exist
+  to keep both from happening, and did in every run recorded here, but
+  nothing proves they always do. `--gc-stress` still completes a phase at
+  every allocation, by design.
+- Allocation assists are pauses bounded by object count (64 relocated or
+  256 traced), not by time. Each costs about 6 us before it does any work,
+  and they are the largest samples of every workload (0.2-0.9 ms). Those
+  maxima are at the scheduling jitter of this host (a bare timing loop sees
+  1-3 gaps above 100 us per 100 ms of CPU, the largest 0.6-5 ms), so nothing
+  below a millisecond can be claimed as a maximum from this machine; the
+  number of samples above 100 us is several times that floor and is not
+  explained.
 - Collection-literal cells are still forwarded and marked inside the pauses.
 - The AArch64/Mach-O port forwards its shadow stack in the pause. On arm64
   hardware it has only been checked for correctness: the three

@@ -269,9 +269,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // No phase open: without a live worker the mutator reclaims the
     // evacuated space one bounded step per allocation.
     a.bind_text_label(reclaim);
+    let job = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, closed);
+    a.jcc_label(C::NotEqual, job);
+    super::worker::mark_handoff(a, l);
+    a.ret();
+    a.bind_text_label(job);
     super::worker::reclaim_handoff(a, l, closed);
     super::pause::begin(a, l);
     super::reclaim::set_paced_budget(a);
