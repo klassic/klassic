@@ -11,8 +11,9 @@
 //! the tests assert. By default no worker thread is started (`spawn` fails),
 //! so every interleaving is deterministic; the worker code is still emitted.
 use crate::gc_codegen::production::test_support::{
-    Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry, emit_is_old,
-    emit_marked, emit_scan_budget, harness_labels,
+    Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry,
+    emit_field_address, emit_field_bits, emit_is_old, emit_marked, emit_scan_budget,
+    harness_labels,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use crate::{
@@ -122,6 +123,7 @@ impl<'a> H<'a> {
         if barrier {
             self.g.call_label(self.l.field_store);
         } else {
+            emit_field_bits(self.g);
             self.g.store_ptr_disp32(R::V7, 0, R::V6);
         }
     }
@@ -130,6 +132,12 @@ impl<'a> H<'a> {
     pub(super) fn load(&mut self, obj: Src, index: u32) {
         self.value(obj);
         self.g.load_ptr_disp32(R::V0, R::V0, (index * 8) as i32);
+    }
+
+    /// Decode an address without healing the field or forwarding the referent.
+    pub(super) fn load_address(&mut self, obj: Src, index: u32) {
+        self.load(obj, index);
+        emit_field_address(self.g);
     }
 
     /// V0 = `obj.field[index]` through the load barrier.

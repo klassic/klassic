@@ -514,7 +514,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.load_ptr_disp32(R::V1, R::V3, d(RT_M_OBJ));
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V0, R::V7, 0);
-    super::enums::heap_offset(a, R::V0, R::V2, next_field);
+    super::fields::field_offset(a, R::V0, R::V2, next_field);
     a.call_label(mark_ref);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_M_FIELD));

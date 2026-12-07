@@ -31,7 +31,7 @@ fn relocation_resumes_inside_a_large_object() {
         if mode == 2 {
             h.gc_until(1);
             h.settle();
-            h.load(Src::Root(A), 1000);
+            h.load_address(Src::Root(A), 1000);
             h.keep(B);
         }
         emit_collection(h.g, &h.l);
@@ -44,9 +44,11 @@ fn relocation_resumes_inside_a_large_object() {
         });
         h.g.call_label(h.l.unlock);
         h.report("source", |h| h.value(Src::Raw(B)));
-        h.report("field_after_quantum", |h| h.load(Src::Root(A), 1000));
+        h.report("field_after_quantum", |h| {
+            h.load_address(Src::Root(A), 1000)
+        });
         h.settle();
-        h.report("field_after_finish", |h| h.load(Src::Root(A), 1000));
+        h.report("field_after_finish", |h| h.load_address(Src::Root(A), 1000));
         h.report("holder_is_old", |h| h.is_old(Src::Root(A)));
         h.report("payload", |h| h.deref_field(Src::Root(A), 1000, 1));
     }
@@ -289,6 +291,72 @@ fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     assert_eq!(o.get("marked_after_drain"), 3, "{}", o.text());
     assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
 }
+#[test]
+fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
+    use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const ODD: u64 = 0x1235;
+        let mut h = H::begin(g);
+        h.alloc(2, 32, 0);
+        h.root(0);
+        h.alloc(1, 16, 1);
+        h.store(Src::Root(0), 0, Src::Raw(1), true);
+        h.store(Src::Root(0), 1, Src::Null, true);
+        h.store(Src::Root(0), 2, Src::Imm(ODD), true);
+        h.report("before", |h| h.load(Src::Root(0), 0));
+        h.report("null", |h| h.load_barriered(Src::Root(0), 1));
+        h.report("external_bits", |h| h.load(Src::Root(0), 2));
+        emit_collection(h.g, &h.l);
+        h.report("external_address", |h| h.load_barriered(Src::Root(0), 2));
+        h.report("stale_bits", |h| h.load(Src::Root(0), 0));
+        h.report("forwarded_address", |h| h.load_barriered(Src::Root(0), 0));
+        h.report("healed_bits", |h| h.load(Src::Root(0), 0));
+        h.report("healed_address", |h| h.load_address(Src::Root(0), 0));
+        for (label, full) in [
+            ("old_flipped", true),
+            ("both_second", false),
+            ("wrapped", true),
+        ] {
+            h.settle();
+            if full {
+                emit_full_collection(h.g, &h.l);
+            } else {
+                emit_collection(h.g, &h.l);
+            }
+            h.load_barriered(Src::Root(0), 0);
+            h.report(label, |h| h.load(Src::Root(0), 0));
+        }
+    }
+
+    let output = run(probe, 0, false);
+    let before = output.get("before") as u64;
+    let after = output.get("healed_bits") as u64;
+    let color = |parity: u8| {
+        u64::from(
+            PhaseSnapshot::new(Phase::Idle, Phase::Idle, parity << 2, 0)
+                .unwrap()
+                .color(),
+        )
+    };
+    assert!(before >> 16 >= HEAP_PAGE_BYTES);
+    assert_eq!(before & 0xffff, color(0));
+    assert_eq!(output.get("stale_bits") as u64, before);
+    assert_ne!(before >> 16, after >> 16);
+    assert_eq!(after & 0xffff, color(1));
+    assert_eq!(output.get("old_flipped") as u64 & 0xffff, color(2));
+    assert_eq!(output.get("both_second") as u64 & 0xffff, color(3));
+    assert_eq!(output.get("wrapped") as u64 & 0xffff, color(0));
+    assert_eq!(
+        output.get("forwarded_address"),
+        output.get("healed_address")
+    );
+    assert_eq!(output.get("null"), 0);
+    assert_eq!(output.get("external_bits"), 0x246b);
+    assert_eq!(output.get("external_address"), 0x1235);
+}
+
 #[test]
 fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
     use crate::gc_codegen::production::test_support::emit_collection;

@@ -47,6 +47,7 @@ pub(super) const RT_OLD_FROM_END: usize = offset_of!(Runtime, old_from_end);
 pub(super) const RT_FULL: usize = offset_of!(Runtime, full);
 pub(super) const RT_FULL_COLLECTIONS: usize = offset_of!(Runtime, full_collections);
 pub(super) const RT_PHASE_OPEN: usize = offset_of!(Runtime, phase_open);
+pub(super) const RT_FIELD_COLOR: usize = offset_of!(Runtime, field_color);
 pub(super) const RT_BUDGET: usize = offset_of!(Runtime, budget);
 pub(super) const RT_RY_LO: usize = offset_of!(Runtime, ry_lo);
 pub(super) const RT_RY_HI: usize = offset_of!(Runtime, ry_hi);

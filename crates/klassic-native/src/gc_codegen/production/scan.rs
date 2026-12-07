@@ -13,18 +13,17 @@
 //! written last (promotion; the worker waits for a reserved slot whose
 //! descriptor is still zero).
 use super::{
-    HEAP_BYTES, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
+    Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
     RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_CS_RESUME, RT_FULL, RT_HEAP_BASE, RT_NEXT_PAGE,
-    RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
+    RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END,
     copy::{DESCRIPTOR, HEADER},
     d,
+    fields::{field_offset, forward_field, young_field_offset},
 };
 use crate::gc_abi::{AllocationPage, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-/// Lowest heap offset of a Young payload (first page + one header).
-const YOUNG_LOW: i32 = crate::gc_abi::HEAP_PAGE_BYTES as i32 + HEADER;
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 const RESUME_A: u8 = 1;
 const RESUME_B: u8 = 2;
@@ -275,18 +274,9 @@ fn emit_cheney<E: PortableAsm>(
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
-    // Any heap payload address (Young, or old-half Old in a full
-    // collection) is forwarded; forward leaves non-moving ones alone.
-    super::enums::heap_offset(a, R::V0, R::V1, old_next_field);
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, color());
-    a.or_reg_reg(R::V0, R::V1);
-    a.call_label(fwd);
+    field_offset(a, R::V0, R::V1, old_next_field);
+    forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
-    a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V0, R::V2);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     let old_lost = a.create_text_label();
@@ -303,7 +293,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    super::enums::young_offset(a, R::V0, R::V1, old_next_field);
+    young_field_offset(a, R::V0, R::V1, old_next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(old_next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -372,27 +362,14 @@ fn scan_young_object<E: PortableAsm>(
     field_address(a, R::V2, R::V7, cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
-    // A field is a reference iff it addresses a heap page's payload.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
-    a.sub_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, next_field);
-    a.cmp_reg_imm32(R::V0, YOUNG_LOW);
-    a.jcc_label(C::Below, next_field);
-    a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    field_offset(a, R::V0, R::V1, next_field);
+    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
     a.jcc_label(C::Below, forward);
-    a.cmp_reg_imm32(R::V0, HEAP_BYTES as i32);
-    a.jcc_label(C::AboveOrEqual, next_field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, next_field);
     a.bind_text_label(forward);
-    a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, color());
-    a.or_reg_reg(R::V0, R::V1);
-    a.call_label(fwd);
-    a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V0, R::V1);
+    forward_field(a, fwd);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, cursor);
     super::worker::heal(a, l, next_field);

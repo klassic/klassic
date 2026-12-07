@@ -24,7 +24,10 @@ use super::threads::{REMEMBERED_CAPACITY, TH_REMEMBERED_SLOTS, TH_REMEMBERED_TOP
 use super::{
     L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_MARK_VALID, RT_REMSET_BASE, RT_REMSET_DROPPED,
     RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_REMSET_PREV_LEN,
-    RT_RS_INDEX, RT_RS_SLOT, YOUNG_END, copy::bump, d, enums::young_offset,
+    RT_RS_INDEX, RT_RS_SLOT, YOUNG_END,
+    copy::bump,
+    d,
+    fields::{forward_field, young_field_offset},
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -252,8 +255,8 @@ pub(super) fn scan_entries<E: PortableAsm>(
     forget(a, R::V7);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    super::worker::remember_read(a, l);
-    young_offset(a, R::V0, R::V1, next);
+    a.store_ptr_disp32(R::V3, d(super::RT_CS_OLD), R::V0);
+    young_field_offset(a, R::V0, R::V1, next);
     // Only a from-space referent predates the pause; anything else was
     // stored since (a copy or a new object) and is simply kept.
     a.mov_reg_reg(R::V0, R::V1);
@@ -278,16 +281,9 @@ pub(super) fn scan_entries<E: PortableAsm>(
         a.jmp_label(next);
         a.bind_text_label(live);
     }
-    // V1 = Young offset -> reference bits.
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, super::color());
-    a.or_reg_reg(R::V0, R::V1);
-    a.call_label(fwd);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CS_OLD));
+    forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
-    a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V0, R::V2);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
     let lost = a.create_text_label();
     super::worker::heal(a, l, lost);
@@ -305,7 +301,7 @@ pub(super) fn scan_entries<E: PortableAsm>(
     a.bind_text_label(lost);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RS_SLOT));
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_offset(a, R::V0, R::V1, next);
+    young_field_offset(a, R::V0, R::V1, next);
     a.jmp_label(keep);
     a.bind_text_label(next);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RS_INDEX));

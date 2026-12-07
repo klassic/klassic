@@ -140,6 +140,7 @@ struct Runtime {
     full: u64,
     full_collections: u64,
     phase_open: u64,
+    field_color: u64,
     budget: u64,
     ry_lo: u64,
     ry_hi: u64,

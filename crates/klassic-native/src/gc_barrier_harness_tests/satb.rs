@@ -78,7 +78,7 @@ fn an_unfinished_old_mark_survives_a_young_collection() {
         h.settle();
         h.drain_marks();
         h.report("child_is_marked", |h| {
-            h.load(Src::Root(A), 1000);
+            h.load_address(Src::Root(A), 1000);
             emit_marked(h.g);
         });
     }
@@ -120,16 +120,16 @@ fn a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion() {
         h.report("cursor_promoted", |h| h.is_old(Src::Root(A)));
         h.report("black_object_still_marked", |h| h.marked(Src::Root(B)));
         h.report("cursor_child_before_resume", |h| {
-            h.load(Src::Root(A), 1000);
+            h.load_address(Src::Root(A), 1000);
             emit_marked(h.g);
         });
         h.drain_marks();
         h.report("cursor_child_after_resume", |h| {
-            h.load(Src::Root(A), 1000);
+            h.load_address(Src::Root(A), 1000);
             emit_marked(h.g);
         });
         h.report("queued_child_after_resume", |h| {
-            h.load(Src::Root(QUEUED), 0);
+            h.load_address(Src::Root(QUEUED), 0);
             emit_marked(h.g);
         });
     }
@@ -166,7 +166,9 @@ fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
         h.g.call_label(h.l.cheney);
         h.g.call_label(h.l.unlock);
         h.report("source_address", |h| h.value(Src::Raw(B)));
-        h.report("field_before_overwrite", |h| h.load(Src::Root(A), 1000));
+        h.report("field_before_overwrite", |h| {
+            h.load_address(Src::Root(A), 1000)
+        });
         h.store(Src::Root(A), 1000, Src::Null, true);
         h.settle();
         h.report("weak_after_relocation", |h| {
@@ -286,7 +288,7 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.report_counter("marked_at_start", Counter::Marked);
     h.report_counter("requests_at_start", Counter::WorkRequests);
     h.report_counter("mark_active", Counter::MarkActive);
-    h.load(Src::Root(A), 0);
+    h.load_address(Src::Root(A), 0);
     h.keep(B_AGAIN);
     h.root(B_AGAIN);
     h.store(Src::Root(A), 0, Src::Root(C), barrier);

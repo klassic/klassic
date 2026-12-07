@@ -214,3 +214,10 @@ pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
 pub(crate) fn emit_mark_finish_sample<E: PortableAsm>(a: &mut E, pages: u64) {
     super::store_rt_imm(a, super::RT_MARK_FINISHED_PAGES, pages);
 }
+pub(crate) fn emit_field_bits<E: PortableAsm>(a: &mut E) {
+    super::fields::encode_field(a, R::V6, R::V0, R::V1);
+}
+
+pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {
+    super::fields::decode_field(a, R::V0, R::V1);
+}

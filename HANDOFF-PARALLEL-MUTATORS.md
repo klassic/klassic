@@ -36,6 +36,9 @@ Large pointer records now allocate directly in Old and register their
 initial Young edges. The Linux direct heap supports explicit 2 MiB HugeTLB
 mappings. `--gc-log-format=json` enables machine-readable GC data for the
 direct and canonical C/LLVM builds.
+Direct heap pointer fields hold relative offsets with a one-hot color for
+the active Young and Old halves. Copy healing updates the offset and color.
+`--gc-verify` validates headers in both generations at exit.
 Sections 1-6 below describe the original handoff and pre-change baseline.
 
 ## 1. The decision that sets the direction

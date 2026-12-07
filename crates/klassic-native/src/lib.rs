@@ -42223,11 +42223,13 @@ impl NativeCodeGenerator {
         };
         portable_asm::emit_gc_alloc_object(self, self.gc_alloc, 8, shape);
         if heap {
-            self.load_value_slot(Reg::Rcx, slot.offset, slot.value);
+            self.load_value_slot(Reg::Rsi, slot.offset, slot.value);
+            self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+            self.asm.call_label(self.gc_store_pointer);
         } else {
             self.asm.pop_reg(Reg::Rcx);
+            self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
         }
-        self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
         self.store_value_slot(slot.offset, Reg::Rax, NativeValue::HeapPointer);
         self.boxed_thread_vars.insert(slot.id);
     }
