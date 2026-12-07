@@ -215,10 +215,20 @@ mod linux_x86_64 {
             let deadline = Instant::now() + timeout;
             while child.try_wait().expect("poll compiled binary").is_none() {
                 if Instant::now() >= deadline {
+                    let states: Vec<_> = fs::read_dir(format!("/proc/{}/task", child.id()))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|thread| fs::read_to_string(thread.path().join("wchan")).ok())
+                        .collect();
                     child.kill().expect("stop timed-out binary");
-                    child.wait().expect("reap timed-out binary");
+                    let output = child.wait_with_output().expect("reap timed-out binary");
                     let _ = fs::remove_file(&output_path);
-                    panic!("compiled binary timed out: {tag}, {flags:?}");
+                    panic!(
+                        "compiled binary timed out: {tag}, {flags:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }

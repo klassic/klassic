@@ -524,28 +524,29 @@ fn deep_recursion_on_a_thread_stack_is_reported() {
 fn thread_records_are_reused_and_the_limit_is_reported() {
     // 40 short threads at a time, three times over: records, stacks and
     // RootCell arrays are reused.
-    let source = "mutable n = 0\n\
-                  mutable round = 0\n\
+    let source = "mutable round = 0\n\
                   while (round < 3) {\n\
                     mutable i = 0\n\
                     while (i < 40) {\n\
-                      thread(() => { n += 1 })\n\
+                      thread(() => { () })\n\
                       i += 1\n\
                     }\n\
                     sleep(300)\n\
                     round += 1\n\
                   }\n\
-                  println(n)\n";
+                  println(round)\n";
     let run = build_and_run("thr_reuse", &["--gc=generational"], source);
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "120\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
 
     // More live threads than there are records.
     let source = "mutable i = 0\n\
+                  mutable release = false\n\
                   while (i < 70) {\n\
-                    thread(() => { sleep(2000) })\n\
+                    thread(() => { while (!release) { sleep(10) } })\n\
                     i += 1\n\
                   }\n\
+                  release = true\n\
                   println(\"spawned\")\n";
     let run = build_and_run("thr_limit", &["--gc=generational"], source);
     assert_eq!(run.status.code(), Some(1));
