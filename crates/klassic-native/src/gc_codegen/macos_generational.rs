@@ -7,15 +7,11 @@
 //! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
 //!
-//! Roots differ from x86 on purpose. The x86 backend routes every frame slot
-//! through a RootCell (`root_adopt`/`root_load`/`root_store`). This backend
-//! already roots frame slots by *address* on its shadow stack and re-reads a
-//! slot after every allocation, because the legacy collector moves objects.
-//! The generational collector reaches those slots through the backend
-//! `literals` hook: it visits every shadow-stack entry with
-//! `forward_cell_entry`, which evacuates the referent and rewrites the slot
-//! in place. Heap fields go through `field_store` (bound at the legacy
-//! `gc_store_pointer` label) and `field_load` (the barrier trampoline).
+//! Heap-reference parameters use the shared RootCell barriers and each
+//! mutator's concurrent root scan. Locals, temporaries, and child captures
+//! use shadow slots, which the `literals` hook visits through
+//! `forward_cell_entry` while paused. Heap fields use the shared load and
+//! store barriers.
 use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
 use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
 use crate::macho::ImportSymbol;
@@ -602,9 +598,15 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.ret();
 }
 
-/// `literals`: every shadow-stack entry is the address of a slot holding a
-/// payload address (or null); forward each referent in place. Called from
-/// `collect` with x3 = runtime, which `forward_cell_entry` preserves.
+/// Count entries walked by the stop-time shadow hook. X3 is the runtime.
+fn count_shadow_roots(a: &mut Assembler, roots: Reg) {
+    let offset = production::shadow_roots_visited_offset();
+    a.ldr_imm(Reg::X2, Reg::X3, offset);
+    a.add_reg(Reg::X2, Reg::X2, roots);
+    a.str_imm(Reg::X2, Reg::X3, offset);
+}
+
+/// `literals`: process each raw shadow slot in place, with X3 = runtime.
 fn emit_root_hook(
     asm: &mut Assembler,
     l: &Labels<Label>,
@@ -615,6 +617,11 @@ fn emit_root_hook(
     let lp = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(l.literals);
+    if l.timing_enabled() {
+        a.mov_data_addr(P::V1, shadow_top);
+        a.load_ptr_disp32(P::V1, P::V1, 0);
+        count_shadow_roots(a, Reg::X1);
+    }
     PortableAsm::mov_imm64(a, P::V0, 0);
     a.bind_text_label(lp);
     a.mov_data_addr(P::V1, shadow_top);

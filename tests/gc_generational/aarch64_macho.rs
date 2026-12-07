@@ -27,6 +27,49 @@ fn aarch64_generational_emits_a_json_summary() {
     assert_pause_samples(&stderr);
 }
 
+#[test]
+fn aarch64_recursive_parameters_are_scanned_outside_the_pause() {
+    let definitions = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def descend(w: Wrapped, depth: Int): Int =
+  if (depth == 0) {
+    val extra = Text("def")
+    sizeOf(w) + sizeOf(extra)
+  } else 1 + descend(w, depth - 1)
+"#;
+    for (tag, body) in [
+        ("parameters", "println(descend(Text(\"abc\"), 128))"),
+        (
+            "captured_parameters",
+            r#"
+def spawn(w: Wrapped): Unit = thread(() => { sleep(10); println(descend(w, 128)) })
+spawn(Text("abc"))
+"#,
+        ),
+    ] {
+        let Some(run) = build_and_emulate(
+            tag,
+            &["--gc-stress", "--gc-verify", "--gc-log-format=json"],
+            &format!("{definitions}\n{body}"),
+        ) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{tag}: {stderr}");
+        assert_eq!(run.stdout, b"134\n", "{tag}");
+        let stats = json_gc_summary(&stderr);
+        assert!(
+            stats
+                .get("shadow_roots_visited")
+                .copied()
+                .unwrap_or(u64::MAX)
+                < 64,
+            "{tag}: expected bounded shadow-root visits, {stats:?}"
+        );
+    }
+}
+
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
 /// then `python3`, then any pyenv-installed `python3`.
 fn emulator_python() -> Option<PathBuf> {

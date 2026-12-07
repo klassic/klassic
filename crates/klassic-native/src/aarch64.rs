@@ -2486,6 +2486,8 @@ struct Emitter {
     /// refused rather than expanded forever.
     printing_lowered_enums: Vec<u32>,
     scopes: Vec<HashMap<String, (u32, ValueType)>>,
+    /// First frame slots that hold a RootCell pointer in a generational function.
+    cell_parameter_mask: u8,
     /// Lambda bodies interned by `val f = (x) => ...`, and the names bound to
     /// them, scoped like ordinary locals. A lambda has no runtime
     /// representation here: it is compiled where it is *called*, with the
@@ -3532,6 +3534,23 @@ impl Emitter {
         offset
     }
 
+    fn is_cell_parameter(&self, offset: u32) -> bool {
+        let slot = offset / 8;
+        slot < u8::BITS && self.cell_parameter_mask & (1 << slot) != 0
+    }
+
+    /// The portable root barrier preserves the other portable registers.
+    /// AArch64's atomic sequences also use these three assembler temporaries.
+    fn emit_parameter_root_call(&mut self, label: Label) {
+        for reg in [Reg::X10, Reg::X11, Reg::X12] {
+            self.asm.push(reg);
+        }
+        portable_asm::PortableAsm::call_label(&mut self.asm, label);
+        for reg in [Reg::X12, Reg::X11, Reg::X10] {
+            self.asm.pop(reg);
+        }
+    }
+
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
@@ -3642,6 +3661,9 @@ impl Emitter {
                     return Err(unsupported(*span, &format!("identifier `{name}`")));
                 };
                 self.asm.load_local(Reg::X0, offset);
+                if self.is_cell_parameter(offset) {
+                    self.emit_parameter_root_call(self.gen_labels().root_load);
+                }
                 if self.boxed_mutable_slots.contains(&offset) {
                     if is_heap_pointer(ty) {
                         self.emit_gc_load_ptr(Reg::X0, 0);
@@ -9196,6 +9218,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     self.asm.mov_reg(Reg::X0, Reg::X29);
                     self.asm.mov_imm64(Reg::X1, u64::from(frame_bytes));
                     self.asm.branch(entry, BranchKind::FarAddress(Reg::X2));
+                    self.asm
+                        .mov_imm64(Reg::X3, u64::from(self.cell_parameter_mask));
                     self.asm.push_frame_record();
                     self.asm.branch(spawn, BranchKind::Link);
                     self.asm.pop_frame_record();
@@ -12818,6 +12842,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // "already matched". The set belongs to one activation of one body.
         let saved_matched = std::mem::take(&mut self.matched_enum_slots);
         let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
+        let saved_cells = std::mem::take(&mut self.cell_parameter_mask);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
         let mut param_slots = Vec::new();
@@ -12831,7 +12856,14 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // Root the heap-reference parameters only after every argument
         // register has been spilled -- the root push itself uses x0.
         for offset in param_slots {
-            self.emit_root_frame_slot(offset);
+            if self.gc_gen.is_some() {
+                self.cell_parameter_mask |= 1 << (offset / 8);
+                let adopt = self.gen_labels().root_adopt;
+                self.asm.add_reg_imm(Reg::X0, Reg::X29, offset);
+                portable_asm::PortableAsm::call_label(&mut self.asm, adopt);
+            } else {
+                self.emit_root_frame_slot(offset);
+            }
         }
         self.emit_gen_mutator_poll();
         let body_ty = self.expression(&body)?;
@@ -12840,6 +12872,12 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // x0, which the pop helper preserves.
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.emit_shadow_pop(roots);
+        if self.cell_parameter_mask != 0 {
+            let pop = self.gen_labels().root_pop;
+            for _ in 0..self.cell_parameter_mask.count_ones() {
+                portable_asm::PortableAsm::call_label(&mut self.asm, pop);
+            }
+        }
         // The body is compiled, so the frame's real size is known: fill in the
         // reservation and take it back down the same amount.
         let frame_size = self.max_local_offset.div_ceil(16) * 16;
@@ -12851,6 +12889,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
         self.boxed_mutable_slots = saved_boxed;
+        self.cell_parameter_mask = saved_cells;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -13303,6 +13342,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                             portable_asm::Reg::V0,
                         );
                     }
+                } else if self.is_cell_parameter(offset) {
+                    self.asm.push(Reg::X1);
+                    self.asm.add_reg_imm(Reg::X1, Reg::X29, offset);
+                    self.emit_parameter_root_call(self.gen_labels().root_store);
+                    self.asm.pop(Reg::X1);
                 } else {
                     self.asm.store_local(Reg::X0, offset);
                 }

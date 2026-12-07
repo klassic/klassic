@@ -153,6 +153,7 @@ struct Runtime {
     safepoint_started_ns: u64,
     stopped_started_ns: u64,
     global_stops: u64,
+    shadow_roots_visited: u64,
     safepoint_total_ns: u64,
     safepoint_max_ns: u64,
     stopped_total_ns: u64,
@@ -447,6 +448,10 @@ const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
+pub(crate) fn shadow_roots_visited_offset() -> u32 {
+    offset_of!(Runtime, shadow_roots_visited) as u32
+}
+
 pub(crate) fn pause_sample_offsets() -> (i32, i32) {
     (
         d(L.pause_samples as usize),
@@ -723,6 +728,10 @@ impl<T: Copy> Labels<T> {
     pub(crate) fn with_timing(mut self, timing: bool) -> Self {
         self.timing = timing;
         self
+    }
+
+    pub(crate) fn timing_enabled(&self) -> bool {
+        self.timing
     }
 
     /// Run relocation on a GC worker thread spawned through `hooks`.

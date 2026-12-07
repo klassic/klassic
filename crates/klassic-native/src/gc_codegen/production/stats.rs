@@ -68,6 +68,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pauses", RT_PAUSE_COUNT),
         ("global_stops", offset_of!(Runtime, global_stops)),
         (
+            "shadow_roots_visited",
+            offset_of!(Runtime, shadow_roots_visited),
+        ),
+        (
             "safepoint_total_ns",
             offset_of!(Runtime, safepoint_total_ns),
         ),

@@ -379,6 +379,9 @@ pub(super) fn emit_roots(a: &mut Assembler, l: &Labels<Label>) {
     a.branch(next, BranchKind::CompareZero(Reg::X0));
     a.ldr_imm(Reg::X6, Reg::X4, o.shadow as u32);
     a.ldr_imm(Reg::X7, Reg::X4, o.shadow_top as u32);
+    if l.timing_enabled() {
+        super::count_shadow_roots(a, Reg::X7);
+    }
     a.bind(slot);
     a.branch(next, BranchKind::CompareZero(Reg::X7));
     for reg in [Reg::X4, Reg::X5, Reg::X6, Reg::X7] {
@@ -401,15 +404,18 @@ pub(super) fn emit_roots(a: &mut Assembler, l: &Labels<Label>) {
     a.ret();
 }
 
-/// x0 = the parent frame, x1 = its used bytes, x2 = the child body entry.
+/// x0 = parent frame, x1 = used bytes, x2 = child entry, x3 = the mask of
+/// parameter slots backed by RootCells in the parent frame.
 pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data: PortDataAddr) {
     let o = thread_offsets();
+    let root_bytes = (1u64 << 16) * o.cell_bytes as u64;
     let failed = a.new_label();
     a.bind(t.spawn);
     push(a, &SAVED);
     a.mov_reg(Reg::X24, Reg::X0);
     a.mov_reg(Reg::X25, Reg::X1);
     a.mov_reg(Reg::X26, Reg::X2);
+    a.push(Reg::X3);
     call(a, t.hooks.enter_gate);
     runtime(a, Reg::X19, data);
     address(a, Reg::X20, Reg::X19, o.threads + o.record_bytes);
@@ -434,6 +440,15 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.str_imm(Reg::X8, Reg::X9, 0);
     a.bind(known);
     mapped(a, o.stack, 4096, l.map, failed);
+    mapped(a, o.cells, root_bytes, l.map, failed);
+    a.ldr_imm(Reg::X0, Reg::X20, o.cells as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.top as u32);
+    a.mov_imm64(Reg::X1, root_bytes);
+    a.add_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.str_imm(Reg::X0, Reg::X20, o.limit as u32);
+    a.mov_imm64(Reg::X0, 0);
+    a.str_imm(Reg::X0, Reg::X20, o.snap as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.mark_snap as u32);
     mapped(
         a,
         o.shadow,
@@ -459,10 +474,36 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.add_reg_imm(Reg::X5, Reg::X5, 8);
     a.branch(copy, BranchKind::Unconditional);
     a.bind(frame_ready);
-    a.ldr_imm(Reg::X4, Reg::X28, o.shadow as u32);
-    a.ldr_imm(Reg::X5, Reg::X28, o.shadow_top as u32);
     a.ldr_imm(Reg::X8, Reg::X20, o.shadow as u32);
     a.mov_imm64(Reg::X9, 0);
+
+    // A captured parameter becomes an ordinary shadow root of the child.
+    // Resolve the parent's cell while the registry gate keeps the phase
+    // stable. The child cannot keep a cell belonging to the parent's frame.
+    a.pop(Reg::X5);
+    a.mov_reg(Reg::X4, Reg::X7);
+    let parameter = a.new_label();
+    let next_parameter = a.new_label();
+    let parameters_ready = a.new_label();
+    a.bind(parameter);
+    a.branch(parameters_ready, BranchKind::CompareZero(Reg::X5));
+    a.mov_imm64(Reg::X0, 1);
+    a.tst_reg(Reg::X5, Reg::X0);
+    a.branch(next_parameter, BranchKind::Conditional(Cond::Eq));
+    a.ldr_imm(Reg::X0, Reg::X4, 0);
+    call(a, l.root_load);
+    a.str_imm(Reg::X0, Reg::X4, 0);
+    a.str_imm(Reg::X4, Reg::X8, 0);
+    a.add_reg_imm(Reg::X8, Reg::X8, 8);
+    a.add_reg_imm(Reg::X9, Reg::X9, 1);
+    a.bind(next_parameter);
+    a.lsr_imm(Reg::X5, Reg::X5, 1);
+    a.add_reg_imm(Reg::X4, Reg::X4, 8);
+    a.branch(parameter, BranchKind::Unconditional);
+    a.bind(parameters_ready);
+
+    a.ldr_imm(Reg::X4, Reg::X28, o.shadow as u32);
+    a.ldr_imm(Reg::X5, Reg::X28, o.shadow_top as u32);
     let root = a.new_label();
     let next_root = a.new_label();
     let rooted = a.new_label();
