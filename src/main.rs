@@ -318,10 +318,16 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 // has to choose between a partial implementation and
                 // declining needs to know which of the two the driver will
                 // turn into a working program.
-                // The C fallback keeps the legacy collector, so it is not
-                // available under --gc=generational.
+                // Allow the existing C fallback on the host when the
+                // generational collector was selected by default. For
+                // generational-only diagnostics the caller needs a direct
+                // executable, since C cannot supply those diagnostics here.
                 fallback_backend_available: !command.config.explicit_target
-                    && !command.config.gc_generational
+                    && !command.config.gc_generational_explicit
+                    && !command.config.gc_log_json
+                    && !command.config.gc_verify
+                    && !command.config.gc_pause_samples
+                    && !command.config.gc_pre_touch
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;

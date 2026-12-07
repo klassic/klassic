@@ -17,7 +17,7 @@ pub struct ExecutionConfig {
     /// ending in `.ll` writes the IR instead of an executable.
     pub llvm_backend: bool,
     /// True when `--target` was given on the command line. Hosts with
-    /// no direct native backend (e.g. macOS) route a target-less
+    /// no direct native backend route a target-less
     /// `build` through the portable C backend instead of silently
     /// cross-building for the default Linux target.
     pub explicit_target: bool,
@@ -40,6 +40,8 @@ pub struct ExecutionConfig {
     pub gc_poison: bool,
     /// Whether the selected build uses the generational collector.
     pub gc_generational: bool,
+    /// Whether the user requires the generational collector.
+    pub gc_generational_explicit: bool,
     pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
 
@@ -61,6 +63,7 @@ impl ExecutionConfig {
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             gc_generational: false,
+            gc_generational_explicit: false,
             canonical_gc_options: None,
         }
     }
@@ -300,9 +303,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             && !c_backend
             && !llvm_backend
             && !gc_poison
-            && native_target.backend() == klassic_native::NativeBackend::DirectX86_64
-            && (explicit_target || NativeTarget::host() == Some(native_target)),
+            && (explicit_target || NativeTarget::host().is_some()),
     );
+    config.gc_generational_explicit = gc_mode == Some(true);
 
     Ok(ParsedCommand {
         action,
@@ -322,7 +325,7 @@ pub fn usage() -> String {
        --target <target>  : native build target (supported: {})\n\
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
-       --gc=<mode>        : legacy or generational (default for direct x86-64 builds)\n\
+       --gc=<mode>        : legacy or generational (default for direct native builds)\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
@@ -489,8 +492,10 @@ mod tests {
         };
         let parsed = parse_command_line(&build("--gc=generational")).expect("should parse");
         assert!(parsed.config.gc_generational);
+        assert!(parsed.config.gc_generational_explicit);
         let parsed = parse_command_line(&build("--gc=legacy")).expect("should parse");
         assert!(!parsed.config.gc_generational);
+        assert!(!parsed.config.gc_generational_explicit);
         match parse_command_line(&build("--gc=nope")) {
             Err(error @ CommandLineError::UnknownGcMode(_)) => {
                 assert!(render_command_line_error(&error).contains("unknown --gc mode 'nope'"));
@@ -513,16 +518,19 @@ mod tests {
         assert!(!parsed.config.gc_poison);
         assert_eq!(
             parsed.config.gc_generational,
-            matches!(
-                NativeTarget::host(),
-                Some(NativeTarget::LinuxX86_64 | NativeTarget::WindowsX86_64)
-            )
+            NativeTarget::host().is_some()
         );
+        assert!(!parsed.config.gc_generational_explicit);
     }
 
     #[test]
     fn parses_native_build_invocation_with_explicit_target() {
-        for target in ["linux-x86_64", "x86_64-unknown-linux-gnu"] {
+        for (target, expected) in [
+            ("linux-x86_64", NativeTarget::LinuxX86_64),
+            ("x86_64-unknown-linux-gnu", NativeTarget::LinuxX86_64),
+            ("x86_64-pc-windows-msvc", NativeTarget::WindowsX86_64),
+            ("aarch64-apple-darwin", NativeTarget::MacosAarch64),
+        ] {
             let args = vec![
                 "build".to_string(),
                 "--target".to_string(),
@@ -532,7 +540,7 @@ mod tests {
                 "sample".to_string(),
             ];
             let parsed = parse_command_line(&args).expect("build command should parse");
-            assert_eq!(parsed.config.native_target, NativeTarget::LinuxX86_64);
+            assert_eq!(parsed.config.native_target, expected);
             assert!(parsed.config.explicit_target);
             assert!(parsed.config.gc_generational);
             match parsed.action {

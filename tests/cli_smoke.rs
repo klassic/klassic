@@ -29368,6 +29368,7 @@ fn build_target_aarch64_apple_darwin_gc_log_reports_real_collections() {
     fs::write(&source_path, GC_CORPUS_SOURCE).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-log",
             "--gc-stress",
             "--target",
@@ -29473,6 +29474,7 @@ fn build_target_aarch64_apple_darwin_gc_evacuation_moves_objects() {
     fs::write(&source_path, program).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-log",
             "--target",
             "aarch64-apple-darwin",

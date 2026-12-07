@@ -624,11 +624,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
     let input = write_source("native_mutators", source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
-    let mut flags = vec!["--gc-log", "--gc-verify"];
-    if cfg!(target_os = "macos") {
-        flags.push("--gc=generational");
-    }
-    let result = build(&flags, &input, &output);
+    let result = build(&["--gc-log", "--gc-verify"], &input, &output);
     let _ = fs::remove_file(input);
     assert!(
         result.status.success(),
