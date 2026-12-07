@@ -22,6 +22,47 @@ fn young(h: &mut H, slot: u32, magic: u64) {
 }
 
 #[test]
+fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_slot() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    const FIELD: u32 = (HEAP_PAGE_BYTES / 8) as u32;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, HEAP_PAGE_BYTES + 16, X);
+        h.root(X);
+        h.report("x_old", |h| h.is_old(Src::Root(X)));
+        h.report("x_before", |h| h.value(Src::Root(X)));
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), FIELD, Src::Raw(Y), true);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_young_flip", Counter::RemsetFlipped);
+        h.report("after_young", |h| h.deref_field(Src::Root(X), FIELD, 1));
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report("x_after", |h| h.value(Src::Root(X)));
+        h.report("after_full", |h| h.deref_field(Src::Root(X), FIELD, 1));
+        h.report("slot_in_moved_record", |h| {
+            h.entry_is_slot(0, Src::Root(X), FIELD)
+        });
+        h.gc_more(2);
+        h.settle();
+        h.report("after_later_young", |h| {
+            h.deref_field(Src::Root(X), FIELD, 1)
+        });
+        h.report_counter("unmarked_copied", Counter::Unmarked);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("x_old"), 1);
+    assert_eq!(output.get("entries_at_young_flip"), 1);
+    assert_ne!(output.get("x_before"), output.get("x_after"));
+    assert_eq!(output.get("slot_in_moved_record"), 1);
+    for stage in ["after_young", "after_full", "after_later_young"] {
+        assert_eq!(output.get(stage), MAGIC_Y as i64, "{stage}");
+    }
+    assert_eq!(output.get("unmarked_copied"), 0);
+}
+
+#[test]
 fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

@@ -65,8 +65,8 @@ const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 const ROOT_CELLS: u64 = 1 << 20;
 /// Root journal entries; M-G1 has no consumer and drains on FLUSH.
 const JOURNAL_ENTRIES: u64 = 4096;
-/// Largest payload one page can hold. A larger raw-bytes object (a heap
-/// string) is allocated in Old directly.
+/// Largest payload one page can hold. Larger raw-bytes objects and pointer
+/// records are allocated in Old directly.
 pub(crate) const MAX_PAYLOAD: u64 = HEAP_PAGE_BYTES - size_of::<ObjectHeader>() as u64;
 /// Largest payload of an object allocated in Old directly.
 pub(crate) const MAX_LARGE_PAYLOAD: u64 = OLD_HALF - 4096;
@@ -629,7 +629,7 @@ pub(crate) const OOM_TEXT: &[u8] =
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
-    b"klassic gc: object too large for --gc=generational (reference-bearing objects are limited to one page, raw bytes to the Old generation)\n";
+    b"klassic gc: object too large for --gc=generational (raw bytes and pointer records must fit in one Old half, other objects in one page)\n";
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.

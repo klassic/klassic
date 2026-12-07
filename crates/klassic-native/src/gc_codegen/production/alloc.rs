@@ -305,15 +305,16 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jmp_label(attempt);
 }
 
-/// A raw-bytes object larger than a page (V0 = payload bytes, V3 =
-/// runtime) is bump-allocated in the current Old half: reserved by a CAS on
-/// `old_top` (the worker promotes there too), header complete and the
-/// descriptor written last, as for a promotion, so the relocation scan of
+/// A raw-bytes object or pointer record larger than a page (V0 = payload
+/// bytes, V3 = runtime) is bump-allocated in the current Old half. A CAS on
+/// `old_top` reserves space (the worker promotes there too), and the
+/// descriptor is written last, as for a promotion, so the relocation scan of
 /// the promoted range parses it or waits. If Old cannot hold it, one full
 /// collection is forced and the allocation retried in the new half.
-/// Reference-bearing objects stay limited to a page: their fields are
-/// initialised by stores that do not all pass the remembered-set barrier.
+/// Pointer record construction and updates use the field-store barrier, so
+/// references to Young are registered even before the record's first GC.
 fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
+    let supported = a.create_text_label();
     let attempt = a.create_text_label();
     let retry = a.create_text_label();
     let collect = a.create_text_label();
@@ -324,7 +325,10 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.jcc_label(C::Above, l.too_large);
     super::threads::ALLOC_TAG.load(a, R::V1);
     a.cmp_reg_imm8(R::V1, 1);
+    a.jcc_label(C::Equal, supported);
+    a.cmp_reg_imm8(R::V1, 2);
     a.jcc_label(C::NotEqual, l.too_large);
+    a.bind_text_label(supported);
     threads::COPY_TOP.load(a, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, l.fail);
@@ -363,7 +367,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     a.call_label(l.fresh_identity);
     a.store_ptr_disp32(R::V8, identity::STATE, R::V0);
-    a.mov_imm64(R::V0, 1);
+    super::threads::ALLOC_TAG.load(a, R::V0);
     a.add_reg_imm32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)));
     a.atomic_store_release(R::V8, R::V0);
     a.add_shared_word(R::V3, allocated, R::V2, R::V0);

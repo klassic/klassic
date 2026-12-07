@@ -458,6 +458,36 @@ mod linux_x86_64 {
     }
 
     #[test]
+    fn generational_keeps_fields_of_a_record_larger_than_a_page() {
+        use std::fmt::Write;
+
+        const FIELDS: usize = 16_386;
+        let mut source = String::from("enum Wide { case Big(");
+        for i in 0..FIELDS - 1 {
+            write!(source, "f{i}: Int, ").unwrap();
+        }
+        source.push_str("last: Int) }\nval x = Big(");
+        source.push_str(&"1, ".repeat(FIELDS - 1));
+        source.push_str(
+            "99)\n\
+             def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + \"xxxxxxxxxxxxxxxx\", n - 1)\n\
+             mutable i = 0\n\
+             mutable total = 0\n\
+             while (i < 120000) { total += length(grow(\"a\", i / 200000 + 8)); i += 1 }\n\
+             println(total)\nprintln(x match { case Big(",
+        );
+        source.push_str(&"_, ".repeat(FIELDS - 1));
+        source.push_str("last) => last })\n");
+        let run = build_and_run("wide_record", &["--gc=generational", "--gc-log"], &source);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"15480000\n99\n");
+        let stats = gc_stats(&stderr);
+        assert!(stats["remset_flipped"] >= FIELDS as u64, "{stats:?}");
+        assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+    }
+
+    #[test]
     fn generational_enums_survive_evacuation() {
         // Records hold references (payload addresses) to boxes, strings and
         // nested records; stress evacuates before every allocation.
