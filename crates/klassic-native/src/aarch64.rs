@@ -1077,6 +1077,16 @@ impl Assembler {
         self.word(0x3800_1400 | ((base as u32) << 5) | src as u32);
     }
 
+    /// `ldr xt, [xn], #8`
+    fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
+        self.word(0xf840_8400 | ((base as u32) << 5) | dst as u32);
+    }
+
+    /// `str xt, [xn], #8`
+    fn str_post_increment(&mut self, src: Reg, base: Reg) {
+        self.word(0xf800_8400 | ((base as u32) << 5) | src as u32);
+    }
+
     /// `stp x29, x30, [sp, #-16]!` — function prologue link save.
     fn push_frame_record(&mut self) {
         self.word(0xa9bf_7bfd);
@@ -5600,11 +5610,20 @@ impl Emitter {
         self.asm.mov_reg(Reg::X5, Reg::X0); // the documented result register
     }
 
-    /// Copy `[count]` bytes between the byte pointers in `src`/`dst`;
-    /// `count` reaches zero, `src`/`dst` advance, `scratch` clobbered.
+    /// Copy `count` bytes into a separate destination in normal memory.
+    /// `count` reaches zero, `src`/`dst` advance, `scratch` is clobbered.
     fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
+        let words = self.asm.new_label();
         let copy_loop = self.asm.new_label();
         let done = self.asm.new_label();
+        self.asm.bind(words);
+        self.asm.cmp_imm(count, 8);
+        self.asm
+            .branch(copy_loop, BranchKind::Conditional(Cond::Cc));
+        self.asm.ldr_post_increment(scratch, src);
+        self.asm.str_post_increment(scratch, dst);
+        self.asm.sub_reg_imm(count, count, 8);
+        self.asm.branch(words, BranchKind::Unconditional);
         self.asm.bind(copy_loop);
         self.asm.branch(done, BranchKind::CompareZero(count));
         self.asm.ldrb_post_increment(scratch, src);

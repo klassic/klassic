@@ -737,6 +737,9 @@ impl PortableAsm for FlagAsm<'_> {
         self.0.atomic_fence();
         self.0.store_ptr_disp32(base, disp, src);
     }
+    fn store_private_word(&mut self, base: P, disp: i32, src: P) {
+        self.0.store_ptr_disp32(base, disp, src);
+    }
     fn mutator_uses_tls(&self) -> bool {
         true
     }

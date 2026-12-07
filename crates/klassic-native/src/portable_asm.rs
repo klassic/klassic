@@ -125,6 +125,11 @@ pub trait PortableAsm {
     fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32);
     /// `[base + disp] = src` (64-bit store).
     fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg);
+    /// Write an exclusively owned qword. The caller publishes the completed
+    /// range through the collector lock or another release operation.
+    fn store_private_word(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.store_ptr_disp32(base, disp, src);
+    }
     /// The direct Linux runtime uses FS to address the mutator's record.
     fn mutator_uses_tls(&self) -> bool {
         false

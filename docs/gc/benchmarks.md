@@ -151,6 +151,15 @@ mutator parks, and allocation stalls. It targets 10,000 stops after warmup and
 reports if the sample count is short. These shared-runner measurements do not
 evaluate the dedicated-machine thresholds in section 11.
 
+The [first hosted run](https://github.com/klassic/klassic/actions/runs/47861801347)
+used four mutators and two completed workloads per platform. The long workload
+timed out on Apple Silicon, even though the functional acceptance job passed.
+
+| Runner | Post-warmup stops | Stopped p99.9 | Stopped max | Safepoint p99.9 | Longest allocation stall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux x86-64 | 12,753 | 17.923 us | 99.626 us | 706.685 us | 47.867 ms |
+| Windows x86-64 | 11,340 | 25.900 us | 48.500 us | 169.700 us | 255.161 ms |
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from

@@ -33,7 +33,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
 
-    // zero: V7 = address, V1 = qwords. Clobbers V0, V1, V7 only.
+    // zero: V7 = exclusive range, V1 = qwords. The caller holds the
+    // collector lock for reclaimed ranges and verifier scratch space.
     let zero_loop = a.create_text_label();
     let zero_done = a.create_text_label();
     a.bind_text_label(l.zero);
@@ -41,7 +42,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(zero_loop);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, zero_done);
-    a.store_ptr_disp32(R::V7, 0, R::V0);
+    a.store_private_word(R::V7, 0, R::V0);
     a.add_reg_imm32(R::V7, 8);
     a.sub_reg_imm8(R::V1, 1);
     a.jmp_label(zero_loop);

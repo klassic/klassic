@@ -131,6 +131,31 @@ fn aarch64_generational_matches_the_evaluator() {
     }
 }
 
+#[test]
+fn aarch64_string_copies_handle_unaligned_slices_and_short_tails() {
+    let source = r#"
+def combine(a: String, b: String): String = a + b
+def slice(s: String, start: Int, end: Int): String = substring(s, start, end)
+val text = combine("ABCDEFGHI", "jklmnopq")
+println(text)
+println(slice(text, 1, 9))
+println(slice(text, 1, 17))
+println(slice(text, 2, 17))
+println(slice(text, 3, 3))
+println(combine("x", slice(text, 6, 14)))
+"#;
+    let expected = evaluate("a64_copy_eval", source);
+    let Some(run) = build_and_emulate("a64_copy", &["--gc-stress", "--gc-verify"], source) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, expected.as_bytes());
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn aarch64_generational_worker_relocates_while_the_mutator_sleeps() {
