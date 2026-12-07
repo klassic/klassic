@@ -300,7 +300,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             && !c_backend
             && !llvm_backend
             && !gc_poison
-            && native_target == NativeTarget::LinuxX86_64
+            && native_target.backend() == klassic_native::NativeBackend::DirectX86_64
             && (explicit_target || NativeTarget::host() == Some(native_target)),
     );
 
@@ -322,7 +322,7 @@ pub fn usage() -> String {
        --target <target>  : native build target (supported: {})\n\
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
-       --gc=<mode>        : legacy or generational (default for direct Linux x86-64 builds)\n\
+       --gc=<mode>        : legacy or generational (default for direct x86-64 builds)\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
@@ -513,7 +513,10 @@ mod tests {
         assert!(!parsed.config.gc_poison);
         assert_eq!(
             parsed.config.gc_generational,
-            NativeTarget::host() == Some(NativeTarget::LinuxX86_64)
+            matches!(
+                NativeTarget::host(),
+                Some(NativeTarget::LinuxX86_64 | NativeTarget::WindowsX86_64)
+            )
         );
     }
 

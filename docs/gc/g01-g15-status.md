@@ -35,11 +35,11 @@ Met: 0. Partial: 15 (G01-G15). Open: 0.
 
 ## Linux x86-64 acceptance
 
-The direct backend is the Linux baseline and the default for direct Linux
-x86-64 CLI builds. `--gc=legacy` explicitly selects the legacy collector,
-and `--gc-poison` selects it when no collector is specified. Windows and
-Mach-O CLI builds still require `--gc=generational` for their generational
-path. The canonical C emitter rejected a minimal `thread` closure assigning
+The direct backend is the Linux baseline and the default for direct x86-64
+CLI builds on Linux and Windows. `--gc=legacy` selects the legacy collector,
+and `--gc-poison` selects it when no collector is specified. The Mach-O
+CLI build still requires `--gc=generational`. The canonical C emitter
+rejected a minimal `thread` closure assigning
 a shared local, and it could not lower the
 enum traversal in the allocation workload. Using it for this workload would
 require expanding its language lowering as well as connecting its mutator ABI.

@@ -2,8 +2,8 @@
 
 The full performance contract is in `klassic-generational-zgc-instructions.md`
 section 11. No dedicated-machine, three-platform generational latency result
-is available. Direct Linux x86-64 CLI builds default to the generational
-collector. Use `--gc=legacy` for the legacy baseline on that target.
+is available. Direct Linux and Windows x86-64 CLI builds default to the
+generational collector. Use `--gc=legacy` for the legacy baseline.
 
 ## 2026-12-06 direct-backend `--gc=generational` pauses
 

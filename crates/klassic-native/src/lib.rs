@@ -33417,8 +33417,9 @@ impl NativeCodeGenerator {
     }
 
     fn emit_print_expr_line(&mut self, fd: u64, expr: &Expr, span: Span) -> Result<(), Diagnostic> {
-        self.emit_print_expr_fragment(fd, expr, span)?;
-        self.emit_write_data(fd, self.newline, 1);
+        if !self.emit_print_expr(fd, expr, span, true)? {
+            self.emit_write_data(fd, self.newline, 1);
+        }
         Ok(())
     }
 
@@ -33428,6 +33429,17 @@ impl NativeCodeGenerator {
         expr: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        self.emit_print_expr(fd, expr, span, false).map(|_| ())
+    }
+
+    /// Returns whether the printer included the requested line terminator.
+    fn emit_print_expr(
+        &mut self,
+        fd: u64,
+        expr: &Expr,
+        span: Span,
+        line: bool,
+    ) -> Result<bool, Diagnostic> {
         if let Expr::StringInterpolation {
             parts,
             span: string_span,
@@ -33442,9 +33454,11 @@ impl NativeCodeGenerator {
             }) {
                 let value = self.emit_runtime_interpolated_string(parts, *string_span)?;
                 self.emit_print_value_fragment(fd, value, *string_span);
-                return Ok(());
+                return Ok(false);
             }
-            return self.emit_print_interpolated_string(fd, parts, *string_span);
+            return self
+                .emit_print_interpolated_string(fd, parts, *string_span)
+                .map(|()| false);
         }
 
         if let Expr::Binary {
@@ -33463,7 +33477,7 @@ impl NativeCodeGenerator {
         {
             self.emit_print_expr_fragment(fd, lhs, span)?;
             self.emit_print_expr_fragment(fd, rhs, span)?;
-            return Ok(());
+            return Ok(false);
         }
 
         if let Some(value) = self.compile_collection_literal_display_runtime_string(
@@ -33472,7 +33486,7 @@ impl NativeCodeGenerator {
             "collection-literal print result exceeds 65536 bytes",
         )? {
             self.emit_print_value_fragment(fd, value, span);
-            return Ok(());
+            return Ok(false);
         }
 
         // Windows has no Win64 shim for the read side of this
@@ -33493,7 +33507,7 @@ impl NativeCodeGenerator {
             if self.expr_may_yield_runtime_string(&arguments[0]) {
                 let path_label = self.compile_runtime_path_argument(&arguments[0], span, &name)?;
                 self.emit_file_stream_to_fd_path_label(path_label, fd, span, &name);
-                return Ok(());
+                return Ok(false);
             }
             let path = self.static_string_from_argument_preserving_effects(
                 &arguments[0],
@@ -33501,7 +33515,7 @@ impl NativeCodeGenerator {
                 &format!("native {name} for non-static path"),
             )?;
             self.emit_file_stream_to_fd(&path, fd, span, &name);
-            return Ok(());
+            return Ok(false);
         }
 
         // Same reasoning as the `file_input_all_print_call_name` guard
@@ -33522,7 +33536,7 @@ impl NativeCodeGenerator {
                     return Err(unsupported(span, "native FileInput#lines print"));
                 };
                 self.emit_print_runtime_lines_list(fd, input);
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -33542,7 +33556,7 @@ impl NativeCodeGenerator {
                 return Err(unsupported(span, "native FileInput#open readLines print"));
             };
             self.emit_print_runtime_lines_list(fd, input);
-            return Ok(());
+            return Ok(false);
         }
 
         let value = self.compile_expr(expr)?;
@@ -33560,7 +33574,7 @@ impl NativeCodeGenerator {
             };
             let formatted = self.emit_enum_display_runtime_string(&shape, span)?;
             self.emit_print_value_fragment(fd, formatted, span);
-            return Ok(());
+            return Ok(false);
         }
         // A list holding heap pointers cannot take the element-by-element
         // printer below: that one writes each element straight to the fd and
@@ -33577,10 +33591,14 @@ impl NativeCodeGenerator {
                 "collection print result exceeds 65536 bytes",
             )?;
             self.emit_print_value_fragment(fd, rendered, span);
-            return Ok(());
+            return Ok(false);
+        }
+        if line && value == NativeValue::Int {
+            self.emit_print_int(fd, true);
+            return Ok(true);
         }
         self.emit_print_value_fragment(fd, value, span);
-        Ok(())
+        Ok(false)
     }
 
     /// Whether any element of the runtime list is a GC pointer, which decides
@@ -34053,12 +34071,7 @@ impl NativeCodeGenerator {
 
     fn emit_print_value_fragment(&mut self, fd: u64, value: NativeValue, span: Span) {
         match value {
-            NativeValue::Int | NativeValue::HeapPointer => {
-                self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
-                self.asm.mov_imm64(Reg::Rsi, fd);
-                self.asm.mov_imm64(Reg::Rdx, 0);
-                self.asm.call_label(self.print_i64);
-            }
+            NativeValue::Int | NativeValue::HeapPointer => self.emit_print_int(fd, false),
             NativeValue::HeapString if self.gc_gen.is_some() => {
                 let write = self
                     .gc_gen
@@ -38895,6 +38908,15 @@ impl NativeCodeGenerator {
                 "native function return value with this type",
             )),
         }
+    }
+
+    fn emit_print_int(&mut self, fd: u64, line: bool) {
+        // Put a complete integer line in the formatter's private stack buffer
+        // so another mutator cannot write between its digits and newline.
+        self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rsi, fd);
+        self.asm.mov_imm64(Reg::Rdx, u64::from(line));
+        self.asm.call_label(self.print_i64);
     }
 
     fn emit_print_i64_runtime(&mut self) {

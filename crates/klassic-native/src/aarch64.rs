@@ -5342,17 +5342,21 @@ impl Emitter {
     /// header-less block would desynchronise the sweep's block walk.
     fn emit_dir_current(&mut self) {
         const PATH_BUF_SIZE: u32 = 4096;
-        self.asm.sub_sp_imm(PATH_BUF_SIZE);
+        // Allocate the buffer with the immediate form of sub, whose operand
+        // is limited to 12 bits.
+        self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
+        self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
         self.asm.mov_reg(Reg::X6, Reg::X0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_GETCWD));
-        self.asm.svc_0x80();
+        self.emit_gen_native_syscall();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#current failed\n");
         self.asm.mov_reg(Reg::X0, Reg::X6);
         self.emit_heap_string_from_cstring();
-        self.asm.add_sp_imm(PATH_BUF_SIZE);
+        self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
+        self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
     }
 
     fn emit_heap_string_from_cstring(&mut self) {

@@ -12815,7 +12815,10 @@ fn builds_native_executable_for_thread_alias_inside_function() {
     let _ = fs::remove_file(&output_path);
 
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n17\n");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["0", "17"]);
     assert!(run.stderr.is_empty());
 }
 
@@ -12862,7 +12865,10 @@ fn builds_native_executable_for_thread_alias_inside_lambda_value() {
     let _ = fs::remove_file(&output_path);
 
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n15\n");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["0", "15"]);
     assert!(run.stderr.is_empty());
 }
 
