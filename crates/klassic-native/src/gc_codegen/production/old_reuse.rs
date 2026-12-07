@@ -1,13 +1,13 @@
-//! Reuse and split large RawBytes extents in the active Old half.
+//! Reuse, merge, and split large RawBytes extents in the active Old half.
 //!
 //! Only a validated mark followed by weak processing can identify dead
-//! extents. Reclamation clears their payload before advertising them. The
-//! A split allocates from the tail, leaving the cleared prefix in the pool.
-//! Both pieces remain iterable, and the allocator publishes the tail's start
+//! extents. Reclamation clears their payload and merges adjacent extents
+//! before advertising them. A split allocates from the tail, leaving the
+//! cleared prefix in the pool. The allocator publishes the tail's start
 //! with a fresh object identity. RawBytes adds no remembered slots.
 use super::{
     L, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID, RT_OLD_BASE,
-    RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark, store_rt_imm, threads,
+    RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark, starts, store_rt_imm, threads,
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -21,6 +21,7 @@ const LEN: usize = offset_of!(Runtime, old_reuse_len);
 const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
+pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
 const RAW_BYTES: i8 = 1;
 const CLEAR_BIT: i32 = 1;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
@@ -92,6 +93,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     let skip = a.create_text_label();
     let size = a.create_text_label();
     let finished = a.create_text_label();
+    let prepared = a.create_text_label();
     let fits = a.create_text_label();
     let budget_ready = a.create_text_label();
     let done = a.create_text_label();
@@ -168,6 +170,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.jmp_label(next);
 
     a.bind_text_label(finished);
+    merge_adjacent(a, l, prepared);
     directory_entry(a, R::V8, R::V9);
     a.mov_reg_reg(R::V0, R::V8);
     a.add_reg_imm32(R::V0, CLEAR_BIT);
@@ -179,6 +182,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.store_ptr_disp32(R::V1, EXTENTS, R::V8);
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(LEN), R::V0);
+    a.bind_text_label(prepared);
     store_rt_imm(a, ZEROED, 0);
     a.bind_text_label(skip);
     // Charge directory inspection as well as actual zeroing to this quantum.
@@ -194,6 +198,60 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.store_ptr_disp32(R::V3, d(CURSOR), R::V0);
     a.jmp_label(next);
     a.bind_text_label(done);
+}
+
+/// V8 is the header offset of a just-cleared extent. The pool is built in
+/// address order, so only its last entry can be adjacent on the left.
+fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E::TextLabel) {
+    let separate = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(LEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, separate);
+    a.sub_reg_imm8(R::V0, 1);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.load_ptr_disp32(R::V6, R::V0, EXTENTS);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_HEAP_BASE));
+    a.mov_reg_reg(R::V7, R::V9);
+    a.add_reg_reg(R::V7, R::V6);
+    a.load_ptr_disp32(R::V1, R::V7, PAYLOAD);
+    a.add_reg_imm32(R::V1, 15);
+    a.and_reg_imm32(R::V1, -16);
+    a.add_reg_imm32(R::V1, HEADER);
+    a.add_reg_reg(R::V1, R::V6);
+    a.cmp_reg_reg(R::V1, R::V8);
+    a.jcc_label(C::NotEqual, separate);
+    // Absorb the right footprint, including its header, into the left
+    // payload. Both are dead and allocations wait for reclamation to finish.
+    a.add_reg_reg(R::V9, R::V8);
+    a.load_ptr_disp32(R::V0, R::V9, PAYLOAD);
+    a.add_reg_imm32(R::V0, 15);
+    a.and_reg_imm32(R::V0, -16);
+    a.add_reg_reg(R::V0, R::V8);
+    a.sub_reg_reg(R::V0, R::V6);
+    a.store_ptr_disp32(R::V7, PAYLOAD, R::V0);
+
+    directory_entry(a, R::V8, R::V9);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V9, 8, R::V1);
+    if l.discard_payload.is_some() {
+        // Both extents are wider than a page. The absorbed header's pages
+        // are now inside the combined extent and have no other header.
+        starts::stamp_old_header_pages(a, R::V8, R::V1);
+    }
+    a.push_reg(R::V8);
+    a.mov_reg_reg(R::V0, R::V8);
+    a.add_reg_imm32(R::V0, HEADER);
+    a.shl_reg_imm8(R::V0, 16);
+    starts::unpublish(a, l.worker.is_some());
+    a.pop_reg(R::V8);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V8);
+    a.mov_imm64(R::V1, (HEADER / 8) as u64);
+    a.call_label(l.zero);
+    copy::bump(a, COALESCED, R::V0);
+    a.jmp_label(merged);
+    a.bind_text_label(separate);
 }
 
 /// V2 is the request footprint. On a hit, V6 is the chosen header offset.

@@ -617,7 +617,15 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
 fn native_old_mark_reuses_and_splits_large_extents() {
     let source = r#"
 enum Holder { case Text(bytes: String) }
-def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+def dbl(s: String, n: Int): String = {
+    mutable value = s
+    mutable remaining = n
+    while (remaining > 0) {
+        value = value + value
+        remaining -= 1
+    }
+    value
+}
 def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
 def churn(part: String): Int = {
     mutable total = 0
@@ -652,7 +660,7 @@ val pad1 = dbl("p", 25)
 val pad2 = dbl("ppp", 22)
 val replacement = dbl("{seed}", {exponent})
 println(length(replacement))
-println(startsWith(replacement, "rrrr"))
+println(substring(replacement, 0, 4) == "rrrr")
 println(length(pad1) + length(pad2))
 "#
             )
@@ -671,7 +679,11 @@ println(length(pad1) + length(pad2))
         let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
         let _ = fs::remove_file(executable);
         let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success(), "{stderr}");
+        assert!(
+            run.status.success(),
+            "replacement {replacement:?}: {stderr}\n{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
         let stats = gc_stats(&stderr);
         if cfg!(target_os = "linux") {
             let discarded = stats["discarded_dead_old_bytes"];
@@ -689,6 +701,7 @@ println(length(pad1) + length(pad2))
             assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
             if split {
                 assert!(stats["old_split_allocations"] > 0, "{stats:?}");
+                assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");
             }
         } else {
             assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");

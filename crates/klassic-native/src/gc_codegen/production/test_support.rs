@@ -158,7 +158,7 @@ pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V0, (payload << 16) | super::color());
     super::starts::protect_old_header(a);
     super::starts::publish(a, true);
-    super::starts::cancel_copy(a, true);
+    super::starts::unpublish(a, true);
 }
 
 pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {

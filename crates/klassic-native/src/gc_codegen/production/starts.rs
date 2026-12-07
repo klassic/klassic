@@ -58,24 +58,31 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E, shared: bool) {
 pub(super) fn protect_old_header<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V6, R::V0);
     a.shr_reg_imm8(R::V6, 16);
-    a.sub_reg_imm32(R::V6, super::YOUNG_END as i32 + super::copy::HEADER);
-    a.mov_reg_reg(R::V7, R::V6);
-    a.add_reg_imm32(R::V7, super::copy::HEADER - 1);
+    a.sub_reg_imm32(R::V6, super::copy::HEADER);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
+    stamp_old_header_pages(a, R::V6, R::V1);
+}
+
+/// Stamp both pages if a header at the given heap offset straddles a page.
+/// Clobbers V6 and V7. A zero stamp removes header protection.
+pub(super) fn stamp_old_header_pages<E: PortableAsm>(a: &mut E, header: R, stamp: R) {
+    a.mov_reg_reg(R::V6, header);
+    a.sub_reg_imm32(R::V6, super::YOUNG_END as i32);
+    a.mov_reg_reg(R::V7, R::V6);
+    a.add_reg_imm32(R::V7, super::copy::HEADER - 1);
     for page in [R::V6, R::V7] {
         a.shr_reg_imm8(page, crate::gc_abi::HEAP_PAGE_SHIFT);
         a.shl_reg_imm8(page, 3);
         a.add_reg_reg(page, R::V3);
         a.add_reg_imm32(page, L.old_headers as i32);
-        a.atomic_store_release(page, R::V1);
+        a.atomic_store_release(page, stamp);
     }
 }
 
-/// A losing copy is a filler. It has no reachable address, so clear its
-/// start before letting the step publish the filler to the page walker.
-/// V0 contains the losing reference; clobbers V0, V1, V6..V9.
-pub(super) fn cancel_copy<E: PortableAsm>(a: &mut E, shared: bool) {
+/// Clear an object start before leaving a filler or absorbing a dead extent.
+/// V0 contains the encoded reference; clobbers V0, V1, V6..V9.
+pub(super) fn unpublish<E: PortableAsm>(a: &mut E, shared: bool) {
     a.shr_reg_imm8(R::V0, 16);
     location(a, L.object_starts, R::V0, R::V6, R::V7);
     a.mov_imm64(R::V1, u64::MAX);

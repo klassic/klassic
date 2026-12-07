@@ -172,6 +172,92 @@ fn a_dead_old_extent_can_supply_three_smaller_allocations() {
 }
 
 #[test]
+fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    // The right header begins 16 bytes before a page boundary.
+    const PART: u64 = HEAP_PAGE_BYTES * 2 - HEADER - 16;
+    const COMBINED: u64 = PART * 2 + HEADER;
+    const LEFT_WEAK: u32 = 4;
+    const RIGHT_WEAK: u32 = 5;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        for (object, weak, address) in [
+            (A, LEFT_WEAK, "left_address"),
+            (B, RIGHT_WEAK, "right_address"),
+        ] {
+            h.alloc(1, PART, object);
+            h.set_scalar(Src::Raw(object), 0, 99);
+            h.set_scalar(Src::Raw(object), (PART / 8 - 1) as u32, 77);
+            h.report(address, |h| h.value(Src::Raw(object)));
+            h.value(Src::Raw(object));
+            h.g.call_label(h.l.weak_new);
+            h.keep(weak);
+        }
+        h.alloc(1, PART, C);
+        h.set_scalar(Src::Raw(C), 0, 42);
+        h.root(C);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        h.alloc(1, COMBINED, A);
+        h.report("reused_address", |h| h.value(Src::Raw(A)));
+        for (name, word) in [
+            ("left_payload", 0),
+            ("former_header_size", PART / 8),
+            ("former_header_state", (PART + HEADER) / 8 - 1),
+            ("right_payload", COMBINED / 8 - 1),
+        ] {
+            h.report(name, |h| h.load(Src::Raw(A), word as u32));
+        }
+        for (weak, name) in [(LEFT_WEAK, "left_alive"), (RIGHT_WEAK, "right_alive")] {
+            h.report(name, |h| {
+                h.value(Src::Raw(weak));
+                h.g.call_label(h.l.weak_alive);
+            });
+        }
+        h.report_counter("full_before", Counter::FullCollections);
+        h.set_scalar(Src::Raw(A), (PART / 8) as u32, 113);
+        h.root(A);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("merged_value", |h| h.load(Src::Root(A), (PART / 8) as u32));
+        h.report("neighbor_value", |h| h.load(Src::Root(C), 0));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        assert_eq!(
+            output.get("right_address") - output.get("left_address"),
+            (PART + HEADER) as i64,
+        );
+        assert_eq!(
+            output.get("reused_address"),
+            output.get("left_address"),
+            "{}",
+            output.text()
+        );
+        for name in [
+            "left_payload",
+            "former_header_size",
+            "former_header_state",
+            "right_payload",
+            "left_alive",
+            "right_alive",
+            "full_before",
+        ] {
+            assert_eq!(output.get(name), 0, "{}", output.text());
+        }
+        assert_eq!(output.get("merged_value"), 113);
+        assert_eq!(output.get("neighbor_value"), 42);
+    }
+}
+
+#[test]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;
@@ -187,6 +273,9 @@ fn old_reuse_discards_a_newly_prepared_extent_again() {
         let mut h = H::begin(g);
         for _ in 0..=POOL_SIZE {
             h.alloc(1, BYTES, A);
+            // Live objects keep the dead extents separate and fill the pool.
+            h.alloc(1, BYTES, B);
+            h.root(B);
         }
         mark_and_reclaim(&mut h);
         h.report_counter("initial_discard", Counter::DiscardedDeadOldBytes);

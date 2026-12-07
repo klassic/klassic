@@ -542,7 +542,7 @@ fn emit_claim<E: PortableAsm>(
         a.bind_text_label(lost);
         a.push_reg(R::V0);
         c.new.load(a, R::V0);
-        super::starts::cancel_copy(a, promoted);
+        super::starts::unpublish(a, promoted);
         a.pop_reg(R::V0);
         a.mov_reg_reg(R::V2, R::V0);
         c.new.load(a, R::V1);
