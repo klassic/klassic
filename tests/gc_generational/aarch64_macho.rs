@@ -1,8 +1,9 @@
-//! `--gc=generational` on the direct AArch64 Mach-O backend, executed
-//! through `tools/run-macho-aarch64.py` (a unicorn emulator) so the Linux
-//! development host can diff the binary against the evaluator. When no
-//! Python with `unicorn` is found the tests only check that the build
-//! succeeds and say so on stderr; the arm64 CI runner is the authority.
+//! `--gc=generational` on the direct AArch64 Mach-O backend. On an arm64
+//! macOS host (the CI runner) the image is executed directly; elsewhere it
+//! runs through `tools/run-macho-aarch64.py` (a unicorn emulator) so the
+//! Linux development host can diff the binary against the evaluator. When
+//! no Python with `unicorn` is found there, the tests only check that the
+//! build succeeds and say so on stderr.
 use super::*;
 
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
@@ -32,8 +33,9 @@ fn emulator_python() -> Option<PathBuf> {
     })
 }
 
-/// Build `source` for aarch64-apple-darwin with `flags` and run it in the
-/// emulator; `None` when no emulator is available.
+/// Build `source` for aarch64-apple-darwin with `flags` and run it, on the
+/// host when it is arm64 macOS and in the emulator otherwise; `None` when
+/// neither is available.
 fn build_and_emulate(tag: &str, flags: &[&str], source: &str) -> Option<Output> {
     let source_path = write_source(tag, source);
     let output_path = temp_path(tag, "macho");
@@ -46,6 +48,14 @@ fn build_and_emulate(tag: &str, flags: &[&str], source: &str) -> Option<Output> 
         "aarch64 build with {flags:?} should succeed\nstderr:\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        // arm64 hardware: run the image itself.
+        let run = Command::new(&output_path)
+            .output()
+            .expect("the Mach-O image should run");
+        let _ = fs::remove_file(&output_path);
+        return Some(run);
+    }
     let Some(python) = emulator_python() else {
         let _ = fs::remove_file(&output_path);
         eprintln!("note: no Python with unicorn; {tag} was built but not executed");
