@@ -1619,6 +1619,48 @@ mod linux_x86_64 {
     }
 
     #[test]
+    fn old_mark_discards_dead_continuations_without_moving_the_old_half() {
+        let source = r#"
+enum Holder { case Text(bytes: String) }
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
+def churn(part: String): Int = {
+    mutable total = 0
+    mutable i = 0
+    while (i < 2300) {
+        val chunk = part + part
+        total += length(chunk)
+        i += 1
+    }
+    total
+}
+val keep = dbl("kept", 20)
+val dropped = abandoned()
+val part = dbl("x", 15)
+println(churn(part))
+println(weakAlive(dropped))
+println(keep == dbl("kept", 20))
+"#;
+        let run = build_and_run_with_timeout(
+            "dead_old_pages",
+            &["--gc-log", "--gc-verify", "--gc-uncommit-delay-ms=0"],
+            source,
+            Some(std::time::Duration::from_secs(30)),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
+        let stats = gc_stats(&stderr);
+        assert_eq!(stats["full_collections"], 0, "{stats:?}");
+        let discarded = stats["discarded_dead_old_bytes"];
+        let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
+        assert!(
+            discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
+            "{stats:?}"
+        );
+    }
+
+    #[test]
     fn generational_rejects_a_string_larger_than_old() {
         // 2 * 2^26 = 128 MiB cannot fit a 64 MiB Old half.
         let source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\

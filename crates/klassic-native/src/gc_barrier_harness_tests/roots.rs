@@ -393,6 +393,26 @@ fn young_promotion_reserve_excludes_unused_page_tails() {
 }
 
 #[test]
+fn canceled_old_copy_protects_both_pages_of_a_split_header() {
+    use crate::gc_codegen::production::test_support::{
+        emit_canceled_old_header, emit_old_header_tag,
+    };
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        emit_canceled_old_header(h.g);
+        for (page, label) in ["first", "second", "third"].into_iter().enumerate() {
+            h.report(label, |h| emit_old_header_tag(h.g, page));
+        }
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("first"), 1);
+    assert_eq!(output.get("second"), 1);
+    assert_eq!(output.get("third"), 0);
+}
+
+#[test]
 fn remembered_field_colors_follow_the_young_epoch() {
     use crate::gc_abi::REMEMBERED_MASK;
     use crate::gc_codegen::production::test_support::emit_collection;

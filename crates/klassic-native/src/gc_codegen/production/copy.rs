@@ -476,6 +476,10 @@ fn promote_copy<E: PortableAsm>(
     c.desc.load(a, R::V2);
     a.add_reg_imm32(R::V7, DESCRIPTOR);
     a.atomic_store_release(R::V7, R::V2);
+    if l.discard_payload.is_some() {
+        c.new.load(a, R::V0);
+        super::starts::protect_old_header(a);
+    }
 }
 
 /// Return the source's next shared age record in V2.

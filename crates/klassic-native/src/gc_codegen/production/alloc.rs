@@ -402,6 +402,9 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
+    if l.discard_payload.is_some() {
+        super::starts::protect_old_header(a);
+    }
     super::starts::publish(a, l.worker.is_some());
     mark::alloc_black(a, l);
     decode(a, R::V0, R::V1);

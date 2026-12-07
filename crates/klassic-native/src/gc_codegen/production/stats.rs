@@ -56,6 +56,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             "old_mark_footprint_bytes",
             offset_of!(Runtime, old_mark_footprint_bytes),
         ),
+        (
+            "discarded_dead_old_bytes",
+            offset_of!(Runtime, discarded_dead_old_bytes),
+        ),
         ("remset_flipped", RT_REMSET_FLIPPED),
         ("remset_kept", RT_REMSET_KEPT),
         ("weak_handles", RT_WEAK_LEN),

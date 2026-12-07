@@ -52,6 +52,26 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E, shared: bool) {
     a.pop_reg(R::V0);
 }
 
+/// Protect the pages containing an Old reservation's header. A losing
+/// promotion clears its object-start bit but leaves an iterable filler,
+/// whose header must remain protected. V0 holds the encoded reference.
+pub(super) fn protect_old_header<E: PortableAsm>(a: &mut E) {
+    a.mov_reg_reg(R::V6, R::V0);
+    a.shr_reg_imm8(R::V6, 16);
+    a.sub_reg_imm32(R::V6, super::YOUNG_END as i32 + super::copy::HEADER);
+    a.mov_reg_reg(R::V7, R::V6);
+    a.add_reg_imm32(R::V7, super::copy::HEADER - 1);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_FULL_COLLECTIONS));
+    a.add_reg_imm32(R::V1, 1);
+    for page in [R::V6, R::V7] {
+        a.shr_reg_imm8(page, crate::gc_abi::HEAP_PAGE_SHIFT);
+        a.shl_reg_imm8(page, 3);
+        a.add_reg_reg(page, R::V3);
+        a.add_reg_imm32(page, L.old_headers as i32);
+        a.atomic_store_release(page, R::V1);
+    }
+}
+
 /// A losing copy is a filler. It has no reachable address, so clear its
 /// start before letting the step publish the filler to the page walker.
 /// V0 contains the losing reference; clobbers V0, V1, V6..V9.

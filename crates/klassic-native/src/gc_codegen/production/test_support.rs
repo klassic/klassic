@@ -148,6 +148,19 @@ pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
     emit_old_mark_page_word(a, mark::old_mark_span_disp());
 }
 
+/// A losing promotion whose header straddles the first two Old pages.
+pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
+    let payload = YOUNG_END + super::HEAP_PAGE_BYTES + 16;
+    a.mov_imm64(R::V0, (payload << 16) | super::color());
+    super::starts::protect_old_header(a);
+    super::starts::publish(a, true);
+    super::starts::cancel_copy(a, true);
+}
+
+pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::L.old_headers as usize + page * 8));
+}
+
 fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, displacement: i32) {
     let current = a.create_text_label();
     let done = a.create_text_label();

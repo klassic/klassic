@@ -76,6 +76,12 @@ which physically covered pages can move together. The mark records any
 span past a header page's boundary so its continuation pages remain visible
 to that selection.
 
+With Linux physical discard enabled, a completed mark also lets the
+background job return whole pages of dead continuation payload in the
+active Old half. It excludes pages with live spans or object headers. This
+returns physical backing while keeping those allocations in the Old arena
+until its next relocation.
+
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
 runs each recorded 63 Young flips and 5 Old collections. They recorded 30,
 41 and 34 Young flips while marking was active, respectively. The separate

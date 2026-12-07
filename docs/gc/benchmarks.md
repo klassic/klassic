@@ -135,7 +135,11 @@ On the direct Linux x86-64 build, `--gc-uncommit-delay-ms=0` returns whole
 OS pages from retired ordinary heap mappings to the OS. The collector keeps
 the virtual reservation so those pages fault in zero-filled on reuse.
 `discarded_payload_bytes` counts successful physical discards. Positive
-delays are available on the canonical target.
+delays are available on the canonical target. After a completed mark and
+Young collection, the same option can return pages in the active Old half
+that contain only dead continuation payload. The bounded reclamation job
+checks live spans and preserves object headers. `discarded_dead_old_bytes`
+counts these bytes once per Old-half incarnation.
 
 ## C/LLVM aggregate timing boundaries
 

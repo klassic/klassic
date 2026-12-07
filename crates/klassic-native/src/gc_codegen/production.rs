@@ -97,6 +97,7 @@ struct Runtime {
     pretouched_bytes: u64,
     hugetlb_bytes: u64,
     discarded_payload_bytes: u64,
+    discarded_dead_old_bytes: u64,
     pages: u64,
     next_page: u64,
     segment: u64,
@@ -207,6 +208,7 @@ struct Runtime {
     old_mark_start_pages: u64,
     old_mark_covered_pages: u64,
     old_mark_footprint_bytes: u64,
+    old_mark_limit: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -228,7 +230,7 @@ struct Runtime {
     copy_low: u64,
     from_copy_low: u64,
     /// Background reclamation of the evacuated space (`reclaim.rs`): the
-    /// stage in progress (0 = none) and six (cursor, limit) pairs.
+    /// stage in progress (0 = none) and seven (cursor, limit) pairs.
     rc_stage: u64,
     rc: [u64; 14],
     /// Progress inside the page being recycled (which part, qwords done),
@@ -238,6 +240,10 @@ struct Runtime {
     rc_done: u64,
     rc_budget: u64,
     rc_pace: u64,
+    /// Bounds and live-span cursor for the optional Old discard pass.
+    rc_old_cursor: u64,
+    rc_old_end: u64,
+    rc_old_live_end: u64,
     /// A mark cycle set bits the next reclamation job must clear.
     mbits_dirty: u64,
     cb_page: u64,
@@ -362,6 +368,8 @@ struct Layout {
     mstack: u64,
     old_mark_pages: u64,
     old_mark_span_ends: u64,
+    old_discards: u64,
+    old_headers: u64,
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
@@ -389,7 +397,9 @@ const fn layout() -> Layout {
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
     let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
     let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
-    let object_starts = round_up(old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8, 64);
+    let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
+    let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
+    let object_starts = round_up(old_headers + OLD_MARK_PAGE_COUNT * 8, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
@@ -412,6 +422,8 @@ const fn layout() -> Layout {
         mstack,
         old_mark_pages,
         old_mark_span_ends,
+        old_discards,
+        old_headers,
         object_starts,
         verify_starts,
         pause_samples,
