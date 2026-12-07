@@ -216,10 +216,13 @@ noise (15-18 us and 19-23 us in both builds).
   workloads above allocate fast enough to do that (`mark_drains` stayed 0);
   `--gc-stress` does it at every allocation, by design.
 - Collection-literal cells are still forwarded and marked inside the pauses.
-- The AArch64/Mach-O port forwards its shadow stack in the pause. It was
-  executed only in the unicorn emulator (`tools/run-macho-aarch64.py`, which
-  now binds imports and emulates `clock_gettime` with a synthetic clock, so
-  its pause times are not measurements), never on arm64 hardware.
+- The AArch64/Mach-O port forwards its shadow stack in the pause. On arm64
+  hardware it has only been checked for correctness: the three
+  `aarch64_macho` tests (evaluator equality, `--gc-stress`, `--gc-log`
+  invariants) run the image itself on the GitHub `macos-26-arm64` runner
+  since 2026-12-07 and pass. No pause time was measured there; the unicorn
+  emulator used on Linux (`tools/run-macho-aarch64.py`) has a synthetic
+  clock, so its pause times are not measurements either.
 - The workloads are enum trees and heap strings: the only values that reach
   this heap. Lists, maps, sets and records are not managed objects yet.
 - Threads never run managed code in parallel: one holds the mutator lock at

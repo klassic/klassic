@@ -209,8 +209,11 @@ slot still holds a Young address; a full collection discards both.
   because AArch64 plain `sub`/`and` do not set flags like x86; legacy entry
   labels become wrappers preserving x1-x12). Uses the backend's existing
   shadow stack instead of RootCells; literals hook forwards shadow-stack
-  slots in place. Single thread. Verified only with the unicorn emulator
-  (`tools/run-macho-aarch64.py`), never on real arm64.
+  slots in place. Single thread. Verified with the unicorn emulator
+  (`tools/run-macho-aarch64.py`) on Linux and, since 2026-12-07, on real
+  arm64: `tests/gc_generational/aarch64_macho.rs` runs the image itself on
+  the macOS CI runner (three tests, passing). Pause times there are
+  unmeasured.
 
 ---
 
