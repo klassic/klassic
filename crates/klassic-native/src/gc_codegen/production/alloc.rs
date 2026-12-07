@@ -326,7 +326,9 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     let supported = a.create_text_label();
     let attempt = a.create_text_label();
     let retry = a.create_text_label();
+    let wait = a.create_text_label();
     let collect = a.create_text_label();
+    let allocated_header = a.create_text_label();
     let allocated = d(RT_CTX + offset_of!(MutatorContext, allocated_bytes));
     a.bind_text_label(entry);
     a.mov_imm64(R::V1, MAX_LARGE_PAYLOAD);
@@ -350,6 +352,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, settled);
+    a.bind_text_label(wait);
     threads::ALLOC_SIZE.load(a, R::V0);
     a.push_reg(R::V0);
     threads::ALLOC_TAG.load(a, R::V0);
@@ -365,6 +368,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.add_reg_imm32(R::V2, 15);
     a.and_reg_imm32(R::V2, -16);
     a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
+    super::old_reuse::take(a, l, allocated_header);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
@@ -383,6 +387,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     } else {
         a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V7);
     }
+    a.bind_text_label(allocated_header);
     // V8 = header address, V6 = header offset.
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
@@ -402,6 +407,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
+    super::old_reuse::record(a);
     if l.discard_payload.is_some() {
         super::starts::protect_old_header(a);
     }
@@ -411,6 +417,11 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.ret();
     // Old is full: force one full collection, then the object must fit.
     a.bind_text_label(collect);
+    // Finish background reclamation before deciding whether another flip
+    // is necessary. It may already have an exact-size extent for this request.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, wait);
     super::threads::LARGE_RETRY.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, l.old_full);

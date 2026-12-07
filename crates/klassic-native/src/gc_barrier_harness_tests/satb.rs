@@ -4,8 +4,8 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
-    emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+    Counter, emit_collection, emit_full_collection, emit_mark_finish_sample, emit_mark_validation,
+    emit_marked, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -14,6 +14,84 @@ const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {
+    use crate::gc_codegen::production::test_support::emit_object_identity;
+    use crate::portable_asm::Reg as R;
+
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    const HANDLE: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.set_scalar(Src::Raw(A), 0, 99);
+        h.set_scalar(Src::Raw(A), (BYTES / 8 - 1) as u32, 77);
+        h.report("dead_address", |h| h.value(Src::Raw(A)));
+        h.report("dead_id", |h| {
+            h.value(Src::Raw(A));
+            emit_object_identity(h.g);
+        });
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(HANDLE);
+        h.alloc(1, BYTES, B);
+        h.set_scalar(Src::Raw(B), 0, 42);
+        h.root(B);
+        for _ in 0..2 {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+        h.alloc(1, BYTES, C);
+        h.report("reused_address", |h| h.value(Src::Raw(C)));
+        h.report("reused_id", |h| {
+            h.value(Src::Raw(C));
+            emit_object_identity(h.g);
+        });
+        for (name, object, word) in [
+            ("first_word", Src::Raw(C), 0),
+            ("last_word", Src::Raw(C), (BYTES / 8 - 1) as i32),
+            ("live_word", Src::Root(B), 0),
+        ] {
+            h.report(name, |h| {
+                h.value(object);
+                h.g.load_ptr_disp32(R::V0, R::V0, word * 8);
+            });
+        }
+        h.report("dead_weak", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report_counter("full", Counter::FullCollections);
+        // C is now dead and makes the same address eligible once more.
+        // A Full flip must empty that pool before this size is requested.
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.alloc(1, BYTES, C);
+        h.report("post_full_address", |h| h.value(Src::Raw(C)));
+        h.report_counter("after_full", Counter::FullCollections);
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("reused_address"), output.get("dead_address"));
+    assert_ne!(output.get("reused_id"), output.get("dead_id"));
+    assert_eq!(output.get("first_word"), 0);
+    assert_eq!(output.get("last_word"), 0);
+    assert_eq!(output.get("live_word"), 42);
+    assert_eq!(output.get("dead_weak"), 0);
+    assert_eq!(output.get("full"), 0);
+    assert_eq!(output.get("after_full"), 1);
+    assert_ne!(output.get("post_full_address"), output.get("dead_address"));
+}
 
 #[test]
 fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {

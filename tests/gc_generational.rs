@@ -1758,7 +1758,7 @@ mod linux_x86_64 {
     }
 
     #[test]
-    fn old_mark_discards_dead_continuations_without_moving_the_old_half() {
+    fn old_mark_discards_dead_continuations_and_reuses_extents() {
         let source = r#"
 enum Holder { case Text(bytes: String) }
 def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
@@ -1780,23 +1780,46 @@ println(churn(part))
 println(weakAlive(dropped))
 println(keep == dbl("kept", 20))
 "#;
-        let run = build_and_run_with_timeout(
-            "dead_old_pages",
-            &["--gc-log", "--gc-verify", "--gc-uncommit-delay-ms=0"],
-            source,
-            Some(std::time::Duration::from_secs(30)),
-        );
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
-        let stats = gc_stats(&stderr);
-        assert_eq!(stats["full_collections"], 0, "{stats:?}");
-        let discarded = stats["discarded_dead_old_bytes"];
-        let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
-        assert!(
-            discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
-            "{stats:?}"
-        );
+        let pressure = r#"
+val pad1 = dbl("p", 25)
+val pad2 = dbl("ppp", 22)
+val replacement = dbl("r", 23)
+println(length(replacement))
+println(startsWith(replacement, "rrrr"))
+println(length(pad1) + length(pad2))
+"#;
+        for under_pressure in [false, true] {
+            let program = if under_pressure {
+                format!("{source}{pressure}")
+            } else {
+                source.to_owned()
+            };
+            let run = build_and_run_with_timeout(
+                "dead_old_pages",
+                &["--gc-log", "--gc-verify", "--gc-uncommit-delay-ms=0"],
+                &program,
+                Some(std::time::Duration::from_secs(30)),
+            );
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{stderr}");
+            let stats = gc_stats(&stderr);
+            let discarded = stats["discarded_dead_old_bytes"];
+            let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
+            assert!(
+                discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
+                "{stats:?}"
+            );
+            if under_pressure {
+                assert_eq!(
+                    run.stdout,
+                    b"150732800\nfalse\ntrue\n8388608\ntrue\n46137344\n"
+                );
+                assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
+            } else {
+                assert_eq!(run.stdout, b"150732800\nfalse\ntrue\n");
+                assert_eq!(stats["full_collections"], 0, "{stats:?}");
+            }
+        }
     }
 
     #[test]

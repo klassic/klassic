@@ -30,6 +30,7 @@ mod fields;
 mod identity;
 mod mark;
 mod offsets;
+mod old_reuse;
 mod pause;
 mod reclaim;
 mod remset;
@@ -244,6 +245,12 @@ struct Runtime {
     rc_old_cursor: u64,
     rc_old_end: u64,
     rc_old_live_end: u64,
+    old_reuse_cursor: u64,
+    old_reuse_end: u64,
+    old_reuse_zeroed: u64,
+    old_reuse_len: u64,
+    old_reuse_extents: [u64; old_reuse::CAPACITY],
+    old_reused_allocations: u64,
     /// A mark cycle set bits the next reclamation job must clear.
     mbits_dirty: u64,
     cb_page: u64,
@@ -370,6 +377,7 @@ struct Layout {
     old_mark_span_ends: u64,
     old_discards: u64,
     old_headers: u64,
+    old_large_extents: u64,
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
@@ -399,7 +407,8 @@ const fn layout() -> Layout {
     let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
     let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
     let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
-    let object_starts = round_up(old_headers + OLD_MARK_PAGE_COUNT * 8, 64);
+    let old_large_extents = old_headers + OLD_MARK_PAGE_COUNT * 8;
+    let object_starts = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
@@ -424,6 +433,7 @@ const fn layout() -> Layout {
         old_mark_span_ends,
         old_discards,
         old_headers,
+        old_large_extents,
         object_starts,
         verify_starts,
         pause_samples,

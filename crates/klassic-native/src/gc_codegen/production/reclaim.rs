@@ -33,6 +33,7 @@ const MIN_PACE: u64 = 64;
 const STAGES: i32 = 7;
 const DEAD_OLD_STAGE: i32 = STAGES + 1;
 const FIRST_ZERO_STAGE: i8 = 3;
+const MARK_BITMAP_STAGE: i8 = 5;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
 const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
 const OLD_END: usize = offset_of!(super::Runtime, rc_old_end);
@@ -163,6 +164,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.discard_payload.is_some() {
         open_dead_old_job(a);
     }
+    super::old_reuse::open(a);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
@@ -242,6 +244,12 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         a.cmp_reg_imm32(R::V0, DEAD_OLD_STAGE);
         a.jcc_label(C::Equal, dead_old);
     }
+    let clear_stage = a.create_text_label();
+    a.cmp_reg_imm8(R::V0, MARK_BITMAP_STAGE);
+    a.jcc_label(C::NotEqual, clear_stage);
+    super::old_reuse::step(a, l, top);
+    a.mov_imm64(R::V0, MARK_BITMAP_STAGE as u64);
+    a.bind_text_label(clear_stage);
     // V9 = runtime + (stage - 1) * 16: the stage's pair is at `pair(0)`.
     a.mov_reg_reg(R::V9, R::V0);
     a.sub_reg_imm8(R::V9, 1);
@@ -447,7 +455,7 @@ fn discard_dead_old_page<E: PortableAsm>(a: &mut E, discard: E::TextLabel, finis
     a.shr_reg_imm8(R::V9, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V9, 3);
     a.add_reg_reg(R::V9, R::V3);
-    // The same Old incarnation can survive several Young flips.
+    // The same payload can survive several Young flips without reuse.
     a.load_ptr_disp32(R::V0, R::V9, L.old_discards as i32);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V2, 1);
