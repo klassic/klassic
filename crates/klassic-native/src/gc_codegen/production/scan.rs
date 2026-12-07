@@ -144,6 +144,7 @@ fn emit_cheney<E: PortableAsm>(
 
     // Old fields remembered as pointing into Young.
     super::remset::scan_entries(a, l, fwd, paused);
+    super::old_inbound::scan(a, l, fwd, paused);
 
     // Chain A: pages [cs_page, next_page) bottom-up.
     let a_page = a.create_text_label();
@@ -296,20 +297,7 @@ fn emit_cheney<E: PortableAsm>(
     // An existing Old holder can carry an obsolete Young word. Only
     // examine Old refs into the selected page here. The remset handles
     // Old-to-Young edges independently.
-    let dead_old_target = a.create_text_label();
-    let repair_old_target = a.create_text_label();
-    super::sparse_old::source_offset(a, old_next_field);
-    super::sparse_old::require_source(a, dead_old_target);
-    forward_field(a, fwd);
-    a.jmp_label(repair_old_target);
-    a.bind_text_label(dead_old_target);
-    // A holder pointing to an unmarked Old source is itself dead.
-    a.mov_imm64(R::V0, 0);
-    a.bind_text_label(repair_old_target);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    super::worker::heal(a, l, old_next_field);
-    a.jmp_label(old_next_field);
+    super::old_inbound::repair(a, l, fwd, old_next_field);
     a.bind_text_label(old_appended);
     forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
@@ -318,8 +306,12 @@ fn emit_cheney<E: PortableAsm>(
     super::worker::heal(a, l, old_lost);
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
-    a.jcc_label(C::AboveOrEqual, old_next_field);
+    let old_target = a.create_text_label();
+    a.jcc_label(C::AboveOrEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.jmp_label(old_next_field);
+    a.bind_text_label(old_target);
+    a.call_label(l.record_old_edge);
     a.jmp_label(old_next_field);
     // The mutator changed the field since the read. A store registers the
     // field itself, but the load barrier's heal does not: remember the

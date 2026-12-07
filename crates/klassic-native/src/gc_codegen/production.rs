@@ -30,6 +30,7 @@ mod fields;
 mod identity;
 mod mark;
 mod offsets;
+mod old_inbound;
 mod old_reuse;
 mod pause;
 mod reclaim;
@@ -225,6 +226,11 @@ struct Runtime {
     old_sparse_cycles: u64,
     old_sparse_moved_objects: u64,
     old_sparse_reuses: u64,
+    old_sparse_indexed_cycles: u64,
+    old_sparse_indexed_slots: u64,
+    old_inbound_row: u64,
+    old_inbound_cursor: u64,
+    old_inbound_slot: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -246,9 +252,9 @@ struct Runtime {
     copy_low: u64,
     from_copy_low: u64,
     /// Background reclamation of the evacuated space (`reclaim.rs`): the
-    /// stage in progress (0 = none) and ten (cursor, limit) pairs.
+    /// stage in progress (0 = none) and eleven (cursor, limit) pairs.
     rc_stage: u64,
-    rc: [u64; 20],
+    rc: [u64; 22],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.
@@ -397,6 +403,8 @@ struct Layout {
     old_discards: u64,
     old_headers: u64,
     old_large_extents: u64,
+    old_inbound_rows: u64,
+    old_inbound_epochs: u64,
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
@@ -427,7 +435,9 @@ const fn layout() -> Layout {
     let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
     let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
     let old_large_extents = old_headers + OLD_MARK_PAGE_COUNT * 8;
-    let object_starts = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
+    let old_inbound_rows = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
+    let old_inbound_epochs = old_inbound_rows + OLD_MARK_PAGE_COUNT * old_inbound::ROW_BYTES;
+    let object_starts = round_up(old_inbound_epochs + OLD_MARK_PAGE_COUNT * 8, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
@@ -453,6 +463,8 @@ const fn layout() -> Layout {
         old_discards,
         old_headers,
         old_large_extents,
+        old_inbound_rows,
+        old_inbound_epochs,
         object_starts,
         verify_starts,
         pause_samples,
@@ -600,6 +612,8 @@ pub(crate) struct Labels<T> {
     alloc_copy: T,
     fresh_identity: T,
     trim_old_tail: T,
+    record_old_edge: T,
+    check_old_edge: T,
     collect: T,
     forward: T,
     cheney: T,
@@ -706,6 +720,8 @@ impl<T: Copy> Labels<T> {
             alloc_copy: create(),
             fresh_identity: create(),
             trim_old_tail: create(),
+            record_old_edge: create(),
+            check_old_edge: create(),
             collect: create(),
             forward: create(),
             cheney: create(),
@@ -898,6 +914,7 @@ pub(crate) fn emit<E: PortableAsm>(
     old_reuse::emit_trim_tail(a, l);
     collect::emit_collect(a, l);
     reclaim::emit_reclaim(a, l);
+    old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);
     remset::emit_flush_remembered(a, l, data.runtime);
     copy::emit_forwards(a, l);

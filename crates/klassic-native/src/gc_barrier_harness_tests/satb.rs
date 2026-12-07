@@ -772,6 +772,10 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     const WEAK: u32 = 11;
     const REPLACEMENT: u32 = 12;
     const EARLIER: u32 = 13;
+    const BEFORE: u32 = 14;
+    const SECOND: u32 = 15;
+    const SECOND_FILLER: u32 = 16;
+    const RAW_WORD: u32 = 17;
 
     fn collect(h: &mut H) {
         emit_collection(h.g, &h.l);
@@ -779,9 +783,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.g.call_label(h.l.reclaim_all);
     }
 
-    fn probe(g: &mut NativeCodeGenerator, earlier: u64) {
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
         let mut h = H::begin(g);
-        if earlier != 0 {
+        if mode == 1 {
             // This equally sparse page has an earlier address, but both
             // cuts lie inside dead large objects. Prefer the usable page.
             h.alloc(1, PAGE + 16, C);
@@ -798,17 +802,35 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.alloc(2, 2 * PAGE - HEADER, DEAD_HOLDER);
         h.alloc(2, 16, SOURCE);
         h.root(SOURCE);
+        h.store(Src::Root(HOLDER), 0, Src::Root(SOURCE), true);
         h.alloc(1, PAGE - 2 * HEADER - 16, FILLER);
         h.root(FILLER);
         collect(&mut h);
         collect(&mut h);
-        h.store(Src::Root(HOLDER), 0, Src::Root(SOURCE), true);
+        h.store(Src::Root(HOLDER), 1, Src::Root(SOURCE), true);
+        if mode == 2 {
+            for field in 2..160 {
+                h.store(Src::Root(HOLDER), field, Src::Root(SOURCE), true);
+            }
+        }
         h.store(Src::Raw(DEAD_HOLDER), 0, Src::Root(FILLER), true);
         h.pop_root();
+        if mode == 3 {
+            h.alloc(2, 16, SECOND);
+            h.root(SECOND);
+            h.alloc(1, PAGE - 2 * HEADER - 16, SECOND_FILLER);
+            h.root(SECOND_FILLER);
+            collect(&mut h);
+            collect(&mut h);
+            h.pop_root();
+            h.store(Src::Root(SOURCE), 1, Src::Root(SECOND), true);
+        }
         h.alloc(2, PAGE, BOUNDARY);
         h.root(BOUNDARY);
         h.report("old_holder", |h| h.value(Src::Root(HOLDER)));
         h.report("before", |h| h.value(Src::Root(SOURCE)));
+        h.value(Src::Root(SOURCE));
+        h.keep(BEFORE);
         h.report("identity_before", |h| {
             h.value(Src::Root(SOURCE));
             emit_object_identity(h.g);
@@ -828,6 +850,8 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.set_scalar(Src::Raw(CHILD), 0, 83);
         h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
         emit_collection(h.g, &h.l);
+        h.store(Src::Root(HOLDER), 160, Src::Raw(BEFORE), true);
+        h.report("barriered", |h| h.load_barriered(Src::Root(HOLDER), 1));
         h.report("during", |h| h.value(Src::Root(SOURCE)));
         h.settle();
         h.g.call_label(h.l.reclaim_all);
@@ -839,6 +863,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.report("stable_holder", |h| h.value(Src::Root(HOLDER)));
         h.report("old_edge", |h| {
             h.field_is(Src::Root(HOLDER), 0, Src::Root(SOURCE))
+        });
+        h.report("late_edge", |h| {
+            h.field_is(Src::Root(HOLDER), 160, Src::Root(SOURCE))
         });
         h.report("young_edge", |h| {
             h.field_is(Src::Root(YOUNG_HOLDER), 0, Src::Root(SOURCE))
@@ -863,13 +890,45 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.g.call_label(h.l.unlock);
         h.settle();
         h.report("replacement", |h| h.value(Src::Root(REPLACEMENT)));
+        h.report_counter("indexed", Counter::OldSparseIndexedCycles);
+        h.report_counter("indexed_slots", Counter::OldSparseIndexedSlots);
         h.report_counter("full", Counter::FullCollections);
+        if mode == 3 {
+            h.report("second_before", |h| h.value(Src::Root(SECOND)));
+            h.value(Src::Root(SECOND));
+            super::emit_field_bits(h.g);
+            h.g.mov_reg_reg(R::V0, R::V6);
+            h.keep(RAW_WORD);
+            h.value(Src::Raw(BEFORE));
+            h.g.mov_reg_reg(R::V7, R::V0);
+            h.value(Src::Raw(RAW_WORD));
+            // This address used to be SOURCE.field[1]. It now belongs
+            // to a RawBytes object and happens to contain pointer bits.
+            h.g.store_ptr_disp32(R::V7, 8, R::V0);
+            h.mark_start();
+            h.drain_marks();
+            collect(&mut h);
+            collect(&mut h);
+            h.report("second_after", |h| h.value(Src::Root(SECOND)));
+            h.report("second_edge", |h| {
+                h.field_is(Src::Root(SOURCE), 1, Src::Root(SECOND))
+            });
+            h.report("raw_expected", |h| h.value(Src::Raw(RAW_WORD)));
+            h.report("raw_actual", |h| h.load(Src::Raw(BEFORE), 1));
+            h.report_counter("second_indexed", Counter::OldSparseIndexedCycles);
+            h.report_counter("second_indexed_slots", Counter::OldSparseIndexedSlots);
+            emit_full_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+            h.report("full_edge", |h| {
+                h.field_is(Src::Root(SOURCE), 1, Src::Root(SECOND))
+            });
+        }
     }
 
-    for earlier in [0, 1] {
+    for mode in 0..4 {
         for discard in [false, true] {
-            let output =
-                super::observe(super::run_configured(probe, earlier, false, true, discard));
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
             assert!(output.get("candidate") > 0, "{}", output.text());
             assert_ne!(
                 output.get("before"),
@@ -890,8 +949,10 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 output.text()
             );
             assert_eq!(output.get("identity_before"), output.get("identity_after"));
+            assert_eq!(output.get("after"), output.get("barriered"));
             assert_eq!(output.get("old_holder"), output.get("stable_holder"));
             assert_eq!(output.get("old_edge"), 1);
+            assert_eq!(output.get("late_edge"), 1);
             assert_eq!(output.get("young_edge"), 1);
             assert_eq!(output.get("dead_edge"), 0);
             assert_eq!(output.get("child_value"), 83);
@@ -900,6 +961,17 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 output.get("old_holder") + (4 * PAGE) as i64
             );
             assert_eq!(output.get("full"), 0);
+            let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
+            assert_eq!(output.get("indexed"), cycles, "{}", output.text());
+            assert_eq!(output.get("indexed_slots"), slots, "{}", output.text());
+            if mode == 3 {
+                assert_ne!(output.get("second_before"), output.get("second_after"));
+                assert_eq!(output.get("second_edge"), 1);
+                assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
+                assert_eq!(output.get("second_indexed"), 2);
+                assert_eq!(output.get("second_indexed_slots"), 4);
+                assert_eq!(output.get("full_edge"), 1);
+            }
         }
     }
 }

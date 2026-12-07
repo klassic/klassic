@@ -552,6 +552,11 @@ fn verify_reference<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V0, 0);
     a.test_reg_reg(R::V1, R::V10);
     a.jcc_label(C::Equal, l.fail);
+    if !remembered {
+        a.mov_reg_reg(R::V1, R::V2);
+        a.mov_reg_reg(R::V2, R::V8);
+        a.call_label(l.check_old_edge);
+    }
     a.jmp_label(done);
     a.bind_text_label(external);
     a.shr_reg_imm8(R::V0, 1);

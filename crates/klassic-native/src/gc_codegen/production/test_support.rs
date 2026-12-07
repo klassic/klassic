@@ -38,6 +38,8 @@ pub(crate) enum Counter {
     DiscardedDeadOldBytes,
     OldCandidatePage,
     OldCandidateLiveBytes,
+    OldSparseIndexedCycles,
+    OldSparseIndexedSlots,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -69,6 +71,12 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         }
         Counter::OldCandidatePage => super::reclaim::OLD_CANDIDATE_PAGE,
         Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
+        Counter::OldSparseIndexedCycles => {
+            std::mem::offset_of!(super::Runtime, old_sparse_indexed_cycles)
+        }
+        Counter::OldSparseIndexedSlots => {
+            std::mem::offset_of!(super::Runtime, old_sparse_indexed_slots)
+        }
     })
 }
 

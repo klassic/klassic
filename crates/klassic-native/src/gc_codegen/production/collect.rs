@@ -345,7 +345,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, resume);
-    super::sparse_old::retire(a);
+    super::sparse_old::retire(a, l);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

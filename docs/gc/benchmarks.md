@@ -42,6 +42,10 @@ completed relocations of one page within the active Old half.
 `old_sparse_moved_objects` counts successful Old-to-Old copies in those
 phases. `old_sparse_reuses` counts RawBytes promotions allocated from
 sparsely retired pages.
+`old_sparse_indexed_cycles` counts sparse phases that use the bounded
+inbound slot index. `old_sparse_indexed_slots` counts visited entries
+whose holder pages still have the recorded incarnation and lie outside
+the source page. A saturated target row uses the linear Old walk.
 
 The direct summary includes `global_stops`, plus total and maximum times for
 two intervals. `safepoint` runs from the request probe until all mutators have

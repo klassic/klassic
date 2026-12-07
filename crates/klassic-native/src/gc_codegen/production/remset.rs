@@ -341,7 +341,9 @@ pub(super) fn scan_entries<E: PortableAsm>(
     super::worker::heal(a, l, lost);
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
-    a.jcc_label(C::AboveOrEqual, next);
+    a.jcc_label(C::Below, keep);
+    a.call_label(l.record_old_edge);
+    a.jmp_label(next);
     a.bind_text_label(keep);
     bump(a, RT_REMSET_KEPT, R::V0);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_RS_SLOT));

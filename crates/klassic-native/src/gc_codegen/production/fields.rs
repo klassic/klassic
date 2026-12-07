@@ -46,7 +46,6 @@ pub(super) fn heap_offset<E: PortableAsm>(a: &mut E, value: R, scratch: R, outsi
     a.mov_reg_reg(scratch, value);
     a.load_ptr_disp32(value, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(scratch, value);
-    a.jcc_label(C::Below, outside);
     a.cmp_reg_imm32(scratch, YOUNG_LOW);
     a.jcc_label(C::Below, outside);
     a.mov_imm64(value, HEAP_BYTES);
@@ -100,7 +99,6 @@ pub(super) fn encode_field<E: PortableAsm>(a: &mut E, value: R, offset: R, scrat
     a.mov_reg_reg(offset, value);
     a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(offset, scratch);
-    a.jcc_label(C::Below, external);
     a.cmp_reg_imm32(offset, YOUNG_LOW);
     a.jcc_label(C::Below, external);
     a.cmp_reg_imm32(offset, HEAP_BYTES as i32);
@@ -197,6 +195,10 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     }
     a.mov_reg_reg(R::V0, R::V1);
     a.increment_shared_word(R::V3, d(super::RT_HEALED), R::V1);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 16);
+    a.mov_reg_reg(R::V2, R::V10);
+    a.call_label(l.record_old_edge);
     a.jmp_label(decode);
 
     // The retired ranges lose their start bits during background reclaim.
@@ -227,9 +229,41 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.ret();
 }
 
+/// A store must never append a new edge to the frozen sparse source row.
+/// Resolve a stale Old target before encoding it in the slot.
+fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.mov_reg_reg(R::V0, R::V6);
+    heap_offset(a, R::V0, R::V1, done);
+    a.mov_reg_reg(R::V2, R::V1);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RO_LO));
+    a.sub_reg_reg(R::V2, R::V0);
+    a.cmp_reg_imm32(R::V2, super::sparse_old::PAGE);
+    a.jcc_label(C::AboveOrEqual, done);
+    let saved = [R::V7, R::V8, R::V9, R::V10, R::V11];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, super::color());
+    a.or_reg_reg(R::V0, R::V1);
+    a.call_label(l.forward);
+    a.shr_reg_imm8(R::V0, 16);
+    a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V6, R::V0);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.bind_text_label(done);
+}
+
 /// field_store: the SATB pre-barrier records an overwritten reference
 /// during marking, then stores and applies the generational write barrier:
-/// an Old field that now holds a Young payload address joins the remset.
+/// an Old field joins the Young remset or the Old inbound index.
 pub(super) fn emit_field_store<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -242,6 +276,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.push_reg(R::V2);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
+    resolve_sparse_store(a, l);
     encode_field(a, R::V6, R::V0, R::V1);
     if let Some(w) = &l.worker {
         let direct = a.create_text_label();
@@ -305,13 +340,20 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, done);
     a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
     a.jcc_label(C::Below, done);
     a.mov_imm64(R::V1, HEAP_BYTES);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
-    young_field_offset(a, R::V6, R::V0, done);
+    field_offset(a, R::V6, R::V0, done);
+    let young = a.create_text_label();
+    a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    a.jcc_label(C::Below, young);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.mov_reg_reg(R::V2, R::V7);
+    a.call_label(l.record_old_edge);
+    a.jmp_label(done);
+    a.bind_text_label(young);
     super::remset::record_store(a, l);
     // Certify only the word this store published, and only after recording
     // the slot. A loser can leave the newer value to its own writer.

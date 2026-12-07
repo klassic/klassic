@@ -6,7 +6,7 @@
 //! page with one filler. Background reclamation prepares it for promotion.
 use super::{
     Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID, RT_OLD_BASE,
-    RT_OLD_SCAN, RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
+    RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
     copy::{self, HEADER},
     d, reclaim, starts, store_rt_imm,
 };
@@ -79,12 +79,11 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.cmp_reg_imm32(R::V2, super::OLD_HALF as i32);
     a.jcc_label(C::Above, done);
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
-    a.store_ptr_disp32(R::V3, d(RT_OLD_SCAN), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(reclaim::OLD_CANDIDATE_PAGE));
     a.store_ptr_disp32(R::V3, d(RT_RO_LO), R::V0);
     a.add_reg_imm32(R::V0, PAGE);
     a.store_ptr_disp32(R::V3, d(RT_RO_HI), R::V0);
+    super::old_inbound::open(a);
     a.bind_text_label(done);
 }
 
@@ -126,7 +125,7 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E) {
 
 /// All inbound slots and weak handles have been resolved. Preserve the
 /// linear allocation walk while background reclamation zeroes the page.
-pub(super) fn retire<E: PortableAsm>(a: &mut E) {
+pub(super) fn retire<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LIMIT));
     a.test_reg_reg(R::V0, R::V0);
@@ -144,6 +143,7 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
     a.mov_imm64(R::V0, OBJECT_PUBLISHED);
     a.store_ptr_disp32(R::V2, super::identity::STATE, R::V0);
+    super::old_inbound::retire(a, l);
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, CYCLES, R::V0);
     a.bind_text_label(done);

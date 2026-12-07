@@ -837,6 +837,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
     assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
+    assert!(gc["old_sparse_indexed_cycles"] > 0, "{gc:?}");
 }
 
 #[cfg(any(

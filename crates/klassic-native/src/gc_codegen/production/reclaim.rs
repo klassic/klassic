@@ -13,7 +13,7 @@
 //! allocation that pays for it). The next flip (`collect`) runs whatever
 //! is left (`reclaim_all`); mark start waits for the job to end.
 //!
-//! The job is ten (cursor, limit) pairs in `Runtime::rc`: two page ranges
+//! The job is eleven (cursor, limit) pairs in `Runtime::rc`: two page ranges
 //! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
 //! (stages 3-7), followed by optional sparse Old metadata and payload
 //! ranges. Before erasing the mark bitmap in stage 5, the job walks
@@ -32,7 +32,7 @@ use std::mem::offset_of;
 pub(super) const WORKER_CHUNK: u64 = 8192;
 /// Fewest qwords a mutator-side step zeroes (512 B).
 const MIN_PACE: u64 = 64;
-const STAGES: i32 = 10;
+const STAGES: i32 = 11;
 const FIRST_ZERO_STAGE: i8 = 3;
 const MARK_BITMAP_STAGE: i8 = 5;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
@@ -169,6 +169,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(young_only);
     a.store_ptr_disp32(R::V3, limit, R::V1);
     open_sparse_ranges(a);
+    open_inbound_range(a);
     open_old_page_job(a);
     super::old_reuse::open(a);
     a.mov_imm64(R::V0, 0);
@@ -176,6 +177,33 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
+}
+
+fn open_inbound_range<E: PortableAsm>(a: &mut E) {
+    let sparse = a.create_text_label();
+    let format = a.create_text_label();
+    let done = a.create_text_label();
+    let (cursor, limit) = pair(10);
+    a.mov_imm64(R::V1, 0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, sparse);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_FROM));
+    a.mov_imm64(
+        R::V1,
+        super::OLD_HALF / HEAP_PAGE_BYTES * super::old_inbound::ROW_BYTES / 8,
+    );
+    a.jmp_label(format);
+    a.bind_text_label(sparse);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::RETIRED));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.mov_imm64(R::V1, super::old_inbound::ROW_BYTES / 8);
+    a.bind_text_label(format);
+    super::old_inbound::row_address(a, R::V0);
+    a.store_ptr_disp32(R::V3, cursor, R::V0);
+    a.bind_text_label(done);
+    a.store_ptr_disp32(R::V3, limit, R::V1);
 }
 
 fn open_sparse_ranges<E: PortableAsm>(a: &mut E) {

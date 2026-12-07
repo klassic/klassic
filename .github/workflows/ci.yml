@@ -446,6 +446,7 @@ jobs:
               assert gc["full_collections"] == 0, gc
               if gc["old_sparse_cycles"] > 0:
                   assert gc["old_sparse_moved_objects"] >= 2, gc
+                  assert gc["old_sparse_indexed_cycles"] > 0, gc
                   print(f"PASS: moved Old objects with two mutators on macOS ARM64 ({length})")
                   break
           else:
