@@ -81,6 +81,7 @@ pub(crate) struct HarnessLabels<T> {
     pub unlock: T,
     pub cheney: T,
     pub worker_cheney: T,
+    pub reclaim_all: T,
     collect: T,
 }
 
@@ -104,6 +105,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         unlock: w.unlock,
         cheney: l.cheney,
         worker_cheney: w.wcheney,
+        reclaim_all: l.reclaim_all,
         collect: l.collect,
     }
 }
@@ -130,6 +132,27 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
 pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V0, super::identity::PAYLOAD_STATE);
     a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+}
+
+/// V0 = Old payload pointer -> charge for its page during the current mark.
+pub(crate) fn emit_old_mark_page_bytes<E: PortableAsm>(a: &mut E) {
+    let current = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    mark::old_mark_page_address(a, R::V1, R::V0);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 32);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_CYCLES));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Equal, current);
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(done);
+    a.bind_text_label(current);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.bind_text_label(done);
 }
 
 /// Enter a full relocation cycle (V3 = runtime).

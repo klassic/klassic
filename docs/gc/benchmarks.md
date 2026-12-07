@@ -21,6 +21,12 @@ the same counters as the text report. The canonical C and LLVM executables
 emit `startup`, `cycle` and `verify` objects when those events occur. All
 objects identify `collector` as `generational` and carry an `event` field.
 
+The direct summary counts the Old pages that own object starts reached by
+the most recent mark in `old_mark_start_pages`. `old_mark_footprint_bytes`
+includes object headers and padding. Both counters can include work from
+an in-progress mark. An object spanning multiple pages charges its full
+footprint to the page containing its header.
+
 The direct summary includes `global_stops`, plus total and maximum times for
 two intervals. `safepoint` runs from the request probe until all mutators have
 acknowledged the request. `stopped` runs from acknowledgment to just before

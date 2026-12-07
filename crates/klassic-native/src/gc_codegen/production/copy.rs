@@ -54,7 +54,7 @@ pub(super) fn bump<E: PortableAsm>(a: &mut E, offset: usize, scratch: R) {
 }
 
 /// `dst = max(16, round_up(payload, 16)) + header` for `payload` bytes.
-fn footprint<E: PortableAsm>(a: &mut E, dst: R, payload: R) {
+pub(super) fn footprint<E: PortableAsm>(a: &mut E, dst: R, payload: R) {
     let sized = a.create_text_label();
     a.mov_reg_reg(dst, payload);
     a.add_reg_imm32(dst, 15);

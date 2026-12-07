@@ -41504,6 +41504,7 @@ impl NativeCodeGenerator {
         let verify = runtime.labels.verify;
         let cell = runtime.data.runtime;
         self.asm.call_label(verify);
+        self.asm.call_label(runtime.labels.summarize_old_mark);
         let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
         let label = self.asm.data_label_with_bytes(start);
         self.emit_write_data(self.platform.stderr_fd(), label, start.len());

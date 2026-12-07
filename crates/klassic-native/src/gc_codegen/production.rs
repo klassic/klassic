@@ -201,6 +201,8 @@ struct Runtime {
     remset_base: u64,
     remset_prev_len: u64,
     remset_epoch: u64,
+    old_mark_start_pages: u64,
+    old_mark_footprint_bytes: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -354,6 +356,7 @@ struct Layout {
     rbits: u64,
     mbits: u64,
     mstack: u64,
+    old_mark_pages: u64,
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
@@ -379,7 +382,8 @@ const fn layout() -> Layout {
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
-    let object_starts = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let object_starts = round_up(old_mark_pages + OLD_BYTES / HEAP_PAGE_BYTES * 8, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
@@ -400,6 +404,7 @@ const fn layout() -> Layout {
         rbits,
         mbits,
         mstack,
+        old_mark_pages,
         object_starts,
         verify_starts,
         pause_samples,
@@ -591,6 +596,7 @@ pub(crate) struct Labels<T> {
     timed_start: T,
     pub(crate) park_clock: T,
     pub(crate) park_end: T,
+    pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
     pub(crate) pause_samples: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
@@ -676,6 +682,7 @@ impl<T: Copy> Labels<T> {
             timed_start: create(),
             park_clock: create(),
             park_end: create(),
+            summarize_old_mark: create(),
             verify_heap: false,
             pause_samples: false,
             mutators: None,
@@ -836,6 +843,7 @@ pub(crate) fn emit<E: PortableAsm>(
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);
     mark::emit_mark(a, l);
+    mark::emit_summary(a, l, data.runtime);
     mark::emit_satb_flush(a, l, data.runtime);
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);

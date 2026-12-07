@@ -65,6 +65,12 @@ Every Young or Full flip advances `remset_epoch`. A mutator records that
 epoch when it begins a remembered-slot batch. The runtime checks the stamp
 when publishing the batch, including at the rendezvous before a flip.
 
+Each Old allocation is charged once to its header page when marked.
+The charge is tagged with the mark epoch, so starting a new mark needs no
+page-table clear in a pause. Promotion and born-marked allocation use the
+same accounting. Selecting pages for evacuation still requires tracking
+physical coverage where a single object spans several pages.
+
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
 runs each recorded 63 Young flips and 5 Old collections. They recorded 30,
 41 and 34 Young flips while marking was active, respectively. The separate

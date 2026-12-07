@@ -2,9 +2,10 @@
 //! emitted runtime.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
+use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
-    emit_scan_budget,
+    emit_old_mark_page_bytes, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -13,6 +14,43 @@ const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
+    const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, PAYLOAD, A);
+        h.value(Src::Raw(A));
+        h.keep(B);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        h.report("first_mark", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.mark_start();
+        h.report("before_revisit", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+        h.drain_marks();
+        h.report("second_mark", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    let bytes = (PAYLOAD + size_of::<ObjectHeader>() as u64) as i64;
+    assert_eq!(output.get("first_mark"), bytes);
+    assert_eq!(output.get("before_revisit"), 0);
+    assert_eq!(output.get("second_mark"), bytes);
+}
 
 #[test]
 fn a_full_satb_buffer_publishes_without_losing_referents() {

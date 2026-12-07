@@ -15,11 +15,12 @@ use super::{
     HALF, L, Labels, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ,
     RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS, RT_MARK_FINISHED_PAGES,
     RT_MARK_TRIGGER_PAGES, RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN,
-    RT_SPACE_BASE, RT_WORKER_ALIVE,
-    copy::{DESCRIPTOR, PAYLOAD, bump},
+    RT_SPACE_BASE, RT_WORKER_ALIVE, YOUNG_END,
+    copy::{DESCRIPTOR, HEADER, PAYLOAD, bump, footprint},
     d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::offset_of;
 
 use super::threads::{SATB_CAPACITY, TH_SATB_SLOTS, TH_SATB_TOP, TH_SELF};
 
@@ -136,6 +137,113 @@ fn set_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
     a.add_reg_reg(addr, R::V3);
     a.add_reg_imm32(addr, L.mbits as i32);
     a.atomic_fetch_or(addr, bit);
+    account_old_mark(a, off, addr, bit);
+}
+
+/// The first mark of an Old object charges its footprint to the page that
+/// owns its header. Large objects can span pages, so a start-page charge is
+/// an ownership count and must not be used as a physical occupancy bitmap.
+/// Each CAS publishes the epoch and the count together. A new mark can reuse
+/// the table without clearing it in the snapshot pause.
+fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
+    let done = a.create_text_label();
+    a.cmp_reg_imm32(off, YOUNG_END as i32 + HEADER);
+    a.jcc_label(C::Below, done);
+    a.test_reg_reg(R::V0, bit);
+    a.jcc_label(C::NotEqual, done);
+    a.push_reg(R::V0);
+    a.push_reg(bit);
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, off);
+    a.load_ptr_disp32(R::V8, R::V8, PAYLOAD);
+    footprint(a, R::V8, R::V8);
+    old_mark_page_address(a, addr, off);
+    a.load_ptr_disp32(bit, R::V3, d(RT_MARK_CYCLES));
+    let retry = a.create_text_label();
+    let current = a.create_text_label();
+    a.bind_text_label(retry);
+    a.atomic_load_acquire(R::V0, addr);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 32);
+    a.mov_reg_reg(R::V9, R::V0);
+    a.cmp_reg_reg(R::V1, bit);
+    a.jcc_label(C::Equal, current);
+    a.mov_reg_reg(R::V9, bit);
+    a.shl_reg_imm8(R::V9, 32);
+    a.bind_text_label(current);
+    a.add_reg_reg(R::V9, R::V8);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.atomic_compare_exchange(addr, R::V9);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, retry);
+    a.pop_reg(bit);
+    a.pop_reg(R::V0);
+    a.bind_text_label(done);
+}
+
+/// Map an Old payload offset to its header page's mark accounting word.
+pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, addr: R, off: R) {
+    a.mov_reg_reg(addr, off);
+    a.sub_reg_imm32(addr, YOUNG_END as i32 + HEADER);
+    a.shr_reg_imm8(addr, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(addr, 3);
+    a.add_reg_reg(addr, R::V3);
+    a.add_reg_imm32(addr, L.old_mark_pages as i32);
+}
+
+/// Snapshot the latest mark's start-page charges for the exit report.
+/// Mutators have already joined and the worker lock excludes tracing.
+pub(super) fn emit_summary<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    a.bind_text_label(l.summarize_old_mark);
+    if !l.timing {
+        a.ret();
+        return;
+    }
+    a.push_reg(R::V3);
+    super::load_runtime(a, runtime);
+    super::worker::lock(a, l);
+    super::lea_rt(a, R::V6, L.old_mark_pages as usize);
+    a.mov_imm64(R::V1, super::OLD_BYTES / super::HEAP_PAGE_BYTES);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_MARK_CYCLES));
+    a.mov_imm64(R::V8, 0);
+    a.mov_imm64(R::V9, 0);
+    let scan = a.create_text_label();
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::Equal, done);
+    a.bind_text_label(scan);
+    a.load_ptr_disp32(R::V0, R::V6, 0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, 32);
+    a.cmp_reg_reg(R::V2, R::V7);
+    a.jcc_label(C::NotEqual, next);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.add_reg_reg(R::V8, R::V0);
+    a.add_reg_imm32(R::V9, 1);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V6, 8);
+    a.sub_reg_imm8(R::V1, 1);
+    a.jcc_label(C::NotEqual, scan);
+    a.bind_text_label(done);
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, old_mark_footprint_bytes)),
+        R::V8,
+    );
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, old_mark_start_pages)),
+        R::V9,
+    );
+    super::worker::unlock(a, l);
+    a.pop_reg(R::V3);
+    a.ret();
 }
 
 /// In `alloc_raw`, V0 = the new object's bits (preserved): while marking,
@@ -558,6 +666,11 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
     a.mov_imm64(R::V0, 1);
+    // The per-page liveness tag must not wrap and match old table entries.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_CYCLES));
+    a.mov_imm64(R::V2, u32::MAX as u64);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, l.fail);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V0);
     bump(a, RT_MARK_CYCLES, R::V0);

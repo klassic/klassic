@@ -285,6 +285,8 @@ impl Emitter {
             unreachable!("the runtime cell lives in __bss");
         };
         self.emit_generational_verify();
+        let summarize = self.gen_labels().summarize_old_mark;
+        PortableAsm::call_label(&mut self.asm, summarize);
         let (start, end) = production::log_delimiters(self.gc_log_json);
         self.asm.emit_write_rodata(super::STDERR_FD, start);
         for (name, offset, invert) in production::log_fields(self.gc_log_json) {
