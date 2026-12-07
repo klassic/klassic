@@ -166,10 +166,11 @@ struct Runtime {
     pause_requested: u64,
     live_threads: u64,
     thread_high: u64,
-    /// Weak handles (`weak.rs`): entries in use and entries the collector
-    /// cleared (the table is at the end of the block).
+    /// Weak handle high-water mark, number cleared, and the one-based free
+    /// list head (`weak.rs`). The table is at the end of the block.
     weak_len: u64,
     weak_cleared: u64,
+    weak_free: u64,
     weak_write_lock: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in

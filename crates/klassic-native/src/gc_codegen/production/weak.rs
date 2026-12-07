@@ -1,10 +1,11 @@
 //! Runtime weak handles of `--gc=generational` (G14).
 //!
 //! `Runtime::weak` is a table of `WEAK_ENTRIES` entries, each the payload
-//! address of a heap object (0: free) and a generation. A handle is the
+//! address of a heap object (0: vacant) and a generation. A handle is the
 //! entry's index with the generation it had when the handle was made in
-//! the upper half; clearing an entry bumps the generation, so the entry is
-//! reusable at once and every older handle to it reads as dead.
+//! the upper half. Clearing an entry bumps the generation and links the
+//! vacant entry into a free list. Allocation pops that list before extending
+//! the table. An entry whose generation is exhausted stays vacant forever.
 //!
 //! The table is not a root. The collector clears an entry in two places,
 //! both on the mutator that holds the collector lock:
@@ -28,7 +29,7 @@
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
     Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
-    RT_WEAK_CLEARED, RT_WEAK_LEN,
+    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -38,7 +39,8 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 /// Entries of the weak table.
 pub(super) const WEAK_ENTRIES: usize = 4096;
-/// Words per entry: the referent's payload address, the generation.
+/// Words per entry: the referent's payload address and the generation. A
+/// free entry stores its one-based next index above the 32 generation bits.
 pub(super) const WEAK_WORDS: usize = 2;
 const GENERATION: i32 = 8;
 
@@ -50,13 +52,24 @@ fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
     a.add_reg_imm32(entry, d(RT_WEAK));
 }
 
-/// The entry at `entry` loses its referent and its handles.
+/// The entry at `entry` (index V10) loses its referent and its handles.
 fn clear<E: PortableAsm>(a: &mut E, entry: R) {
+    let retired = a.create_text_label();
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(entry, 0, R::V0);
     a.load_ptr_disp32(R::V0, entry, GENERATION);
+    a.mov_imm64(R::V1, u32::MAX.into());
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Equal, retired);
     a.add_reg_imm32(R::V0, 1);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
+    a.shl_reg_imm8(R::V1, 32);
+    a.or_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(entry, GENERATION, R::V0);
+    a.mov_reg_reg(R::V1, R::V10);
+    a.add_reg_imm32(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(RT_WEAK_FREE), R::V1);
+    a.bind_text_label(retired);
     bump(a, RT_WEAK_CLEARED, R::V0);
 }
 
@@ -170,7 +183,6 @@ pub(super) fn emit_weak<E: PortableAsm>(
     // weak_new: V0 = payload address -> V0 = handle, or all ones when the
     // table is full.
     let saved = [R::V1, R::V2, R::V6, R::V3];
-    let scan = a.create_text_label();
     let append = a.create_text_label();
     let take = a.create_text_label();
     let full = a.create_text_label();
@@ -190,30 +202,32 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.jcc_label(C::NotEqual, retry);
         a.pop_reg(R::V0);
     }
-    a.mov_imm64(R::V1, 0);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_WEAK_LEN));
-    a.bind_text_label(scan);
-    a.cmp_reg_reg(R::V1, R::V2);
-    a.jcc_label(C::AboveOrEqual, append);
-    a.mov_reg_reg(R::V6, R::V1);
-    a.shl_reg_imm8(R::V6, 4);
-    a.add_reg_reg(R::V6, R::V3);
-    a.load_ptr_disp32(R::V6, R::V6, d(RT_WEAK));
-    a.test_reg_reg(R::V6, R::V6);
-    a.jcc_label(C::Equal, take);
-    a.add_reg_imm32(R::V1, 1);
-    a.jmp_label(scan);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, append);
+    a.sub_reg_imm32(R::V1, 1);
+    a.mov_reg_reg(R::V2, R::V1);
+    entry_at(a, R::V6, R::V2);
+    a.load_ptr_disp32(R::V2, R::V6, GENERATION);
+    a.shr_reg_imm8(R::V2, 32);
+    a.store_ptr_disp32(R::V3, d(RT_WEAK_FREE), R::V2);
+    a.jmp_label(take);
     a.bind_text_label(append);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_imm32(R::V1, WEAK_ENTRIES as i32);
     a.jcc_label(C::AboveOrEqual, full);
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, 1);
     a.store_ptr_disp32(R::V3, d(RT_WEAK_LEN), R::V2);
-    a.bind_text_label(take);
     a.mov_reg_reg(R::V2, R::V1);
     entry_at(a, R::V6, R::V2);
+    a.bind_text_label(take);
+    a.load_ptr_disp32(R::V2, R::V6, GENERATION);
+    a.shl_reg_imm8(R::V2, 32);
+    a.shr_reg_imm8(R::V2, 32);
+    a.store_ptr_disp32(R::V6, GENERATION, R::V2);
     a.store_ptr_disp32(R::V6, 0, R::V0);
-    a.load_ptr_disp32(R::V0, R::V6, GENERATION);
+    a.mov_reg_reg(R::V0, R::V2);
     a.shl_reg_imm8(R::V0, 32);
     a.or_reg_reg(R::V0, R::V1);
     a.jmp_label(done);

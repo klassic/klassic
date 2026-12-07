@@ -152,6 +152,7 @@ pub(super) const RT_THREADS: usize = offset_of!(Runtime, threads);
 pub(super) const RT_CHAIN_A_TOP: usize = offset_of!(Runtime, chain_a_top);
 pub(super) const RT_THREAD_HIGH: usize = offset_of!(Runtime, thread_high);
 pub(super) const RT_WEAK_LEN: usize = offset_of!(Runtime, weak_len);
+pub(super) const RT_WEAK_FREE: usize = offset_of!(Runtime, weak_free);
 pub(super) const RT_WEAK_WRITE_LOCK: usize = offset_of!(Runtime, weak_write_lock);
 pub(super) const RT_WEAK_CLEARED: usize = offset_of!(Runtime, weak_cleared);
 pub(super) const RT_WEAK: usize = offset_of!(Runtime, weak);
