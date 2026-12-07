@@ -10,6 +10,9 @@ use super::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use super::reclaim::emit_payload_lease_probe;
+
 /// A runtime counter or flag the harness can report.
 #[derive(Clone, Copy)]
 pub(crate) enum Counter {

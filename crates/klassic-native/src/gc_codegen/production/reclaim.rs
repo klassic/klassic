@@ -11,7 +11,9 @@
 //! lock hold), or from allocation quanta when there is no worker (paced by
 //! the size of each allocation, so a step costs about as much as the
 //! allocation that pays for it). The next flip (`collect`) runs whatever
-//! is left (`reclaim_all`); mark start waits for the job to end.
+//! is left (`reclaim_all`); mark start waits for the job to end. A second
+//! worker clears Young payload independently while the primary advances
+//! from the other end of each page range.
 //!
 //! The job is eleven (cursor, limit) pairs in `Runtime::rc`: two page ranges
 //! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
@@ -22,7 +24,7 @@
 use super::{
     HALF, L, Labels, MBITS_WORDS, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE,
     RT_RC, RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS,
-    collect::arena, d, imm, scan::page_ptr,
+    collect::arena, d, imm, lea_rt, load_runtime, scan::page_ptr, worker::WorkerLabels,
 };
 use crate::gc_abi::{AllocationPage, ForwardTable, HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, PAGE_READY};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -34,6 +36,11 @@ pub(super) const WORKER_CHUNK: u64 = 8192;
 const MIN_PACE: u64 = 64;
 const STAGES: i32 = 11;
 const FIRST_ZERO_STAGE: i8 = 3;
+const YOUNG_RANGES: usize = 2;
+const PAYLOAD_CURSORS: usize = offset_of!(super::Runtime, rc_payload_cursors);
+const PAYLOAD_INFLIGHT: usize = offset_of!(super::Runtime, rc_payload_inflight);
+pub(super) const WORKER_ALIVE: usize = offset_of!(super::Runtime, reclaim_worker_alive);
+pub(super) const WORKER_PAGES: usize = offset_of!(super::Runtime, reclaim_worker_pages);
 const MARK_BITMAP_STAGE: i8 = 5;
 const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
 const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
@@ -54,6 +61,12 @@ fn pair(index: usize) -> (i32, i32) {
 /// just evacuated. Clobbers V0, V1, V2.
 pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     open_young_ranges(a);
+    if l.worker.is_some() {
+        for index in 0..YOUNG_RANGES {
+            a.load_ptr_disp32(R::V0, R::V3, pair(index).1);
+            a.store_ptr_disp32(R::V3, payload_cursor(index), R::V0);
+        }
+    }
     // After a full collection the old Old half is garbage: zero it so the
     // next flip bump-allocates over clean memory (padding compares equal).
     let (cursor, limit) = pair(3);
@@ -161,7 +174,7 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, flip);
     a.mov_imm64(R::V0, 0);
-    for index in 0..3 {
+    for index in 0..=YOUNG_RANGES {
         let (cursor, limit) = pair(index);
         a.store_ptr_disp32(R::V3, cursor, R::V0);
         a.store_ptr_disp32(R::V3, limit, R::V0);
@@ -390,8 +403,9 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let (cursor, limit) = pair(0);
     let page = |f: usize| d(f);
     // reclaim_step: V3 = runtime, `rc_budget` = qwords it may zero -> V0 =
-    // 1 when no job is left, 0 when the budget ran out first. Resumable at
-    // any qword. Clobbers V0, V1, V2, V7, V8, V9.
+    // 1 when no job is left, 0 when the budget ran out or a payload is
+    // still being cleared. Resumable at any qword. Clobbers V0, V1, V2,
+    // V7, V8, V9.
     let top = a.create_text_label();
     let zero_stage = a.create_text_label();
     let next_stage = a.create_text_label();
@@ -403,6 +417,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let cells = a.create_text_label();
     let published_starts = a.create_text_label();
     let have = a.create_text_label();
+    let part_done = a.create_text_label();
     let work = a.create_text_label();
     let fits = a.create_text_label();
     let fits_range = a.create_text_label();
@@ -446,6 +461,16 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::Equal, cells);
     a.cmp_reg_imm8(R::V0, 3);
     a.jcc_label(C::Equal, published_starts);
+    if l.worker.is_some() {
+        // All metadata can be cleared during a payload lease. Retirement
+        // must observe the release of that lease before publishing READY.
+        lea_rt(a, R::V7, PAYLOAD_INFLIGHT);
+        a.atomic_load_acquire(R::V0, R::V7);
+        a.load_ptr_disp32(R::V1, R::V9, cursor);
+        a.add_reg_imm32(R::V1, 1);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::Equal, spent);
+    }
     a.load_ptr_disp32(
         R::V7,
         R::V8,
@@ -473,16 +498,17 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jmp_label(top);
     // V7 = the part's base, V1 = its qwords.
     a.bind_text_label(payload);
-    a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, start)));
-    a.load_ptr_disp32(
-        R::V1,
-        R::V8,
-        page(offset_of!(AllocationPage, allocated_top)),
-    );
-    a.sub_reg_reg(R::V1, R::V7);
-    a.shr_reg_imm8(R::V1, 3);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V7, R::V0);
+    if l.worker.is_some() {
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+        a.sub_reg_imm8(R::V0, 1);
+        a.shl_reg_imm8(R::V0, 3);
+        a.add_reg_reg(R::V0, R::V3);
+        a.load_ptr_disp32(R::V1, R::V0, payload_cursor(0));
+        a.load_ptr_disp32(R::V0, R::V9, cursor);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::AboveOrEqual, part_done);
+    }
+    load_payload(a);
     a.jmp_label(have);
     a.bind_text_label(starts);
     a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, starts)));
@@ -518,6 +544,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, work);
     // The part is clean: on to the next one.
+    a.bind_text_label(part_done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_PART));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
@@ -592,8 +619,153 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     set_budget(a, 1 << 60);
     a.call_label(l.reclaim_step);
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, again);
+    if let Some(w) = &l.worker {
+        let complete = a.create_text_label();
+        a.jcc_label(C::NotEqual, complete);
+        // Unlimited budget leaves only a payload lease to wait for. Its
+        // holder publishes completion without taking the lock.
+        a.call_label(w.hooks.relax);
+        a.jmp_label(again);
+        a.bind_text_label(complete);
+    } else {
+        a.jcc_label(C::Equal, again);
+    }
     a.ret();
+}
+
+fn payload_cursor(index: usize) -> i32 {
+    d(PAYLOAD_CURSORS + index * 8)
+}
+
+/// V8 = page. Load its payload address and used qwords into V7 and V1.
+fn load_payload<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, start)));
+    a.load_ptr_disp32(R::V1, R::V8, d(offset_of!(AllocationPage, allocated_top)));
+    a.sub_reg_reg(R::V1, R::V7);
+    a.shr_reg_imm8(R::V1, 3);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V0);
+}
+
+pub(super) fn emit_worker<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    w: &WorkerLabels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    let top = a.create_text_label();
+    let idle = a.create_text_label();
+    let unlock = a.create_text_label();
+    let clear = a.create_text_label();
+    let complete = a.create_text_label();
+    a.bind_text_label(w.reclaim_entry);
+    load_runtime(a, runtime);
+    a.bind_text_label(top);
+    lea_rt(a, R::V7, super::RT_WORK_SEQ);
+    a.atomic_load_acquire(R::V6, R::V7);
+    // Check again with the lock before reading any cursors. While idle,
+    // polling the stage avoids contending with tracing and relocation.
+    lea_rt(a, R::V1, RT_RC_STAGE);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.sub_reg_imm8(R::V0, 1);
+    a.cmp_reg_imm8(R::V0, YOUNG_RANGES as i8);
+    a.jcc_label(C::AboveOrEqual, idle);
+    a.call_label(w.lock);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_RC_STAGE));
+    a.sub_reg_imm8(R::V2, 1);
+    a.cmp_reg_imm8(R::V2, YOUNG_RANGES as i8);
+    a.jcc_label(C::AboveOrEqual, unlock);
+    for index in (0..YOUNG_RANGES).rev() {
+        claim_payload(a, index, clear);
+    }
+    a.bind_text_label(unlock);
+    a.call_label(w.unlock);
+    a.bind_text_label(idle);
+    a.call_label(w.hooks.park_reclaimer);
+    load_runtime(a, runtime);
+    a.jmp_label(top);
+
+    a.bind_text_label(clear);
+    // V0 is the claimed page index. The lock protects the cursor and
+    // captures the immutable payload bounds before the primary sees it.
+    a.mov_reg_reg(R::V9, R::V0);
+    page_ptr(a, R::V8, R::V0, R::V1);
+    load_payload(a);
+    a.add_reg_imm32(R::V9, 1); // zero means no outstanding lease
+    lea_rt(a, R::V0, PAYLOAD_INFLIGHT);
+    a.atomic_store_release(R::V0, R::V9);
+    a.call_label(w.unlock);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, complete);
+    clear_payload(a, l);
+    a.mov_imm64(R::V0, 1);
+    a.add_shared_word(R::V3, d(WORKER_PAGES), R::V0, R::V2);
+    a.bind_text_label(complete);
+    lea_rt(a, R::V1, PAYLOAD_INFLIGHT);
+    a.mov_imm64(R::V0, 0);
+    a.atomic_store_release(R::V1, R::V0);
+    a.jmp_label(top);
+}
+
+/// Take the last unclaimed page from one Young range. V2 is the primary's
+/// current range. Skip its current page, which may be partially cleared.
+fn claim_payload<E: PortableAsm>(a: &mut E, index: usize, clear: E::TextLabel) {
+    let compare = a.create_text_label();
+    let unavailable = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, pair(index).0);
+    a.cmp_reg_imm8(R::V2, index as i8);
+    a.jcc_label(C::Above, unavailable);
+    a.jcc_label(C::Below, compare);
+    a.add_reg_imm32(R::V1, 1);
+    a.bind_text_label(compare);
+    a.load_ptr_disp32(R::V0, R::V3, payload_cursor(index));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, unavailable);
+    a.sub_reg_imm8(R::V0, 1);
+    a.store_ptr_disp32(R::V3, payload_cursor(index), R::V0);
+    a.jmp_label(clear);
+    a.bind_text_label(unavailable);
+}
+
+/// Drive the real primary step while a synthetic helper holds the last
+/// TLAB page's payload lease. The harness inspects the outstanding payload
+/// before it calls the release half of this probe.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_payload_lease_probe<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    release: bool,
+) {
+    if release {
+        a.load_ptr_disp32(R::V0, R::V3, d(PAYLOAD_INFLIGHT));
+        a.sub_reg_imm8(R::V0, 1);
+        page_ptr(a, R::V8, R::V0, R::V1);
+        load_payload(a);
+        clear_payload(a, l);
+        super::store_rt_imm(a, PAYLOAD_INFLIGHT, 0);
+        a.call_label(l.reclaim_all);
+    } else {
+        let claimed = a.create_text_label();
+        a.mov_imm64(R::V2, 0); // primary working the TLAB range
+        claim_payload(a, 0, claimed);
+        a.jmp_label(l.fail);
+        a.bind_text_label(claimed);
+        a.add_reg_imm32(R::V0, 1);
+        a.store_ptr_disp32(R::V3, d(PAYLOAD_INFLIGHT), R::V0);
+        set_budget(a, 1 << 60);
+        a.call_label(l.reclaim_step);
+        // The primary must reach the borrowed page without retiring it.
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+        a.load_ptr_disp32(R::V0, R::V3, pair(0).0);
+        a.load_ptr_disp32(R::V1, R::V3, payload_cursor(0));
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, l.fail);
+        page_ptr(a, R::V8, R::V0, R::V1);
+        a.load_ptr_disp32(R::V0, R::V8, d(offset_of!(AllocationPage, state)));
+        a.cmp_reg_imm8(R::V0, PAGE_READY as i8);
+        a.jcc_label(C::Equal, l.fail);
+    }
 }
 
 /// Walk whole pages from the validated snapshot. A header-page charge counts
@@ -735,17 +907,46 @@ fn discard_or_zero<E: PortableAsm>(
     selector: usize,
     payload_value: i8,
 ) {
-    if let Some(discard) = l.discard_payload {
+    if l.discard_payload.is_some() {
         let zero = a.create_text_label();
         let done = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, d(selector));
         a.cmp_reg_imm8(R::V0, payload_value);
         a.jcc_label(C::NotEqual, zero);
+        clear_payload(a, l);
+        a.jmp_label(done);
+        a.bind_text_label(zero);
+        a.call_label(l.zero);
+        a.bind_text_label(done);
+    } else {
+        a.call_label(l.zero);
+    }
+}
+
+fn clear_payload<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if let Some(discard) = l.discard_payload {
+        let zero = a.create_text_label();
+        let done = a.create_text_label();
+        let account = a.create_text_label();
         a.call_label(discard);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, zero);
-        let discarded = d(offset_of!(super::Runtime, discarded_payload_bytes));
-        a.add_shared_word(R::V3, discarded, R::V0, R::V2);
+        // The payload worker can update this counter outside the collector
+        // lock even when the program only has one mutator.
+        a.mov_reg_reg(R::V7, R::V0);
+        lea_rt(
+            a,
+            R::V2,
+            offset_of!(super::Runtime, discarded_payload_bytes),
+        );
+        a.atomic_load_acquire(R::V0, R::V2);
+        a.bind_text_label(account);
+        a.mov_reg_reg(R::V1, R::V0);
+        a.add_reg_reg(R::V1, R::V7);
+        a.atomic_compare_exchange(R::V2, R::V1);
+        a.sub_reg_reg(R::V1, R::V7);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, account);
         a.jmp_label(done);
         a.bind_text_label(zero);
         a.call_label(l.zero);

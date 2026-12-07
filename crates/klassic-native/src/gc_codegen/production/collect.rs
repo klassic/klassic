@@ -33,8 +33,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
 
-    // zero: V7 = exclusive range, V1 = qwords. The caller holds the
-    // collector lock for reclaimed ranges and verifier scratch space.
+    // zero: V7 = exclusive range, V1 = qwords. The caller owns this range
+    // through the collector lock or a Young payload lease.
     let zero_loop = a.create_text_label();
     let zero_done = a.create_text_label();
     a.bind_text_label(l.zero);

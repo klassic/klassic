@@ -253,9 +253,16 @@ struct Runtime {
     bounds: u64,
     copy_low: u64,
     from_copy_low: u64,
-    /// Background reclamation of the evacuated space (`reclaim.rs`): the
-    /// stage in progress (0 = none) and eleven (cursor, limit) pairs.
+    /// Background reclamation of the evacuated space (`reclaim.rs`).
+    /// Stage 0 means there is no pending job.
     rc_stage: u64,
+    /// The helper owns the payload of each Young page at or above its
+    /// range's descending cursor. The in-flight lease is page index + 1.
+    rc_payload_cursors: [u64; 2],
+    rc_payload_inflight: u64,
+    reclaim_worker_alive: u64,
+    reclaim_worker_pages: u64,
+    /// Eleven (cursor, limit) pairs for the primary's reclamation work.
     rc: [u64; 22],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
@@ -789,6 +796,10 @@ impl<T: Copy> Labels<T> {
     /// Entry of the worker thread (the backend's `spawn` jumps here).
     pub(crate) fn worker_entry(&self) -> Option<T> {
         self.worker.as_ref().map(|w| w.entry)
+    }
+
+    pub(crate) fn reclaim_worker_entry(&self) -> Option<T> {
+        self.worker.as_ref().map(|w| w.reclaim_entry)
     }
 
     /// The backend hooks the worker was configured with.

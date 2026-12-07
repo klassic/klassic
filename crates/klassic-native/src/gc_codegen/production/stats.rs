@@ -42,6 +42,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("worker_scanned", RT_WORKER_SCANNED),
         ("worker_copies", RT_WORKER_COPIES),
         ("worker_lost", RT_WORKER_LOST),
+        ("reclaim_worker_started", reclaim::WORKER_ALIVE),
+        ("reclaim_worker_pages", reclaim::WORKER_PAGES),
         ("mutator_copies", RT_MUTATOR_COPIES),
         ("mutator_lost", RT_MUTATOR_LOST),
         ("mark_cycles", RT_MARK_CYCLES),

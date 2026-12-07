@@ -459,6 +459,41 @@ fn run_configured(
     output
 }
 
+#[test]
+fn leased_young_payload_delays_page_retirement() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::gc_codegen::production::test_support::{emit_collection, emit_payload_lease_probe};
+
+    fn lease(h: &mut H<'_>, release: bool) {
+        let runtime = h.g.gc_gen.take().expect("generational runtime");
+        emit_payload_lease_probe(h.g, &runtime.labels, release);
+        h.g.gc_gen = Some(runtime);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        let bytes = HEAP_PAGE_BYTES * 3 / 4;
+        h.alloc(1, bytes, 0);
+        h.alloc(1, bytes, 1);
+        h.set_scalar(Src::Raw(0), 0, 41);
+        h.set_scalar(Src::Raw(1), 0, 42);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        lease(&mut h, false);
+        h.report("cleared_head", |h| h.load(Src::Raw(0), 0));
+        h.report("leased_tail", |h| h.load(Src::Raw(1), 0));
+        lease(&mut h, true);
+        h.report("released_tail", |h| h.load(Src::Raw(1), 0));
+    }
+
+    for discard in [false, true] {
+        let output = observe(run_configured(probe, 0, false, true, discard));
+        assert_eq!(output.get("cleared_head"), 0, "{}", output.text());
+        assert_eq!(output.get("leased_tail"), 42, "{}", output.text());
+        assert_eq!(output.get("released_tail"), 0, "{}", output.text());
+    }
+}
+
 mod remset;
 mod roots;
 mod satb;

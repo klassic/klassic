@@ -917,11 +917,14 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     });
     let _ = fs::remove_file(output);
 
+    let mut reclaimed_by_helper = 0;
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
+        assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
+        reclaimed_by_helper += stats["reclaim_worker_pages"];
         assert_eq!(
             stats["remset_epoch"],
             stats["collections"] + stats["old_only_collections"],
@@ -954,6 +957,10 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
                 .expect("write GC acceptance samples");
         }
     }
+    assert!(
+        reclaimed_by_helper > 0,
+        "no payload cleared by the second GC worker"
+    );
 }
 
 #[cfg(any(

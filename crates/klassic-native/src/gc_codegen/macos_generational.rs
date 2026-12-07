@@ -64,9 +64,12 @@ impl Emitter {
         };
         let gc_log = self.gc_log;
         let asm = &mut self.asm;
+        let park = asm.new_label();
         let hooks = WorkerHooks {
             spawn: asm.new_label(),
-            park: asm.new_label(),
+            spawn_reclaimer: asm.new_label(),
+            park,
+            park_reclaimer: park,
             relax: asm.new_label(),
         };
         let mut labels = Labels::new(|| asm.new_label(), map, alloc, backend)
@@ -439,8 +442,14 @@ impl Emitter {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let l = &runtime.labels;
         emit_map(&mut self.asm, l.map);
-        if let (Some(hooks), Some(entry)) = (l.worker_hooks(), l.worker_entry()) {
-            emit_worker_leaves(&mut self.asm, hooks, entry);
+        if let Some(hooks) = l.worker_hooks() {
+            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap());
+            emit_worker_spawn(
+                &mut self.asm,
+                hooks.spawn_reclaimer,
+                l.reclaim_worker_entry().unwrap(),
+            );
+            emit_worker_wait(&mut self.asm, hooks);
         }
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
@@ -477,11 +486,11 @@ impl Emitter {
     }
 }
 
-fn emit_worker_leaves(asm: &mut Assembler, hooks: &WorkerHooks<Label>, entry: Label) {
+fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {
     // spawn() -> 1 on success, 0 on failure. libSystem owns the worker's
     // stack. The callback loads the runtime itself and stays in its loop
     // until the process exits.
-    asm.bind(hooks.spawn);
+    asm.bind(spawn);
     asm.push_frame_record();
     asm.push(Reg::X3);
     asm.sub_sp_imm(16);
@@ -503,7 +512,9 @@ fn emit_worker_leaves(asm: &mut Assembler, hooks: &WorkerHooks<Label>, entry: La
     asm.pop(Reg::X3);
     asm.pop_frame_record();
     asm.ret();
+}
 
+fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
     // park(sequence, expected): return promptly if the work sequence has
     // already changed. No wake syscall is needed on the mutator path.
     asm.bind(hooks.park);

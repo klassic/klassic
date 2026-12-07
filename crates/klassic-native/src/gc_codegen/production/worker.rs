@@ -9,11 +9,11 @@
 //! it for one quantum at a time, and the mutator takes it only to stop the
 //! worker (relocation pause, mark start, phase finish, `--gc-log` verify)
 //! and on the SATB slow path. A worker heal of a heap field is a CAS against
-//! the word it read, so a racing mutator store always wins. The worker never
-//! recycles from-space: it sets `worker_done` and the mutator finishes the
-//! phase at its next allocation (a safepoint). Without a worker (spawn
-//! failed, or a backend without hooks) the allocation quanta of steps 1-3
-//! run as before and nothing marks.
+//! the word it read, so a racing mutator store always wins. The worker sets
+//! `worker_done` and the mutator finishes the phase at its next allocation.
+//! A second worker clears retired Young payload outside the lock, using
+//! page leases issued by reclamation. Without a worker, allocation quanta
+//! drive relocation and reclamation.
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN,
     RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt, load_runtime,
@@ -35,9 +35,13 @@ pub(crate) struct WorkerHooks<T> {
     /// `() -> V0 = 1` when a thread now runs `entry` on its own stack,
     /// else 0. Preserves V3.
     pub spawn: T,
+    /// Same contract as `spawn`, for the payload reclamation worker.
+    pub spawn_reclaimer: T,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,
+    /// Same contract as `park`, with separate state on backends that need it.
+    pub park_reclaimer: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
@@ -46,6 +50,7 @@ pub(crate) struct WorkerHooks<T> {
 pub(super) struct WorkerLabels<T> {
     pub(super) hooks: WorkerHooks<T>,
     pub(super) entry: T,
+    pub(super) reclaim_entry: T,
     pub(super) lock: T,
     /// `() -> V0 = 1` when the lock was free and is now held, else 0.
     /// Never waits. Clobbers V1, V2, V8.
@@ -66,6 +71,7 @@ impl<T: Copy> WorkerLabels<T> {
         Self {
             hooks,
             entry: create(),
+            reclaim_entry: create(),
             lock: create(),
             try_lock: create(),
             unlock: create(),
@@ -78,8 +84,9 @@ impl<T: Copy> WorkerLabels<T> {
     }
 }
 
-/// Take the collector lock (V3 = runtime), stopping the worker between
-/// two quanta. No-op without a worker. Preserves every register.
+/// Take the collector lock (V3 = runtime), stopping mark, relocation, and
+/// reclamation metadata work between quanta. A leased payload may still
+/// be cleared. No-op without a worker. Preserves every register.
 pub(super) fn lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if let Some(w) = &l.worker {
         a.call_label(w.lock);
@@ -343,6 +350,12 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     };
     a.call_label(w.hooks.spawn);
     a.store_ptr_disp32(R::V3, d(RT_WORKER_ALIVE), R::V0);
+    let done = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.call_label(w.hooks.spawn_reclaimer);
+    a.store_ptr_disp32(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
+    a.bind_text_label(done);
 }
 
 pub(super) fn emit_worker<E: PortableAsm>(
@@ -495,4 +508,5 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.hooks.park);
     load_runtime(a, runtime);
     a.jmp_label(top);
+    super::reclaim::emit_worker(a, l, w, runtime);
 }

@@ -40426,9 +40426,16 @@ impl NativeCodeGenerator {
         {
             // M-G6: relocation runs on a GC worker thread (Linux: clone +
             // futex; Windows: CreateThread + Sleep).
+            let park = self.asm.create_text_label();
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
-                park: self.asm.create_text_label(),
+                spawn_reclaimer: self.asm.create_text_label(),
+                park,
+                park_reclaimer: if self.is_windows {
+                    self.asm.create_text_label()
+                } else {
+                    park
+                },
                 relax: self.asm.create_text_label(),
             };
             labels = labels.with_worker(hooks, || self.asm.create_text_label());
@@ -40497,17 +40504,28 @@ impl NativeCodeGenerator {
             self.asm.bind_text_label(discard);
             gc_codegen::native_metadata::emit_linux_discard_payload(self);
         }
-        if let (Some(hooks), Some(entry)) =
-            (runtime.labels.worker_hooks(), runtime.labels.worker_entry())
-        {
-            let (spawn, park) = (hooks.spawn, hooks.park);
-            let relax = hooks.relax;
+        if let Some(hooks) = runtime.labels.worker_hooks() {
+            let entries = [
+                (hooks.spawn, runtime.labels.worker_entry().unwrap()),
+                (
+                    hooks.spawn_reclaimer,
+                    runtime.labels.reclaim_worker_entry().unwrap(),
+                ),
+            ];
             if self.is_windows {
-                self.emit_generational_windows_worker_leaves(spawn, park, relax, entry);
+                for (spawn, entry) in entries {
+                    self.emit_generational_windows_worker_spawn(spawn, entry);
+                }
+                self.emit_generational_windows_worker_park(hooks.park);
+                self.emit_generational_windows_worker_park(hooks.park_reclaimer);
+                self.emit_generational_windows_worker_relax(hooks.relax);
             } else {
-                self.emit_generational_worker_leaves(spawn, park, entry, runtime.labels.map);
+                for (spawn, entry) in entries {
+                    self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
+                }
+                self.emit_generational_linux_worker_park(hooks.park);
                 // relax: sched_yield, keeping every register.
-                self.asm.bind_text_label(relax);
+                self.asm.bind_text_label(hooks.relax);
                 for reg in [Reg::Rax, Reg::Rcx, Reg::R11] {
                     self.asm.push_reg(reg);
                 }
@@ -40584,22 +40602,10 @@ impl NativeCodeGenerator {
         gc_codegen::native_metadata::emit_linux_hugetlb_map(self);
     }
 
-    /// Windows leaves for the `--gc=generational` worker thread.
-    /// `spawn`: `CreateThread` with the default stack on `entry`, which
+    /// Win64 `CreateThread` with the default stack on `entry`, which
     /// never returns (`ExitProcess` ends it); rax = 1 when the thread
-    /// exists. `park`: return at once unless `[rdi] == rsi`, else a
-    /// bounded wait (a spin, or `Sleep(1)` once the worker has been idle):
-    /// like the Linux leaf, the mutator never has to wake the worker.
-    /// `relax`: `Sleep(0)`, keeping
-    /// every register. The Win64 shims realign the stack themselves, so
-    /// the worker's own code needs no particular alignment.
-    fn emit_generational_windows_worker_leaves(
-        &mut self,
-        spawn: TextLabel,
-        park: TextLabel,
-        relax: TextLabel,
-        entry: TextLabel,
-    ) {
+    /// exists. The Win64 shims realign the stack themselves.
+    fn emit_generational_windows_worker_spawn(&mut self, spawn: TextLabel, entry: TextLabel) {
         let failed = self.asm.create_text_label();
         let done = self.asm.create_text_label();
         self.asm.bind_text_label(spawn);
@@ -40626,7 +40632,9 @@ impl NativeCodeGenerator {
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.bind_text_label(done);
         self.emit_win_shim_epilogue();
+    }
 
+    fn emit_generational_windows_worker_park(&mut self, park: TextLabel) {
         // park. `Sleep(1)` really sleeps until the next timer tick (about
         // 15 ms), which is as long as a whole collection cycle of a
         // fast-allocating program: a worker that slept after every piece of
@@ -40678,7 +40686,10 @@ impl NativeCodeGenerator {
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
         self.asm.ret();
+    }
 
+    /// `Sleep(0)`, preserving every register.
+    fn emit_generational_windows_worker_relax(&mut self, relax: TextLabel) {
         self.asm.bind_text_label(relax);
         self.asm.push_reg(Reg::Rax);
         self.asm.push_reg(Reg::Rdi);
@@ -41341,12 +41352,9 @@ impl NativeCodeGenerator {
     /// Linux leaves for the `--gc=generational` worker thread.
     /// `spawn`: `() -> rax = 1` when a thread now runs `entry` on a fresh
     /// mapped stack (`clone` with a shared address space), else 0; keeps rbx.
-    /// `park`: `futex(FUTEX_WAIT_PRIVATE)` on (rdi = u32 address, rsi =
-    /// expected), bounded by a timeout.
-    fn emit_generational_worker_leaves(
+    fn emit_generational_linux_worker_spawn(
         &mut self,
         spawn: TextLabel,
-        park: TextLabel,
         entry: TextLabel,
         map: TextLabel,
     ) {
@@ -41389,6 +41397,11 @@ impl NativeCodeGenerator {
         // registers; it never returns.
         self.asm.bind_text_label(child);
         self.asm.jmp_label(entry);
+    }
+
+    /// `futex(FUTEX_WAIT_PRIVATE)` on (rdi = u32 address, rsi = expected),
+    /// bounded by a timeout.
+    fn emit_generational_linux_worker_park(&mut self, park: TextLabel) {
         // park: futex(FUTEX_WAIT_PRIVATE) with a relative timeout, so the
         // mutator never has to issue a wake-up system call.
         const PARK_NANOSECONDS: u64 = 1_000_000;
