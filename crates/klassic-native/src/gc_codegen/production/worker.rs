@@ -92,6 +92,20 @@ pub(super) fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
+/// Finish under both the mutator rendezvous and the worker lock. The caller
+/// holds the worker lock and either owns the registry gate or has joined
+/// the other mutators. Releasing the worker lock before stopping mutators
+/// lets any in-flight barrier finish before it parks.
+pub(super) fn finish_with_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.mutators.is_some() {
+        unlock(a, l);
+        super::threads::stop(a, l);
+        lock(a, l);
+    }
+    a.call_label(l.finish);
+    super::threads::start(a, l);
+}
+
 /// V0 = 1 when the collector lock was free and is now held (always 1
 /// without a worker), else 0. Never waits. Clobbers V1, V2, V8.
 pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
@@ -261,7 +275,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     try_lock(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, not_done);
-    a.call_label(l.finish);
+    finish_with_rendezvous(a, l);
     // The reclamation job `finish` opened is the worker's.
     request_work(a);
     unlock(a, l);
@@ -287,7 +301,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
     a.bind_text_label(finish);
-    a.call_label(l.finish);
+    finish_with_rendezvous(a, l);
     request_work(a);
     a.bind_text_label(out);
     unlock(a, l);
@@ -416,7 +430,10 @@ pub(super) fn emit_worker<E: PortableAsm>(
     load_runtime(a, runtime);
     a.bind_text_label(top);
     a.call_label(w.lock);
-    // Marking first: it runs only while no relocation phase is open.
+    // Relocation has priority while it repairs the suspended mark's work.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, relocate);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, relocate);

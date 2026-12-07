@@ -73,9 +73,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // collection that reaches here some other way.
     a.call_label(l.finish);
     a.call_label(l.reclaim_all);
-    if l.worker.is_some() {
-        super::mark::drain(a);
-    }
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
@@ -128,6 +125,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_imm32(R::V0, imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
     a.jcc_label(C::Below, young_only);
     a.bind_text_label(forced);
+    if l.worker.is_some() {
+        // A full flip can recycle Old addresses as well. Finish or
+        // abandon the marker before changing the Old mapping.
+        super::mark::drain(a, true);
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
@@ -158,6 +161,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jmp_label(decided);
     a.bind_text_label(young_only);
     adjust_promotion_age(a);
+    if l.worker.is_some() {
+        super::mark::after_young_flip(a);
+    }
     // G07: the current remembered set becomes the previous one.
     super::remset::emit_flip(a);
     a.mov_imm64(R::V0, 0);
@@ -231,7 +237,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.ret();
 }
 
-/// `finish`: complete an open relocation phase and recycle from-space;
+/// `finish`: close an open relocation phase with all mutators stopped;
 /// `quantum`: advance it by a bounded number of objects. V3 = runtime.
 fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let closed = a.create_text_label();
@@ -248,7 +254,9 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.call_label(l.cheney);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, more);
+    super::threads::stop(a, l);
     a.call_label(l.finish);
+    super::threads::start(a, l);
     a.bind_text_label(more);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.ret();
@@ -274,7 +282,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
-    super::threads::stop(a, l);
     // Other mutators may have published copies since the worker's last
     // complete pass. Give the closing pass a budget and reopen concurrent
     // scanning if it needs more work.
@@ -329,14 +336,12 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             a.store_ptr_disp32(R::V3, d(part), R::V0);
         }
     }
-    super::threads::start(a, l);
     a.bind_text_label(closed);
     a.ret();
     if let Some(resume) = resume {
         a.bind_text_label(resume);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_WORKER_DONE), R::V0);
-        super::threads::start(a, l);
         a.ret();
     }
 }

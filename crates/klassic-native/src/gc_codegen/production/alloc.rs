@@ -177,7 +177,14 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
-    mark::alloc_black(a, l);
+    if l.worker.is_some() {
+        let copied = a.create_text_label();
+        threads::COPY_TOP.load(a, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::NotEqual, copied);
+        mark::alloc_black(a, l);
+        a.bind_text_label(copied);
+    }
     decode(a, R::V0, R::V1);
     a.ret();
     // A relocation copy found the semispace full: answer null, and the

@@ -229,12 +229,14 @@ struct Runtime {
     mark_done: u64,
     mark_trigger_pages: u64,
     mark_finished_pages: u64,
+    mark_reloc_cursor: u64,
     mark_valid: u64,
     mstack_len: u64,
     m_obj: u64,
     m_field: u64,
     m_count: u64,
     mark_cycles: u64,
+    mark_young_overlaps: u64,
     marked: u64,
     mark_drains: u64,
     unmarked: u64,
@@ -382,7 +384,7 @@ pub(super) const REMSET_ENTRIES: u64 = 1 << 20;
 pub(super) const RBITS_WORDS: u64 = HEAP_BYTES / 8 / 64;
 /// Mark bitmap: one bit per 16-byte heap granule.
 pub(super) const MBITS_WORDS: u64 = HEAP_BYTES / 16 / 64;
-/// Mark stack capacity (each object is pushed at most once per cycle).
+/// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
 /// Concurrent marking starts once this many Young pages are in use.
 pub(super) const MARK_TRIGGER_PAGES: u64 = HALF / 4;

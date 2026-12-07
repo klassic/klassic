@@ -285,7 +285,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     super::worker::lock(a, l);
     let finish = a.create_text_label();
     a.bind_text_label(finish);
-    a.call_label(l.finish);
+    super::worker::finish_with_rendezvous(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);

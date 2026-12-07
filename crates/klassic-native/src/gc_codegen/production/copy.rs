@@ -503,6 +503,10 @@ fn emit_claim<E: PortableAsm>(
         promotion_unlock(a, c);
     }
     c.new.load(a, R::V0);
+    if concurrent {
+        c.src.load(a, R::V2);
+        super::mark::preserve_copy_mark(a);
+    }
     a.ret();
     if let Some(lost) = lost {
         // V0 = the winner's forwarding word.

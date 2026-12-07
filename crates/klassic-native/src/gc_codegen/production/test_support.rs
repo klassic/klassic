@@ -17,6 +17,7 @@ pub(crate) enum Counter {
     FullCollections,
     Marked,
     MarkCycles,
+    MarkYoungOverlaps,
     MarkActive,
     MarkDrains,
     MarkValid,
@@ -40,6 +41,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::FullCollections => RT_FULL_COLLECTIONS,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
+        Counter::MarkYoungOverlaps => super::RT_MARK_YOUNG_OVERLAPS,
         Counter::MarkActive => RT_MARK_ACTIVE,
         Counter::MarkDrains => super::RT_MARK_DRAINS,
         Counter::MarkValid => super::RT_MARK_VALID,
@@ -67,6 +69,8 @@ pub(crate) struct HarnessLabels<T> {
     pub root_load: T,
     pub root_pop: T,
     pub root_store: T,
+    pub weak_new: T,
+    pub weak_get: T,
     pub mark_start: T,
     pub mark_loop: T,
     pub lock: T,
@@ -85,6 +89,8 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         root_load: l.root_load,
         root_pop: l.root_pop,
         root_store: l.root_store,
+        weak_new: l.weak_new,
+        weak_get: l.weak_get,
         mark_start: w.mark_start,
         mark_loop: w.mark_loop,
         lock: w.lock,
@@ -121,6 +127,10 @@ pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
 /// Enter a full relocation cycle (V3 = runtime).
 pub(crate) fn emit_full_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     super::store_rt_imm(a, super::RT_FORCE_FULL, 1);
+    emit_collection(a, l);
+}
+
+pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     a.call_label(l.collect);
 }
 
@@ -191,7 +201,7 @@ pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
 }
 
 pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
-    mark::drain(a);
+    mark::drain(a, true);
 }
 
 /// Inject the page count observed when a mark completed.

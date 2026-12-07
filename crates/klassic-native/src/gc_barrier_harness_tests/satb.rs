@@ -3,7 +3,8 @@
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_mark_finish_sample, emit_mark_validation,
+    Counter, emit_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
+    emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -12,6 +13,136 @@ const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn an_unfinished_old_mark_survives_a_young_collection() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("holder_is_old", |h| h.is_old(Src::Root(A)));
+
+        h.mark_start();
+        h.mark_step(2); // suspend inside the Old holder, before field 1000
+        emit_collection(h.g, &h.l);
+        h.report_counter("collections", Counter::Collections);
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report_counter("mark_after_flip", Counter::MarkActive);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.settle();
+        h.drain_marks();
+        h.report("child_is_marked", |h| {
+            h.load(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("holder_is_old"), 1);
+    assert_eq!(output.get("collections"), 3);
+    assert_eq!(output.get("full_collections"), 0);
+    assert_eq!(output.get("mark_after_flip"), 1);
+    assert_eq!(output.get("overlaps"), 1);
+    assert_eq!(output.get("child_is_marked"), 1);
+}
+
+#[test]
+fn a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion() {
+    const QUEUED: u32 = 4;
+    const QUEUED_CHILD: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.alloc(2, 16, QUEUED);
+        h.alloc(2, 16, QUEUED_CHILD);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.store(Src::Raw(QUEUED), 0, Src::Raw(QUEUED_CHILD), true);
+        h.root(QUEUED);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.mark_step(5); // three roots, all of B, and the beginning of A
+
+        emit_collection(h.g, &h.l);
+        h.settle();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("mark_active", Counter::MarkActive);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report("cursor_promoted", |h| h.is_old(Src::Root(A)));
+        h.report("black_object_still_marked", |h| h.marked(Src::Root(B)));
+        h.report("cursor_child_before_resume", |h| {
+            h.load(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+        h.drain_marks();
+        h.report("cursor_child_after_resume", |h| {
+            h.load(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+        h.report("queued_child_after_resume", |h| {
+            h.load(Src::Root(QUEUED), 0);
+            emit_marked(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("mark_active"), 1);
+    assert_eq!(output.get("overlaps"), 2);
+    assert_eq!(output.get("full_collections"), 0);
+    assert_eq!(output.get("cursor_promoted"), 1);
+    assert_eq!(output.get("black_object_still_marked"), 1);
+    assert_eq!(output.get("cursor_child_before_resume"), 0);
+    assert_eq!(output.get("cursor_child_after_resume"), 1);
+    assert_eq!(output.get("queued_child_after_resume"), 1);
+}
+
+#[test]
+fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.alloc(2, 16, B);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.store(Src::Root(A), 1000, Src::Raw(B), true);
+        h.mark_start();
+        h.mark_step(2);
+        emit_collection(h.g, &h.l);
+
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 2); // the frame root and suspended cursor
+        h.g.call_label(h.l.cheney);
+        h.g.call_label(h.l.unlock);
+        h.report("source_address", |h| h.value(Src::Raw(B)));
+        h.report("field_before_overwrite", |h| h.load(Src::Root(A), 1000));
+        h.store(Src::Root(A), 1000, Src::Null, true);
+        h.settle();
+        h.report("weak_after_relocation", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_get);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(
+        output.get("field_before_overwrite"),
+        output.get("source_address")
+    );
+    assert_ne!(output.get("weak_after_relocation"), 0);
+    assert_ne!(
+        output.get("weak_after_relocation"),
+        output.get("source_address")
+    );
+}
 
 #[test]
 fn mark_trigger_adjusts_with_headroom_and_has_bounds() {

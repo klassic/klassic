@@ -104,6 +104,7 @@ fn emit_cheney<E: PortableAsm>(
 
     // Frame cells live at the pause.
     super::roots::scan_cells(a, l, fwd, paused);
+    super::mark::remap_pending(a, l, fwd, paused);
 
     // Old fields remembered as pointing into Young.
     super::remset::scan_entries(a, l, fwd, paused);

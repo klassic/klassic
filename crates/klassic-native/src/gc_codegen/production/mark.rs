@@ -8,7 +8,8 @@
 //! marks overwritten references. The relocation pause validates completed
 //! marks and abandons unfinished ones. A validated mark lets the collector
 //! drop dead remembered-set entries and count copies of unmarked objects.
-//! Marking and relocation occupy separate phases.
+//! Young relocation suspends unfinished marking and repairs its pending
+//! references before the marker resumes. A full flip ends the mark.
 use super::{
     HALF, L, Labels, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ,
     RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS, RT_MARK_FINISHED_PAGES,
@@ -23,6 +24,85 @@ const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 const TRIGGER_STEP: i32 = 8;
 const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
 const LATEST_TRIGGER: i32 = HALF as i32 / 2;
+
+/// Copy the mark of a relocated object. The destination can be in either
+/// generation. V2 is a source address and V0 is the destination reference.
+pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V2, R::V1);
+    test_mark(a, R::V2, R::V6, R::V7);
+    a.jcc_label(C::Equal, done);
+    a.push_reg(R::V0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, 16);
+    set_mark(a, R::V2, R::V6, R::V7);
+    a.pop_reg(R::V0);
+    a.bind_text_label(done);
+}
+
+/// Pending mark objects are relocation roots while marking is suspended.
+/// A zero cursor points to the object whose fields were partially scanned;
+/// the other cursor values index the pending stack starting at one.
+pub(super) fn remap_pending<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    fwd: E::TextLabel,
+    paused: E::TextLabel,
+) {
+    if l.worker.is_none() {
+        return;
+    }
+    let top = a.create_text_label();
+    let stack = a.create_text_label();
+    let forward = a.create_text_label();
+    let advance = a.create_text_label();
+    let done = a.create_text_label();
+    let cursor = d(super::RT_MARK_RELOC_CURSOR);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.bind_text_label(top);
+    a.load_ptr_disp32(R::V0, R::V3, cursor);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, stack);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COUNT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, advance);
+    super::lea_rt(a, R::V2, RT_M_OBJ);
+    a.jmp_label(forward);
+    a.bind_text_label(stack);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MSTACK_LEN));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Above, done);
+    a.sub_reg_imm8(R::V0, 1);
+    a.shl_reg_imm8(R::V0, 3);
+    super::lea_rt(a, R::V2, L.mstack as usize);
+    a.add_reg_reg(R::V2, R::V0);
+    a.bind_text_label(forward);
+    super::scan::spend(a, paused);
+    a.push_reg(R::V2);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.shl_reg_imm8(R::V0, 16);
+    a.mov_imm64(R::V1, super::color());
+    a.or_reg_reg(R::V0, R::V1);
+    a.call_label(fwd);
+    a.shr_reg_imm8(R::V0, 16);
+    a.pop_reg(R::V1);
+    a.store_ptr_disp32(R::V1, 0, R::V0);
+    // The old slot can have been marked after the object was forwarded.
+    a.mov_reg_reg(R::V2, R::V0);
+    set_mark(a, R::V2, R::V6, R::V7);
+    a.bind_text_label(advance);
+    a.load_ptr_disp32(R::V0, R::V3, cursor);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, cursor, R::V0);
+    a.jmp_label(top);
+    a.bind_text_label(done);
+}
 
 /// `word` = the bitmap word of payload offset `off`, `bit` = its mask;
 /// then `test word, bit` (NotEqual: marked). Clobbers V1.
@@ -114,7 +194,16 @@ pub(super) fn compare_trigger<E: PortableAsm>(a: &mut E) {
 /// Publish completion with a sample of the Young allocation headroom.
 /// Called under the mark lock after a quantum has drained all work.
 pub(super) fn complete<E: PortableAsm>(a: &mut E) {
+    let same_cycle = a.create_text_label();
+    let sampled = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, same_cycle);
+    a.mov_imm64(R::V0, HALF);
+    a.jmp_label(sampled);
+    a.bind_text_label(same_cycle);
     allocated_pages(a);
+    a.bind_text_label(sampled);
     a.store_ptr_disp32(R::V3, d(RT_MARK_FINISHED_PAGES), R::V0);
     super::store_rt_imm(a, RT_MARK_DONE, 1);
 }
@@ -146,22 +235,27 @@ fn tune_trigger<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
-/// In the relocation pause (lock held, before the flip): a mark cycle ends
-/// here. One the worker completed is validated. One it did not complete is
-/// abandoned (counted in `mark_drains`), not finished by the mutator:
-/// tracing the rest of the heap inside the pause took tens of milliseconds
-/// with a large live set. The collection that follows then runs without a
-/// mark, as the first one does: nothing is dropped from the remembered set
-/// and no weak handle is cleared by it. The bitmap is cleared by the
-/// reclamation job before the next cycle starts.
-pub(super) fn drain<E: PortableAsm>(a: &mut E) {
+pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E) {
+    drain(a, false);
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    super::store_rt_imm(a, super::RT_MARK_RELOC_CURSOR, 0);
+    bump(a, super::RT_MARK_YOUNG_OVERLAPS, R::V0);
+    a.bind_text_label(done);
+}
+
+/// Validate a complete mark. An unfinished mark survives Young relocation
+/// and can be abandoned at a full flip, which also recycles Old addresses.
+pub(super) fn drain<E: PortableAsm>(a: &mut E, full: bool) {
     let none = a.create_text_label();
     let drained = a.create_text_label();
     let tune = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
-    let work = a.create_text_label();
+    let work = if full { a.create_text_label() } else { none };
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MROOTS_PENDING));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, work);
@@ -170,22 +264,25 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::NotEqual, work);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, drained);
-    a.bind_text_label(work);
-    bump(a, RT_MARK_DRAINS, R::V0);
-    a.mov_imm64(R::V0, 0);
-    for field in [
-        RT_MARK_ACTIVE,
-        RT_MARK_DONE,
-        RT_MARK_VALID,
-        RT_MSTACK_LEN,
-        RT_M_COUNT,
-        super::RT_MROOTS_PENDING,
-    ] {
-        a.store_ptr_disp32(R::V3, d(field), R::V0);
+    a.jcc_label(C::NotEqual, work);
+    if full {
+        a.jmp_label(drained);
+        a.bind_text_label(work);
+        bump(a, RT_MARK_DRAINS, R::V0);
+        a.mov_imm64(R::V0, 0);
+        for field in [
+            RT_MARK_ACTIVE,
+            RT_MARK_DONE,
+            RT_MARK_VALID,
+            RT_MSTACK_LEN,
+            RT_M_COUNT,
+            super::RT_MROOTS_PENDING,
+        ] {
+            a.store_ptr_disp32(R::V3, d(field), R::V0);
+        }
+        a.mov_imm64(R::V0, HALF);
+        a.jmp_label(tune);
     }
-    a.mov_imm64(R::V0, HALF);
-    a.jmp_label(tune);
     a.bind_text_label(drained);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
@@ -365,6 +462,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
         RT_M_COUNT,
         RT_MARK_DONE,
         RT_MARK_FINISHED_PAGES,
+        super::RT_MARK_RELOC_CURSOR,
         RT_MARK_VALID,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);

@@ -195,6 +195,7 @@ impl Emitter {
             (&b" worker_scanned="[..], stats.worker_scanned),
             (&b" worker_copies="[..], stats.worker_copies),
             (&b" mark_cycles="[..], stats.mark_cycles),
+            (&b" mark_young_overlaps="[..], stats.mark_young_overlaps),
             (&b" mark_trigger_pages="[..], stats.mark_trigger_pages),
             (&b" marked="[..], stats.marked),
             (&b" weak_handles="[..], stats.weak_handles),

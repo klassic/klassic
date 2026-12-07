@@ -483,6 +483,23 @@ fn collections_see_the_roots_of_every_thread() {
 }
 
 #[test]
+fn a_live_old_tree_survives_parallel_young_allocation_bursts() {
+    let source = include_str!("../../docs/gc/repro/mark-young-overlap.kl");
+    let run = super::linux_x86_64::build_and_run_with_timeout(
+        "thr_old_mark",
+        &["--gc=generational", "--gc-log"],
+        source,
+        Some(std::time::Duration::from_secs(45)),
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"786432000\n3342336\n");
+    let stats = gc_stats(&stderr);
+    assert!(stats["mark_cycles"] > 0, "{stats:?}");
+    assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+}
+
+#[test]
 fn deep_recursion_on_a_thread_stack_is_reported() {
     let source = "def deep(n: Int): Int = if (n <= 0) 0 else 1 + deep(n - 1)\n\
                   thread(() => {\n\

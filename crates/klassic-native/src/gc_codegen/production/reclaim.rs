@@ -31,6 +31,7 @@ pub(super) const WORKER_CHUNK: u64 = 8192;
 const MIN_PACE: u64 = 64;
 const STAGES: i32 = 6;
 const FIRST_ZERO_STAGE: i8 = 3;
+const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
 
 fn pair(index: usize) -> (i32, i32) {
     (d(RT_RC + index * 16), d(RT_RC + index * 16 + 8))
@@ -108,14 +109,29 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V1, 0);
     if l.worker.is_some() {
         let clean = a.create_text_label();
+        let whole = a.create_text_label();
+        let selected = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MBITS_DIRTY));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, clean);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, whole);
+        // Preserve Old and to-space marks for the suspended cycle.
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
+        a.add_reg_imm32(R::V0, 1);
+        a.shl_reg_imm8(R::V0, (MARK_WORDS_PER_PAGE * 8).trailing_zeros() as u8);
+        a.add_reg_reg(R::V0, R::V3);
+        a.add_reg_imm32(R::V0, L.mbits as i32);
+        a.mov_imm64(R::V1, HALF * MARK_WORDS_PER_PAGE);
+        a.jmp_label(selected);
+        a.bind_text_label(whole);
         a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V1);
         a.mov_reg_reg(R::V0, R::V3);
         a.add_reg_imm32(R::V0, L.mbits as i32);
-        a.store_ptr_disp32(R::V3, cursor, R::V0);
         a.mov_imm64(R::V1, MBITS_WORDS);
+        a.bind_text_label(selected);
+        a.store_ptr_disp32(R::V3, cursor, R::V0);
         a.bind_text_label(clean);
     }
     a.store_ptr_disp32(R::V3, limit, R::V1);

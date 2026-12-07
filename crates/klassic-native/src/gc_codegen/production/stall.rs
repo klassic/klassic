@@ -2,12 +2,9 @@
 //! full while the previous cycle still has work left.
 //!
 //! The next collection cannot flip the semispaces until the open relocation
-//! phase is finished and the space it evacuated is reclaimed, and its mark
-//! is only usable once complete. That work used to be done inside the
-//! relocation pause (`finish`, `reclaim_all`, and an abandoned mark), so the
-//! pause grew with the live data. ZGC instead stalls the allocating thread:
-//! it waits for the collector outside any pause. Here the allocating thread
-//! does the remaining work itself, in bounded steps, each one a short hold
+//! phase is finished and the space it evacuated is reclaimed. A full
+//! collection also finishes marking before recycling Old addresses.
+//! The allocating thread does that work in bounded steps, each a short hold
 //! of the collector lock, before it opens the relocation pause; the worker
 //! keeps working in between. The whole wait is timed as one stall
 //! (`stalls`, `total_stall_ns`, `max_stall_ns` in `--gc-log`). With parallel
@@ -22,9 +19,23 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 /// Objects relocated or traced per lock hold.
 const STEP_OBJECTS: u64 = 1024;
 
-/// Jump to `target` if no relocation phase, reclamation job or unfinished
-/// mark is left. Read without the lock: only the mutator opens a phase or
-/// starts a mark, and the worker only ever ends them. Clobbers V0.
+/// Jump to `target` when this allocation can carry a mark into a Young flip.
+/// Call after any pending phase has finished adding promotions to Old.
+fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    let full = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, full);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, super::imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
+    a.jcc_label(C::Below, target);
+    a.bind_text_label(full);
+}
+
+/// Jump to `target` when the flip can proceed without waiting. The allocator
+/// holds the registry gate, and the worker cannot open a new phase.
 fn unless_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, target: E::TextLabel) {
     let pending = a.create_text_label();
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
@@ -39,6 +50,7 @@ fn unless_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, target: E
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, target);
+        unless_full(a, target);
     } else {
         a.jmp_label(target);
     }
@@ -74,7 +86,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.mutators.is_some() {
         super::pause::begin(a, l);
     }
-    a.call_label(l.finish);
+    super::worker::finish_with_rendezvous(a, l);
     if l.mutators.is_some() {
         super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
     }
@@ -92,6 +104,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, finished);
+        // A Young flip can preserve the marker. Full relocation must
+        // complete the mark's use of existing Old addresses first.
+        unless_full(a, finished);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, finished);
