@@ -5,7 +5,7 @@ use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
-    emit_old_mark_page_bytes, emit_scan_budget,
+    emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -31,6 +31,10 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
             h.value(Src::Root(A));
             emit_old_mark_page_bytes(h.g);
         });
+        h.report("span_end", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_span_end(h.g);
+        });
         emit_collection(h.g, &h.l);
         h.settle();
         h.g.call_label(h.l.reclaim_all);
@@ -38,6 +42,10 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
         h.report("before_revisit", |h| {
             h.value(Src::Root(A));
             emit_old_mark_page_bytes(h.g);
+        });
+        h.report("prior_epoch_span", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_span_end(h.g);
         });
         h.drain_marks();
         h.report("second_mark", |h| {
@@ -48,7 +56,9 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     let output = run(probe, 0, false);
     let bytes = (PAYLOAD + size_of::<ObjectHeader>() as u64) as i64;
     assert_eq!(output.get("first_mark"), bytes);
+    assert_eq!(output.get("span_end"), bytes);
     assert_eq!(output.get("before_revisit"), 0);
+    assert_eq!(output.get("prior_epoch_span"), 0);
     assert_eq!(output.get("second_mark"), bytes);
 }
 

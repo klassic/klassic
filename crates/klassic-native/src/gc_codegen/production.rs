@@ -202,6 +202,7 @@ struct Runtime {
     remset_prev_len: u64,
     remset_epoch: u64,
     old_mark_start_pages: u64,
+    old_mark_covered_pages: u64,
     old_mark_footprint_bytes: u64,
     remset_flips: u64,
     remset_flipped: u64,
@@ -357,6 +358,7 @@ struct Layout {
     mbits: u64,
     mstack: u64,
     old_mark_pages: u64,
+    old_mark_span_ends: u64,
     object_starts: u64,
     verify_starts: u64,
     pause_samples: u64,
@@ -383,7 +385,8 @@ const fn layout() -> Layout {
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
     let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
-    let object_starts = round_up(old_mark_pages + OLD_BYTES / HEAP_PAGE_BYTES * 8, 64);
+    let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
+    let object_starts = round_up(old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8, 64);
     let verify_starts = object_starts + MBITS_WORDS * 8;
     let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
@@ -405,6 +408,7 @@ const fn layout() -> Layout {
         mbits,
         mstack,
         old_mark_pages,
+        old_mark_span_ends,
         object_starts,
         verify_starts,
         pause_samples,
@@ -445,6 +449,7 @@ pub(super) const YOUNG_END: u64 = (PAGES + 1) * HEAP_PAGE_BYTES;
 /// into the current half; a full collection copies every live object into
 /// the other half.
 pub(super) const OLD_HALF: u64 = 64 << 20;
+const OLD_MARK_PAGE_COUNT: u64 = OLD_BYTES / HEAP_PAGE_BYTES;
 pub(super) const OLD_BYTES: u64 = 2 * OLD_HALF;
 /// A Young collection may promote at most one Young semispace.
 pub(super) const YOUNG_SEMI_BYTES: u64 = (PAGES / 2) * HEAP_PAGE_BYTES;

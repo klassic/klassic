@@ -45,6 +45,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             offset_of!(Runtime, old_mark_start_pages),
         ),
         (
+            "old_mark_covered_pages",
+            offset_of!(Runtime, old_mark_covered_pages),
+        ),
+        (
             "old_mark_footprint_bytes",
             offset_of!(Runtime, old_mark_footprint_bytes),
         ),

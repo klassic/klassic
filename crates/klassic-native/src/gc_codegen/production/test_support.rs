@@ -136,12 +136,21 @@ pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
 
 /// V0 = Old payload pointer -> charge for its page during the current mark.
 pub(crate) fn emit_old_mark_page_bytes<E: PortableAsm>(a: &mut E) {
+    emit_old_mark_page_word(a, 0);
+}
+
+/// V0 = Old payload pointer -> exclusive Old-relative end of a live span.
+pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
+    emit_old_mark_page_word(a, mark::old_mark_span_disp());
+}
+
+fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, displacement: i32) {
     let current = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     mark::old_mark_page_address(a, R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.load_ptr_disp32(R::V0, R::V1, displacement);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 32);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_CYCLES));

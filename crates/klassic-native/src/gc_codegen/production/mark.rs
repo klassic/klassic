@@ -176,6 +176,23 @@ fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
     a.atomic_compare_exchange(addr, R::V9);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, retry);
+    let no_span = a.create_text_label();
+    a.mov_reg_reg(R::V1, off);
+    a.sub_reg_imm32(R::V1, YOUNG_END as i32 + HEADER);
+    a.mov_reg_reg(R::V9, R::V1);
+    a.and_reg_imm32(R::V9, super::HEAP_PAGE_BYTES as i32 - 1);
+    a.add_reg_reg(R::V9, R::V8);
+    a.cmp_reg_imm32(R::V9, super::HEAP_PAGE_BYTES as i32 + 1);
+    a.jcc_label(C::Below, no_span);
+    // An Old bump-allocation page can own only one object that extends
+    // past its boundary. Its first mark owns this span word.
+    a.add_reg_reg(R::V1, R::V8);
+    a.mov_reg_reg(R::V9, bit);
+    a.shl_reg_imm8(R::V9, 32);
+    a.or_reg_reg(R::V9, R::V1);
+    a.add_reg_imm32(addr, old_mark_span_disp());
+    a.atomic_store_release(addr, R::V9);
+    a.bind_text_label(no_span);
     a.pop_reg(bit);
     a.pop_reg(R::V0);
     a.bind_text_label(done);
@@ -189,6 +206,10 @@ pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, addr: R, off: R) 
     a.shl_reg_imm8(addr, 3);
     a.add_reg_reg(addr, R::V3);
     a.add_reg_imm32(addr, L.old_mark_pages as i32);
+}
+
+pub(super) const fn old_mark_span_disp() -> i32 {
+    (L.old_mark_span_ends - L.old_mark_pages) as i32
 }
 
 /// Snapshot the latest mark's start-page charges for the exit report.
@@ -207,10 +228,12 @@ pub(super) fn emit_summary<E: PortableAsm>(
     super::load_runtime(a, runtime);
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, L.old_mark_pages as usize);
-    a.mov_imm64(R::V1, super::OLD_BYTES / super::HEAP_PAGE_BYTES);
+    a.mov_imm64(R::V1, super::OLD_MARK_PAGE_COUNT);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_MARK_CYCLES));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
+    a.mov_imm64(R::V10, 0); // number of physically covered pages
+    a.mov_imm64(R::V11, 0); // end of the latest covered page range
     let scan = a.create_text_label();
     let next = a.create_text_label();
     let done = a.create_text_label();
@@ -226,6 +249,36 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_reg(R::V8, R::V0);
     a.add_reg_imm32(R::V9, 1);
+    a.mov_imm64(R::V2, super::OLD_MARK_PAGE_COUNT);
+    a.sub_reg_reg(R::V2, R::V1);
+    let one_page = a.create_text_label();
+    let end_ready = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp());
+    a.shr_reg_imm8(R::V0, 32);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, one_page);
+    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp());
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.add_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32 - 1);
+    a.shr_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.jmp_label(end_ready);
+    a.bind_text_label(one_page);
+    a.mov_reg_reg(R::V0, R::V2);
+    a.add_reg_imm32(R::V0, 1);
+    a.bind_text_label(end_ready);
+    // Start pages are visited in order. Count only the part of the range
+    // that was not already covered by an earlier object.
+    let add_range = a.create_text_label();
+    a.cmp_reg_reg(R::V2, R::V11);
+    a.jcc_label(C::AboveOrEqual, add_range);
+    a.mov_reg_reg(R::V2, R::V11);
+    a.bind_text_label(add_range);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::AboveOrEqual, next);
+    a.mov_reg_reg(R::V11, R::V0);
+    a.sub_reg_reg(R::V0, R::V2);
+    a.add_reg_reg(R::V10, R::V0);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V6, 8);
     a.sub_reg_imm8(R::V1, 1);
@@ -240,6 +293,11 @@ pub(super) fn emit_summary<E: PortableAsm>(
         R::V3,
         d(offset_of!(super::Runtime, old_mark_start_pages)),
         R::V9,
+    );
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, old_mark_covered_pages)),
+        R::V10,
     );
     super::worker::unlock(a, l);
     a.pop_reg(R::V3);

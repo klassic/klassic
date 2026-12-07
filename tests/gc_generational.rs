@@ -662,6 +662,12 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
         let stats = gc_stats(&stderr);
         assert_eq!(stats["remset_epoch"], stats["collections"], "{stats:?}");
+        assert!(
+            stats["old_mark_covered_pages"] >= stats["old_mark_start_pages"]
+                && stats["old_mark_footprint_bytes"]
+                    <= stats["old_mark_covered_pages"] * klassic_native::gc_abi::HEAP_PAGE_BYTES,
+            "{mutators} mutators: {stats:?}"
+        );
         assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
         assert!(
             stats["full_collections"] > 0,

@@ -69,7 +69,9 @@ Each Old allocation is charged once to its header page when marked.
 The charge is tagged with the mark epoch, so starting a new mark needs no
 page-table clear in a pause. Promotion and born-marked allocation use the
 same accounting. Selecting pages for evacuation still requires tracking
-physical coverage where a single object spans several pages.
+which physically covered pages can move together. The mark records any
+span past a header page's boundary so its continuation pages remain visible
+to that selection.
 
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation
 runs each recorded 63 Young flips and 5 Old collections. They recorded 30,
