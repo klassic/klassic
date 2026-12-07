@@ -174,11 +174,21 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     }
     let promote = a.create_text_label();
     let claim = a.create_text_label();
-    // A full collection promotes every Young survivor. A Young-only
-    // collection keeps younger objects subject to its to-space reserve.
+    let young_only = a.create_text_label();
+    let copy_young = a.create_text_label();
+    // A full flip needs Old to-space for Old survivors. Keep Young
+    // survivors in Young while its destination has room beyond the next
+    // allocation page.
     a.load_ptr_disp32(R::V2, R::V3, d(RT_FULL));
     a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::NotEqual, promote);
+    a.jcc_label(C::Equal, young_only);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.jcc_label(C::AboveOrEqual, promote);
+    a.jmp_label(copy_young);
+    a.bind_text_label(young_only);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PROMOTION_AGE));
@@ -200,6 +210,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.sub_reg_reg(R::V2, R::V1);
     a.cmp_reg_imm32(R::V2, (super::HALF / 2) as i32);
     a.jcc_label(C::Less, overflow);
+    a.bind_text_label(copy_young);
     if c.worker {
         worker_young_copy(a, c, overflow);
     } else {
@@ -340,7 +351,7 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.load_ptr_disp32(R::V8, R::V3, d(RT_W_LIMIT));
     a.cmp_reg_reg(R::V8, R::V7);
     a.jcc_label(C::AboveOrEqual, have);
-    // Take the highest free page: copy_low - 1, if it is above next_page.
+    // Take the highest free page, leaving the last one to allocations.
     a.bind_text_label(reserve);
     a.bind_text_label(retry);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_BOUNDS));
@@ -351,6 +362,10 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.shr_reg_imm8(R::V2, 32);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, overflow);
+    a.mov_reg_reg(R::V9, R::V2);
+    a.sub_reg_reg(R::V9, R::V1);
+    a.cmp_reg_imm32(R::V9, 2);
+    a.jcc_label(C::Below, overflow);
     a.mov_reg_reg(R::V8, R::V0);
     a.mov_reg_reg(R::V6, R::V0);
     a.mov_imm64(R::V9, 1 << 32);

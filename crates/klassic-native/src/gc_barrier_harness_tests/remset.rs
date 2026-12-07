@@ -3,7 +3,7 @@
 //! `field_store` writes into them.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_codegen::production::test_support::{Counter, emit_full_collection};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const X: u32 = 0;
@@ -267,6 +267,45 @@ fn a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot() {
     assert_eq!(o.get("f0_magic_later"), MAGIC_B as i64);
     assert_eq!(o.get("f1_magic_later"), MAGIC_A as i64);
     assert!(o.get("len_later") <= 2);
+}
+
+#[test]
+fn a_full_collection_heals_edges_in_both_directions() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.root(Y);
+        h.store(Src::Root(X), 0, Src::Root(Y), true);
+        h.store(Src::Root(Y), 0, Src::Root(X), true);
+        h.report("old_before", |h| h.value(Src::Root(X)));
+        h.report("young_before", |h| h.value(Src::Root(Y)));
+
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report("old_after", |h| h.value(Src::Root(X)));
+        h.report("young_after", |h| h.value(Src::Root(Y)));
+        h.report("y_is_old", |h| h.is_old(Src::Root(Y)));
+        h.report("x_points_to_y", |h| {
+            h.field_is(Src::Root(X), 0, Src::Root(Y))
+        });
+        h.report("y_points_to_x", |h| {
+            h.field_is(Src::Root(Y), 0, Src::Root(X))
+        });
+        h.report_counter("remembered", Counter::RemsetLen);
+        h.report("new_slot", |h| h.entry_is_slot(0, Src::Root(X), 0));
+    }
+    let output = run(probe, 0, false);
+    assert_ne!(output.get("old_before"), output.get("old_after"));
+    assert_ne!(output.get("young_before"), output.get("young_after"));
+    assert_eq!(output.get("y_is_old"), 0);
+    assert_eq!(output.get("x_points_to_y"), 1);
+    assert_eq!(output.get("y_points_to_x"), 1);
+    assert_eq!(output.get("remembered"), 1);
+    assert_eq!(output.get("new_slot"), 1);
 }
 
 /// With the real worker thread running (marking and relocating concurrently

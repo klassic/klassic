@@ -13,9 +13,9 @@
 //! written last (promotion; the worker waits for a reserved slot whose
 //! descriptor is still zero).
 use super::{
-    Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
-    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP,
-    RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
+    HEAP_BYTES, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
+    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_FULL, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
+    RT_OLD_TOP, RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
     copy::{DESCRIPTOR, HEADER},
     d,
 };
@@ -279,9 +279,9 @@ fn emit_cheney<E: PortableAsm>(
     a.ret();
 }
 
-/// Scan the Young object at heap offset `[cursor]`: forward every field
-/// that addresses Young payload, heal it, and advance the cursor; then jump
-/// to `back`.
+/// Scan the Young object at heap offset `[cursor]`: heal Young references
+/// and, during a full flip, Old references. Advance the cursor and jump to
+/// `back`.
 fn scan_young_object<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -291,6 +291,7 @@ fn scan_young_object<E: PortableAsm>(
 ) {
     let fields = a.create_text_label();
     let field_loop = a.create_text_label();
+    let forward = a.create_text_label();
     let next_field = a.create_text_label();
     let next_object = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
@@ -324,7 +325,13 @@ fn scan_young_object<E: PortableAsm>(
     a.cmp_reg_imm32(R::V0, YOUNG_LOW);
     a.jcc_label(C::Below, next_field);
     a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    a.jcc_label(C::Below, forward);
+    a.cmp_reg_imm32(R::V0, HEAP_BYTES as i32);
     a.jcc_label(C::AboveOrEqual, next_field);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, next_field);
+    a.bind_text_label(forward);
     a.shl_reg_imm8(R::V0, 16);
     a.mov_imm64(R::V1, color());
     a.or_reg_reg(R::V0, R::V1);

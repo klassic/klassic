@@ -216,6 +216,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         // the packed bounds (next_page | copy_low << 32).
         let retry = a.create_text_label();
         let full = a.create_text_label();
+        let claim = a.create_text_label();
         a.bind_text_label(retry);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_BOUNDS));
         a.mov_reg_reg(R::V1, R::V0);
@@ -225,6 +226,15 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         a.shr_reg_imm8(R::V2, 32);
         a.cmp_reg_reg(R::V1, R::V2);
         a.jcc_label(C::AboveOrEqual, full);
+        threads::COPY_TOP.load(a, R::V9);
+        a.test_reg_reg(R::V9, R::V9);
+        a.jcc_label(C::Equal, claim);
+        // A copy leaves the final free page available for a new object.
+        a.mov_reg_reg(R::V9, R::V2);
+        a.sub_reg_reg(R::V9, R::V1);
+        a.cmp_reg_imm32(R::V9, 2);
+        a.jcc_label(C::Below, full);
+        a.bind_text_label(claim);
         a.mov_reg_reg(R::V8, R::V0);
         a.mov_reg_reg(R::V6, R::V0);
         a.add_reg_imm32(R::V6, 1);

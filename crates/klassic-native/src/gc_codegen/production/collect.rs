@@ -148,10 +148,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
-    // Everything is promoted, so no Young survivor needs a remembered field:
-    // both sets are discarded. Their slot bits all lie in the Old half
-    // being abandoned, which nothing stores to from here on; the
-    // reclamation job clears them before that half is used again.
+    // Old holders move, invalidating both remembered sets. Cheney
+    // registers surviving Old-to-Young edges at their new slot addresses.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_LEN), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

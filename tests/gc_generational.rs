@@ -518,16 +518,37 @@ mod linux_x86_64 {
     }
 
     #[test]
+    fn generational_full_collection_uses_young_and_old_destination_space() {
+        // About 81 MB of live payload fits the two active generations.
+        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                      println(churn(\"\", 9000))\n";
+        let run = build_and_run_with_timeout(
+            "combined_headroom",
+            &["--gc=generational", "--gc-log"],
+            source,
+            Some(std::time::Duration::from_secs(45)),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"18000\n");
+        assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
+    }
+
+    #[test]
     fn generational_live_data_beyond_old_is_an_honest_oom() {
-        // ~144 MB of live strings cannot fit Young plus one 64 MiB Old half
-        // (90 MB can, depending on how much of it is promoted early).
+        // About 144 MB of live strings exceed both active generations.
         let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
                         println(churn(\"\", k + 12000))\n\
                         k += 1\n\
                       }\n";
-        let run = build_and_run("oom", &["--gc=generational"], source);
+        let run = build_and_run_with_timeout(
+            "oom",
+            &["--gc=generational"],
+            source,
+            Some(std::time::Duration::from_secs(45)),
+        );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "stderr:\n{stderr}");
         assert!(
