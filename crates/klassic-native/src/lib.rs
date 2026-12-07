@@ -37,6 +37,8 @@ pub struct NativeCompilerConfig {
     pub gc_verify: bool,
     /// Keep individual global stop timings for the exit report.
     pub gc_pause_samples: bool,
+    /// Return the physical backing of retired ordinary Linux heap pages.
+    pub gc_discard_retired: bool,
     /// `--gc-stress`: the emitted `gc_alloc` runs a full collection
     /// before every allocation attempt. Turns any pointer left
     /// unrooted across an allocation into a deterministic crash rather
@@ -734,6 +736,20 @@ fn compile_internal(
             ),
         ));
     }
+    if config.gc_discard_retired
+        && (!config.gc_generational
+            || config.target != NativeTarget::LinuxX86_64
+            || config.gc_large_pages != GcLargePages::Off)
+    {
+        return Err(NativeCompileError::with_view(
+            source,
+            user_view,
+            Diagnostic::compile(
+                Span::new(0, 0),
+                "immediate GC uncommit requires a direct Linux x86-64 generational heap with ordinary pages",
+            ),
+        ));
+    }
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -804,6 +820,7 @@ fn compile_internal(
             generator.gc_log_json = config.gc_log_json;
             generator.gc_verify = config.gc_verify;
             generator.gc_pause_samples = config.gc_pause_samples;
+            generator.gc_discard_retired = config.gc_discard_retired;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_large_pages = config.gc_large_pages;
@@ -4677,6 +4694,7 @@ struct NativeCodeGenerator {
     gc_log_json: bool,
     gc_verify: bool,
     gc_pause_samples: bool,
+    gc_discard_retired: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_large_pages: GcLargePages,
@@ -5156,6 +5174,7 @@ impl NativeCodeGenerator {
             gc_log_json: false,
             gc_verify: false,
             gc_pause_samples: false,
+            gc_discard_retired: false,
             gc_stress: false,
             gc_pre_touch: false,
             gc_large_pages: GcLargePages::Off,
@@ -40283,6 +40302,9 @@ impl NativeCodeGenerator {
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
         }
+        if self.gc_discard_retired {
+            labels.discard_payload = Some(self.asm.create_text_label());
+        }
         if self.can_spawn_mutators {
             labels.mutators = Some(gc_codegen::production::MutatorHooks {
                 enter_gate: self.asm.create_text_label(),
@@ -40353,6 +40375,10 @@ impl NativeCodeGenerator {
         }
         if let Some(heap_map) = runtime.labels.heap_map {
             self.emit_generational_linux_heap_map(heap_map, runtime.labels.map);
+        }
+        if let Some(discard) = runtime.labels.discard_payload {
+            self.asm.bind_text_label(discard);
+            gc_codegen::native_metadata::emit_linux_discard_payload(self);
         }
         if let (Some(hooks), Some(entry)) =
             (runtime.labels.worker_hooks(), runtime.labels.worker_entry())

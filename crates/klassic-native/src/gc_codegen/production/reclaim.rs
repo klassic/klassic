@@ -292,7 +292,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_DONE));
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
-    a.call_label(l.zero);
+    discard_or_zero(a, l, RT_RC_PART, 0);
     a.jmp_label(top);
 
     // A zero range: (address, qwords left).
@@ -314,7 +314,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V7);
     a.store_ptr_disp32(R::V9, cursor, R::V0);
-    a.call_label(l.zero);
+    discard_or_zero(a, l, RT_RC_STAGE, 4);
     a.jmp_label(top);
 
     a.bind_text_label(next_stage);
@@ -342,4 +342,33 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, again);
     a.ret();
+}
+
+/// Only payload bytes may be discarded. Metadata may share OS pages with
+/// live data. The native leaf leaves ranges with no whole OS page, or ranges
+/// the OS refused, to the byte-zeroing path. V7 = address, V1 = qwords.
+fn discard_or_zero<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    selector: usize,
+    payload_value: i8,
+) {
+    if let Some(discard) = l.discard_payload {
+        let zero = a.create_text_label();
+        let done = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(selector));
+        a.cmp_reg_imm8(R::V0, payload_value);
+        a.jcc_label(C::NotEqual, zero);
+        a.call_label(discard);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, zero);
+        let discarded = d(offset_of!(super::Runtime, discarded_payload_bytes));
+        a.add_shared_word(R::V3, discarded, R::V0, R::V2);
+        a.jmp_label(done);
+        a.bind_text_label(zero);
+        a.call_label(l.zero);
+        a.bind_text_label(done);
+    } else {
+        a.call_label(l.zero);
+    }
 }

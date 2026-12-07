@@ -907,6 +907,7 @@ mod linux_x86_64 {
         for flags in [
             &["--gc=generational", "--gc-log"][..],
             &["--gc=generational", "--gc-log", "--gc-stress"],
+            &["--gc=generational", "--gc-log", "--gc-uncommit-delay-ms=0"],
         ] {
             let run = build_and_run("large_old", flags, source);
             let stderr = String::from_utf8_lossy(&run.stderr);
@@ -918,6 +919,15 @@ mod linux_x86_64 {
             );
             let stats = gc_stats(&stderr);
             assert!(stats["full_collections"] >= 1, "{flags:?}: {stats:?}");
+            let discarded = stats["discarded_payload_bytes"];
+            if flags.contains(&"--gc-uncommit-delay-ms=0") {
+                assert!(
+                    discarded >= 4096 && discarded.is_multiple_of(4096),
+                    "{stats:?}"
+                );
+            } else {
+                assert_eq!(discarded, 0, "{stats:?}");
+            }
         }
     }
 

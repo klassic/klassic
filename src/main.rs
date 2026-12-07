@@ -132,6 +132,16 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     };
     let uses_canonical_gc =
         command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
+    let discards_retired_pages = build
+        && command.config.gc_generational
+        && !uses_canonical_gc
+        && direct_target == Some(NativeTarget::LinuxX86_64)
+        && command.config.gc_large_pages == GcLargePages::Off
+        && command.config.canonical_gc_options
+            == Some(GenerationalBackendConfig {
+                uncommit_delay_ns: Some(0),
+                ..Default::default()
+            });
     if command.config.gc_log_json && (!build || !command.config.gc_generational) {
         eprintln!("error: --gc-log-format=json requires a --gc=generational build");
         return Err(1);
@@ -161,8 +171,13 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
-    if command.config.canonical_gc_options.is_some() && (!build || !uses_canonical_gc) {
-        eprintln!("error: GC heap bounds and uncommit delay require a generational C/LLVM build");
+    if command.config.canonical_gc_options.is_some()
+        && !(build && (uses_canonical_gc || discards_retired_pages))
+    {
+        eprintln!("error: GC heap bounds and delayed uncommit require a generational C/LLVM build");
+        eprintln!(
+            "       --gc-uncommit-delay-ms=0 also works on direct Linux x86-64 with ordinary pages"
+        );
         return Err(1);
     }
     match command.action {
@@ -293,6 +308,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_log_json: command.config.gc_log_json,
                 gc_verify: command.config.gc_verify,
                 gc_pause_samples: command.config.gc_pause_samples,
+                gc_discard_retired: discards_retired_pages,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_large_pages: command.config.gc_large_pages,

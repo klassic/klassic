@@ -50,6 +50,12 @@ the ordinary mapping and is the default. `hugetlb_bytes` reports the size of
 the explicit HugeTLB mapping, including the unused prefix and alignment tail.
 The option leaves metadata and collector stacks on their ordinary mappings.
 
+On the direct Linux x86-64 build, `--gc-uncommit-delay-ms=0` returns whole
+OS pages from retired ordinary heap mappings to the OS. The collector keeps
+the virtual reservation so those pages fault in zero-filled on reuse.
+`discarded_payload_bytes` counts successful physical discards. Positive
+delays are available on the canonical target.
+
 ## C/LLVM aggregate timing boundaries
 
 With `--backend llvm --gc-log`, the C runtime reports nanoseconds from

@@ -95,6 +95,7 @@ struct Runtime {
     heap_base: u64,
     pretouched_bytes: u64,
     hugetlb_bytes: u64,
+    discarded_payload_bytes: u64,
     pages: u64,
     next_page: u64,
     segment: u64,
@@ -501,6 +502,9 @@ pub(crate) struct Labels<T> {
     pub map: T,
     /// Optional alternative for the payload heap only, with V3 = runtime.
     pub heap_map: Option<T>,
+    /// V7 = address, V1 = qwords, V0 = bytes the OS discarded.
+    /// The backend leaf preserves the arguments and the other registers.
+    pub discard_payload: Option<T>,
     step: T,
     tlab_page: T,
     pub(crate) close_tlab: T,
@@ -602,6 +606,7 @@ impl<T: Copy> Labels<T> {
             verify: create(),
             map,
             heap_map: None,
+            discard_payload: None,
             step: create(),
             tlab_page: create(),
             close_tlab: create(),
