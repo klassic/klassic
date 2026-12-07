@@ -7849,21 +7849,29 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// println of the string object in x0: one write for the payload,
     /// one for the newline.
     fn emit_println_str(&mut self) {
-        self.emit_print_str_fragment();
-        let newline = self.asm.intern_rodata(b"\n");
-        self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-        self.asm.load_rodata_address(Reg::X1, newline);
-        self.asm.mov_imm64(Reg::X2, 1);
+        self.emit_print_str_to(STDOUT_FD);
+        self.emit_native_output(STDOUT_FD, b"\n");
+    }
+
+    fn emit_native_output(&mut self, fd: u64, bytes: &[u8]) {
+        let data = self.asm.intern_rodata(bytes);
+        self.asm.mov_imm64(Reg::X0, fd);
+        self.asm.load_rodata_address(Reg::X1, data);
+        self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
         self.emit_gen_native_syscall();
     }
 
     fn emit_print_str_fragment(&mut self) {
-        self.asm.mov_imm64(Reg::X1, STDOUT_FD);
+        self.emit_print_str_to(STDOUT_FD);
+    }
+
+    fn emit_print_str_to(&mut self, fd: u64) {
+        self.asm.mov_imm64(Reg::X1, fd);
         if !self.emit_gen_string_write(Reg::X1) {
             self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
             self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
-            self.asm.mov_imm64(Reg::X0, STDOUT_FD);
+            self.asm.mov_imm64(Reg::X0, fd);
             self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
             self.asm.svc_0x80();
         }
@@ -8070,7 +8078,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             // The same line on standard error.
             ("printlnError", 1) => {
                 if let Some(line) = Self::literal_line(&arguments[0])? {
-                    self.asm.emit_write_rodata(STDERR_FD, line.as_bytes());
+                    self.emit_native_output(STDERR_FD, line.as_bytes());
                     self.asm.mov_imm64(Reg::X0, 0);
                     return Ok(Some(ValueType::Unit));
                 }
@@ -8080,12 +8088,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         "printing this to standard error",
                     ));
                 }
-                self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
-                self.asm.add_reg_imm(Reg::X1, Reg::X0, 8); // bytes
-                self.asm.mov_imm64(Reg::X0, STDERR_FD);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.asm.svc_0x80();
-                self.asm.emit_write_rodata(STDERR_FD, b"\n");
+                self.emit_print_str_to(STDERR_FD);
+                self.emit_native_output(STDERR_FD, b"\n");
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Unit))
             }
