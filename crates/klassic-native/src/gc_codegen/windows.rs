@@ -1,6 +1,8 @@
 //! Win64 worker leaf entry points and OS-owned TLS/events. These are exercised
 //! separately before connection to the default collector. No CRT is required.
-use crate::{Condition, ImportSymbol as I, NativeCodeGenerator, Reg, TextLabel};
+use crate::{
+    Condition, ImportSymbol as I, NativeCodeGenerator, Reg, TextLabel, WindowsMutatorTls, XmmReg,
+};
 
 /// Immutable launch metadata, owned by the parent through join. `context` points
 /// to a worker payload (or the common MutatorContext), not a second context ABI.
@@ -208,4 +210,81 @@ pub(crate) fn emit_monotonic_ns(out: &mut NativeCodeGenerator) {
     a.add_reg_imm32(Reg::Rsp, 48);
     a.pop_reg(Reg::Rbx);
     a.ret();
+}
+
+impl NativeCodeGenerator {
+    pub(crate) fn emit_windows_mutator_tls_startup(&mut self, tls: WindowsMutatorTls) {
+        let allocated = self.asm.create_text_label();
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.asm.push_reg(Reg::Rsi);
+        self.emit_win_shim_align_stack(32);
+        self.asm.call_import(I::TlsAlloc);
+        self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rcx, u64::from(u32::MAX));
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.jcc_label(Condition::NotEqual, allocated);
+        self.emit_exit_code(1);
+        self.asm.bind_text_label(allocated);
+        self.asm.mov_data_addr(Reg::Rcx, tls.index);
+        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
+        self.asm.load_rbp_slot(Reg::Rsi, 8);
+        self.asm.leave();
+        self.asm.call_label(tls.bind);
+    }
+
+    pub(crate) fn emit_windows_mutator_tls(&mut self, tls: WindowsMutatorTls) {
+        // Flag-preserving lookup used by frame and per-site data addressing.
+        self.asm.bind_text_label(tls.current);
+        self.asm.byte(0x9c); // pushfq
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        // The compiler uses the low qwords of XMM0/XMM1 for scalar doubles.
+        for xmm in [XmmReg::Xmm0, XmmReg::Xmm1] {
+            self.asm.movq_gpr_from_xmm(Reg::Rax, xmm);
+            self.asm.push_reg(Reg::Rax);
+        }
+        self.emit_win_shim_align_stack(32);
+        self.asm.mov_data_addr(Reg::Rcx, tls.index);
+        self.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.call_import(I::TlsGetValue);
+        // A null context cannot be used for managed execution.
+        let attached = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, attached);
+        self.emit_exit_code(1);
+        self.asm.bind_text_label(attached);
+        for (offset, xmm) in [(88, XmmReg::Xmm0), (96, XmmReg::Xmm1)] {
+            self.asm.load_rbp_slot(Reg::Rcx, offset);
+            self.asm.movq_xmm_from_gpr(xmm, Reg::Rcx);
+        }
+        self.emit_win_shim_restore_registers();
+        self.asm.leave();
+        self.asm.byte(0x9d); // popfq
+        self.asm.ret();
+
+        self.asm.bind_text_label(tls.data);
+        self.asm.call_label(tls.current);
+        self.asm
+            .load_ptr_disp32(Reg::Rax, Reg::Rax, super::production::thread_offsets().data);
+        self.asm.ret();
+
+        self.asm.bind_text_label(tls.bind);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        self.emit_win_shim_align_stack(32);
+        self.asm.mov_data_addr(Reg::Rcx, tls.index);
+        self.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
+        self.asm.call_import(I::TlsSetValue);
+        self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+        let bound = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, bound);
+        self.emit_exit_code(1);
+        self.asm.bind_text_label(bound);
+        self.emit_win_shim_epilogue();
+    }
 }

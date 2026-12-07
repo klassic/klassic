@@ -26893,6 +26893,7 @@ fn build_target_windows_x86_64_emits_pe() {
             "DeleteFileA",
             "GetEnvironmentVariableA",
             "CreateThread",
+            "ExitThread",
             "WaitForSingleObject",
             "GetExitCodeThread",
             "TlsAlloc",

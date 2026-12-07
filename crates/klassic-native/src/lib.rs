@@ -4359,21 +4359,6 @@ struct WindowsRuntime {
     /// Cached `GetStdHandle(STD_ERROR_HANDLE)` result, populated by
     /// `win_init`.
     stderr_handle: DataLabel,
-    /// Scratch `DWORD` (stored as a zero-initialized qword so the
-    /// unused high 32 bits stay zero) for `WriteFile`'s required
-    /// `lpNumberOfBytesWritten` out-parameter.
-    write_bytes_scratch: DataLabel,
-    /// Scratch `FILETIME` (8 bytes: `dwLowDateTime`/`dwHighDateTime`,
-    /// contiguous and little-endian, so it reads back as one 64-bit
-    /// tick count) for `GetSystemTimeAsFileTime`'s out-parameter.
-    filetime_scratch: DataLabel,
-    /// Scratch `LARGE_INTEGER` (8 bytes) shared by the `win_qpc`/
-    /// `win_qpf` shims. Safe to share: Klassic's native codegen has no
-    /// real OS-thread concurrency (`thread { .. }` bodies are spliced
-    /// into `main` at compile time, not dispatched to actual kernel
-    /// threads), and each shim call fully reads the value back into
-    /// rax before the next shim call can overwrite it.
-    perf_counter_scratch: DataLabel,
     // Slice 2 (directory operations) shims below.
     /// `mkdir(path, mode)`-shaped shim wrapping `CreateDirectoryA`.
     /// Input: rdi=path (rsi=mode ignored, `CreateDirectoryA` has no
@@ -4422,9 +4407,6 @@ struct WindowsRuntime {
     /// Cached `GetStdHandle(STD_INPUT_HANDLE)` result, populated by
     /// `win_init`. Slice 3 addition.
     stdin_handle: DataLabel,
-    /// Scratch `DWORD` (zero-initialized qword) for `ReadFile`'s
-    /// required `lpNumberOfBytesRead` out-parameter. Slice 3 addition.
-    stdin_bytes_read_scratch: DataLabel,
     /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, restricted
     /// to the cached stdin handle (see `emit_win_read_stdin_runtime`).
     /// Slice 3 addition.
@@ -4469,8 +4451,7 @@ struct WindowsRuntime {
     /// `win_write` but taking a raw file `HANDLE` (from
     /// `win_create_file`) directly in rdi instead of `win_write`'s 1-or
     /// -2 cached-stdout/stderr selector: rdi=HANDLE, rsi=buf, rdx=len
-    /// in, rax=bytes written out. Reuses the `WriteFile` import and the
-    /// `write_bytes_scratch` out-param slot.
+    /// in, rax=bytes written out.
     win_write_handle: TextLabel,
     /// `close(fd)`-shaped shim wrapping `CloseHandle`: rdi=HANDLE in,
     /// rax=0 on success or -1 on failure out (normalized from
@@ -4511,10 +4492,6 @@ struct WindowsRuntime {
     /// second slot), matching the Linux layout's "already argv[1]"
     /// semantics.
     argv_pointer_array: DataLabel,
-    /// required `lpNumberOfBytesRead` out-parameter -- kept separate
-    /// from `write_bytes_scratch` even though the shape is identical,
-    /// since read and write are conceptually distinct call sites.
-    read_bytes_scratch: DataLabel,
     /// `GetEnvironmentVariableA(name, buf, cap)`-shaped shim: rdi=
     /// lpName (NUL-terminated ANSI key), rsi=lpBuffer, rdx=nSize (DWORD
     /// capacity incl. NUL) in, rax=value length **excl.** NUL on
@@ -4551,9 +4528,18 @@ struct GenerationalRuntime {
     /// rax = heap-string payload, rdi = fd: write the bytes through the
     /// runtime's copy-out buffer.
     write_heap_string: TextLabel,
-    /// Mutator threads (Linux x86-64; `None` elsewhere, where `thread`
-    /// bodies are still queued behind the main program).
+    /// Mutator runtime. Linux installs FS even for single-mutator programs;
+    /// Windows initializes OS TLS when the program references `thread`.
     threads: Option<GenerationalThreads>,
+    windows_tls: Option<WindowsMutatorTls>,
+}
+
+#[derive(Clone, Copy)]
+struct WindowsMutatorTls {
+    index: DataLabel,
+    current: TextLabel,
+    data: TextLabel,
+    bind: TextLabel,
 }
 
 /// Leaves of `emit_generational_thread_leaves`.
@@ -5058,9 +5044,6 @@ impl NativeCodeGenerator {
                 win_monotonic_ns: asm.create_text_label(),
                 stdout_handle: asm.data_label_with_i64s(&[0]),
                 stderr_handle: asm.data_label_with_i64s(&[0]),
-                write_bytes_scratch: asm.data_label_with_i64s(&[0]),
-                filetime_scratch: asm.data_label_with_i64s(&[0]),
-                perf_counter_scratch: asm.data_label_with_i64s(&[0]),
                 win_mkdir: asm.create_text_label(),
                 win_rmdir: asm.create_text_label(),
                 win_move: asm.create_text_label(),
@@ -5069,7 +5052,6 @@ impl NativeCodeGenerator {
                 win_get_temp_path: asm.create_text_label(),
                 win_get_file_attributes: asm.create_text_label(),
                 stdin_handle: asm.data_label_with_i64s(&[0]),
-                stdin_bytes_read_scratch: asm.data_label_with_i64s(&[0]),
                 win_read_stdin: asm.create_text_label(),
                 win_find_first_file: asm.create_text_label(),
                 win_find_next_file: asm.create_text_label(),
@@ -5086,7 +5068,6 @@ impl NativeCodeGenerator {
                 argv_token_buffer: asm.data_label_with_bytes(&vec![0; 65_536]),
                 // 4096 entries + 1 NULL terminator slot.
                 argv_pointer_array: asm.data_label_with_i64s(&vec![0; 4097]),
-                read_bytes_scratch: asm.data_label_with_i64s(&[0]),
                 win_get_env_var: asm.create_text_label(),
             })
         } else {
@@ -5835,7 +5816,6 @@ impl NativeCodeGenerator {
 
     fn compile(mut self, expr: &Expr) -> Result<ObjectFile, Diagnostic> {
         self.can_spawn_mutators = self.gc_generational
-            && !self.is_windows
             && expr_references_any_name(expr, &HashSet::from(["thread".to_owned()]));
         self.predeclare_record_schemas(expr);
         self.register_generic_enums(expr);
@@ -5857,20 +5837,25 @@ impl NativeCodeGenerator {
             self.asm.call_label(startup);
             if runtime.threads.is_some() {
                 let o = gc_codegen::production::thread_offsets();
-                let ready = self.asm.create_text_label();
+                let windows_tls = runtime.windows_tls;
                 self.asm.mov_data_addr(Reg::Rsi, runtime.data.runtime);
                 self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsi, 0);
                 self.asm.add_reg_imm32(Reg::Rsi, o.threads);
-                self.asm.mov_imm64(Reg::Rdi, 0x1002); // ARCH_SET_FS
-                self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
-                self.asm.syscall();
-                self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-                self.asm.jcc_label(Condition::Equal, ready);
-                self.emit_exit_code(1);
-                self.asm.bind_text_label(ready);
-                let base = self.asm.begin_thread_data();
+                if let Some(tls) = windows_tls {
+                    self.emit_windows_mutator_tls_startup(tls);
+                } else {
+                    let ready = self.asm.create_text_label();
+                    self.asm.mov_imm64(Reg::Rdi, 0x1002); // ARCH_SET_FS
+                    self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
+                    self.asm.syscall();
+                    self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                    self.asm.jcc_label(Condition::Equal, ready);
+                    self.emit_exit_code(1);
+                    self.asm.bind_text_label(ready);
+                }
+                let base = self.asm.begin_thread_data(windows_tls.map(|tls| tls.data));
                 self.asm.mov_data_addr(Reg::Rax, base);
-                self.asm.store_fs_u64(o.data, Reg::Rax);
+                self.asm.store_local_mutator_word(o.data, Reg::Rax);
             }
         }
         self.emit_initialize_stack_floor();
@@ -14476,7 +14461,7 @@ impl NativeCodeGenerator {
             }
             if self.is_windows {
                 self.asm.mov_imm64(Reg::Rdi, millis as u64);
-                self.asm.call_label(self.windows_runtime().win_sleep);
+                self.emit_blocking_win_call(self.windows_runtime().win_sleep);
                 return Ok(NativeValue::Unit);
             }
             let seconds = millis / 1000;
@@ -14508,7 +14493,7 @@ impl NativeCodeGenerator {
 
         if self.is_windows {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
-            self.asm.call_label(self.windows_runtime().win_sleep);
+            self.emit_blocking_win_call(self.windows_runtime().win_sleep);
             return Ok(NativeValue::Unit);
         }
 
@@ -15789,6 +15774,27 @@ impl NativeCodeGenerator {
         }
     }
 
+    fn emit_blocking_win_call(&mut self, call: TextLabel) {
+        let threads = self.gc_gen.as_ref().and_then(|runtime| runtime.threads);
+        Self::emit_blocking_win_call_with(&mut self.asm, call, threads);
+    }
+
+    fn emit_blocking_win_call_with(
+        asm: &mut Assembler,
+        call: TextLabel,
+        threads: Option<GenerationalThreads>,
+    ) {
+        if let Some(threads) = threads {
+            asm.call_label(threads.block);
+        }
+        asm.call_label(call);
+        if let Some(threads) = threads {
+            asm.push_reg(Reg::Rax);
+            asm.call_label(threads.unblock);
+            asm.pop_reg(Reg::Rax);
+        }
+    }
+
     fn compile_stopwatch(
         &mut self,
         arguments: &[Expr],
@@ -16085,8 +16091,10 @@ impl NativeCodeGenerator {
             return Err(unsupported(span, "native Random#seed for non-Int seed"));
         }
         if self.can_spawn_mutators {
-            self.asm
-                .store_fs_u64(gc_codegen::production::thread_offsets().random, Reg::Rax);
+            self.asm.store_local_mutator_word(
+                gc_codegen::production::thread_offsets().random,
+                Reg::Rax,
+            );
         } else {
             self.asm.mov_data_addr(Reg::R8, self.random_state);
             self.asm.store_ptr_disp32(Reg::R8, 0, Reg::Rax);
@@ -16128,7 +16136,7 @@ impl NativeCodeGenerator {
         // state = state * MULTIPLIER + INCREMENT (wrapping i64).
         let random = gc_codegen::production::thread_offsets().random;
         if self.can_spawn_mutators {
-            self.asm.load_fs_u64(Reg::Rax, random);
+            self.asm.load_local_mutator_word(Reg::Rax, random);
         } else {
             self.asm.mov_data_addr(Reg::R9, self.random_state);
             self.asm.load_ptr_disp32(Reg::Rax, Reg::R9, 0);
@@ -16138,7 +16146,7 @@ impl NativeCodeGenerator {
         self.asm.mov_imm64(Reg::Rcx, 1_442_695_040_888_963_407_u64);
         self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
         if self.can_spawn_mutators {
-            self.asm.store_fs_u64(random, Reg::Rax);
+            self.asm.store_local_mutator_word(random, Reg::Rax);
         } else {
             self.asm.store_ptr_disp32(Reg::R9, 0, Reg::Rax);
         }
@@ -22004,7 +22012,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, data);
         self.asm.mov_imm64(Reg::Rdx, RUNTIME_STRING_CAP as u64);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_read_stdin);
+            self.emit_blocking_win_call(self.windows_runtime().win_read_stdin);
         } else {
             self.emit_blocking_syscall();
         }
@@ -22022,7 +22030,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, overflow);
         self.asm.mov_imm64(Reg::Rdx, 1);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_read_stdin);
+            self.emit_blocking_win_call(self.windows_runtime().win_read_stdin);
         } else {
             self.emit_blocking_syscall();
         }
@@ -22924,7 +22932,7 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rsi, flags);
             self.asm
                 .mov_imm64(Reg::Rdx, self.platform.default_file_mode());
-            self.asm.call_label(self.windows_runtime().win_create_file);
+            self.emit_blocking_win_call(self.windows_runtime().win_create_file);
         } else {
             self.emit_syscall_number(PlatformSyscall::Open);
             self.asm.mov_data_addr(Reg::Rdi, path_label);
@@ -22942,7 +22950,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, content_label);
         self.asm.mov_imm64(Reg::Rdx, bytes.len() as u64);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write_handle);
+            self.emit_blocking_win_call(self.windows_runtime().win_write_handle);
         } else {
             self.emit_blocking_syscall();
         }
@@ -22982,7 +22990,7 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rsi, flags);
             self.asm
                 .mov_imm64(Reg::Rdx, self.platform.default_file_mode());
-            self.asm.call_label(self.windows_runtime().win_create_file);
+            self.emit_blocking_win_call(self.windows_runtime().win_create_file);
         } else {
             self.emit_syscall_number(PlatformSyscall::Open);
             self.asm.mov_data_addr(Reg::Rdi, path_label);
@@ -23000,7 +23008,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, content.data);
         self.emit_load_native_string_len(Reg::Rdx, content.len);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write_handle);
+            self.emit_blocking_win_call(self.windows_runtime().win_write_handle);
         } else {
             self.emit_blocking_syscall();
         }
@@ -23181,7 +23189,7 @@ impl NativeCodeGenerator {
             // sequence below with a single WinAPI call.
             self.asm.mov_data_addr(Reg::Rdi, source_label);
             self.asm.mov_data_addr(Reg::Rsi, target_label);
-            self.asm.call_label(self.windows_runtime().win_copy_file);
+            self.emit_blocking_win_call(self.windows_runtime().win_copy_file);
             self.emit_runtime_error_if_rax_negative(span, &format!("{name} failed to copy file"));
             return;
         }
@@ -23275,7 +23283,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, buffer);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::R8);
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write);
+            self.emit_blocking_win_call(self.windows_runtime().win_write);
         } else {
             self.emit_blocking_syscall();
         }
@@ -23313,7 +23321,7 @@ impl NativeCodeGenerator {
             self.asm
                 .mov_imm64(Reg::Rsi, self.platform.open_read_flags());
             self.asm.mov_imm64(Reg::Rdx, 0);
-            self.asm.call_label(self.windows_runtime().win_create_file);
+            self.emit_blocking_win_call(self.windows_runtime().win_create_file);
         } else {
             self.emit_syscall_number(PlatformSyscall::Open);
             self.asm.mov_data_addr(Reg::Rdi, path_label);
@@ -23329,7 +23337,7 @@ impl NativeCodeGenerator {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::R9);
             self.asm.mov_data_addr(Reg::Rsi, data);
             self.asm.mov_imm64(Reg::Rdx, RUNTIME_STRING_CAP as u64);
-            self.asm.call_label(self.windows_runtime().win_read);
+            self.emit_blocking_win_call(self.windows_runtime().win_read);
         } else {
             self.emit_syscall_number(PlatformSyscall::Read);
             self.asm.mov_reg_reg(Reg::Rdi, Reg::R9);
@@ -23348,7 +23356,7 @@ impl NativeCodeGenerator {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::R9);
             self.asm.mov_data_addr(Reg::Rsi, overflow);
             self.asm.mov_imm64(Reg::Rdx, 1);
-            self.asm.call_label(self.windows_runtime().win_read);
+            self.emit_blocking_win_call(self.windows_runtime().win_read);
         } else {
             self.emit_syscall_number(PlatformSyscall::Read);
             self.asm.mov_reg_reg(Reg::Rdi, Reg::R9);
@@ -38666,7 +38674,7 @@ impl NativeCodeGenerator {
         if self.queued_threads.is_empty() || real_threads {
             if real_threads {
                 let o = gc_codegen::production::thread_offsets();
-                self.asm.load_fs_u64(Reg::R10, o.floor);
+                self.asm.load_local_mutator_word(Reg::R10, o.floor);
             } else {
                 self.asm.mov_data_addr(Reg::R10, self.stack_floor);
                 self.asm.load_ptr_disp32(Reg::R10, Reg::R10, 0);
@@ -39015,7 +39023,7 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::Less, done);
         if self.gc_generational {
             let o = gc_codegen::production::thread_offsets();
-            self.asm.store_fs_u64(o.floor, Reg::R8);
+            self.asm.store_local_mutator_word(o.floor, Reg::R8);
         } else {
             self.asm.mov_data_addr(Reg::R10, self.stack_floor);
             self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
@@ -39082,6 +39090,12 @@ impl NativeCodeGenerator {
     /// prologue) and returns. `rax` is left untouched -- callers set
     /// it to the shim's return value before calling this.
     fn emit_win_shim_epilogue(&mut self) {
+        self.emit_win_shim_restore_registers();
+        self.asm.leave();
+        self.asm.ret();
+    }
+
+    fn emit_win_shim_restore_registers(&mut self) {
         self.asm.load_rbp_slot(Reg::R11, 72);
         self.asm.load_rbp_slot(Reg::R10, 64);
         self.asm.load_rbp_slot(Reg::R9, 56);
@@ -39091,9 +39105,6 @@ impl NativeCodeGenerator {
         self.asm.load_rbp_slot(Reg::Rdx, 24);
         self.asm.load_rbp_slot(Reg::Rcx, 16);
         self.asm.load_rbp_slot(Reg::Rbx, 8);
-        self.asm.mov_reg_reg(Reg::Rsp, Reg::Rbp);
-        self.asm.pop_reg(Reg::Rbp);
-        self.asm.ret();
     }
 
     /// Startup shim: caches `GetStdHandle(STD_OUTPUT_HANDLE)` and
@@ -39135,9 +39146,7 @@ impl NativeCodeGenerator {
     /// rdi=fd (1 or 2, selecting the cached stdout/stderr handle from
     /// `win_init`), rsi=buf, rdx=len -- the same three registers every
     /// existing Linux `write` syscall call site already stages.
-    /// Output: rax=bytes written (read back from the scratch
-    /// `lpNumberOfBytesWritten` slot, mirroring what the Linux `write`
-    /// syscall would have left in rax on success).
+    /// Output: rax=bytes written, or -1 on failure.
     fn emit_win_write_runtime(&mut self) {
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_write);
@@ -39162,26 +39171,29 @@ impl NativeCodeGenerator {
         // with the buffer pointer below.
         self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
-        self.asm.mov_data_addr(Reg::R9, windows.write_bytes_scratch);
-        self.asm.xor_reg_reg(Reg::R10, Reg::R10);
-        // Shadow space (32) + 1 stack arg (lpOverlapped, 8 bytes),
-        // rounded up to 48 to stay a multiple of 16.
-        self.emit_win_shim_align_stack(0x30);
-        // lpOverlapped = NULL, the 5th arg at [rsp+0x20]. `rsp` is now
-        // the dynamically-aligned pointer computed above, so its
-        // offset from `rbp` isn't known at codegen time -- this must
-        // address it relative to `rsp` itself.
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10);
-        self.asm.call_import(ImportSymbol::WriteFile);
-
-        // rax = bytes written, read back from the scratch DWORD
-        // (allocated as a zero-initialized qword, so the untouched
-        // high 32 bits keep this a correct zero-extended value).
-        self.asm
-            .mov_data_addr(Reg::R10, windows.write_bytes_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
-
+        self.emit_win_io_count(ImportSymbol::WriteFile);
         self.emit_win_shim_epilogue();
+    }
+
+    /// Synchronous ReadFile/WriteFile: reserve the fifth argument and the
+    /// DWORD result in this call's frame. rcx/rdx/r8 hold handle/buffer/len.
+    fn emit_win_io_count(&mut self, api: ImportSymbol) {
+        const RESULT: i32 = 40;
+        let failed = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.emit_win_shim_align_stack(48);
+        self.asm.lea_disp32(Reg::R9, Reg::Rsp, RESULT);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+        self.asm.call_import(api);
+        self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+        self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rsp, RESULT);
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(failed);
+        self.asm.mov_imm64(Reg::Rax, u64::MAX);
+        self.asm.bind_text_label(done);
     }
 
     /// `mmap`-shaped shim wrapping `VirtualAlloc`. Input: rsi=len
@@ -39291,27 +39303,7 @@ impl NativeCodeGenerator {
         // with the buffer pointer below, mirroring `emit_win_write_runtime`.
         self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
-        self.asm
-            .mov_data_addr(Reg::R9, windows.stdin_bytes_read_scratch);
-        self.asm.xor_reg_reg(Reg::R10, Reg::R10);
-        // Shadow space (32) + 1 stack arg (lpOverlapped, 8 bytes),
-        // rounded up to 48 to stay a multiple of 16.
-        self.emit_win_shim_align_stack(0x30);
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // lpOverlapped = NULL
-        self.asm.call_import(ImportSymbol::ReadFile);
-
-        let ok = self.asm.create_text_label();
-        let done = self.asm.create_text_label();
-        self.asm.cmp_reg_imm8(Reg::Rax, 0);
-        self.asm.jcc_label(Condition::NotEqual, ok);
-        self.asm.mov_imm64(Reg::Rax, (-1i64) as u64);
-        self.asm.jmp_label(done);
-        self.asm.bind_text_label(ok);
-        self.asm
-            .mov_data_addr(Reg::R10, windows.stdin_bytes_read_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
-        self.asm.bind_text_label(done);
-
+        self.emit_win_io_count(ImportSymbol::ReadFile);
         self.emit_win_shim_epilogue();
     }
 
@@ -39335,17 +39327,16 @@ impl NativeCodeGenerator {
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
-        self.emit_win_shim_align_stack(0x20); // shadow space only
+        self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm.mov_data_addr(Reg::Rcx, windows.filetime_scratch);
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
         self.asm.call_import(ImportSymbol::GetSystemTimeAsFileTime);
 
         // The FILETIME struct's two DWORDs (dwLowDateTime then
-        // dwHighDateTime) sit contiguously in `.data` in that order,
+        // dwHighDateTime) sit contiguously on the stack,
         // which on this little-endian target is exactly the bytes of
         // the 64-bit tick count -- one plain qword load.
-        self.asm.mov_data_addr(Reg::Rax, windows.filetime_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
         self.asm.mov_imm64(Reg::Rcx, FILETIME_UNIX_EPOCH_DIFF_100NS);
         self.asm.sub_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.cqo();
@@ -39368,15 +39359,12 @@ impl NativeCodeGenerator {
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
-        self.emit_win_shim_align_stack(0x20); // shadow space only
+        self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm
-            .mov_data_addr(Reg::Rcx, windows.perf_counter_scratch);
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
         self.asm.call_import(ImportSymbol::QueryPerformanceCounter);
 
-        self.asm
-            .mov_data_addr(Reg::Rax, windows.perf_counter_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
 
         self.emit_win_shim_epilogue();
     }
@@ -39386,25 +39374,19 @@ impl NativeCodeGenerator {
     /// constant for the life of the process, but this shim is
     /// re-queried on every `stopwatch` call rather than cached at
     /// startup -- correctness over a negligible extra import call.
-    /// Reuses `perf_counter_scratch`: safe for the same reason
-    /// `emit_win_qpc_runtime` sharing it is (see that field's doc
-    /// comment on `WindowsRuntime`).
     fn emit_win_qpf_runtime(&mut self) {
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_qpf);
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
-        self.emit_win_shim_align_stack(0x20); // shadow space only
+        self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm
-            .mov_data_addr(Reg::Rcx, windows.perf_counter_scratch);
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
         self.asm
             .call_import(ImportSymbol::QueryPerformanceFrequency);
 
-        self.asm
-            .mov_data_addr(Reg::Rax, windows.perf_counter_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
 
         self.emit_win_shim_epilogue();
     }
@@ -39942,7 +39924,7 @@ impl NativeCodeGenerator {
 
     /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, the twin
     /// of `win_write`. Input: rdi=HANDLE, rsi=buf, rdx=cap. Output:
-    /// rax=bytes read, read back from `read_bytes_scratch`.
+    /// rax=bytes read.
     fn emit_win_read_runtime(&mut self) {
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_read);
@@ -39955,14 +39937,7 @@ impl NativeCodeGenerator {
         // with the buffer pointer below.
         self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi); // lpBuffer
-        self.asm.mov_data_addr(Reg::R9, windows.read_bytes_scratch);
-        self.asm.xor_reg_reg(Reg::R10, Reg::R10);
-        self.emit_win_shim_align_stack(0x30); // shadow (0x20) + lpOverlapped stack arg
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // lpOverlapped = NULL
-        self.asm.call_import(ImportSymbol::ReadFile);
-
-        self.asm.mov_data_addr(Reg::R10, windows.read_bytes_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+        self.emit_win_io_count(ImportSymbol::ReadFile);
         self.emit_win_shim_epilogue();
     }
 
@@ -39970,8 +39945,7 @@ impl NativeCodeGenerator {
     /// `win_write` but taking a raw file `HANDLE` (from
     /// `win_create_file`) directly in rdi instead of `win_write`'s 1-or
     /// -2 cached-stdout/stderr selector. Input: rdi=HANDLE, rsi=buf,
-    /// rdx=len. Output: rax=bytes written, read back from the shared
-    /// `write_bytes_scratch` out-param slot.
+    /// rdx=len. Output: rax=bytes written.
     fn emit_win_write_handle_runtime(&mut self) {
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_write_handle);
@@ -39982,15 +39956,7 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi); // hFile
         self.asm.mov_reg_reg(Reg::R8, Reg::Rdx); // nNumberOfBytesToWrite
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi); // lpBuffer
-        self.asm.mov_data_addr(Reg::R9, windows.write_bytes_scratch);
-        self.asm.xor_reg_reg(Reg::R10, Reg::R10);
-        self.emit_win_shim_align_stack(0x30);
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // lpOverlapped = NULL
-        self.asm.call_import(ImportSymbol::WriteFile);
-
-        self.asm
-            .mov_data_addr(Reg::R10, windows.write_bytes_scratch);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+        self.emit_win_io_count(ImportSymbol::WriteFile);
         self.emit_win_shim_epilogue();
     }
 
@@ -40397,7 +40363,14 @@ impl NativeCodeGenerator {
             old_full_text: self.asm.data_label_with_bytes(OLD_FULL_TEXT),
         };
         let write_heap_string = self.asm.create_text_label();
-        let threads = (!self.is_windows).then(|| GenerationalThreads {
+        let windows_tls = (self.is_windows && self.can_spawn_mutators).then(|| WindowsMutatorTls {
+            index: self.asm.data_label_with_i64s(&[0]),
+            current: self.asm.create_text_label(),
+            data: self.asm.create_text_label(),
+            bind: self.asm.create_text_label(),
+        });
+        self.asm.windows_current_mutator = windows_tls.map(|tls| tls.current);
+        let threads = (!self.is_windows || windows_tls.is_some()).then(|| GenerationalThreads {
             spawn: self.asm.create_text_label(),
             exit: self.asm.create_text_label(),
             block: self.asm.create_text_label(),
@@ -40410,6 +40383,7 @@ impl NativeCodeGenerator {
             data,
             write_heap_string,
             threads,
+            windows_tls,
         });
     }
 
@@ -40487,7 +40461,15 @@ impl NativeCodeGenerator {
             );
         }
         if let Some(threads) = runtime.threads {
-            self.emit_generational_thread_leaves(threads, runtime.data.runtime, &runtime.labels);
+            if let Some(tls) = runtime.windows_tls {
+                self.emit_windows_mutator_tls(tls);
+            }
+            self.emit_generational_thread_leaves(
+                threads,
+                runtime.data.runtime,
+                &runtime.labels,
+                runtime.windows_tls,
+            );
         }
         self.gc_gen = Some(runtime);
     }
@@ -40555,6 +40537,8 @@ impl NativeCodeGenerator {
         self.asm.call_import(ImportSymbol::CreateThread);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+        self.asm.call_import(ImportSymbol::CloseHandle);
         self.asm.mov_imm64(Reg::Rax, 1);
         self.asm.jmp_label(done);
         self.asm.bind_text_label(failed);
@@ -40638,6 +40622,7 @@ impl NativeCodeGenerator {
         t: GenerationalThreads,
         runtime: DataLabel,
         labels: &gc_codegen::production::Labels<TextLabel>,
+        windows_tls: Option<WindowsMutatorTls>,
     ) {
         let (map, root_load) = (labels.map, labels.root_load);
         let hooks = labels.mutators;
@@ -40665,8 +40650,16 @@ impl NativeCodeGenerator {
             asm.mov_data_addr(Reg::Rbx, runtime);
             asm.load_ptr_disp32(Reg::Rbx, Reg::Rbx, 0);
         }
-        // futex(rbx + field, op, value in rdx).
-        fn futex(asm: &mut Assembler, field: i32, op: u64) {
+        // Linux parks on the exact word. Windows yields and rechecks the
+        // same predicate.
+        fn park_word(asm: &mut Assembler, windows_sleep: Option<TextLabel>, field: i32, op: u64) {
+            if let Some(sleep) = windows_sleep {
+                if op == WAIT {
+                    asm.mov_imm64(Reg::Rdi, 0);
+                    asm.call_label(sleep);
+                }
+                return;
+            }
             asm.mov_reg_reg(Reg::Rdi, Reg::Rbx);
             asm.add_reg_imm32(Reg::Rdi, field);
             asm.mov_imm64(Reg::Rsi, op);
@@ -40687,7 +40680,12 @@ impl NativeCodeGenerator {
             asm.jcc_label(Condition::NotEqual, retry);
         }
         // Wait until the ticket in `ticket` is served.
-        fn wait_turn(asm: &mut Assembler, serving: i32, ticket: Reg) {
+        fn wait_turn(
+            asm: &mut Assembler,
+            windows_sleep: Option<TextLabel>,
+            serving: i32,
+            ticket: Reg,
+        ) {
             let wait = asm.create_text_label();
             let turn = asm.create_text_label();
             asm.bind_text_label(wait);
@@ -40695,12 +40693,12 @@ impl NativeCodeGenerator {
             asm.cmp_reg_reg(Reg::Rax, ticket);
             asm.jcc_label(Condition::Equal, turn);
             asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
-            futex(asm, serving, WAIT);
+            park_word(asm, windows_sleep, serving, WAIT);
             asm.jmp_label(wait);
             asm.bind_text_label(turn);
         }
         // Serve the next ticket and wake whoever holds it.
-        fn release(asm: &mut Assembler, serving: i32, next: i32) {
+        fn release(asm: &mut Assembler, windows_sleep: Option<TextLabel>, serving: i32, next: i32) {
             let done = asm.create_text_label();
             asm.lock_increment_disp32(Reg::Rbx, serving);
             asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, serving);
@@ -40708,9 +40706,10 @@ impl NativeCodeGenerator {
             asm.cmp_reg_reg(Reg::Rax, Reg::Rdx);
             asm.jcc_label(Condition::Equal, done);
             asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
-            futex(asm, serving, WAKE);
+            park_word(asm, windows_sleep, serving, WAKE);
             asm.bind_text_label(done);
         }
+        let windows_sleep = windows_tls.map(|_| self.windows_runtime().win_sleep);
         let data_bytes = self.asm.thread_data_bytes();
         if let Some(h) = hooks {
             let wait = self.asm.create_text_label();
@@ -40728,7 +40727,7 @@ impl NativeCodeGenerator {
             self.asm.cmp_reg_imm8(Reg::Rax, 1);
             self.asm.jcc_label(Condition::NotEqual, done);
             self.asm.bytes(&[0x0f, 0xae, 0xf0]); // mfence
-            self.asm.load_fs_u64(Reg::Rsi, o.self_ptr);
+            self.asm.load_local_mutator_word(Reg::Rsi, o.self_ptr);
             self.asm.mov_reg_reg(Reg::R8, Reg::Rbx);
             self.asm.add_reg_imm32(Reg::R8, o.threads);
             self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.high);
@@ -40738,8 +40737,15 @@ impl NativeCodeGenerator {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::R8, o.running);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, next);
-            self.asm.mov_imm64(Reg::Rax, 24); // sched_yield
-            self.asm.syscall();
+            if let Some(sleep) = windows_sleep {
+                self.asm.push_reg(Reg::Rdi);
+                self.asm.mov_imm64(Reg::Rdi, 0);
+                self.asm.call_label(sleep);
+                self.asm.pop_reg(Reg::Rdi);
+            } else {
+                self.asm.mov_imm64(Reg::Rax, 24); // sched_yield
+                self.asm.syscall();
+            }
             self.asm.jmp_label(wait);
             self.asm.bind_text_label(next);
             self.asm.add_reg_imm32(Reg::R8, o.record_bytes);
@@ -40769,7 +40775,7 @@ impl NativeCodeGenerator {
                 self.asm.push_reg(reg);
             }
             self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
-            futex(&mut self.asm, o.pause_requested, WAKE);
+            park_word(&mut self.asm, windows_sleep, o.pause_requested, WAKE);
             for reg in args.into_iter().rev() {
                 self.asm.pop_reg(reg);
             }
@@ -40811,7 +40817,7 @@ impl NativeCodeGenerator {
             load_runtime(&mut self.asm, runtime);
             take_ticket(&mut self.asm, o.gate_next);
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
-            wait_turn(&mut self.asm, o.gate_serving, Reg::R12);
+            wait_turn(&mut self.asm, windows_sleep, o.gate_serving, Reg::R12);
             self.asm.call_label(t.unblock);
             for reg in gate_scratch.into_iter().rev() {
                 self.asm.pop_reg(reg);
@@ -40823,7 +40829,7 @@ impl NativeCodeGenerator {
                 self.asm.push_reg(reg);
             }
             load_runtime(&mut self.asm, runtime);
-            release(&mut self.asm, o.gate_serving, o.gate_next);
+            release(&mut self.asm, windows_sleep, o.gate_serving, o.gate_next);
             for reg in gate_scratch.into_iter().rev() {
                 self.asm.pop_reg(reg);
             }
@@ -40841,6 +40847,7 @@ impl NativeCodeGenerator {
         let capture = self.asm.create_text_label();
         let captured = self.asm.create_text_label();
         let child = self.asm.create_text_label();
+        let win_start = windows_tls.map(|_| self.asm.create_text_label());
         self.asm.bind_text_label(t.spawn);
         for reg in saved {
             self.asm.push_reg(reg);
@@ -40852,6 +40859,9 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::R12, Reg::Rdi);
         self.asm.mov_reg_reg(Reg::R13, Reg::Rsi);
         self.asm.mov_reg_reg(Reg::R14, Reg::Rdx);
+        self.asm
+            .cmp_reg_imm32(Reg::R13, STACK_BYTES - STACK_FLOOR_MARGIN);
+        self.asm.jcc_label(Condition::AboveOrEqual, failed);
         // r15 = a free record (record 0 is the main thread).
         self.asm.mov_reg_reg(Reg::R15, Reg::Rbx);
         self.asm.add_reg_imm32(Reg::R15, o.threads + o.record_bytes);
@@ -40912,7 +40922,7 @@ impl NativeCodeGenerator {
         self.asm.store_ptr_disp32(Reg::R15, o.data, Reg::Rax);
         self.asm.bind_text_label(have_data);
         self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
-        self.asm.load_fs_u64(Reg::Rsi, o.data);
+        self.asm.load_local_mutator_word(Reg::Rsi, o.data);
         self.asm.mov_imm64(Reg::Rcx, data_bytes as u64);
         self.asm.rep_movsb();
         if !literal_offsets.is_empty() {
@@ -41001,16 +41011,24 @@ impl NativeCodeGenerator {
         self.asm.mov_imm64(Reg::Rax, u64::from(gc_abi::ABI_VERSION));
         self.asm.store_ptr_disp32(Reg::R15, o.context_abi, Reg::Rax);
         self.asm.store_ptr_disp32(Reg::R15, o.context_id, Reg::R15);
-        self.asm.mov_imm64(Reg::Rdi, FLAGS);
-        self.asm.mov_reg_reg(Reg::Rsi, Reg::R8);
-        self.asm.mov_imm64(Reg::Rdx, 0);
-        self.asm.mov_imm64(Reg::R10, 0);
-        self.asm.mov_reg_reg(Reg::R8, Reg::R15); // child FS base
-        self.asm.mov_imm64(Reg::Rax, 56); // clone
-        self.asm.syscall();
-        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.asm.jcc_label(Condition::Equal, child);
-        self.asm.jcc_label(Condition::Less, failed);
+        if let Some(start) = win_start {
+            self.asm.store_ptr_disp32(Reg::R8, 0, Reg::R12);
+            self.asm.store_ptr_disp32(Reg::R8, 8, Reg::R13);
+            self.asm.call_label(start);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, failed);
+        } else {
+            self.asm.mov_imm64(Reg::Rdi, FLAGS);
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::R8);
+            self.asm.mov_imm64(Reg::Rdx, 0);
+            self.asm.mov_imm64(Reg::R10, 0);
+            self.asm.mov_reg_reg(Reg::R8, Reg::R15); // child FS base
+            self.asm.mov_imm64(Reg::Rax, 56); // clone
+            self.asm.syscall();
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, child);
+            self.asm.jcc_label(Condition::Less, failed);
+        }
         if let Some(h) = hooks {
             self.asm.call_label(h.leave_gate);
         }
@@ -41018,16 +41036,69 @@ impl NativeCodeGenerator {
             self.asm.pop_reg(*reg);
         }
         self.asm.ret();
-        // The child: rbx, r12 (entry) and r15 (record) are the parent's.
         self.asm.bind_text_label(child);
-        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
-        // The copied frame (r13 bytes of it) lies just below rbp: keep
-        // the stack pointer under it before anything is pushed.
-        self.asm.sub_reg_reg(Reg::Rsp, Reg::R13);
-        self.asm.sub_reg_imm32(Reg::Rsp, 256);
+        if let Some(tls) = windows_tls {
+            self.asm.mov_reg_reg(Reg::R15, Reg::Rcx); // WINAPI callback argument
+            let probe = self.asm.create_text_label();
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+            self.asm.call_label(tls.bind);
+            load_runtime(&mut self.asm, runtime);
+            self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.stack);
+            self.asm.add_reg_imm32(Reg::Rsi, STACK_BYTES - 16);
+            self.asm.load_ptr_disp32(Reg::R12, Reg::Rsi, 0);
+            self.asm.load_ptr_disp32(Reg::R13, Reg::Rsi, 8);
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            self.asm.mov_reg_reg(Reg::Rax, Reg::Rbp);
+            self.asm
+                .sub_reg_imm32(Reg::Rax, STACK_BYTES - STACK_FLOOR_MARGIN);
+            self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::Rax);
+            // Touch each intervening guard page before copying into the
+            // Windows-owned stack, then enter the copied Klassic frame.
+            self.asm.mov_reg_reg(Reg::Rdi, Reg::Rbp);
+            self.asm.sub_reg_reg(Reg::Rdi, Reg::R13);
+            self.asm.lea_disp32(Reg::Rdx, Reg::Rdi, -256);
+            self.asm.bind_text_label(probe);
+            self.asm.sub_reg_imm32(Reg::Rsp, 4096);
+            self.asm.store_ptr_disp32(Reg::Rsp, 0, Reg::Rax);
+            self.asm.cmp_reg_reg(Reg::Rsp, Reg::Rdx);
+            self.asm.jcc_label(Condition::Above, probe);
+            self.asm.sub_reg_reg(Reg::Rsi, Reg::R13);
+            self.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
+            self.asm.rep_movsb();
+        } else {
+            // Linux clone starts on the staging stack itself.
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            self.asm.sub_reg_reg(Reg::Rsp, Reg::R13);
+            self.asm.sub_reg_imm32(Reg::Rsp, 256);
+        }
         self.asm.call_label(t.unblock);
         self.asm.push_reg(Reg::R12);
         self.asm.ret();
+        if let Some(start) = win_start {
+            self.asm.bind_text_label(start);
+            self.asm.push_reg(Reg::Rbp);
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            self.emit_win_shim_save_registers();
+            self.emit_win_shim_align_stack(48);
+            self.asm.mov_imm64(Reg::Rcx, 0);
+            self.asm.mov_imm64(Reg::Rdx, STACK_BYTES as u64);
+            self.asm.lea_text_addr(Reg::R8, child);
+            self.asm.mov_reg_reg(Reg::R9, Reg::R15);
+            self.asm.mov_imm64(Reg::Rax, 0x10000); // reserve the stack
+            self.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm.store_ptr_disp32(Reg::Rsp, 40, Reg::Rax);
+            self.asm.call_import(ImportSymbol::CreateThread);
+            let done = self.asm.create_text_label();
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, done);
+            // The registry owns the join protocol. The handle is expendable.
+            self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+            self.asm.call_import(ImportSymbol::CloseHandle);
+            self.asm.mov_imm64(Reg::Rax, 1);
+            self.asm.bind_text_label(done);
+            self.emit_win_shim_epilogue();
+        }
         self.asm.bind_text_label(too_many);
         self.emit_write_data(
             self.platform.stderr_fd(),
@@ -41040,9 +41111,7 @@ impl NativeCodeGenerator {
         let message = self.asm.data_label_with_bytes(TOO_MANY_ROOTS);
         self.emit_write_data(self.platform.stderr_fd(), message, TOO_MANY_ROOTS.len());
         self.asm.bind_text_label(failed);
-        self.asm.mov_imm64(Reg::Rdi, 1);
-        self.asm.mov_imm64(Reg::Rax, 231); // exit_group
-        self.asm.syscall();
+        self.emit_exit_code(1);
 
         // ---- exit: the running thread ends. Its cells are cleared and its
         // record freed before the lock is released; from there on it does
@@ -41055,7 +41124,7 @@ impl NativeCodeGenerator {
         }
         load_runtime(&mut self.asm, runtime);
         self.asm.call_label(labels.close_tlab);
-        self.asm.load_fs_u64(Reg::R15, o.self_ptr);
+        self.asm.load_local_mutator_word(Reg::R15, o.self_ptr);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
         self.asm.bind_text_label(clear);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.top);
@@ -41074,32 +41143,38 @@ impl NativeCodeGenerator {
         self.asm.sub_reg_imm8(Reg::Rax, 1);
         self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
         if hooks.is_some() {
-            release(&mut self.asm, o.gate_serving, o.gate_next);
+            release(&mut self.asm, windows_sleep, o.gate_serving, o.gate_next);
         }
         self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
-        futex(&mut self.asm, o.live, WAKE);
-        self.asm.mov_imm64(Reg::Rdi, 0);
-        self.asm.mov_imm64(Reg::Rax, 60); // exit (this thread only)
-        self.asm.syscall();
+        park_word(&mut self.asm, windows_sleep, o.live, WAKE);
+        if windows_tls.is_some() {
+            self.emit_win_shim_align_stack(32);
+            self.asm.mov_imm64(Reg::Rcx, 0);
+            self.asm.call_import(ImportSymbol::ExitThread);
+        } else {
+            self.asm.mov_imm64(Reg::Rdi, 0);
+            self.asm.mov_imm64(Reg::Rax, 60); // exit (this thread only)
+            self.asm.syscall();
+        }
 
         // ---- block and unblock: leave and re-enter the managed heap. ----
         self.asm.bind_text_label(t.block);
         if hooks.is_some() {
             let no_satb = self.asm.create_text_label();
-            self.asm.load_fs_u64(Reg::Rax, o.satb_top);
+            self.asm.load_local_mutator_word(Reg::Rax, o.satb_top);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, no_satb);
             self.asm.call_label(labels.flush_satb);
             self.asm.bind_text_label(no_satb);
             let empty = self.asm.create_text_label();
-            self.asm.load_fs_u64(Reg::Rax, o.remembered_top);
+            self.asm.load_local_mutator_word(Reg::Rax, o.remembered_top);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, empty);
             self.asm.call_label(labels.flush_remembered);
             self.asm.bind_text_label(empty);
         }
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_fs_u64(o.running, Reg::Rax);
+        self.asm.store_local_mutator_word(o.running, Reg::Rax);
         self.asm.ret();
 
         let retry = self.asm.create_text_label();
@@ -41112,7 +41187,7 @@ impl NativeCodeGenerator {
         load_runtime(&mut self.asm, runtime);
         self.asm.bind_text_label(retry);
         self.asm.mov_imm64(Reg::Rax, 1);
-        self.asm.store_fs_u64(o.running, Reg::Rax);
+        self.asm.store_local_mutator_word(o.running, Reg::Rax);
         self.asm.bytes(&[0x0f, 0xae, 0xf0]); // publish before reading request
         self.asm
             .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
@@ -41124,11 +41199,11 @@ impl NativeCodeGenerator {
         }
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_fs_u64(o.running, Reg::Rax);
+        self.asm.store_local_mutator_word(o.running, Reg::Rax);
         // The futex compares the pause depth before sleeping, so a pause
         // that already ended cannot lose its wakeup.
         self.asm.bind_text_label(wait_pause);
-        futex(&mut self.asm, o.pause_requested, WAIT);
+        park_word(&mut self.asm, windows_sleep, o.pause_requested, WAIT);
         self.asm
             .load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.pause_requested);
         self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
@@ -41159,7 +41234,7 @@ impl NativeCodeGenerator {
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, joined);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
-        futex(&mut self.asm, o.live, WAIT);
+        park_word(&mut self.asm, windows_sleep, o.live, WAIT);
         self.asm.jmp_label(wait);
         self.asm.bind_text_label(joined);
         self.asm.call_label(t.unblock);
@@ -41331,10 +41406,15 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
         self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
         self.asm.bind_text_label(write);
-        self.emit_syscall_number(PlatformSyscall::Write);
-        Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
-        self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
-        self.asm.jcc_label(Condition::Equal, write);
+        if self.is_windows {
+            let write = self.windows_runtime().win_write;
+            Self::emit_blocking_win_call_with(&mut self.asm, write, Some(threads));
+        } else {
+            self.emit_syscall_number(PlatformSyscall::Write);
+            Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+            self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
+            self.asm.jcc_label(Condition::Equal, write);
+        }
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::LessEqual, done);
         self.asm.add_reg_reg(Reg::Rbx, Reg::Rax);
@@ -44773,6 +44853,7 @@ enum ImportSymbol {
     DeleteFileA,
     GetEnvironmentVariableA,
     CreateThread,
+    ExitThread,
     WaitForSingleObject,
     GetExitCodeThread,
     TlsAlloc,
@@ -44784,7 +44865,7 @@ enum ImportSymbol {
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 36] = [
+    const ALL: [ImportSymbol; 37] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -44813,6 +44894,7 @@ impl ImportSymbol {
         ImportSymbol::DeleteFileA,
         ImportSymbol::GetEnvironmentVariableA,
         ImportSymbol::CreateThread,
+        ImportSymbol::ExitThread,
         ImportSymbol::WaitForSingleObject,
         ImportSymbol::GetExitCodeThread,
         ImportSymbol::TlsAlloc,
@@ -44854,6 +44936,7 @@ impl ImportSymbol {
             ImportSymbol::DeleteFileA => "DeleteFileA",
             ImportSymbol::GetEnvironmentVariableA => "GetEnvironmentVariableA",
             ImportSymbol::CreateThread => "CreateThread",
+            ImportSymbol::ExitThread => "ExitThread",
             ImportSymbol::WaitForSingleObject => "WaitForSingleObject",
             ImportSymbol::GetExitCodeThread => "GetExitCodeThread",
             ImportSymbol::TlsAlloc => "TlsAlloc",
@@ -45004,6 +45087,7 @@ struct Assembler {
     text_labels: Vec<Option<usize>>,
     data_labels: Vec<usize>,
     thread_data: Option<ThreadData>,
+    windows_current_mutator: Option<TextLabel>,
     relocs: Vec<Reloc>,
 }
 
@@ -45013,6 +45097,7 @@ struct Assembler {
 /// all capture sites have been lowered.
 struct ThreadData {
     base: DataLabel,
+    windows_data: Option<TextLabel>,
     end: Option<(usize, usize)>,
     uses: Vec<(usize, Reg, DataLabel)>,
 }
@@ -45036,10 +45121,11 @@ impl Assembler {
         }
     }
 
-    fn begin_thread_data(&mut self) -> DataLabel {
+    fn begin_thread_data(&mut self, windows_data: Option<TextLabel>) -> DataLabel {
         let base = self.data_label_with_bytes(&[]);
         self.thread_data = Some(ThreadData {
             base,
+            windows_data,
             end: None,
             uses: Vec::new(),
         });
@@ -45083,9 +45169,25 @@ impl Assembler {
             let offset = i32::try_from(self.data_labels[label.0] - base)
                 .expect("thread data offset fits in disp32");
             address.text.clear();
-            address.load_fs_u64(reg, tls_offset);
-            if offset != 0 {
-                address.lea_disp32(reg, reg, offset);
+            if let Some(current) = region.windows_data {
+                if reg != Reg::Rax {
+                    address.push_reg(Reg::Rax);
+                }
+                let after_call = pos + address.text.len() + 5;
+                let target = self.text_labels[current.0].expect("mutator TLS helper");
+                let displacement = i32::try_from(target as i64 - after_call as i64)
+                    .expect("mutator TLS helper fits a relative call");
+                address.byte(0xe8);
+                address.imm32(displacement);
+                address.lea_disp32(reg, Reg::Rax, offset);
+                if reg != Reg::Rax {
+                    address.pop_reg(Reg::Rax);
+                }
+            } else {
+                address.load_fs_u64(reg, tls_offset);
+                if offset != 0 {
+                    address.lea_disp32(reg, reg, offset);
+                }
             }
             let code = &mut self.text[pos..pos + Self::THREAD_DATA_ADDR_BYTES];
             code.fill(0x90);
@@ -45327,6 +45429,39 @@ impl Assembler {
 
     fn load_fs_u64(&mut self, dst: Reg, offset: i32) {
         self.fs_u64(0x8b, dst, offset);
+    }
+
+    fn load_local_mutator_word(&mut self, dst: Reg, offset: i32) {
+        if let Some(tls) = self.windows_current_mutator {
+            if dst != Reg::Rax {
+                self.push_reg(Reg::Rax);
+            }
+            self.call_label(tls);
+            self.load_ptr_disp32(dst, Reg::Rax, offset);
+            if dst != Reg::Rax {
+                self.pop_reg(Reg::Rax);
+            }
+        } else {
+            self.load_fs_u64(dst, offset);
+        }
+    }
+
+    fn store_local_mutator_word(&mut self, offset: i32, src: Reg) {
+        if let Some(tls) = self.windows_current_mutator {
+            self.push_reg(Reg::Rax);
+            self.call_label(tls);
+            if src == Reg::Rax {
+                self.push_reg(Reg::Rcx);
+                self.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 8);
+                self.store_ptr_disp32(Reg::Rax, offset, Reg::Rcx);
+                self.pop_reg(Reg::Rcx);
+            } else {
+                self.store_ptr_disp32(Reg::Rax, offset, src);
+            }
+            self.pop_reg(Reg::Rax);
+        } else {
+            self.store_fs_u64(offset, src);
+        }
     }
 
     fn store_fs_u64(&mut self, offset: i32, src: Reg) {

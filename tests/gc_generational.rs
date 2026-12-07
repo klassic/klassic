@@ -217,6 +217,86 @@ fn windows_generational_emits_a_json_summary() {
     assert_pause_samples(&stderr);
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn windows_mutators_inherit_literal_roots_and_finish_nested_threads() {
+    let source = "
+        enum Item { case Box(n: Int) }
+        def value(x: Item): Int = x match { case Box(n) => n }
+        def churn(i: Int): Int =
+          if (i == 0) value(Box(i)) else value(Box(i)) + churn(i - 1)
+        val items = [Box(churn(1)), Box(churn(2))]
+        mutable result = 0
+        thread(() => {
+          val extra = Box(churn(3))
+          thread(() => {
+            val subtotal = churn(40)
+            println(items.map((x) => value(x)))
+            result = value(extra) + subtotal
+          })
+        })
+        while (result == 0) { sleep(1) }
+        println(result)
+    ";
+    let input = write_source("win_nested", source);
+    let output = temp_path("win_nested", "exe");
+    let result = build(
+        &["--gc=generational", "--gc-stress", "--gc-verify"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"[1, 3]\n826\n");
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn windows_mutators_write_complete_heap_strings_concurrently() {
+    let source = "
+        def write(ch: String): Unit = {
+          mutable text = ch
+          mutable i = 0
+          while (i < 16) { text = text + text; i += 1 }
+          i = 0
+          while (i < 8) { println(text); i += 1 }
+        }
+        thread(() => { write(\"x\") })
+        write(\"y\")
+    ";
+    let input = write_source("win_output", source);
+    let output = temp_path("win_output", "exe");
+    let result = build(&["--gc=generational", "--gc-stress"], &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    for (byte, count) in [(b'x', 8 * 65536), (b'y', 8 * 65536), (b'\n', 16)] {
+        assert_eq!(run.stdout.iter().filter(|&&b| b == byte).count(), count);
+    }
+    assert_eq!(run.stdout.len(), 16 * 65536 + 16);
+}
+
 #[test]
 fn generational_c_and_llvm_reject_foreign_targets() {
     for backend in ["llvm", "c"] {
@@ -415,6 +495,194 @@ fn collection_literal_roots_survive_recursive_relocation() {
     assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
+    let mut command = Command::new(path);
+    command.args(args);
+    if let Some(timeout) = timeout {
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("compiled binary should run");
+        fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes)
+                    .expect("read compiled binary output");
+                bytes
+            })
+        }
+        let stdout = drain(child.stdout.take().expect("stdout pipe"));
+        let stderr = drain(child.stderr.take().expect("stderr pipe"));
+        let deadline = Instant::now() + timeout;
+        let (status, timed_out) = loop {
+            if let Some(status) = child.try_wait().expect("poll compiled binary") {
+                break (status, None);
+            }
+            if Instant::now() >= deadline {
+                let states: Vec<_> = fs::read_dir(format!("/proc/{}/task", child.id()))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|thread| fs::read_to_string(thread.path().join("wchan")).ok())
+                    .collect();
+                child.kill().expect("stop timed-out binary");
+                break (child.wait().expect("reap timed-out binary"), Some(states));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let stdout = stdout.join().expect("collect stdout");
+        let stderr = stderr.join().expect("collect stderr");
+        if let Some(states) = timed_out {
+            let _ = fs::remove_file(path);
+            panic!(
+                "compiled binary {path:?} timed out with {args:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            );
+        }
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    } else {
+        command.output().expect("compiled binary should run")
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn x86_mutator_acceptance_runs_one_two_and_eight() {
+    let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
+    let input = write_source("x86_mutators", source);
+    let output = temp_path("x86_mutators", if cfg!(windows) { "exe" } else { "bin" });
+    let result = build(
+        &["--gc=generational", "--gc-log", "--gc-verify"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let runs = [1, 2, 8].map(|mutators| {
+        run_built(
+            &output,
+            &vec!["worker"; mutators],
+            Some(std::time::Duration::from_secs(60)),
+        )
+    });
+    let _ = fs::remove_file(output);
+
+    for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{mutators} mutators: {stderr}");
+        assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
+        let stats = gc_stats(&stderr);
+        assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
+        assert!(
+            stats["full_collections"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(
+            stats["mark_young_overlaps"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(stats["weak_cleared"] > 0, "{mutators} mutators: {stats:?}");
+        assert_eq!(
+            stats["unmarked_copied"], 0,
+            "{mutators} mutators: {stats:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn blocked_stdin_does_not_hold_up_a_collection() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let source = write_source(
+        "thr_stdin",
+        r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable entered = false
+thread(() => {
+    entered = true
+    println(length(StandardInput#all()))
+})
+while (!entered) { () }
+sleep(100)
+mutable total = 0
+mutable n = 1
+while (n <= 20) {
+    total += length(grow("x", n))
+    n += 1
+}
+println(total)
+"#,
+    );
+    let binary = temp_path("thr_stdin", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(&["--gc=generational", "--gc-stress"], &source, &binary);
+    let _ = fs::remove_file(&source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut child = Command::new(&binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start compiled program");
+    let stdout = BufReader::new(child.stdout.take().expect("stdout pipe"));
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let first = rx.recv_timeout(Duration::from_secs(10));
+    if first.is_err() {
+        child.kill().expect("stop timed-out child");
+        child.wait().expect("reap timed-out child");
+        reader.join().expect("finish reading stdout");
+        let _ = fs::remove_file(&binary);
+        panic!("collection did not finish while the stdin pipe was open");
+    }
+    child.stdin.take().unwrap().write_all(b"abc").unwrap();
+    let second = rx.recv_timeout(Duration::from_secs(10));
+    if second.is_err() {
+        child.kill().expect("stop timed-out child");
+    }
+    let status = child.wait().unwrap();
+    let _ = fs::remove_file(&binary);
+    assert!(status.success());
+    reader.join().unwrap();
+    assert_eq!(first.unwrap().unwrap(), "230");
+    assert_eq!(second.unwrap().unwrap(), "3");
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_x86_64 {
     use super::*;
@@ -497,92 +765,6 @@ mod linux_x86_64 {
         let run = run_built(&output_path, &[], timeout);
         let _ = fs::remove_file(&output_path);
         run
-    }
-
-    fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
-        let mut command = Command::new(path);
-        command.args(args);
-        if let Some(timeout) = timeout {
-            use std::process::Stdio;
-            use std::time::{Duration, Instant};
-            let mut child = command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("compiled binary should run");
-            let deadline = Instant::now() + timeout;
-            while child.try_wait().expect("poll compiled binary").is_none() {
-                if Instant::now() >= deadline {
-                    let states: Vec<_> = fs::read_dir(format!("/proc/{}/task", child.id()))
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter_map(|thread| fs::read_to_string(thread.path().join("wchan")).ok())
-                        .collect();
-                    child.kill().expect("stop timed-out binary");
-                    let output = child.wait_with_output().expect("reap timed-out binary");
-                    let _ = fs::remove_file(path);
-                    panic!(
-                        "compiled binary {path:?} timed out with {args:?}, thread wait channels {states:?}\nstdout:\n{}\nstderr:\n{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            child
-                .wait_with_output()
-                .expect("read compiled binary output")
-        } else {
-            command.output().expect("compiled binary should run")
-        }
-    }
-
-    #[test]
-    fn linux_mutator_acceptance_runs_one_two_and_eight() {
-        let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
-        let input = write_source("linux_mutators", source);
-        let output = temp_path("linux_mutators", "bin");
-        let result = build(
-            &["--gc=generational", "--gc-log", "--gc-verify"],
-            &input,
-            &output,
-        );
-        let _ = fs::remove_file(input);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let runs = [1, 2, 8].map(|mutators| {
-            run_built(
-                &output,
-                &vec!["worker"; mutators],
-                Some(std::time::Duration::from_secs(60)),
-            )
-        });
-        let _ = fs::remove_file(output);
-
-        for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
-            let stderr = String::from_utf8_lossy(&run.stderr);
-            assert!(run.status.success(), "{mutators} mutators: {stderr}");
-            assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
-            let stats = gc_stats(&stderr);
-            assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
-            assert!(
-                stats["full_collections"] > 0,
-                "{mutators} mutators: {stats:?}"
-            );
-            assert!(
-                stats["mark_young_overlaps"] > 0,
-                "{mutators} mutators: {stats:?}"
-            );
-            assert!(stats["weak_cleared"] > 0, "{mutators} mutators: {stats:?}");
-            assert_eq!(
-                stats["unmarked_copied"], 0,
-                "{mutators} mutators: {stats:?}"
-            );
-        }
     }
 
     #[test]

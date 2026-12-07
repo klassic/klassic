@@ -441,18 +441,18 @@ impl PortableAsm for crate::NativeCodeGenerator {
         self.asm.store_ptr_disp32(base.into(), disp, src.into());
     }
     fn mutator_uses_tls(&self) -> bool {
-        self.gc_generational && !self.is_windows
+        self.gc_generational && (!self.is_windows || self.asm.windows_current_mutator.is_some())
     }
     fn load_mutator_word(&mut self, dst: Reg, runtime: Reg, shared: i32, local: i32) {
         if self.mutator_uses_tls() {
-            self.asm.load_fs_u64(dst.into(), local);
+            self.asm.load_local_mutator_word(dst.into(), local);
         } else {
             self.load_ptr_disp32(dst, runtime, shared);
         }
     }
     fn store_mutator_word(&mut self, runtime: Reg, shared: i32, local: i32, src: Reg) {
         if self.mutator_uses_tls() {
-            self.asm.store_fs_u64(local, src.into());
+            self.asm.store_local_mutator_word(local, src.into());
         } else {
             self.store_ptr_disp32(runtime, shared, src);
         }
