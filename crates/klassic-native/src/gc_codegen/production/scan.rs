@@ -3,7 +3,7 @@
 //! Besides the frame cells live at the pause (`roots.rs`) and the previous
 //! remembered set (Old fields, `remset.rs`), three
 //! regions hold objects that may still contain from-space words:
-//! chain A, the to-space pages the mutator's TLAB binds bottom-up (pause
+//! chain A, the to-space pages the mutator TLABs bind bottom-up (pause
 //! copies, load-barrier copies and fresh objects); chain B, the worker's
 //! private copy pages taken top-down; and the Old objects promoted during
 //! this collection. A pass scans all three; the scan is complete after a
@@ -13,9 +13,9 @@
 //! written last (promotion; the worker waits for a reserved slot whose
 //! descriptor is still zero).
 use super::{
-    Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_COPY_LOW, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
-    RT_CS_PAGE, RT_HEAP_BASE, RT_M_COPYING, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
-    RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
+    Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CHAIN_A_TOP, RT_COPY_LOW, RT_CS_COUNT,
+    RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP,
+    RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, YOUNG_END, color,
     copy::{DESCRIPTOR, HEADER},
     d,
 };
@@ -37,6 +37,19 @@ pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) 
     a.add_reg_reg(dst, scratch);
 }
 
+/// Convert a page index into the address base for the chain-A scan table.
+pub(super) fn top_slot<E: PortableAsm>(a: &mut E, index: R) {
+    a.shl_reg_imm8(index, 3);
+    a.add_reg_reg(index, R::V3);
+}
+
+/// Revisit the earlier bound pages too. A TLAB may have appended to any of
+/// them since the scan last checked it.
+pub(super) fn rewind_chain_a<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.store_ptr_disp32(R::V3, d(RT_CS_PAGE), R::V0);
+}
+
 /// Take one object from the scan budget, or jump to `paused`. Records that
 /// this pass made progress. Clobbers V9.
 pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
@@ -53,11 +66,7 @@ pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
 /// cursor at the last one.
 pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     let start = d(offset_of!(AllocationPage, start));
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
-    a.store_ptr_disp32(R::V3, d(RT_CS_PAGE), R::V0);
-    page_ptr(a, R::V8, R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V8, start);
-    a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V0);
+    rewind_chain_a(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_CB_PAGE), R::V0);
@@ -67,15 +76,16 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
 }
 
 pub(super) fn emit_cheneys<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    emit_cheney(a, l, l.cheney, l.forward, None);
+    let relax = l.worker.as_ref().map(|worker| worker.hooks.relax);
+    emit_cheney(a, l, l.cheney, l.forward, relax);
     if let Some(w) = &l.worker {
-        emit_cheney(a, l, w.wcheney, w.wforward, Some(w.hooks.relax));
+        emit_cheney(a, l, w.wcheney, w.wforward, relax);
     }
 }
 
 /// `cheney` (V3 = runtime): V0 = 1 when the scan is complete, 0 when the
-/// object budget ran out. `relax` is set for the worker's variant, which
-/// may meet a promotion still being written by the mutator.
+/// object budget ran out or a concurrent promotion has not published its
+/// descriptor. A later quantum resumes at the same Old frontier.
 fn emit_cheney<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -101,6 +111,8 @@ fn emit_cheney<E: PortableAsm>(
     // Chain A: pages [cs_page, next_page) bottom-up.
     let a_page = a.create_text_label();
     let a_in = a.create_text_label();
+    let a_top_known = a.create_text_label();
+    let a_scanned = a.create_text_label();
     let a_done = a.create_text_label();
     a.bind_text_label(a_page);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
@@ -108,28 +120,33 @@ fn emit_cheney<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, a_done);
     page_ptr(a, R::V8, R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_CS_OFF));
-    a.load_ptr_disp32(R::V2, R::V8, top);
+    top_slot(a, R::V0);
+    a.load_ptr_disp32(R::V1, R::V0, d(RT_CHAIN_A_TOP));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, a_top_known);
+    a.load_ptr_disp32(R::V1, R::V8, start);
+    a.bind_text_label(a_top_known);
+    a.add_reg_imm32(R::V8, top);
+    a.atomic_load_acquire(R::V2, R::V8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, a_in);
-    // Page scanned: a later bound page means this one is closed.
+    // Keep this page's frontier even when an earlier TLAB can still grow.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, a_done);
     a.store_ptr_disp32(R::V3, d(RT_CS_PAGE), R::V0);
-    page_ptr(a, R::V8, R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V8, start);
-    a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V0);
     a.jmp_label(a_page);
     a.bind_text_label(a_in);
-    if relax.is_some() {
-        copy_in_flight(a, a_done);
-    }
+    a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
     spend(a, paused);
-    scan_young_object(a, l, fwd, RT_CS_OFF, a_page);
+    scan_young_object(a, l, fwd, RT_CS_OFF, a_scanned);
+    a.bind_text_label(a_scanned);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
+    top_slot(a, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_CS_OFF));
+    a.store_ptr_disp32(R::V0, d(RT_CHAIN_A_TOP), R::V1);
+    a.jmp_label(a_page);
     a.bind_text_label(a_done);
+    rewind_chain_a(a);
 
     // Chain B: the worker's pages [copy_low, space_end) top-down.
     let b_page = a.create_text_label();
@@ -164,7 +181,6 @@ fn emit_cheney<E: PortableAsm>(
 
     // Objects promoted during this collection.
     let old_object = a.create_text_label();
-    let old_ready = a.create_text_label();
     let old_done = a.create_text_label();
     let old_fields = a.create_text_label();
     let old_field = a.create_text_label();
@@ -176,16 +192,18 @@ fn emit_cheney<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, old_done);
     if let Some(relax) = relax {
+        let old_ready = a.create_text_label();
         // A slot reserved by the mutator whose descriptor is not written yet.
         a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V2, R::V0);
-        a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+        a.add_reg_imm32(R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+        a.atomic_load_acquire(R::V1, R::V2);
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::NotEqual, old_ready);
         a.call_label(relax);
-        a.jmp_label(old_object);
+        a.jmp_label(paused);
+        a.bind_text_label(old_ready);
     }
-    a.bind_text_label(old_ready);
     spend(a, paused);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
@@ -258,43 +276,6 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(paused);
     a.mov_imm64(R::V0, 0);
     a.ret();
-}
-
-/// Worker variant, chain A (V8 = page, V2 = its `allocated_top`, already
-/// read): while the mutator is copying into its TLAB, the last object of
-/// the last bound page may still be incomplete; treat chain A as caught up
-/// there (the cursor does not move past it). `allocated_top` is read before
-/// the flag and the mutator sets the flag before allocating, so seeing the
-/// object implies seeing the flag; clearing it follows the claiming CAS.
-fn copy_in_flight<E: PortableAsm>(a: &mut E, caught_up: E::TextLabel) {
-    let scan = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COPYING));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, scan);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
-    a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, scan);
-    // Is the object at the cursor the page's last one?
-    a.push_reg(R::V2);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_CS_OFF));
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V0, d(offset_of!(ObjectHeader, payload_bytes)));
-    let sized = a.create_text_label();
-    a.add_reg_imm32(R::V0, 15);
-    a.and_reg_imm32(R::V0, -16);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, sized);
-    a.mov_imm64(R::V0, 16);
-    a.bind_text_label(sized);
-    a.add_reg_imm32(R::V0, HEADER);
-    a.add_reg_reg(R::V0, R::V1);
-    a.pop_reg(R::V2);
-    a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::AboveOrEqual, caught_up);
-    a.bind_text_label(scan);
 }
 
 /// Scan the Young object at heap offset `[cursor]`: forward every field

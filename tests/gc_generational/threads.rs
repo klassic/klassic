@@ -1,6 +1,6 @@
 //! Mutator threads under `--gc=generational` (Linux x86-64): `thread(...)`
-//! starts a real OS thread with its own machine stack and RootCells, one
-//! mutator running managed code at a time (`production/threads.rs`).
+//! starts an OS thread with its own RootCells, stack, and TLAB. Managed
+//! code runs concurrently (`production/threads.rs`).
 //!
 //! The programs order their output with `sleep`s whose gaps (150 ms and
 //! more) are far wider than anything the threads compute in between, so
@@ -140,6 +140,55 @@ fn a_thread_outlives_the_function_frame_that_started_it() {
 }
 
 #[test]
+fn sibling_threads_share_a_capture_after_the_spawner_returns() {
+    let source = r#"
+def start(): Unit = {
+    mutable n = 0
+    thread(() => { sleep(100); n = 42 })
+    thread(() => { sleep(350); println(n) })
+}
+start()
+sleep(500)
+"#;
+    assert_eq!(matches_evaluator("thr_siblings", source), "42\n");
+}
+
+#[test]
+fn random_seed_is_local_to_each_mutator() {
+    let source = r#"
+Random#seed(42)
+println(Random#nextInt(10000))
+mutable done = false
+thread(() => {
+    Random#seed(99)
+    println(Random#nextInt(10000))
+    done = true
+})
+while (!done) { () }
+println(Random#nextInt(10000))
+"#;
+    matches_evaluator("thr_random", source);
+}
+
+#[test]
+fn recursive_spawns_keep_each_activation_capture() {
+    let source = r#"
+def start(n: Int): Unit = {
+    mutable value = n * 10
+    thread(() => { sleep(300 + (3 - n) * 250); println(value) })
+    value += 1
+    if (n > 1) start(n - 1) else ()
+}
+start(3)
+sleep(1200)
+"#;
+    assert_eq!(
+        matches_evaluator("thr_recursive_spawns", source),
+        "31\n21\n11\n"
+    );
+}
+
+#[test]
 fn a_thread_started_in_a_block_keeps_the_block_variables() {
     let source = "mutable total = 0\n\
                   {\n\
@@ -185,19 +234,17 @@ fn allocating_threads(scale: u64) -> String {
          mutable r5 = 0\n\
          mutable r6 = 0\n\
          val tree = build(12)\n\
-         mutable done = 0\n\
-         thread(() => {{ r1 = work(3, {a}); sleep(30); r1 = r1 + work(4, {b}) + total(tree); done += 1 }})\n\
-         thread(() => {{ r2 = work(5, {c}); sleep(10); r2 = r2 + total(tree); done += 1 }})\n\
+         thread(() => {{ r1 = work(3, {a}) + work(4, {b}) + total(tree) }})\n\
+         thread(() => {{ sleep(10); r2 = work(5, {c}) + total(tree) }})\n\
          thread(() => {{\n\
-           r3 = work(7, {d})\n\
-           thread(() => {{ sleep(5); r5 = work(2, {e}); thread(() => {{ r6 = work(9, {f}) + total(tree); done += 1 }}); done += 1 }})\n\
+           val local = work(7, {d})\n\
+           thread(() => {{ sleep(5); r5 = work(2, {e}); thread(() => {{ r6 = work(9, {f}) + total(tree) }}) }})\n\
            sleep(20)\n\
-           r3 = r3 + work(1, {g})\n\
-           done += 1\n\
+           r3 = local + work(1, {g})\n\
          }})\n\
-         thread(() => {{ sleep(15); r4 = work(11, {h}); done += 1 }})\n\
+         thread(() => {{ sleep(15); r4 = work(11, {h}) }})\n\
          val m = work(6, {i})\n\
-         while (done < 6) {{ sleep(50) }}\n\
+         while (r1 == 0 || r2 == 0 || r3 == 0 || r4 == 0 || r5 == 0 || r6 == 0) {{ sleep(50) }}\n\
          println(\"#{{m}} #{{r1}} #{{r2}} #{{r3}} #{{r4}} #{{r5}} #{{r6}} #{{total(tree)}}\")\n",
         a = 400 * scale,
         b = 300 * scale,
@@ -217,6 +264,185 @@ fn allocating_threads_agree_with_the_evaluator() {
 }
 
 #[test]
+fn allocating_mutators_bind_separate_young_pages() {
+    let source = r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+def work(rounds: Int): Int = {
+    mutable i = 0
+    mutable total = 0
+    while(i < rounds) {
+        total += length(grow("x", i + 2))
+        i += 1
+    }
+    total
+}
+val main = work(2)
+thread(() => {
+    println(work(2))
+})
+sleep(150)
+println(main)
+"#;
+    let run = build_and_run("thr_tlabs", &["--gc=generational", "--gc-log"], source);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"7\n7\n");
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["collections"], 0, "{stats:?}");
+    assert_eq!(stats["pages_used"], 2, "{stats:?}");
+}
+
+#[test]
+fn allocating_mutator_can_pause_a_busy_mutator_without_sleep() {
+    let source = r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable entered = false
+mutable release = false
+thread(() => {
+    entered = true
+    while (!release) { () }
+    println("child")
+})
+while (!entered) { () }
+mutable total = 0
+mutable n = 1
+while (n <= 400) {
+    total += length(grow("x", n / 50 + 1))
+    n += 1
+}
+println(total)
+release = true
+"#;
+    let run = super::linux_x86_64::build_and_run_with_timeout(
+        "thr_safepoints",
+        &["--gc=generational", "--gc-stress", "--gc-log"],
+        source,
+        Some(std::time::Duration::from_secs(15)),
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["2208", "child"]);
+    assert!(gc_stats(&stderr)["collections"] > 0);
+}
+
+#[test]
+fn concurrent_heap_capture_stores_survive_relocation() {
+    let source = r#"
+enum Sample { case Reading(n: Int) }
+def number(s: Sample): Int = s match { case Reading(n) => n }
+mutable sample = Reading(7)
+mutable leftDone = false
+mutable rightDone = false
+mutable leftBad = 0
+mutable rightBad = 0
+thread(() => {
+    mutable n = 0
+    while (n < 350) {
+        sample = Reading(n + 1)
+        val seen = number(sample)
+        if (seen < 1 || seen > 700) { leftBad += 1 } else ()
+        n += 1
+    }
+    leftDone = true
+})
+thread(() => {
+    mutable n = 0
+    while (n < 350) {
+        sample = Reading(n + 351)
+        val seen = number(sample)
+        if (seen < 1 || seen > 700) { rightBad += 1 } else ()
+        n += 1
+    }
+    rightDone = true
+})
+while (!leftDone || !rightDone) { () }
+println(leftBad + rightBad)
+"#;
+    for flags in MODES {
+        let run = super::linux_x86_64::build_and_run_with_timeout(
+            "thr_heap_stores",
+            flags,
+            source,
+            Some(std::time::Duration::from_secs(15)),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{flags:?}: {stderr}");
+        assert_eq!(run.stdout, b"0\n", "{flags:?}");
+    }
+}
+
+#[test]
+fn blocked_stdin_does_not_hold_up_a_collection() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let source = write_source(
+        "thr_stdin",
+        r#"
+def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
+mutable entered = false
+thread(() => {
+    entered = true
+    println(length(StandardInput#all()))
+})
+while (!entered) { () }
+sleep(100)
+mutable total = 0
+mutable n = 1
+while (n <= 20) {
+    total += length(grow("x", n))
+    n += 1
+}
+println(total)
+"#,
+    );
+    let binary = temp_path("thr_stdin", "bin");
+    let built = build(&["--gc=generational", "--gc-stress"], &source, &binary);
+    let _ = fs::remove_file(&source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut child = Command::new(&binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start compiled program");
+    let _ = fs::remove_file(&binary);
+    let stdout = BufReader::new(child.stdout.take().expect("stdout pipe"));
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let first = rx.recv_timeout(Duration::from_secs(10));
+    if first.is_err() {
+        child.kill().expect("stop timed-out child");
+        child.wait().expect("reap timed-out child");
+        reader.join().expect("finish reading stdout");
+        panic!("collection did not finish while the stdin pipe was open");
+    }
+    child.stdin.take().unwrap().write_all(b"abc").unwrap();
+    let second = rx.recv_timeout(Duration::from_secs(10));
+    if second.is_err() {
+        child.kill().expect("stop timed-out child");
+    }
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+    assert_eq!(first.unwrap().unwrap(), "230");
+    assert_eq!(second.unwrap().unwrap(), "3");
+}
+
+#[test]
 fn collections_see_the_roots_of_every_thread() {
     // Enough allocation for several collections while all seven mutators
     // hold trees and strings in their own frames. The expected line is
@@ -224,9 +450,23 @@ fn collections_see_the_roots_of_every_thread() {
     // minute there; the scaled-down run above checks it on every test run).
     let source = allocating_threads(100);
     let expected = "675219 572299 416094 372625 326967 484804 89327 79\n";
+    // Stress forces a rendezvous per allocation, so a smaller workload
+    // still covers many cycles while keeping the test bounded.
+    let stress_source = allocating_threads(8);
+    let stress_expected = evaluate("thr_collect_stress", &stress_source);
     for flags in MODES {
+        let (source, expected) = if flags.contains(&"--gc-stress") {
+            (stress_source.as_str(), stress_expected.as_str())
+        } else {
+            (source.as_str(), expected)
+        };
         for _ in 0..3 {
-            let run = build_and_run("thr_collect", flags, &source);
+            let run = super::linux_x86_64::build_and_run_with_timeout(
+                "thr_collect",
+                flags,
+                source,
+                Some(std::time::Duration::from_secs(45)),
+            );
             let stderr = String::from_utf8_lossy(&run.stderr);
             assert!(run.status.success(), "{flags:?} stderr:\n{stderr}");
             assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{flags:?}");
@@ -352,9 +592,9 @@ fn static_storage_is_private_to_each_thread() {
 
 #[test]
 fn a_string_variable_of_the_main_program_stays_shared() {
-    // Its buffer is static data too, but there is one such variable, so it
-    // is kept out of the per-thread images; a list variable is not, and
-    // assigning it once a thread shares it is refused, not miscompiled. The
+    // The mutable string uses a shared heap box. Mutable lists use the
+    // static aggregate representation and assignments across a capture
+    // are diagnosed. The
     // sleeps are 800 ms apart: 200 ms let the evaluator thread start late on
     // a busy host.
     let source = "mutable label = \"m\"\n\

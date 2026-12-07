@@ -4,8 +4,8 @@
 //! pause only records which cells are live (the marker visits them, and a
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_codegen::production::test_support::{Counter, emit_unpublished_promotion_probe};
+use crate::{NativeCodeGenerator, Reg};
 
 const A: u32 = 0;
 const B: u32 = 1;
@@ -14,6 +14,44 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn mutator_scan_waits_for_the_promotion_descriptor() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.gc_until(1);
+        h.report("scan_done", |h| emit_unpublished_promotion_probe(h.g, &h.l));
+    }
+    assert_eq!(run(probe, 0, false).get("scan_done"), 0);
+}
+
+#[test]
+fn frame_roots_use_the_main_mutators_tls_record() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.report("tls_owns_root", |h| {
+            let o = crate::gc_codegen::production::thread_offsets();
+            let done = h.g.asm.create_text_label();
+            h.g.asm.mov_imm64(Reg::Rdi, 0x1003); // ARCH_GET_FS
+            h.g.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+            h.g.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
+            h.g.asm.syscall();
+            h.g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            h.g.asm.jcc_label(crate::Condition::NotEqual, done);
+            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 0);
+            h.g.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+            h.g.asm.jcc_label(crate::Condition::Equal, done);
+            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, o.top);
+            h.g.asm.load_rbp_slot(Reg::Rdx, 8);
+            h.g.asm.cmp_reg_reg(Reg::Rcx, Reg::Rdx);
+            h.g.asm.jcc_label(crate::Condition::NotEqual, done);
+            h.g.asm.mov_imm64(Reg::Rax, 1);
+            h.g.asm.bind_text_label(done);
+        });
+    }
+    assert_eq!(run(probe, 0, false).get("tls_owns_root"), 1);
+}
 
 /// A rooted record with a scalar in field 1; its raw address is kept too.
 fn rooted_record(h: &mut H<'_>, slot: u32, raw: u32, magic: u64) {

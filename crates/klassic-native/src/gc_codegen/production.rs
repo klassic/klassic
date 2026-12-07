@@ -34,6 +34,7 @@ mod reclaim;
 mod remset;
 mod roots;
 mod scan;
+mod stall;
 mod startup;
 mod stats;
 #[cfg(test)]
@@ -95,7 +96,7 @@ struct Runtime {
     next_page: u64,
     segment: u64,
     journal: u64,
-    /// The frame-root stack: the top live cell (cell 0, the scratch root,
+    /// Bootstrap and single-mutator frame roots: the top live cell (cell 0, the scratch root,
     /// when no frame root is live), the end of the reserved cells, and the
     /// cell array itself.
     cell_top: u64,
@@ -113,13 +114,8 @@ struct Runtime {
     pages_used: u64,
     space_base: u64,
     space_end: u64,
-    collecting: u64,
     collections: u64,
     scan_old: u64,
-    saved_size: u64,
-    saved_elements: u64,
-    saved_tag: u64,
-    saved_descriptor: u64,
     from_base: u64,
     from_end: u64,
     from_marks: u64,
@@ -131,6 +127,7 @@ struct Runtime {
     forward_cell: u64,
     scan_new: u64,
     old_top: u64,
+    promote_locks: [u64; 64],
     old_base: u64,
     old_from: u64,
     old_from_end: u64,
@@ -159,19 +156,18 @@ struct Runtime {
     mroot_rec: u64,
     mroot_scan: u64,
     mroots_pending: u64,
-    /// Mutator threads (`threads.rs`): the record of the running one, the
-    /// mutator lock's next ticket and the ticket being served (a futex
-    /// word), the number of live threads besides the main one (a futex
-    /// word) and how many of the first records have ever been used.
-    current: u64,
-    gil_next: u64,
-    gil_serving: u64,
+    /// Mutator registry gate (ticket counter and serving futex), pause
+    /// request depth, live-thread futex, and record high-water bound.
+    gate_next: u64,
+    gate_serving: u64,
+    pause_requested: u64,
     live_threads: u64,
     thread_high: u64,
     /// Weak handles (`weak.rs`): entries in use and entries the collector
     /// cleared (the table is at the end of the block).
     weak_len: u64,
     weak_cleared: u64,
+    weak_write_lock: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in
     /// the *previous* set (non-zero only inside a pause), and counters.
@@ -225,9 +221,8 @@ struct Runtime {
     worker_lost: u64,
     mutator_copies: u64,
     mutator_lost: u64,
-    /// Set while the mutator copies into its TLAB: the newest chain-A
-    /// object may still be incomplete, so the worker must not scan past it.
-    m_copying: u64,
+    /// Delayed copy publication for single-mutator backends.
+    copy_top: u64,
     /// M-G6 concurrent marking state and counters.
     mark_active: u64,
     mark_done: u64,
@@ -259,6 +254,11 @@ struct Runtime {
     pause_max_relocate: u64,
     pause_max_finish: u64,
     pause_max_quantum: u64,
+    /// Allocation stalls (`stall.rs`): count, open start, total, longest.
+    stall_count: u64,
+    stall_start: u64,
+    stall_total: u64,
+    stall_max: u64,
     /// Shared MarkRecord (age 1) of every Young copy.
     survivor: MarkRecord,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
@@ -272,6 +272,8 @@ struct Runtime {
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
+    /// Relocation scan frontier of each mutator allocation page.
+    chain_a_top: [u64; PAGES as usize],
     marks: MarkArena,
     request: AllocationRequest,
     into: AllocationInto,
@@ -441,6 +443,7 @@ pub(crate) struct Labels<T> {
     pub map: T,
     step: T,
     tlab_page: T,
+    pub(crate) close_tlab: T,
     alloc_into: T,
     source_access: T,
     publish: T,
@@ -448,6 +451,7 @@ pub(crate) struct Labels<T> {
     root_storage_prepare: T,
     publish_pending: T,
     alloc_raw: T,
+    alloc_copy: T,
     collect: T,
     forward: T,
     cheney: T,
@@ -491,6 +495,17 @@ pub(crate) struct Labels<T> {
     worker: Option<worker::WorkerLabels<T>>,
     /// `--gc-log`: time every pause (`pause.rs`).
     timing: bool,
+    pub(crate) mutators: Option<MutatorHooks<T>>,
+}
+
+/// The Linux backend supplies rendezvous and registry leaves.
+#[derive(Clone, Copy)]
+pub(crate) struct MutatorHooks<T> {
+    pub(crate) enter_gate: T,
+    pub(crate) leave_gate: T,
+    pub(crate) stop: T,
+    pub(crate) start: T,
+    pub(crate) poll: T,
 }
 
 /// Labels the backend already calls, bound to M-G routines under the flag.
@@ -520,6 +535,7 @@ impl<T: Copy> Labels<T> {
             map,
             step: create(),
             tlab_page: create(),
+            close_tlab: create(),
             alloc_into: create(),
             source_access: create(),
             publish: create(),
@@ -527,6 +543,7 @@ impl<T: Copy> Labels<T> {
             root_storage_prepare: create(),
             publish_pending: create(),
             alloc_raw: create(),
+            alloc_copy: create(),
             collect: create(),
             forward: create(),
             cheney: create(),
@@ -551,6 +568,7 @@ impl<T: Copy> Labels<T> {
             reclaim_all: create(),
             worker: None,
             timing: false,
+            mutators: None,
         }
     }
 

@@ -196,6 +196,9 @@ impl Emitter {
             (&b" pause_over_1ms="[..], stats.pause_over_1ms),
             (&b" max_relocate_ns="[..], stats.pause_max_relocate),
             (&b" max_quantum_ns="[..], stats.pause_max_quantum),
+            (&b" stalls="[..], stats.stalls),
+            (&b" total_stall_ns="[..], stats.stall_total),
+            (&b" max_stall_ns="[..], stats.stall_max),
         ] {
             self.asm.emit_write_rodata(super::STDERR_FD, name);
             self.asm.load_data_address(Reg::X0, cell);

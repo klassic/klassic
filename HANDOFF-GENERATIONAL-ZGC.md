@@ -351,7 +351,7 @@ callers add `ret`; relocations inside blobs are Rel32 to text labels only.
 | G08 concurrent root processing | **open** | all roots forwarded inside the pause |
 | G09 Old mark vs Young collection | **open** | full collections are stop-the-world flips |
 | G10 heap/TLAB/metadata | partial | fixed sizes; no hard/soft max, large objects (>128 KiB), uncommit, pre-touch |
-| G11 exhaustion/progress | partial | no relocation reserve, no allocation stall |
+| G11 exhaustion/progress | partial | allocation stall done (`production/stall.rs`); no relocation reserve, no time-based pacing |
 | G12 adaptive control | **open** | fixed quantum 64, fixed triggers, 1 worker |
 | G13 native boundary | **open** | only print copy-out; no attach/detach, handles, scoped pin |
 | G14 weak handles | **open** | none |
@@ -380,7 +380,7 @@ each G-row to implementation path + test + result) are **not started**.
    worker count), native boundary (attach/detach, blocked state, handles,
    scoped pin), runtime weak handles.
 6. **G10/G11**: hard/soft max, large objects, uncommit, pre-touch,
-   relocation reserve, allocation stall.
+   relocation reserve (the allocation stall is done).
 7. **G15**: LLVM and C backends; a real arm64 run; workers + marking on
    Windows and Mach-O; the spec section 11 measurements; then section 12.
 

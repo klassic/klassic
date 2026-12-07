@@ -24,8 +24,8 @@
 //! only weakly reachable when the snapshot was taken. `weak_alive` does
 //! neither, so asking does not keep the referent alive.
 //!
-//! Mutators run one at a time (`threads.rs`), and the worker never reads
-//! the table, so nothing here needs more than plain loads and stores.
+//! Entry allocation is serialized between mutators. A rendezvous stops
+//! every mutator when an entry is retired, and the worker never reads it.
 use super::{
     Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_DONE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
     RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_LEN,
@@ -178,6 +178,18 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(l.weak_new);
     push_all(a, &saved);
     load_runtime(a, runtime);
+    if l.mutators.is_some() {
+        let retry = a.create_text_label();
+        a.push_reg(R::V0);
+        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
+        a.mov_imm64(R::V6, 1);
+        a.bind_text_label(retry);
+        a.mov_imm64(R::V0, 0);
+        a.atomic_compare_exchange(R::V1, R::V6);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, retry);
+        a.pop_reg(R::V0);
+    }
     a.mov_imm64(R::V1, 0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_WEAK_LEN));
     a.bind_text_label(scan);
@@ -208,6 +220,11 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(full);
     a.mov_imm64(R::V0, u64::MAX);
     a.bind_text_label(done);
+    if l.mutators.is_some() {
+        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
+        a.mov_imm64(R::V2, 0);
+        a.atomic_store_release(R::V1, R::V2);
+    }
     pop_all(a, &saved);
     a.ret();
 

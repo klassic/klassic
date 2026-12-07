@@ -7,11 +7,13 @@
 //! while a mark cycle is taking its root snapshot) and the scope entry and
 //! exit. The collector recognises a reference by the heap range.
 use super::{
-    HANDLE_CELL, Labels, ROOT_RESERVE, RT_ADOPT_SLOT, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
-    RT_COLLECTING, RT_COPY_LOW, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE,
-    RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO,
-    RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
-    enums::heap_offset, load_runtime, root_step,
+    HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_COPY_LOW,
+    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MARK_DONE, RT_MROOTS_PENDING, RT_NEXT_PAGE,
+    RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN,
+    RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    enums::heap_offset,
+    load_runtime, root_step,
+    threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
 };
 use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -101,37 +103,38 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(l.root_adopt);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_CELL_TOP));
+    a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
     a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_CELL_LIMIT));
+    a.load_mutator_word(R::V2, R::V3, d(RT_CELL_LIMIT), TH_LIMIT);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, reserve);
     a.bind_text_label(have);
     // A popped (or fresh) cell is null, so nothing is overwritten.
     a.load_ptr_disp32(R::V2, R::V0, 0);
     a.atomic_store_release(R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
+    a.store_mutator_word(R::V3, d(RT_CELL_TOP), TH_TOP, R::V1);
     a.store_ptr_disp32(R::V0, 0, R::V1);
     pop_all(a, &saved);
     a.ret();
     a.bind_text_label(reserve);
     // Only the main thread's cells grow by RESERVE; another thread has a
     // fixed array, and running off its end is a stack overflow.
-    a.mov_reg_reg(R::V1, R::V3);
-    a.add_reg_imm32(R::V1, d(super::RT_THREADS));
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_CURRENT));
-    a.cmp_reg_reg(R::V1, R::V2);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.store_ptr_disp32(R::V3, d(RT_ADOPT_SLOT), R::V0);
+    if a.mutator_uses_tls() {
+        super::lea_rt(a, R::V1, super::RT_THREADS);
+        a.load_mutator_word(R::V2, R::V3, 0, TH_SELF);
+        a.cmp_reg_reg(R::V1, R::V2);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
+    super::threads::ADOPT_SLOT.store(a, R::V0);
     let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
     push_all(a, &others);
     root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
     pop_all(a, &others);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ADOPT_SLOT));
+    super::threads::ADOPT_SLOT.load(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, d(size_of::<RootCell>()));
-    a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V2);
+    a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V2);
     a.jmp_label(have);
 
     // root_pop: clear the top frame cell and pop it.
@@ -139,15 +142,15 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(l.root_pop);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_CELL_TOP));
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELLS));
+    a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
+    a.load_mutator_word(R::V0, R::V3, d(RT_CELLS), TH_CELLS);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, l.fail);
     satb_root(a, l, R::V1, R::V0, &rest(&saved));
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
     a.sub_reg_imm8(R::V1, size_of::<RootCell>() as i8);
-    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
+    a.store_mutator_word(R::V3, d(RT_CELL_TOP), TH_TOP, R::V1);
     pop_all(a, &saved);
     a.ret();
 
@@ -200,8 +203,6 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(hit);
     a.push_reg(R::V0);
     a.push_reg(R::V10);
-    a.mov_imm64(R::V2, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V2);
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
     a.mov_imm64(R::V1, super::color());
@@ -210,11 +211,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEALED));
-    a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(RT_HEALED), R::V1);
+    a.increment_shared_word(R::V3, d(RT_HEALED), R::V1);
     a.pop_reg(R::V10);
     a.mov_reg_reg(R::V1, R::V0);
     a.pop_reg(R::V0);

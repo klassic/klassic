@@ -273,6 +273,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     let busy = a.create_text_label();
     a.bind_text_label(entry);
     super::pause::begin(a, l);
+    super::threads::stop(a, l);
     // Nothing is open, so the worker is idle and the lock free; if it is
     // not (the worker is on its way to park), start at a later allocation.
     super::worker::try_lock(a, l);
@@ -310,5 +311,6 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     super::worker::unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
+    super::threads::start(a, l);
     a.ret();
 }

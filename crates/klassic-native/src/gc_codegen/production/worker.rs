@@ -281,13 +281,9 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V0);
     a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
     a.bind_text_label(finish);

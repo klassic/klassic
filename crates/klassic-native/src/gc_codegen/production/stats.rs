@@ -41,6 +41,9 @@ pub(crate) struct StatOffsets {
     pub pause_max_relocate: i32,
     pub pause_max_finish: i32,
     pub pause_max_quantum: i32,
+    pub stalls: i32,
+    pub stall_total: i32,
+    pub stall_max: i32,
 }
 
 pub(crate) fn stat_offsets() -> StatOffsets {
@@ -82,5 +85,8 @@ pub(crate) fn stat_offsets() -> StatOffsets {
         pause_max_relocate: d(RT_PAUSE_MAX_RELOCATE),
         pause_max_finish: d(RT_PAUSE_MAX_FINISH),
         pause_max_quantum: d(RT_PAUSE_MAX_QUANTUM),
+        stalls: d(RT_STALL_COUNT),
+        stall_total: d(RT_STALL_TOTAL),
+        stall_max: d(RT_STALL_MAX),
     }
 }

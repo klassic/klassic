@@ -9,7 +9,7 @@
 //! roots, collection-literal cells and structural equality. Copying is in
 //! `copy.rs`, the scan in `scan.rs`, marking in `mark.rs`.
 use super::{
-    L, Labels, RT_FORWARD_CELL, RT_LIT_MARK,
+    L, Labels, RT_LIT_MARK,
     copy::{DESCRIPTOR, PAYLOAD, forward_target, unless_forwarded},
     d, decode, encode, load_runtime,
 };
@@ -52,14 +52,14 @@ fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtim
         a.jmp_label(empty);
         a.bind_text_label(relocate);
     }
-    a.store_ptr_disp32(R::V3, d(RT_FORWARD_CELL), R::V0);
+    super::threads::FORWARD_CELL.store(a, R::V0);
     a.load_ptr_disp32(R::V0, R::V0, 0);
     encode(a, R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     a.call_label(l.forward);
     decode(a, R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FORWARD_CELL));
+    super::threads::FORWARD_CELL.load(a, R::V1);
     a.store_ptr_disp32(R::V1, 0, R::V0);
     a.bind_text_label(empty);
     a.pop_reg(R::V3);

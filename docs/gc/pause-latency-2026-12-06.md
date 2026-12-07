@@ -335,6 +335,45 @@ By kind, the median over runs of the largest mark-start pause rose from
 3.7-4.0 us to 4.7-5.1 us; relocation and finish stayed within run-to-run
 noise (15-18 us and 19-23 us in both builds).
 
+## Update 2026-12-07 (latest, fourth part): allocation stall
+
+A collection that arrives while the previous cycle still has work left
+(an open relocation phase, its reclamation job, or an unfinished mark) no
+longer does that work inside the relocation pause. The allocating thread
+does it first, outside any pause, in steps of at most 1024 objects (or
+one reclamation chunk), each a short hold of the collector lock, so the
+worker keeps working in between (`production/stall.rs`). The wait is
+timed as a stall (`stalls`, `total_stall_ns`, `max_stall_ns` in
+`--gc-log`), as ZGC reports allocation stalls, and not as a pause. The
+in-pause `finish`, `reclaim_all` and mark drain remain as a fallback that
+the stall leaves nothing for.
+
+In the four workloads of `pause-report.sh 3` on Linux x86-64 the stall
+never ran (`stalls=0` in all twelve runs): the allocation assists already
+finish the previous cycle in time, so their pause figures are those of the
+section above. It is the worst case that changes. Under `--gc-stress`
+every collection finds the previous phase open; there the stall runs at
+nearly every collection (`latency-churn`: 70.4 million stalls, largest
+21 ms; `latency-old-pressure`: 51.7 million, largest 20 ms), every output
+is correct and no mark is abandoned (`mark_drains=0`). A relocation pause
+under stress still forwards the roots and reads up to 2-4 ms on this host;
+stress runs are a correctness tool, not a latency figure.
+
+## Parallel mutator follow-up
+
+On Linux x86-64, the allocation stall timers cover the allocating thread's
+elapsed wait. A finish rendezvous that takes place during that wait also
+appears in the pause histogram and in `max_finish_ns`. The two totals can
+overlap. The relocation pause begins after the earlier cycle and its
+reclamation have completed.
+
+`bash docs/gc/repro/mutator-scaling.sh 80000000` checks the result of a fixed
+amount of managed computation split among 1, 2 and 8 mutators. One run on
+WSL with 24 logical CPUs available took 0.73 s, 0.39 s and 0.16 s
+respectively. Process CPU use was 101%, 191% and 629%. This experiment
+measures managed computation and does not report allocation throughput
+or pause percentiles.
+
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's
@@ -344,12 +383,12 @@ noise (15-18 us and 19-23 us in both builds).
   the three larger workloads (see the update above; it was about six times
   lower). The workloads are few and all of one kind; this is not a
   benchmark suite.
-- A collection that arrives while the previous phase is unfinished still
-  completes it inside the pause, and one that overtakes a mark cycle
-  abandons it (`mark_drains` counts those); the allocation assists exist
-  to keep both from happening, and did in every run recorded here, but
-  nothing proves they always do. `--gc-stress` still completes a phase at
-  every allocation, by design.
+- A collection that arrives while the previous phase is unfinished
+  completes it, and the mark, in an allocation stall before its pause
+  (section above). A stall is bounded by the live data, not by time: the
+  allocating thread waits until the work is done, as in ZGC, but the
+  allocation assists normally leave nothing for it (`stalls=0` in every
+  run recorded here without `--gc-stress`).
 - Allocation assists are pauses bounded by object count (64 relocated or
   256 traced), not by time. Each costs about 6 us before it does any work,
   and where they run (`latency-live-burst`) they are the largest samples

@@ -7,10 +7,9 @@
 //! evacuated pages and their metadata for the next flip. Shared referents are
 //! copied once: the dead source header is turned into a forwarding record.
 use super::{
-    CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_ALLOC_SIZE,
-    RT_ALLOC_TAG, RT_COLLECTING, RT_COLLECTIONS, RT_CTX, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS,
-    RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SAVED_DESCRIPTOR, RT_SAVED_ELEMENTS, RT_SAVED_SIZE,
-    RT_SAVED_TAG, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
+    CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_COLLECTIONS,
+    RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE,
+    RT_SPACE_END, d, imm, lea_rt, root_step,
 };
 use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -33,7 +32,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     emit_phase(a, l);
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
-    let page_field = d(RT_REQUEST + offset_of!(AllocationRequest, page));
 
     // zero: V7 = address, V1 = qwords. Clobbers V0, V1, V7 only.
     let zero_loop = a.create_text_label();
@@ -53,41 +51,33 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // collect: V3 = runtime. Clobbers the caller-saved registers; the
     // interrupted allocation's size and element count are restored.
     a.bind_text_label(l.collect);
+    // The interrupted allocation's request is saved before anything copies:
+    // `forward` copies through alloc_raw, which overwrites the size, the
+    // shape tag and the request descriptor.
+    super::threads::ALLOC_SIZE.load(a, R::V0);
+    a.push_reg(R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, elements);
+    a.push_reg(R::V0);
+    super::threads::ALLOC_TAG.load(a, R::V0);
+    a.push_reg(R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, descriptor);
+    a.push_reg(R::V0);
+    // Work the previous cycle left is done before the pause, as a stall.
+    super::stall::emit(a, l);
     super::pause::begin(a, l);
+    super::threads::stop(a, l);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_SIZE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, elements);
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_ELEMENTS), R::V0);
-    // `forward` copies through alloc_raw, which overwrites the shape tag and
-    // the request descriptor; the interrupted allocation needs its own back.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_TAG));
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_TAG), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, descriptor);
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_DESCRIPTOR), R::V0);
-    // A relocation phase still open from the previous collection must
-    // complete before its spaces can flip again.
+    // The stall completed the previous phase and its reclamation; the worker
+    // cannot have opened new work since. These are the fallback for a
+    // collection that reaches here some other way.
     a.call_label(l.finish);
-    // The space about to become to-space must be reclaimed by now; the
-    // mutator completes whatever the background job has not reached.
     a.call_label(l.reclaim_all);
-    // A mark cycle ends here: the mutator finishes what the worker left.
+    // A mark cycle ends here; the stall completed it.
     super::mark::drain(a, l);
     clear_scratch(a, l);
-    // Close the allocating page: it belongs to the space being evacuated.
-    let closed = a.create_text_label();
-    a.load_ptr_disp32(R::V6, R::V3, page_field);
-    a.test_reg_reg(R::V6, R::V6);
-    a.jcc_label(C::Equal, closed);
-    lea_rt(a, R::V7, RT_CTX);
-    a.mov_imm64(R::V2, 1);
-    a.call_label(l.tlab_page);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, page_field, R::V0);
-    a.bind_text_label(closed);
+    // The mutators' allocation pages belong to the space being evacuated.
+    super::threads::close_all_tlabs(a, l);
 
     // Flip: remember from-space, allocate from the other half. Pages
     // [space_base, next_page) were bound by the TLAB, [copy_low,
@@ -195,8 +185,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // Objects promoted from here on are scanned by the Cheney pass.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
 
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
@@ -223,20 +211,19 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::worker::open_phase(a, l);
     clear_scratch(a, l);
 
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTIONS), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_SIZE));
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_SIZE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_ELEMENTS));
-    a.store_ptr_disp32(R::V3, elements, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_TAG));
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_TAG), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_DESCRIPTOR));
+    a.pop_reg(R::V0);
     a.store_ptr_disp32(R::V3, descriptor, R::V0);
+    a.pop_reg(R::V0);
+    super::threads::ALLOC_TAG.store(a, R::V0);
+    a.pop_reg(R::V0);
+    a.store_ptr_disp32(R::V3, elements, R::V0);
+    a.pop_reg(R::V0);
+    super::threads::ALLOC_SIZE.store(a, R::V0);
     super::worker::unlock(a, l);
+    super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
 }
@@ -253,13 +240,9 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::worker::quantum_handoff(a, l);
     let more = a.create_text_label();
     super::pause::begin(a, l);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
     a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, more);
     a.call_label(l.finish);
@@ -287,10 +270,10 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
+    super::threads::stop(a, l);
     a.mov_imm64(R::V0, u64::MAX);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    super::scan::rewind_chain_a(a);
     a.call_label(l.cheney);
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
@@ -317,7 +300,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         super::RT_RY_HI,
         super::RT_RO_LO,
         super::RT_RO_HI,
-        RT_COLLECTING,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
@@ -336,6 +318,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             a.store_ptr_disp32(R::V3, d(part), R::V0);
         }
     }
+    super::threads::start(a, l);
     a.bind_text_label(closed);
     a.ret();
 }

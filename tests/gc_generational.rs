@@ -185,6 +185,15 @@ mod linux_x86_64 {
     /// Build `source` with `flags`, run it, and return the executable's
     /// output. The build itself must succeed.
     pub(super) fn build_and_run(tag: &str, flags: &[&str], source: &str) -> Output {
+        build_and_run_with_timeout(tag, flags, source, None)
+    }
+
+    pub(super) fn build_and_run_with_timeout(
+        tag: &str,
+        flags: &[&str],
+        source: &str,
+        timeout: Option<std::time::Duration>,
+    ) -> Output {
         let source_path = write_source(tag, source);
         let output_path = temp_path(tag, "bin");
         let result = build(flags, &source_path, &output_path);
@@ -194,9 +203,31 @@ mod linux_x86_64 {
             "native build with {flags:?} should succeed\nstderr:\n{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let run = Command::new(&output_path)
-            .output()
-            .expect("compiled binary should run");
+        let mut command = Command::new(&output_path);
+        let run = if let Some(timeout) = timeout {
+            use std::process::Stdio;
+            use std::time::{Duration, Instant};
+            let mut child = command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("compiled binary should run");
+            let deadline = Instant::now() + timeout;
+            while child.try_wait().expect("poll compiled binary").is_none() {
+                if Instant::now() >= deadline {
+                    child.kill().expect("stop timed-out binary");
+                    child.wait().expect("reap timed-out binary");
+                    let _ = fs::remove_file(&output_path);
+                    panic!("compiled binary timed out: {tag}, {flags:?}");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child
+                .wait_with_output()
+                .expect("read compiled binary output")
+        } else {
+            command.output().expect("compiled binary should run")
+        };
         let _ = fs::remove_file(&output_path);
         run
     }

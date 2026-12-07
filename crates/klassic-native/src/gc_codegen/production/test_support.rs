@@ -61,6 +61,7 @@ pub(crate) struct HarnessLabels<T> {
     pub mark_loop: T,
     pub lock: T,
     pub unlock: T,
+    pub cheney: T,
 }
 
 pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
@@ -77,7 +78,26 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         mark_loop: w.mark_loop,
         lock: w.lock,
         unlock: w.unlock,
+        cheney: l.cheney,
     }
+}
+
+/// Model the interval after a concurrent promotion reserved Old space but
+/// before it published a descriptor. V0 reports the scan's completion bit.
+pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+) {
+    let top = d(super::RT_OLD_TOP);
+    a.load_ptr_disp32(R::V1, R::V3, top);
+    a.push_reg(R::V1);
+    a.add_reg_imm32(R::V1, super::copy::HEADER + 64);
+    a.store_ptr_disp32(R::V3, top, R::V1);
+    a.mov_imm64(R::V1, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V1);
+    a.call_label(l.cheney);
+    a.pop_reg(R::V1);
+    a.store_ptr_disp32(R::V3, top, R::V1);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0

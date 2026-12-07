@@ -7,17 +7,17 @@
 //! with `FWD16` in the color bits). The winner's copy is the object; a loser
 //! turns its tentative copy into a raw-bytes filler (never traced again) and
 //! answers the winner's reference. Young copies of the mutator go through
-//! its TLAB (`alloc_raw`); the worker bump-allocates in private to-space
+//! its TLAB (`alloc_copy`); the worker bump-allocates in private to-space
 //! pages taken from the top of the semispace (`bounds` CAS) and publishes
 //! each header itself. Promotions reserve Old space with a CAS on
 //! `old_top` and write the descriptor last, so a scanner of the promoted
 //! range never parses a half-written header.
+use super::threads::{self, Word};
 use super::{
-    HEAP_BYTES, L, Labels, OLD_HALF, RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_BOUNDS, RT_COPY_LOW, RT_FULL,
-    RT_HEAP_BASE, RT_M_COPYING, RT_MARK_VALID, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SCAN_NEW, RT_SCAN_OLD,
-    RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC,
-    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
+    HEAP_BYTES, L, Labels, OLD_HALF, RT_BOUNDS, RT_COPY_LOW, RT_FULL, RT_HEAP_BASE, RT_MARK_VALID,
+    RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO,
+    RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
+    RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
 };
 use crate::gc_abi::{AllocationPage, MarkRecord, OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -49,9 +49,7 @@ pub(super) fn forward_target<E: PortableAsm>(a: &mut E, reg: R, scratch: R) {
 
 /// `[V3 + offset] += 1`.
 pub(super) fn bump<E: PortableAsm>(a: &mut E, offset: usize, scratch: R) {
-    a.load_ptr_disp32(scratch, R::V3, d(offset));
-    a.add_reg_imm32(scratch, 1);
-    a.store_ptr_disp32(R::V3, d(offset), scratch);
+    a.increment_shared_word(R::V3, d(offset), scratch);
 }
 
 /// `dst = max(16, round_up(payload, 16)) + header` for `payload` bytes.
@@ -71,9 +69,9 @@ fn footprint<E: PortableAsm>(a: &mut E, dst: R, payload: R) {
 struct Copier<T> {
     entry: T,
     worker: bool,
-    src: usize,
-    new: usize,
-    desc: usize,
+    src: Word,
+    new: Word,
+    desc: Word,
     promoted: usize,
     unmarked: usize,
     copies: usize,
@@ -87,10 +85,10 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
         &Copier {
             entry: l.forward,
             worker: false,
-            src: RT_SCAN_OLD,
-            new: RT_SCAN_NEW,
+            src: threads::COPY_SOURCE,
+            new: threads::COPY_TARGET,
             // alloc_raw reads the shape tag here; descriptor ids equal tags.
-            desc: RT_ALLOC_TAG,
+            desc: threads::ALLOC_TAG,
             promoted: RT_PROMOTED,
             unmarked: RT_UNMARKED,
             copies: RT_MUTATOR_COPIES,
@@ -104,9 +102,9 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
             &Copier {
                 entry: w.wforward,
                 worker: true,
-                src: RT_W_SRC,
-                new: RT_W_NEW,
-                desc: RT_W_DESC,
+                src: Word::shared(RT_W_SRC),
+                new: Word::shared(RT_W_NEW),
+                desc: Word::shared(RT_W_DESC),
                 promoted: RT_W_PROMOTED,
                 unmarked: RT_W_UNMARKED,
                 copies: RT_WORKER_COPIES,
@@ -168,8 +166,8 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     forward_target(a, R::V0, R::V1);
     a.ret();
     a.bind_text_label(copy);
-    a.store_ptr_disp32(R::V3, d(c.src), R::V0);
-    a.store_ptr_disp32(R::V3, d(c.desc), R::V1);
+    c.src.store(a, R::V0);
+    c.desc.store(a, R::V1);
     if concurrent {
         unmarked_check(a, c.unmarked);
     }
@@ -206,11 +204,60 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     }
     a.jmp_label(claim);
     a.bind_text_label(overflow);
-    a.load_ptr_disp32(R::V0, R::V3, d(c.src));
-    a.bind_text_label(promote);
-    promote_copy(a, l, c, concurrent);
+    a.jmp_label(promote);
     a.bind_text_label(claim);
-    emit_claim(a, c, concurrent);
+    emit_claim(a, c, concurrent, false);
+
+    a.bind_text_label(promote);
+    if let Some(w) = &l.worker {
+        let retry = a.create_text_label();
+        let held = a.create_text_label();
+        let needs_copy = a.create_text_label();
+        promotion_lock_address(a, c);
+        a.mov_imm64(R::V6, 1);
+        a.bind_text_label(retry);
+        a.mov_imm64(R::V0, 0);
+        a.atomic_compare_exchange(R::V7, R::V6);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, held);
+        a.call_label(w.hooks.relax);
+        a.jmp_label(retry);
+        a.bind_text_label(held);
+        // A competing promotion may already have filled the destination
+        // space with this object. Reuse that copy before reserving bytes.
+        c.src.load(a, R::V0);
+        a.load_ptr_disp32(R::V1, R::V0, DESCRIPTOR);
+        unless_forwarded(a, R::V1, R::V2, needs_copy);
+        a.mov_reg_reg(R::V0, R::V1);
+        copy_done(a, c);
+        promotion_unlock(a, c);
+        forward_target(a, R::V0, R::V1);
+        a.ret();
+        a.bind_text_label(needs_copy);
+    }
+    c.src.load(a, R::V0);
+    promote_copy(a, l, c, concurrent);
+    emit_claim(a, c, concurrent, concurrent);
+}
+
+/// A stripe shares Old reservation ownership between concurrent promoters
+/// of the same source without serializing the Young copy paths.
+fn promotion_lock_address<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    c.src.load(a, R::V7);
+    a.mov_reg_reg(R::V8, R::V7);
+    a.shr_reg_imm8(R::V7, 4);
+    a.shr_reg_imm8(R::V8, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.xor_reg_reg(R::V7, R::V8);
+    a.and_reg_imm32(R::V7, 63);
+    a.shl_reg_imm8(R::V7, 3);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, d(super::RT_PROMOTE_LOCKS));
+}
+
+fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    promotion_lock_address(a, c);
+    a.mov_imm64(R::V8, 0);
+    a.atomic_store_release(R::V7, R::V8);
 }
 
 /// With a valid mark: count a copied object the mark did not reach (an
@@ -246,21 +293,16 @@ fn mutator_young_copy<E: PortableAsm>(
     c: &Copier<E::TextLabel>,
     overflow: E::TextLabel,
 ) {
-    if l.worker.is_some() {
-        // Before alloc_raw publishes the slot: see `scan::copy_in_flight`.
-        a.mov_imm64(R::V1, 1);
-        a.store_ptr_disp32(R::V3, d(RT_M_COPYING), R::V1);
-    }
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_SIZE), R::V1);
-    a.call_label(l.alloc_raw);
+    super::threads::ALLOC_SIZE.store(a, R::V1);
+    a.call_label(l.alloc_copy);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, overflow);
     a.mov_reg_reg(R::V7, R::V0);
     a.push_reg(R::V0);
     a.push_reg(R::V0);
-    a.load_ptr_disp32(R::V6, R::V3, d(c.src));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_ALLOC_SIZE));
+    c.src.load(a, R::V6);
+    super::threads::ALLOC_SIZE.load(a, R::V1);
     a.rep_movsb();
     // The copy has survived once: it carries the shared age-1 record.
     a.pop_reg(R::V1);
@@ -268,8 +310,8 @@ fn mutator_young_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V3);
     a.add_reg_imm32(R::V2, d(RT_SURVIVOR));
     a.store_ptr_disp32(R::V1, MARK_RECORD, R::V2);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_LAST_REF));
-    a.store_ptr_disp32(R::V3, d(c.new), R::V0);
+    super::threads::LAST_REF.load(a, R::V0);
+    c.new.store(a, R::V0);
 }
 
 /// Worker Young copy: bump-allocate in the worker's private to-space page
@@ -282,7 +324,7 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     let retry = a.create_text_label();
     let have = a.create_text_label();
     a.bind_text_label(fit);
-    a.load_ptr_disp32(R::V0, R::V3, d(c.src));
+    c.src.load(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
     footprint(a, R::V2, R::V1);
     a.load_ptr_disp32(R::V6, R::V3, d(RT_W_TOP));
@@ -326,7 +368,7 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     // V6 = header offset, V7 = end offset, V1 = payload bytes.
     a.bind_text_label(have);
     a.store_ptr_disp32(R::V3, d(RT_W_TOP), R::V7);
-    a.store_ptr_disp32(R::V3, d(c.new), R::V6);
+    c.new.store(a, R::V6);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V1);
@@ -337,12 +379,12 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, state)), R::V2);
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
-    a.load_ptr_disp32(R::V6, R::V3, d(c.src));
+    c.src.load(a, R::V6);
     a.rep_movsb();
-    a.load_ptr_disp32(R::V6, R::V3, d(c.new));
+    c.new.load(a, R::V6);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    a.load_ptr_disp32(R::V2, R::V3, d(c.desc));
+    c.desc.load(a, R::V2);
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)), R::V2);
     a.load_ptr_disp32(R::V9, R::V3, d(RT_W_PAGE));
     a.load_ptr_disp32(R::V0, R::V3, d(RT_W_TOP));
@@ -352,7 +394,7 @@ fn worker_young_copy<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, overfl
     a.shl_reg_imm8(R::V6, 16);
     a.mov_imm64(R::V2, color());
     a.or_reg_reg(R::V6, R::V2);
-    a.store_ptr_disp32(R::V3, d(c.new), R::V6);
+    c.new.store(a, R::V6);
 }
 
 /// Promotion: reserve Old space (CAS with a worker), write a published
@@ -384,9 +426,7 @@ fn promote_copy<E: PortableAsm>(
     } else {
         a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V7);
     }
-    a.load_ptr_disp32(R::V8, R::V3, d(c.promoted));
-    a.add_reg_reg(R::V8, R::V2);
-    a.store_ptr_disp32(R::V3, d(c.promoted), R::V8);
+    a.add_shared_word(R::V3, d(c.promoted), R::V2, R::V8);
     // V8 = header address, V6 = header offset.
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
@@ -397,65 +437,87 @@ fn promote_copy<E: PortableAsm>(
     a.shl_reg_imm8(R::V6, 16);
     a.mov_imm64(R::V2, color());
     a.or_reg_reg(R::V6, R::V2);
-    a.store_ptr_disp32(R::V3, d(c.new), R::V6);
+    c.new.store(a, R::V6);
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
-    a.load_ptr_disp32(R::V6, R::V3, d(c.src));
+    c.src.load(a, R::V6);
     a.rep_movsb();
-    a.load_ptr_disp32(R::V7, R::V3, d(c.new));
+    c.new.load(a, R::V7);
     a.shr_reg_imm8(R::V7, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(c.desc));
-    a.store_ptr_disp32(R::V7, DESCRIPTOR, R::V2);
+    c.desc.load(a, R::V2);
+    a.add_reg_imm32(R::V7, DESCRIPTOR);
+    a.atomic_store_release(R::V7, R::V2);
 }
 
 /// Claim the source for the copy in `new` (CAS with a worker, a plain
 /// forwarding store without). A lost race turns the copy into a filler and
 /// answers the winner's bits.
-fn emit_claim<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, concurrent: bool) {
+fn emit_claim<E: PortableAsm>(
+    a: &mut E,
+    c: &Copier<E::TextLabel>,
+    concurrent: bool,
+    promoted: bool,
+) {
     let lost = concurrent.then(|| a.create_text_label());
-    a.load_ptr_disp32(R::V6, R::V3, d(c.new));
+    c.new.load(a, R::V6);
     a.and_reg_imm32(R::V6, -0x10000);
     a.mov_imm64(R::V1, FWD16 as u64);
     a.or_reg_reg(R::V6, R::V1);
-    a.load_ptr_disp32(R::V7, R::V3, d(c.src));
+    c.src.load(a, R::V7);
     a.add_reg_imm32(R::V7, DESCRIPTOR);
     if concurrent {
-        a.load_ptr_disp32(R::V0, R::V3, d(c.desc));
+        c.desc.load(a, R::V0);
         a.atomic_compare_exchange(R::V7, R::V6);
-        a.load_ptr_disp32(R::V1, R::V3, d(c.desc));
+        c.desc.load(a, R::V1);
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::NotEqual, lost.expect("concurrent claim"));
     } else {
         a.store_ptr_disp32(R::V7, 0, R::V6);
     }
     bump(a, c.copies, R::V1);
-    copy_done(a, c, concurrent);
-    a.load_ptr_disp32(R::V0, R::V3, d(c.new));
+    copy_done(a, c);
+    if promoted {
+        promotion_unlock(a, c);
+    }
+    c.new.load(a, R::V0);
     a.ret();
     if let Some(lost) = lost {
         // V0 = the winner's forwarding word.
         a.bind_text_label(lost);
         a.mov_reg_reg(R::V2, R::V0);
-        a.load_ptr_disp32(R::V1, R::V3, d(c.new));
+        c.new.load(a, R::V1);
         a.shr_reg_imm8(R::V1, 16);
         a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V1, R::V6);
         a.mov_imm64(R::V6, 1);
         a.store_ptr_disp32(R::V1, DESCRIPTOR, R::V6);
         bump(a, c.lost, R::V1);
-        copy_done(a, c, concurrent);
+        copy_done(a, c);
+        if promoted {
+            promotion_unlock(a, c);
+        }
         a.mov_reg_reg(R::V0, R::V2);
         forward_target(a, R::V0, R::V1);
         a.ret();
     }
 }
 
-/// The mutator's copy (or filler) is complete: the CAS above ordered it.
-fn copy_done<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, concurrent: bool) {
-    if concurrent && !c.worker {
-        a.mov_imm64(R::V1, 0);
-        a.store_ptr_disp32(R::V3, d(RT_M_COPYING), R::V1);
+/// Publish a mutator's completed Young copy (or filler) to the page scan.
+/// A zero or one means it reserved no bytes in the TLAB.
+fn copy_done<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    if c.worker {
+        return;
     }
+    let done = a.create_text_label();
+    threads::COPY_TOP.load(a, R::V1);
+    a.cmp_reg_imm8(R::V1, 2);
+    a.jcc_label(C::Below, done);
+    threads::TLAB_PAGE.load(a, R::V7);
+    a.add_reg_imm32(R::V7, d(offset_of!(AllocationPage, allocated_top)));
+    a.atomic_store_release(R::V7, R::V1);
+    a.bind_text_label(done);
+    a.mov_imm64(R::V1, 0);
+    threads::COPY_TOP.store(a, R::V1);
 }

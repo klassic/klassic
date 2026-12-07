@@ -218,6 +218,10 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.add_reg_imm32(R::V0, imm(PAGES));
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
     a.load_ptr_disp32(R::V0, R::V9, cursor);
+    a.mov_reg_reg(R::V7, R::V0);
+    super::scan::top_slot(a, R::V7);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V7, d(super::RT_CHAIN_A_TOP), R::V1);
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V9, cursor, R::V0);
     a.jmp_label(top);

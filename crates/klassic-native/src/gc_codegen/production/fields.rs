@@ -85,8 +85,6 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     for reg in [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11] {
         a.push_reg(reg);
     }
-    a.mov_imm64(R::V2, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V2);
     a.shl_reg_imm8(R::V1, 16);
     a.mov_imm64(R::V2, super::color());
     a.or_reg_reg(R::V1, R::V2);
@@ -95,11 +93,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(super::RT_COLLECTING), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEALED));
-    a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_HEALED), R::V1);
+    a.increment_shared_word(R::V3, d(super::RT_HEALED), R::V1);
     for reg in [R::V11, R::V10, R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
     }
@@ -136,27 +130,36 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.push_reg(R::V3);
     load_runtime(a, runtime);
     if let Some(w) = &l.worker {
-        let satb_done = a.create_text_label();
+        let direct = a.create_text_label();
+        let store = a.create_text_label();
+        let stored = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, satb_done);
-        a.load_ptr_disp32(R::V0, R::V7, 0);
-        heap_offset(a, R::V0, R::V2, satb_done);
+        a.jcc_label(C::Equal, direct);
         for reg in [R::V6, R::V7, R::V8, R::V9] {
             a.push_reg(reg);
         }
+        // Serialize the SATB read and replacement with concurrent stores.
         a.call_label(w.lock);
+        a.load_ptr_disp32(R::V0, R::V7, 0);
+        heap_offset(a, R::V0, R::V2, store);
         a.call_label(w.mark_ref);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(RT_MARK_DONE), R::V0);
         super::worker::request_work(a);
-        a.call_label(w.unlock);
+        a.bind_text_label(store);
         for reg in [R::V9, R::V8, R::V7, R::V6] {
             a.pop_reg(reg);
         }
-        a.bind_text_label(satb_done);
+        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.call_label(w.unlock);
+        a.jmp_label(stored);
+        a.bind_text_label(direct);
+        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.bind_text_label(stored);
+    } else {
+        a.store_ptr_disp32(R::V7, 0, R::V6);
     }
-    a.store_ptr_disp32(R::V7, 0, R::V6);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);

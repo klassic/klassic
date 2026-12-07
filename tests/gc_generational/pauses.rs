@@ -159,6 +159,31 @@ fn lazily_relocated_frame_roots_survive_a_collection_at_every_allocation() {
 }
 
 #[test]
+fn work_left_from_the_previous_cycle_is_a_stall_not_a_pause() {
+    // Under stress every allocation collects while the previous phase is
+    // still open. The allocating thread finishes it (and the reclamation
+    // and mark it leads to) in short lock holds before the relocation
+    // pause, so that work is timed as a stall, and no mark is abandoned.
+    let (depth, rounds) = (300, 2000);
+    let source = deep_stack_program(depth, rounds);
+    let (stdout, stats) = run_logged(
+        "stall_stress",
+        &["--gc=generational", "--gc-log", "--gc-stress"],
+        &source,
+    );
+    assert_eq!(stdout, deep_stack_expected(depth, rounds));
+    assert!(stats["stalls"] >= rounds, "stats: {stats:?}");
+    assert!(stats["total_stall_ns"] > 0, "stats: {stats:?}");
+    assert!(
+        stats["max_stall_ns"] <= stats["total_stall_ns"],
+        "{stats:?}"
+    );
+    assert_eq!(stats["mark_drains"], 0, "stats: {stats:?}");
+    assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
+    assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+}
+
+#[test]
 fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
     // The first collection finds a whole semispace alive while the mutator
     // goes on building the tree. Survivors beyond half of to-space are
