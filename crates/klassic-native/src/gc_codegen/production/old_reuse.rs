@@ -91,6 +91,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     let size = a.create_text_label();
     let finished = a.create_text_label();
     let fits = a.create_text_label();
+    let budget_ready = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V8, R::V3, d(CURSOR));
     a.load_ptr_disp32(R::V0, R::V3, d(END));
@@ -126,6 +127,19 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.load_ptr_disp32(R::V1, R::V9, PAYLOAD);
     a.add_reg_imm32(R::V1, 15);
     a.and_reg_imm32(R::V1, -16);
+    if l.discard_payload.is_some() {
+        let started = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(ZEROED));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, started);
+        // This extent may have been physically discarded before it entered
+        // the pool. Clearing it faults pages in, so let stage 8 discard them
+        // again during this job.
+        a.push_reg(R::V1);
+        forget_discarded_pages(a, R::V2, R::V1);
+        a.pop_reg(R::V1);
+        a.bind_text_label(started);
+    }
     a.shr_reg_imm8(R::V1, 3);
     a.load_ptr_disp32(R::V7, R::V3, d(ZEROED));
     a.sub_reg_reg(R::V1, R::V7);
@@ -135,6 +149,10 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RC_BUDGET));
+    a.cmp_reg_imm32(R::V2, super::reclaim::WORKER_CHUNK as i32);
+    a.jcc_label(C::Below, budget_ready);
+    a.mov_imm64(R::V2, super::reclaim::WORKER_CHUNK);
+    a.bind_text_label(budget_ready);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, fits);
     a.mov_reg_reg(R::V1, R::V2);
@@ -213,23 +231,23 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.load_ptr_disp32(R::V0, R::V8, EXTENTS);
     a.store_ptr_disp32(R::V1, EXTENTS, R::V0);
     if l.discard_payload.is_some() {
-        forget_discarded_pages(a);
+        forget_discarded_pages(a, R::V6, R::V2);
     }
     copy::bump(a, REUSED, R::V0);
     a.jmp_label(found);
     a.bind_text_label(miss);
 }
 
-/// Clear the discard stamps of the pages the caller will write. V6 is the
-/// header offset and V2 its footprint, both preserved.
-fn forget_discarded_pages<E: PortableAsm>(a: &mut E) {
+/// Clear the discard stamps of the pages the caller will write.
+/// Clobbers V0, V1, V7 and V9.
+fn forget_discarded_pages<E: PortableAsm>(a: &mut E, start: R, bytes: R) {
     let page = a.create_text_label();
-    a.mov_reg_reg(R::V7, R::V6);
+    a.mov_reg_reg(R::V7, start);
     a.sub_reg_imm32(R::V7, YOUNG_END as i32);
-    a.mov_reg_reg(R::V8, R::V7);
-    a.add_reg_reg(R::V8, R::V2);
-    a.sub_reg_imm8(R::V8, 1);
-    for reg in [R::V7, R::V8] {
+    a.mov_reg_reg(R::V9, R::V7);
+    a.add_reg_reg(R::V9, bytes);
+    a.sub_reg_imm8(R::V9, 1);
+    for reg in [R::V7, R::V9] {
         a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
         a.shl_reg_imm8(reg, 3);
     }
@@ -239,6 +257,6 @@ fn forget_discarded_pages<E: PortableAsm>(a: &mut E) {
     a.add_reg_reg(R::V1, R::V7);
     a.store_ptr_disp32(R::V1, L.old_discards as i32, R::V0);
     a.add_reg_imm32(R::V7, 8);
-    a.cmp_reg_reg(R::V8, R::V7);
+    a.cmp_reg_reg(R::V9, R::V7);
     a.jcc_label(C::AboveOrEqual, page);
 }

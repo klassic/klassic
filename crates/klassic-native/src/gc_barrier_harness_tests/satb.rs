@@ -94,6 +94,42 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
+fn old_reuse_discards_a_newly_prepared_extent_again() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const BYTES: u64 = HEAP_PAGE_BYTES * 2;
+        const POOL_SIZE: u32 = 16;
+        fn mark_and_reclaim(h: &mut H) {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+
+        let mut h = H::begin(g);
+        for _ in 0..=POOL_SIZE {
+            h.alloc(1, BYTES, A);
+        }
+        mark_and_reclaim(&mut h);
+        h.report_counter("initial_discard", Counter::DiscardedDeadOldBytes);
+
+        // Consume and keep the earlier candidates. The first mark discarded
+        // the final extent's continuation even though the pool was full.
+        for slot in 0..POOL_SIZE {
+            h.alloc(1, BYTES, slot);
+            h.root(slot);
+        }
+        mark_and_reclaim(&mut h);
+        h.report_counter("later_discard", Counter::DiscardedDeadOldBytes);
+    }
+    let output = super::run_with_discard(probe);
+    let initial = output.get("initial_discard");
+    let later = output.get("later_discard");
+    assert!(initial >= HEAP_PAGE_BYTES as i64 * 17);
+    assert_eq!(later - initial, HEAP_PAGE_BYTES as i64);
+}
+
+#[test]
 fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
     const DEAD_HANDLE: u32 = 4;
     const LIVE_HANDLE: u32 = 5;

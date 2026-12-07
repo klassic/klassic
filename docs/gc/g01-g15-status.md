@@ -92,7 +92,7 @@ of up to 16 dead extents in bounded quanta. A later exact-size RawBytes
 allocation can consume an extent with a fresh object identity while keeping
 the arena's headers and footprints walkable. Full flips invalidate the pool.
 Repeated marks leave previously cleared payloads cold, and Linux clears
-discard stamps only on pages repopulated by an allocation. The collector
+discard stamps only on pages written by preparation or allocation. The collector
 reports reuse in `old_reused_allocations`.
 
 On the shared WSL machine on 2026-12-07, the 1, 2 and 8 mutator allocation

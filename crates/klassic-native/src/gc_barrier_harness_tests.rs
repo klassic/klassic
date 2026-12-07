@@ -381,7 +381,14 @@ pub(super) fn run(
     arg: u64,
     worker_thread: bool,
 ) -> Observed {
-    let output = run_output(body, arg, worker_thread, false);
+    observe(run_output(body, arg, worker_thread, false))
+}
+
+fn run_with_discard(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+    observe(run_configured(body, 0, false, false, true))
+}
+
+fn observe(output: std::process::Output) -> Observed {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
         eprintln!("--- harness output ---\n{text}");
@@ -406,6 +413,16 @@ fn run_output(
     worker_thread: bool,
     verify: bool,
 ) -> std::process::Output {
+    run_configured(body, arg, worker_thread, verify, false)
+}
+
+fn run_configured(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+    discard: bool,
+) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
@@ -413,6 +430,7 @@ fn run_output(
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
     generator.gc_verify = verify;
+    generator.gc_discard_retired = discard;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,
