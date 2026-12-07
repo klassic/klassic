@@ -53,32 +53,7 @@ fn pair(index: usize) -> (i32, i32) {
 /// In `finish` (V3 = runtime, lock held): describe the space the phase
 /// just evacuated. Clobbers V0, V1, V2.
 pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    // The TLAB's pages [from_base, from_end).
-    let (cursor, limit) = pair(0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.store_ptr_disp32(R::V3, cursor, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_END));
-    a.store_ptr_disp32(R::V3, limit, R::V0);
-    // The worker's pages [from_copy_low, from_base + HALF).
-    let (cursor, limit) = pair(1);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FROM_COPY_LOW));
-    a.store_ptr_disp32(R::V3, cursor, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.add_reg_imm32(R::V0, imm(HALF));
-    a.store_ptr_disp32(R::V3, limit, R::V0);
-    // The used part of from-space's mark arena (168 B = 21 qwords each).
-    let (cursor, limit) = pair(2);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    arena(a, R::V2, R::V0);
-    a.store_ptr_disp32(R::V3, cursor, R::V2);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FROM_MARKS));
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 4);
-    a.mov_reg_reg(R::V2, R::V1);
-    a.shl_reg_imm8(R::V2, 2);
-    a.add_reg_reg(R::V1, R::V0);
-    a.add_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, limit, R::V1);
+    open_young_ranges(a);
     // After a full collection the old Old half is garbage: zero it so the
     // next flip bump-allocates over clean memory (padding compares equal).
     let (cursor, limit) = pair(3);
@@ -177,6 +152,49 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
+}
+
+fn open_young_ranges<E: PortableAsm>(a: &mut E) {
+    let flip = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, flip);
+    a.mov_imm64(R::V0, 0);
+    for index in 0..3 {
+        let (cursor, limit) = pair(index);
+        a.store_ptr_disp32(R::V3, cursor, R::V0);
+        a.store_ptr_disp32(R::V3, limit, R::V0);
+    }
+    a.jmp_label(done);
+    a.bind_text_label(flip);
+    // The TLAB's pages [from_base, from_end).
+    let (cursor, limit) = pair(0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
+    a.store_ptr_disp32(R::V3, cursor, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_END));
+    a.store_ptr_disp32(R::V3, limit, R::V0);
+    // The worker's pages [from_copy_low, from_base + HALF).
+    let (cursor, limit) = pair(1);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FROM_COPY_LOW));
+    a.store_ptr_disp32(R::V3, cursor, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
+    a.add_reg_imm32(R::V0, imm(HALF));
+    a.store_ptr_disp32(R::V3, limit, R::V0);
+    // The used part of from-space's mark arena (168 B = 21 qwords each).
+    let (cursor, limit) = pair(2);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
+    arena(a, R::V2, R::V0);
+    a.store_ptr_disp32(R::V3, cursor, R::V2);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FROM_MARKS));
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 4);
+    a.mov_reg_reg(R::V2, R::V1);
+    a.shl_reg_imm8(R::V2, 2);
+    a.add_reg_reg(R::V1, R::V0);
+    a.add_reg_reg(R::V1, R::V2);
+    a.store_ptr_disp32(R::V3, limit, R::V1);
+    a.bind_text_label(done);
 }
 
 fn open_inbound_range<E: PortableAsm>(a: &mut E) {
@@ -450,10 +468,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.add_reg_imm32(R::V0, imm(PAGES));
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
     a.load_ptr_disp32(R::V0, R::V9, cursor);
-    a.mov_reg_reg(R::V7, R::V0);
-    super::scan::top_slot(a, R::V7);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V7, d(super::RT_CHAIN_A_TOP), R::V1);
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V9, cursor, R::V0);
     a.jmp_label(top);

@@ -66,8 +66,9 @@ def main():
             raise RuntimeError(f"unexpected workload output in run {run}: {stdout!r}")
         with log.open(encoding="utf-8") as stderr:
             summary = json.loads(next(stderr))
+        young = summary["collections"] - summary["full_collections"]
         if (
-            summary["remset_flips"] == 0
+            young == 0
             or summary["mark_young_overlaps"] == 0
             or summary["unmarked_copied"] != 0
         ):
@@ -75,8 +76,9 @@ def main():
         logs.append(log)
         runs.append({
             "wall_seconds": elapsed,
-            "young_collections": summary["remset_flips"],
+            "young_collections": young,
             "full_collections": summary["full_collections"],
+            "old_only_collections": summary.get("old_only_collections", 0),
             "mark_young_overlaps": summary["mark_young_overlaps"],
             "allocation_stalls": summary["stalls"],
             "max_stall_ns": summary["max_stall_ns"],

@@ -157,6 +157,7 @@ pub(super) const RT_PAUSE_REQUESTED: usize = offset_of!(Runtime, pause_requested
 pub(super) const RT_LIVE_THREADS: usize = offset_of!(Runtime, live_threads);
 pub(super) const RT_THREADS: usize = offset_of!(Runtime, threads);
 pub(super) const RT_CHAIN_A_TOP: usize = offset_of!(Runtime, chain_a_top);
+pub(super) const RT_CHAIN_A_EPOCH: usize = offset_of!(Runtime, chain_a_epoch);
 pub(super) const RT_THREAD_HIGH: usize = offset_of!(Runtime, thread_high);
 pub(super) const RT_WEAK_LEN: usize = offset_of!(Runtime, weak_len);
 pub(super) const RT_WEAK_FREE: usize = offset_of!(Runtime, weak_free);

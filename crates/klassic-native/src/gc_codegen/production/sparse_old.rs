@@ -17,6 +17,8 @@ use std::mem::offset_of;
 pub(super) const READY: usize = offset_of!(Runtime, old_candidate_ready);
 /// Old bump frontier before opening the phase. Nonzero during sparse moves.
 pub(super) const LIMIT: usize = offset_of!(Runtime, old_sparse_limit);
+pub(super) const OLD_ONLY: usize = offset_of!(Runtime, old_only_phase);
+pub(super) const OLD_ONLY_COLLECTIONS: usize = offset_of!(Runtime, old_only_collections);
 pub(super) const RETIRED: usize = offset_of!(Runtime, old_sparse_retired);
 pub(super) const FREE: usize = offset_of!(Runtime, old_sparse_free);
 pub(super) const CYCLES: usize = offset_of!(Runtime, old_sparse_cycles);
@@ -52,9 +54,9 @@ pub(super) fn recyclable<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
-/// Under the relocation rendezvous, reserve space for both the selected
-/// bytes and the entire Young promotion bound. Copying stays lazy.
-pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+/// Under the relocation rendezvous, reserve space for the selected bytes
+/// and any concurrent Young promotion. Copying stays lazy.
+pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_flip: bool) {
     if l.worker.is_none() {
         return;
     }
@@ -72,8 +74,10 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_BASE));
     a.mov_reg_reg(R::V2, R::V0);
     a.sub_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_FROM_BYTES));
-    a.add_reg_reg(R::V2, R::V1);
+    if young_flip {
+        a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_FROM_BYTES));
+        a.add_reg_reg(R::V2, R::V1);
+    }
     a.load_ptr_disp32(R::V1, R::V3, d(reclaim::OLD_CANDIDATE_LIVE_BYTES));
     a.add_reg_reg(R::V2, R::V1);
     a.cmp_reg_imm32(R::V2, super::OLD_HALF as i32);
@@ -84,6 +88,32 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.add_reg_imm32(R::V0, PAGE);
     a.store_ptr_disp32(R::V3, d(RT_RO_HI), R::V0);
     super::old_inbound::open(a);
+    a.bind_text_label(done);
+}
+
+/// The allocation slow path owns the registry gate. Leave the candidate
+/// for a combined flip when a Young refill is already imminent.
+pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.worker.is_none() {
+        return;
+    }
+    let done = a.create_text_label();
+    for field in [READY, super::RT_WORKER_ALIVE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, done);
+    }
+    for field in [super::RT_PHASE_OPEN, super::RT_RC_STAGE, RT_MARK_ACTIVE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_COPY_LOW));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, 2);
+    a.jcc_label(C::Less, done);
+    a.call_label(l.collect_old);
     a.bind_text_label(done);
 }
 

@@ -207,32 +207,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // Objects promoted from here on are scanned by the Cheney pass.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
-    super::sparse_old::open(a, l);
-
-    // Frame roots are not evacuated here: the relocation scan visits the
-    // cells of every thread live now, concurrently with the mutators, and the
-    // root load barrier covers a cell it has not reached (`roots.rs`).
-    // Cell 0 is the scratch root, empty by now.
-    super::threads::snapshot(
-        a,
-        super::threads::TH_SNAP,
-        super::RT_ROOT_REC,
-        super::RT_ROOT_SCAN,
-    );
-    // Old fields that point into Young are roots of a Young collection:
-    // the relocation scan consumes the previous set from its start.
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
-    // Legacy shadow-stack targets still have raw slots to repair here.
-    a.call_label(l.literals);
-    // The pause ends here: to-space and promoted objects are scanned by the
-    // open relocation phase (allocation quanta, load barriers), and
-    // from-space is recycled when that phase finishes.
-    super::scan::emit_cheney_init(a);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
-    super::worker::open_phase(a, l);
-    clear_scratch(a, l);
+    super::sparse_old::open(a, l, true);
+    start_relocation(a, l);
 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
@@ -249,6 +225,80 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
+    emit_old_only(a, l);
+}
+
+/// Open a selected Old page without changing Young's spaces or TLABs.
+/// The allocation slow path holds the registry gate.
+fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    a.bind_text_label(l.collect_old);
+    if l.worker.is_none() {
+        a.ret();
+        return;
+    }
+    let done = a.create_text_label();
+    super::pause::begin(a, l);
+    super::threads::stop(a, l);
+    super::worker::lock(a, l);
+    // Recheck the allocator's hints under the lock. The candidate belongs
+    // to the preceding validated mark and its finished reclamation job.
+    for flag in [
+        super::RT_PHASE_OPEN,
+        super::RT_RC_STAGE,
+        super::RT_MARK_ACTIVE,
+        super::RT_MARK_VALID,
+        super::RT_FORCE_FULL,
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::sparse_old::open(a, l, false);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
+    a.call_label(l.flush_remembered);
+    // Old holders can move even though all their Young referents stay.
+    // Re-register kept slots and discover moved holders' new slot addresses.
+    super::remset::emit_flip(a);
+    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::weak::begin_relocation(a);
+    clear_scratch(a, l);
+    start_relocation(a, l);
+    a.bind_text_label(done);
+    super::worker::unlock(a, l);
+    super::threads::start(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+    a.ret();
+}
+
+fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    // Frame roots are not evacuated here: the relocation scan visits the
+    // cells of every thread live now, concurrently with the mutators, and the
+    // root load barrier covers a cell it has not reached (`roots.rs`).
+    // Cell 0 is the scratch root, empty by now.
+    super::threads::snapshot(
+        a,
+        super::threads::TH_SNAP,
+        super::RT_ROOT_REC,
+        super::RT_ROOT_SCAN,
+    );
+    // The relocation scan consumes the previous remembered set from its start.
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
+    // Legacy shadow-stack targets still have raw slots to repair here.
+    a.call_label(l.literals);
+    // The pause ends here: to-space and promoted objects are scanned by the
+    // open relocation phase (allocation quanta, load barriers), and
+    // from-space is recycled when that phase finishes.
+    super::scan::emit_cheney_init(a, l);
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
+    super::worker::open_phase(a, l);
+    clear_scratch(a, l);
 }
 
 /// Make cleared tail bytes available to the promotion reserve before the
@@ -354,6 +404,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // is not done here: it becomes a reclamation job that the worker, or
     // allocation quanta, complete before the next flip.
     super::reclaim::open_job(a, l);
+    let no_old_only = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, no_old_only);
+    super::copy::bump(a, super::sparse_old::OLD_ONLY_COLLECTIONS, R::V0);
+    super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 0);
+    a.bind_text_label(no_old_only);
     let no_full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);

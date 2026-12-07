@@ -776,6 +776,8 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     const SECOND: u32 = 15;
     const SECOND_FILLER: u32 = 16;
     const RAW_WORD: u32 = 17;
+    const DEAD_YOUNG: u32 = 18;
+    const DEAD_OLD_TARGET: u32 = 19;
 
     fn collect(h: &mut H) {
         emit_collection(h.g, &h.l);
@@ -838,18 +840,40 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.value(Src::Root(SOURCE));
         h.g.call_label(h.l.weak_new);
         h.keep(WEAK);
+        if mode == 4 {
+            // This surviving Young holder will have been scanned during
+            // the flip that prepares the Old candidate.
+            h.alloc(2, 16, YOUNG_HOLDER);
+            h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
+            h.root(YOUNG_HOLDER);
+            h.load_address(Src::Raw(DEAD_HOLDER), 0);
+            h.keep(DEAD_OLD_TARGET);
+        }
         h.mark_start();
         h.drain_marks();
         collect(&mut h);
         h.report_counter("candidate", Counter::OldCandidatePage);
 
-        h.alloc(2, 16, YOUNG_HOLDER);
-        h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
-        h.root(YOUNG_HOLDER);
+        if mode == 4 {
+            h.report("young_before", |h| h.value(Src::Root(YOUNG_HOLDER)));
+            h.report_counter("young_cycles_before", Counter::Collections);
+            // Leave a stale edge in a dead Young record. Old-only repair
+            // must clear it even though Young objects stay in place.
+            h.alloc(2, 16, DEAD_YOUNG);
+            h.store(Src::Raw(DEAD_YOUNG), 0, Src::Raw(DEAD_OLD_TARGET), true);
+        } else {
+            h.alloc(2, 16, YOUNG_HOLDER);
+            h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
+            h.root(YOUNG_HOLDER);
+        }
         h.alloc(2, 16, CHILD);
         h.set_scalar(Src::Raw(CHILD), 0, 83);
         h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
-        emit_collection(h.g, &h.l);
+        if mode == 4 {
+            h.g.call_label(h.l.collect_old);
+        } else {
+            emit_collection(h.g, &h.l);
+        }
         h.store(Src::Root(HOLDER), 160, Src::Raw(BEFORE), true);
         h.report("barriered", |h| h.load_barriered(Src::Root(HOLDER), 1));
         h.report("during", |h| h.value(Src::Root(SOURCE)));
@@ -879,6 +903,17 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             h.load_address(Src::Root(SOURCE), 0);
             h.g.load_ptr_disp32(R::V0, R::V0, 0);
         });
+        if mode == 4 {
+            h.report("young_after", |h| h.value(Src::Root(YOUNG_HOLDER)));
+            h.report_counter("young_cycles_after", Counter::Collections);
+            h.report_counter("old_only", Counter::OldOnlyCollections);
+            h.report("dead_young_edge", |h| h.load(Src::Raw(DEAD_YOUNG), 0));
+            collect(&mut h);
+            h.report("child_after_young", |h| {
+                h.load_address(Src::Root(SOURCE), 0);
+                h.g.load_ptr_disp32(R::V0, R::V0, 0);
+            });
+        }
 
         h.alloc(1, PAGE - HEADER, REPLACEMENT);
         h.root(REPLACEMENT);
@@ -926,7 +961,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         }
     }
 
-    for mode in 0..4 {
+    for mode in 0..5 {
         for discard in [false, true] {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
             assert!(output.get("candidate") > 0, "{}", output.text());
@@ -971,6 +1006,16 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 assert_eq!(output.get("second_indexed"), 2);
                 assert_eq!(output.get("second_indexed_slots"), 4);
                 assert_eq!(output.get("full_edge"), 1);
+            }
+            if mode == 4 {
+                assert_eq!(output.get("young_before"), output.get("young_after"));
+                assert_eq!(
+                    output.get("young_cycles_before"),
+                    output.get("young_cycles_after")
+                );
+                assert_eq!(output.get("dead_young_edge"), 0);
+                assert_eq!(output.get("old_only"), 1);
+                assert_eq!(output.get("child_after_young"), 83);
             }
         }
     }

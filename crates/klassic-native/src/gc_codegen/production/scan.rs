@@ -81,9 +81,17 @@ pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel)
 
 /// Point the chain-A cursor at the first to-space page and the chain-B
 /// cursor at the last one.
-pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
+pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let start = d(offset_of!(AllocationPage, start));
     super::store_rt_imm(a, RT_CS_RESUME, 0);
+    // Old-only work revisits still-bound Young pages. Invalidate old
+    // frontiers by advancing one epoch rather than clearing them stopped.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CHAIN_A_EPOCH));
+    a.mov_imm64(R::V1, 1 << 32);
+    a.add_reg_reg(R::V0, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, l.fail);
+    a.store_ptr_disp32(R::V3, d(super::RT_CHAIN_A_EPOCH), R::V0);
     rewind_chain_a(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.sub_reg_imm8(R::V0, 1);
@@ -149,6 +157,7 @@ fn emit_cheney<E: PortableAsm>(
     // Chain A: pages [cs_page, next_page) bottom-up.
     let a_page = a.create_text_label();
     let a_in = a.create_text_label();
+    let a_page_start = a.create_text_label();
     let a_top_known = a.create_text_label();
     let a_scanned = a.create_text_label();
     let a_done = a.create_text_label();
@@ -160,8 +169,15 @@ fn emit_cheney<E: PortableAsm>(
     page_ptr(a, R::V8, R::V0, R::V1);
     top_slot(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V0, d(RT_CHAIN_A_TOP));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::NotEqual, a_top_known);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shr_reg_imm8(R::V0, 32);
+    a.shl_reg_imm8(R::V0, 32);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_CHAIN_A_EPOCH));
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, a_page_start);
+    a.sub_reg_reg(R::V1, R::V0);
+    a.jmp_label(a_top_known);
+    a.bind_text_label(a_page_start);
     a.load_ptr_disp32(R::V1, R::V8, start);
     a.bind_text_label(a_top_known);
     a.add_reg_imm32(R::V8, top);
@@ -189,6 +205,8 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
     top_slot(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_CS_OFF));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_CHAIN_A_EPOCH));
+    a.or_reg_reg(R::V1, R::V2);
     a.store_ptr_disp32(R::V0, d(RT_CHAIN_A_TOP), R::V1);
     a.jmp_label(a_page);
     a.bind_text_label(a_done);
@@ -346,9 +364,9 @@ fn emit_cheney<E: PortableAsm>(
     a.ret();
 }
 
-/// Scan the Young object at heap offset `[cursor]`: heal Young references
-/// and, during a full flip, Old references. Advance the cursor and jump to
-/// `back`.
+/// Scan the Young object at heap offset `[cursor]`. Old-only relocation
+/// also sees dead Young holders, so use the same checks as inbound Old
+/// scanning for those edges. Advance the cursor and jump to `back`.
 fn scan_young_object<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -390,6 +408,12 @@ fn scan_young_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, R::V0, R::V1, next_field);
+    let young_flip = a.create_text_label();
+    a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, young_flip);
+    super::old_inbound::repair(a, l, fwd, next_field);
+    a.bind_text_label(young_flip);
     a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
     a.jcc_label(C::Below, forward);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));

@@ -836,6 +836,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
+    assert!(gc["old_only_collections"] > 0, "{gc:?}");
     assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
     assert!(gc["old_sparse_indexed_cycles"] > 0, "{gc:?}");
 }
@@ -921,7 +922,11 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
-        assert_eq!(stats["remset_epoch"], stats["collections"], "{stats:?}");
+        assert_eq!(
+            stats["remset_epoch"],
+            stats["collections"] + stats["old_only_collections"],
+            "{stats:?}"
+        );
         assert!(
             stats["old_mark_covered_pages"] >= stats["old_mark_start_pages"]
                 && stats["old_mark_footprint_bytes"]

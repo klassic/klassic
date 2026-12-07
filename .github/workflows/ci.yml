@@ -444,13 +444,13 @@ jobs:
               assert result.stdout == expected.encode(), result
               gc = json.loads(result.stderr)
               assert gc["full_collections"] == 0, gc
-              if gc["old_sparse_cycles"] > 0:
+              if gc["old_only_collections"] > 0:
                   assert gc["old_sparse_moved_objects"] >= 2, gc
                   assert gc["old_sparse_indexed_cycles"] > 0, gc
-                  print(f"PASS: moved Old objects with two mutators on macOS ARM64 ({length})")
+                  print(f"PASS: Old-only relocation with two mutators on macOS ARM64 ({length})")
                   break
           else:
-              raise AssertionError("no Apple Silicon fixture evacuated an Old page")
+              raise AssertionError("no Apple Silicon fixture completed Old-only relocation")
           PY
 
       - name: Run each cross-built program and diff against the evaluator

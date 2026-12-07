@@ -22,7 +22,24 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.call_label(hooks.poll);
             a.cmp_reg_imm32(R::V7, imm(MAX_PAYLOAD));
             a.jcc_label(C::Above, slow);
-            for field in [RT_PHASE_OPEN, RT_RC_STAGE] {
+            let idle = a.create_text_label();
+            a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, idle);
+            a.load_ptr_disp32(R::V0, R::V3, d(sparse_old::OLD_ONLY));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, slow);
+            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, slow);
+            // Old-only leaves this TLAB bound. Enter the slow path once
+            // there is a finished scan to close under a rendezvous.
+            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::NotEqual, slow);
+            a.jmp_label(fits);
+            a.bind_text_label(idle);
+            for field in [RT_RC_STAGE, sparse_old::READY] {
                 a.load_ptr_disp32(R::V0, R::V3, d(field));
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, slow);
@@ -61,6 +78,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.push_reg(R::V6);
     a.store_ptr_disp32(R::V3, d(RT_RC_PACE), R::V7);
     a.call_label(l.quantum);
+    if !stress {
+        sparse_old::trigger(a, l);
+    }
     mark::trigger(a, l);
     a.pop_reg(R::V6);
     a.pop_reg(R::V7);

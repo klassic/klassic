@@ -40,6 +40,7 @@ pub(crate) enum Counter {
     OldCandidateLiveBytes,
     OldSparseIndexedCycles,
     OldSparseIndexedSlots,
+    OldOnlyCollections,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -77,6 +78,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldSparseIndexedSlots => {
             std::mem::offset_of!(super::Runtime, old_sparse_indexed_slots)
         }
+        Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
     })
 }
 
@@ -101,6 +103,7 @@ pub(crate) struct HarnessLabels<T> {
     pub cheney: T,
     pub worker_cheney: T,
     pub reclaim_all: T,
+    pub collect_old: T,
     collect: T,
 }
 
@@ -126,6 +129,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         cheney: l.cheney,
         worker_cheney: w.wcheney,
         reclaim_all: l.reclaim_all,
+        collect_old: l.collect_old,
         collect: l.collect,
     }
 }

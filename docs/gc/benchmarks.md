@@ -39,6 +39,9 @@ at most 25% occupied by marked objects, and have no live object crossing
 either boundary. The source plan retains the marked object starts from the
 page after the general mark bitmap is cleared. `old_sparse_cycles` counts
 completed relocations of one page within the active Old half.
+`old_only_collections` counts the subset that leaves Young in its current
+space. These count separately from `collections`, which counts Young flips
+including Full collections.
 `old_sparse_moved_objects` counts successful Old-to-Old copies in those
 phases. `old_sparse_reuses` counts RawBytes promotions allocated from
 sparsely retired pages.
