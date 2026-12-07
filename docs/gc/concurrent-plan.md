@@ -84,9 +84,10 @@ emits the same routines through the AArch64 `PortableAsm` adapter, wrapped in
 `FlagAsm` (`gc_codegen/macos_generational.rs`): the routines were written for
 x86, where `sub`/`and`/`or`/shifts set the flags a following `jcc` reads, and
 AArch64's plain forms do not. The initial port used the `literals` hook to
-forward every shadow-stack slot in place. Generational function parameters
-now use `root_adopt` and `root_load`, with the shared concurrent scan visiting
-their cells. Locals, temporaries, and child captures still use shadow slots.
+forward every shadow-stack slot in place. Generational function parameters and
+local declarations now use the shared RootCell barriers, and a spawned mutator
+copies those bindings into private cells. Temporaries and some helper bindings
+still use shadow slots.
 The legacy `gc_alloc` /
 `gc_store_pointer` / `gc_deep_equal` labels become wrappers that keep x1-x12
 around the generational routines. `FileInput` reads into a native mapping

@@ -7,11 +7,12 @@
 //! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
 //!
-//! Heap-reference parameters use the shared RootCell barriers and each
-//! mutator's concurrent root scan. Locals, temporaries, and child captures
-//! use shadow slots, which the `literals` hook visits through
-//! `forward_cell_entry` while paused. Heap fields use the shared load and
-//! store barriers.
+//! Heap-reference parameters and local declarations use the shared RootCell
+//! barriers and each mutator's concurrent root scan. Spawned mutators copy
+//! those bindings into private cells. Temporaries and bindings emitted by
+//! match, foreach, and inline-lambda helpers still use shadow slots, which
+//! the `literals` hook visits through `forward_cell_entry` while paused.
+//! Heap fields use the shared load and store barriers.
 use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
 use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
 use crate::macho::ImportSymbol;

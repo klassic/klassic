@@ -70,6 +70,91 @@ spawn(Text("abc"))
     }
 }
 
+#[test]
+fn aarch64_recursive_locals_and_child_captures_use_root_cells() {
+    let definitions = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def descend(w: Wrapped, depth: Int): Int =
+  if (depth == 0) {
+    val extra = Text("def")
+    sizeOf(w) + sizeOf(extra)
+  } else {
+    val held = w
+    val below = descend(w, depth - 1)
+    below + sizeOf(held)
+  }
+"#;
+    for (tag, body, expected) in [
+        ("locals", "println(descend(Text(\"abc\"), 128))", "390\n"),
+        (
+            "captured_locals",
+            r#"
+def spawn(w: Wrapped): Unit = {
+  mutable owned = w
+  mutable ready = false
+  val fixed = Text("real")
+  thread(() => {
+    while (!ready) { sleep(1) }
+    println(descend(owned, 128) + sizeOf(fixed))
+  })
+  owned = Text("xy")
+  ready = true
+}
+spawn(Text("abc"))
+"#,
+            "265\n",
+        ),
+    ] {
+        let Some(run) = build_and_emulate(
+            tag,
+            &["--gc-stress", "--gc-verify", "--gc-log-format=json"],
+            &format!("{definitions}\n{body}"),
+        ) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{tag}: {stderr}");
+        assert_eq!(run.stdout, expected.as_bytes(), "{tag}");
+        let stats = json_gc_summary(&stderr);
+        assert!(stats["shadow_roots_visited"] < 64, "{tag}: {stats:?}");
+    }
+}
+
+#[test]
+fn aarch64_control_flow_preserves_binding_root_lifetimes() {
+    let source = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def branch(take: Bool): Int = {
+  val kept = Text("keep")
+  if (take) val optional = Text("skip")
+  sizeOf(kept)
+}
+def repeat(): Int = {
+  mutable steps = 0
+  while ({ steps += 1; steps <= 50 }) val last = Text("live")
+  sizeOf(last)
+}
+println(branch(false))
+println(branch(true))
+println(repeat())
+"#;
+    let Some(run) = build_and_emulate(
+        "control_flow_roots",
+        &["--gc-stress", "--gc-verify"],
+        source,
+    ) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"4\n4\n4\n");
+}
+
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
 /// then `python3`, then any pyenv-installed `python3`.
 fn emulator_python() -> Option<PathBuf> {
