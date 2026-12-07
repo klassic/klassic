@@ -35,7 +35,8 @@ eligible Old page found by reclamation after a validated mark.
 headers and padding. Both counters are zero if there is no eligible page
 or the selection was invalidated. A page must be fully inside the snapshot,
 at most 25% occupied by marked objects, and have no live object crossing
-either boundary. These fields describe selection. The collector still uses
+either boundary. The source plan retains the marked object starts from the
+page after the general mark bitmap is cleared. The collector still uses
 whole-half Old relocation.
 
 The direct summary includes `global_stops`, plus total and maximum times for

@@ -307,6 +307,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 1);
         a.call_label(walk_heap);
         verify_remembered(a, l);
+        super::reclaim::verify_old_candidate(a, l.fail);
         a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, l.fail);

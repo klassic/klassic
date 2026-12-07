@@ -81,7 +81,9 @@ reclamation job selects the least occupied nonempty Old page with at most
 crossing either boundary, and favors the lower address on a tie. Reuse of
 an Old extent, a bump frontier trim, or a Full flip invalidates the
 selection. Using the selection to relocate the live objects and retire
-their source page remains open.
+their source page remains open. The reclamation job preserves the exact
+marked starts on the selected page before clearing the general mark bitmap.
+`--gc-verify` checks those starts against its inventory of published objects.
 
 With Linux physical discard enabled, a completed mark also lets the
 background job return whole pages of dead continuation payload in the

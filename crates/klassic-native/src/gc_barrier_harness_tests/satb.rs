@@ -4,8 +4,9 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_mark_finish_sample, emit_mark_validation,
-    emit_marked, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+    Counter, emit_collection, emit_corrupt_old_candidate_start, emit_full_collection,
+    emit_mark_finish_sample, emit_mark_validation, emit_marked, emit_old_candidate_start,
+    emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -662,7 +663,10 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
         promote(&mut h, 128, DENSE);
         dead_extent(&mut h, 2 * PAGE - (HEADER + 128));
         promote(&mut h, 64, SPARSE);
+        // The unrooted extent's header shares the selected page.
         dead_extent(&mut h, 2 * PAGE - (HEADER + 64));
+        h.value(Src::Raw(C));
+        h.keep(B_AGAIN);
         promote(&mut h, 64, TIE);
         dead_extent(&mut h, 3 * PAGE - (HEADER + 64) - 16);
         promote(&mut h, 16, OUTGOING);
@@ -673,6 +677,15 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
         collect(&mut h);
         h.report_counter("selected_page", Counter::OldCandidatePage);
         h.report_counter("selected_bytes", Counter::OldCandidateLiveBytes);
+        h.report("start_selected", |h| {
+            h.value(Src::Root(SPARSE));
+            emit_old_candidate_start(h.g);
+        });
+        h.report("mark_cleared", |h| h.marked(Src::Root(SPARSE)));
+        h.report("dead_start_selected", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            emit_old_candidate_start(h.g);
+        });
         h.report("sparse_offset", |h| {
             h.value(Src::Root(SPARSE));
             h.g.mov_reg_reg(R::V6, R::V0);
@@ -705,14 +718,16 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
                 h.alloc(1, PAGE, C);
                 collect(&mut h);
             }
+            4 => {}
+            5 => emit_corrupt_old_candidate_start(h.g),
             _ => unreachable!(),
         }
-        h.report_counter("invalidated", Counter::OldCandidatePage);
-        h.report_counter("invalidated_bytes", Counter::OldCandidateLiveBytes);
+        h.report_counter("remaining_page", Counter::OldCandidatePage);
+        h.report_counter("remaining_bytes", Counter::OldCandidateLiveBytes);
     }
 
     for discard in [false, true] {
-        for mode in 0..4 {
+        for mode in 0..5 {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
             assert_eq!(output.get("before_mark"), 0, "{}", output.text());
             assert_eq!(
@@ -722,9 +737,21 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
                 output.text()
             );
             assert_eq!(output.get("selected_bytes"), (HEADER + 64) as i64);
-            assert_eq!(output.get("invalidated"), 0, "{}", output.text());
-            assert_eq!(output.get("invalidated_bytes"), 0, "{}", output.text());
+            assert_eq!(output.get("start_selected"), 1, "{}", output.text());
+            assert_eq!(output.get("mark_cleared"), 0, "{}", output.text());
+            assert_eq!(output.get("dead_start_selected"), 0, "{}", output.text());
+            let (page, bytes) = if mode == 4 {
+                (output.get("selected_page"), (HEADER + 64) as i64)
+            } else {
+                (0, 0)
+            };
+            assert_eq!(output.get("remaining_page"), page, "{}", output.text());
+            assert_eq!(output.get("remaining_bytes"), bytes, "{}", output.text());
         }
+        let invalid = super::run_configured(probe, 5, false, true, discard);
+        let stderr = String::from_utf8_lossy(&invalid.stderr);
+        assert_eq!(invalid.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
     }
 }
 

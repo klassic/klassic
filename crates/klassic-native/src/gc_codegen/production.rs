@@ -214,6 +214,7 @@ struct Runtime {
     old_candidate_page: u64,
     old_candidate_live_bytes: u64,
     old_candidate_blocked: u64,
+    old_candidate_starts: [u64; STARTS_WORDS as usize],
     old_candidate_report_page: u64,
     old_candidate_report_live_bytes: u64,
     remset_flips: u64,
