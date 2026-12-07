@@ -1,0 +1,31 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+def build(depth: Int): Tree =
+  if (depth == 0) Leaf(depth) else Branch(build(depth - 1), build(depth - 1))
+def nodes(tree: Tree): Int = tree match {
+  case Leaf(value) => value + 1
+  case Branch(left, right) => nodes(left) + nodes(right)
+}
+def doubles(input: String, steps: Int): String =
+  if (steps == 0) input else doubles(input + input, steps - 1)
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+def prime(input: String): Tree = {
+  val keep = Leaf(346)
+  val dead = build(16)
+  println(churn(input, 20000))
+  println(nodes(dead))
+  keep
+}
+val input = doubles("s", 13)
+val keep = prime(input)
+println(churn(input, 21000))
+sleep(100)
+println(nodes(keep))

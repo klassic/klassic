@@ -299,6 +299,9 @@ jobs:
           cargo test -p klassic-native gc_macho_clock_fixture_has_real_import
           test -s cross-exec-out/macos/gc/worker.macho
           test -s cross-exec-out/macos/gc/clock.macho
+          target/debug/klassic --gc-log-format=json --gc-verify \
+            --target aarch64-apple-darwin build tests/gc_generational/sparse_old_page.kl \
+            -o cross-exec-out/macos/gc/sparse-old-page.macho
 
       - name: Upload Windows cross-exec bundle
         uses: actions/upload-artifact@v4
@@ -380,9 +383,10 @@ jobs:
           name: cross-exec-macos
           path: cross-exec-out
 
-      - name: Execute required cross-built GC workers and clock
+      - name: Execute required cross-built GC fixtures
         run: |
           python3 - <<'PY'
+          import json
           import platform
           import subprocess
           from pathlib import Path
@@ -396,6 +400,17 @@ jobs:
                                       timeout=45, check=True)
               assert not result.stdout and not result.stderr, result
               print(f"PASS: Linux-generated GC {name} fixture on macOS ARM64")
+
+          image = Path("cross-exec-out/gc/sparse-old-page.macho")
+          image.chmod(0o755)
+          result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
+          assert result.returncode == 0, result
+          assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
+          gc = json.loads(result.stderr)
+          assert gc["full_collections"] == 0, gc
+          assert gc["old_candidate_page"] > 0, gc
+          assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
+          print("PASS: Linux-generated sparse Old page fixture on macOS ARM64")
           PY
 
       - name: Run each cross-built program and diff against the evaluator
