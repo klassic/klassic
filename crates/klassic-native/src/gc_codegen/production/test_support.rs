@@ -64,6 +64,7 @@ pub(crate) enum Counter {
     YoungStackLen,
     OldStackLen,
     RootsAnyPending,
+    FieldColor,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -122,6 +123,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::YoungStackLen => super::lane::YOUNG.young_stack_len,
         Counter::OldStackLen => super::lane::OLD.old_stack_len,
         Counter::RootsAnyPending => super::lane::ROOTS_ANY_PENDING,
+        Counter::FieldColor => super::RT_FIELD_COLOR,
     })
 }
 
@@ -289,7 +291,7 @@ pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
 /// A losing promotion whose header straddles the first two Old pages.
 pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
     let payload = YOUNG_END + super::HEAP_PAGE_BYTES + 16;
-    a.mov_imm64(R::V0, (payload << 16) | super::color());
+    a.mov_imm64(R::V0, (payload << 16) | super::ref_tag());
     super::starts::protect_old_header(a);
     super::starts::publish(a, true);
     super::starts::unpublish(a, true);

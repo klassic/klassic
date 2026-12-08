@@ -605,6 +605,7 @@ fn emit_mark_start<E: PortableAsm>(
     // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, lane.cut, 0);
     super::mark_bits::advance_trace_epochs(a, l, lane);
+    super::fields::flip_mark_color(a, lane);
     a.mov_imm64(R::V0, 0);
     for field in [
         lane.young_stack_len,

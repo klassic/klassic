@@ -2,24 +2,38 @@
 //! Managed slots hold heap offsets with metadata. Null is zero. A reference
 //! outside the managed mapping is encoded as an address shifted by one with
 //! bit zero set, so even an odd external address can round-trip.
+//!
+//! The low 16 bits of a managed field word are its color (`gc_abi`): two
+//! remembered bits (0x30), a one-hot Young mark parity (0x100 or 0x200), a
+//! one-hot Old mark parity (0x400 or 0x800) and a one-hot remap color
+//! (0x1000..0x8000). `field_color` is the color a store encodes now. The
+//! remap color changes when a relocation opens, each mark parity when its
+//! lane starts. Field words keep the color they were written with, so
+//! readers accept either parity of each mark field.
 use super::{
     HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_OLD_BASE, RT_REMSET_EPOCH, RT_SPACE_BASE,
     YOUNG_END, copy::HEADER, d, load_runtime,
 };
-use crate::gc_abi::{REMAP_MASK, REMEMBERED_MASK};
+use crate::gc_abi::{OLD_MARK_MASK, PhaseSnapshot, REMEMBERED_MASK, YOUNG_MARK_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 /// Lowest heap offset of a Young payload (first page + one header).
 const YOUNG_LOW: i32 = HEAP_PAGE as i32 + HEADER;
 
-fn mark_bits() -> u64 {
-    super::color() & !u64::from(REMAP_MASK | REMEMBERED_MASK)
+/// Both mark parity fields of a color.
+const MARK_MASKS: u16 = YOUNG_MARK_MASK | OLD_MARK_MASK;
+
+/// The field color before any relocation or mark start. Both remembered
+/// bits are set: a store certifies one of them separately (`emit_field_store`).
+pub(super) fn initial_field_color() -> u64 {
+    u64::from(PhaseSnapshot::initial().color_unremembered())
 }
 
 /// Publish the two-bit combination of active Young and Old halves as a
-/// one-hot remap color. Collect calls this with all mutators stopped and
-/// the worker lock held. Clobbers V0, V1, V2.
+/// one-hot remap color, keeping both current mark parities. Collect calls
+/// this with all mutators stopped and the worker lock held. Clobbers V0,
+/// V1, V2.
 pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E) {
     let young_first = a.create_text_label();
     let old_first = a.create_text_label();
@@ -36,8 +50,26 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(old_first);
     a.mov_imm64(R::V0, 1 << 12);
     a.shl_reg_count(R::V0);
-    a.mov_imm64(R::V2, mark_bits() | u64::from(REMEMBERED_MASK));
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_FIELD_COLOR));
+    a.and_reg_imm32(R::V2, i32::from(MARK_MASKS));
     a.or_reg_reg(R::V0, R::V2);
+    a.mov_imm64(R::V2, u64::from(REMEMBERED_MASK));
+    a.or_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V3, d(RT_FIELD_COLOR), R::V0);
+}
+
+/// A lane's mark start: flip its one-hot parity field in `field_color`.
+/// The caller holds the worker lock with every other mutator parked in the
+/// start's rendezvous and no relocation phase open, so no healer reads the
+/// word. A mutator that encoded a word before the rendezvous may still
+/// store it afterwards (`field_store` encodes before it can block): that
+/// word carries the previous parity, which every reader accepts and no
+/// barrier treats as current. Clobbers V0, V1.
+pub(super) fn flip_mark_color<E: PortableAsm>(a: &mut E, lane: &super::lane::Lane) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_FIELD_COLOR));
+    a.mov_imm64(R::V1, u64::from(lane.mark_color));
+    a.xor_reg_reg(R::V0, R::V1);
+    // A plain aligned store: the rendezvous release publishes it.
     a.store_ptr_disp32(R::V3, d(RT_FIELD_COLOR), R::V0);
 }
 
@@ -60,13 +92,26 @@ pub(super) fn field_offset<E: PortableAsm>(a: &mut E, value: R, out: R, outside:
     a.and_reg_imm32(out, i32::from(REMEMBERED_MASK));
     a.test_reg_reg(out, out);
     a.jcc_label(C::Equal, outside);
+    // Each mark parity field is one-hot, of either parity: a slot keeps
+    // the parity it was written with across mark starts.
+    for mask in [YOUNG_MARK_MASK, OLD_MARK_MASK] {
+        let low = 1 << mask.trailing_zeros();
+        let one_hot = a.create_text_label();
+        a.mov_reg_reg(out, value);
+        a.and_reg_imm32(out, i32::from(mask));
+        a.cmp_reg_imm32(out, i32::from(low));
+        a.jcc_label(C::Equal, one_hot);
+        a.cmp_reg_imm32(out, i32::from(mask & !low));
+        a.jcc_label(C::NotEqual, outside);
+        a.bind_text_label(one_hot);
+    }
     a.mov_reg_reg(out, value);
     // Include the low four offset bits in the comparison. A valid payload
     // address is 16-byte aligned, so only metadata may remain.
-    a.and_reg_imm32(out, 0xfffff & !i32::from(REMEMBERED_MASK));
+    a.and_reg_imm32(out, 0xfffff & !i32::from(REMEMBERED_MASK | MARK_MASKS));
     // A slot to an unmoved object can keep an earlier color across flips.
     for bit in 12..16 {
-        a.cmp_reg_imm32(out, (mark_bits() | 1 << bit) as i32);
+        a.cmp_reg_imm32(out, 1 << bit);
         a.jcc_label(C::Equal, valid);
     }
     a.jmp_label(outside);
@@ -115,12 +160,12 @@ pub(super) fn encode_field<E: PortableAsm>(a: &mut E, value: R, offset: R, scrat
     a.bind_text_label(done);
 }
 
-/// Forward a managed field word in V0. The copier accepts the bootstrap
-/// color on its internal interfaces. Translate the result back to the
-/// current field color before a healer can publish it.
+/// Forward a managed field word in V0. The copier takes the internal
+/// reference tag (`super::ref_tag`), never a field color. Translate the
+/// result back to the current field color before a healer can publish it.
 pub(super) fn forward_field<E: PortableAsm>(a: &mut E, forward: E::TextLabel) {
     a.and_reg_imm32(R::V0, -0x10000);
-    a.mov_imm64(R::V1, super::color());
+    a.mov_imm64(R::V1, super::ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(forward);
     a.and_reg_imm32(R::V0, -0x10000);
@@ -184,7 +229,12 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     }
     a.mov_reg_reg(R::V1, R::V0);
     a.pop_reg(R::V0);
-    a.cmp_reg_reg(R::V0, R::V1);
+    // Heal only a moved referent or a stale remap color. A mark parity
+    // that changed since the store alone does not need a heal.
+    a.mov_reg_reg(R::V2, R::V0);
+    a.xor_reg_reg(R::V2, R::V1);
+    a.and_reg_imm32(R::V2, !i32::from(MARK_MASKS));
+    a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, decode);
     if l.worker.is_some() {
         // A concurrent store wins over healing. The load returns the
@@ -249,7 +299,7 @@ fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, super::color());
+    a.mov_imm64(R::V1, super::ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(l.forward);
     a.shr_reg_imm8(R::V0, 16);

@@ -17,7 +17,7 @@ use super::{
     HEAP_BYTES, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES,
     RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
     RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC,
-    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
+    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
 };
 use crate::gc_abi::{
     AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
@@ -45,7 +45,7 @@ pub(super) fn unless_forwarded<E: PortableAsm>(a: &mut E, reg: R, scratch: R, no
 /// Forwarding word in `reg` -> the copy's reference bits.
 pub(super) fn forward_target<E: PortableAsm>(a: &mut E, reg: R, scratch: R) {
     a.and_reg_imm32(reg, -0x10000);
-    a.mov_imm64(scratch, color());
+    a.mov_imm64(scratch, ref_tag());
     a.or_reg_reg(reg, scratch);
 }
 
@@ -188,16 +188,17 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
 
 /// Return an unmoved reference, or fall through with its offset in V1.
 fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    // Only words that are references move: the phase color in the low 16
-    // bits and an offset inside the heap. External tagged pointers and
-    // scalars stored in reference slots stay as they are.
+    // Only words that are references move: the internal reference tag in
+    // the low 16 bits (callers re-tag field words, whatever their color)
+    // and an offset inside the heap. External tagged pointers and scalars
+    // stored in reference slots stay as they are.
     let not_ref = a.create_text_label();
     let heap = a.create_text_label();
     let moving = a.create_text_label();
     let old = a.create_text_label();
     a.mov_reg_reg(R::V1, R::V0);
     a.and_reg_imm32(R::V1, 0xffff);
-    a.cmp_reg_imm32(R::V1, color() as i32);
+    a.cmp_reg_imm32(R::V1, ref_tag() as i32);
     a.jcc_label(C::NotEqual, not_ref);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 16);
@@ -532,7 +533,7 @@ fn worker_young_copy<E: PortableAsm>(
     a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)), R::V2);
     a.add_reg_imm32(R::V6, HEADER);
     a.shl_reg_imm8(R::V6, 16);
-    a.mov_imm64(R::V2, color());
+    a.mov_imm64(R::V2, ref_tag());
     a.or_reg_reg(R::V6, R::V2);
     c.new.store(a, R::V6);
 }
@@ -605,7 +606,7 @@ fn promote_copy<E: PortableAsm>(
     a.store_ptr_disp32(R::V8, identity::STATE, R::V2);
     a.add_reg_imm32(R::V6, HEADER);
     a.shl_reg_imm8(R::V6, 16);
-    a.mov_imm64(R::V2, color());
+    a.mov_imm64(R::V2, ref_tag());
     a.or_reg_reg(R::V6, R::V2);
     c.new.store(a, R::V6);
     a.mov_reg_reg(R::V7, R::V8);

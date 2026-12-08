@@ -14,6 +14,7 @@ use super::{
     RT_MARK_VALID, RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime,
     YSTACK_ENTRIES, d, worker::WorkerLabels,
 };
+use crate::gc_abi::{OLD_MARK_MASK, YOUNG_MARK_MASK};
 use crate::portable_asm::{PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -59,6 +60,9 @@ pub(super) struct Lane {
     pub(super) remset_roots: Option<(usize, usize)>,
     /// The counter of objects the lane marked.
     pub(super) marked: usize,
+    /// The lane's one-hot mark parity field in a heap field word. Its
+    /// published value flips at each start of the lane (`fields.rs`).
+    pub(super) mark_color: u16,
 }
 
 /// The entry points of one lane's emitted trace.
@@ -115,6 +119,7 @@ pub(super) const OLD: Lane = Lane {
     boundary_pending: Some(offset_of!(Runtime, old_boundary_pending)),
     remset_roots: None,
     marked: super::RT_MARKED,
+    mark_color: OLD_MARK_MASK,
 };
 
 /// The Young trace (`young_lane.rs`). Its roots are the thread snapshot,
@@ -148,6 +153,7 @@ pub(super) const YOUNG: Lane = Lane {
         offset_of!(Runtime, young_remset_end),
     )),
     marked: offset_of!(Runtime, young_marked),
+    mark_color: YOUNG_MARK_MASK,
 };
 
 /// The inline root-store barrier's flag: nonzero while either lane still
