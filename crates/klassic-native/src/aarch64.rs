@@ -1783,6 +1783,12 @@ impl portable_asm::PortableAsm for Assembler {
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_gc_monotonic_ns();
     }
+    fn read_cycle_counter(&mut self) {
+        self.word(0xd53b_e040); // mrs x0, cntvct_el0
+    }
+    fn cycle_counter_rate(&mut self) {
+        self.word(0xd53b_e000); // mrs x0, cntfrq_el0
+    }
 }
 
 fn unsupported(span: Span, feature: &str) -> Diagnostic {

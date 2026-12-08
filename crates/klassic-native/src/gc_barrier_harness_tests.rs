@@ -571,6 +571,7 @@ mod epochs;
 mod free_runs;
 mod mark_help;
 mod masks;
+mod pace;
 mod reloc_set;
 mod remset;
 mod remset_lease;

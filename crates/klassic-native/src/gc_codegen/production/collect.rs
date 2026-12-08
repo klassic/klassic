@@ -414,18 +414,31 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, reclaim);
     super::worker::quantum_handoff(a, l);
     let more = a.create_text_label();
+    let scanned = a.create_text_label();
     super::pause::begin(a, l);
-    super::old_boundary::step(a, l, super::QUANTUM_OBJECTS, more);
-    a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
-    a.call_label(l.cheney);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, more);
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l);
+    super::old_boundary::paced_step(a, l, super::QUANTUM_OBJECTS, more);
+    let cheney = l.cheney;
+    super::pace::run(
+        a,
+        super::RT_BUDGET,
+        Some(super::QUANTUM_OBJECTS),
+        super::pace::CHUNK,
+        |a| a.call_label(cheney),
+        scanned,
+    );
+    a.bind_text_label(more);
+    super::pace::assist_end(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    a.ret();
+    // A pause that finishes the phase is a finish pause.
+    a.bind_text_label(scanned);
+    super::pace::assist_end(a, l);
     super::threads::stop(a, l);
     a.call_label(l.finish);
     super::threads::start(a, l);
-    a.bind_text_label(more);
-    super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
     a.ret();
     // No phase open: without a live worker the mutator reclaims the
     // evacuated space one bounded step per allocation.
@@ -439,8 +452,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(job);
     super::worker::reclaim_handoff(a, l, closed);
     super::pause::begin(a, l);
-    super::reclaim::set_paced_budget(a);
-    a.call_label(l.reclaim_step);
+    super::reclaim::paced_quantum(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.ret();
 
@@ -493,6 +505,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // is not done here: it becomes a reclamation job that the worker, or
     // allocation quanta, complete before the next flip.
     super::reclaim::open_job(a, l);
+    super::pace::retire_open(a, l);
     let no_old_only = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V0, R::V0);

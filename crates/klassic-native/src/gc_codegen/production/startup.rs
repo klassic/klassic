@@ -115,6 +115,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
     super::uncommit::startup(a, l);
     super::reserve::startup(a, g);
+    super::pace::calibrate(a);
     super::mark_bits::initialize(a);
     super::mark::reset_old_trigger(a, g);
     store_rt_imm(a, RT_FIELD_COLOR, super::fields::initial_field_color());

@@ -956,4 +956,10 @@ impl PortableAsm for FlagAsm<'_> {
     fn plat_read_monotonic_ns(&mut self) {
         self.0.plat_read_monotonic_ns();
     }
+    fn read_cycle_counter(&mut self) {
+        self.0.read_cycle_counter();
+    }
+    fn cycle_counter_rate(&mut self) {
+        self.0.cycle_counter_rate();
+    }
 }

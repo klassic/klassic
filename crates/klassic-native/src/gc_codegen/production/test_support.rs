@@ -544,3 +544,72 @@ pub(crate) fn emit_helper_batch<E: PortableAsm>(a: &mut E, inflight: u64, count:
     super::store_rt_imm(a, super::lane::OLD.helper_count, count);
     super::store_rt_imm(a, super::lane::OLD.helper_inflight, inflight);
 }
+
+/// What `emit_pace_probe` reports.
+#[derive(Clone, Copy)]
+pub(crate) enum PaceProbe {
+    /// 1 when the cycle counter paces.
+    Counter,
+    /// The budget in clock units.
+    BudgetTicks,
+    /// Units spent by a quantum whose work never completes.
+    SpinningUnits,
+    /// Nanoseconds that quantum took.
+    SpinningNs,
+    /// Units spent by a quantum whose work waits without spending.
+    BlockedUnits,
+    /// 1 when a quantum whose work completes jumps to its exit.
+    Completed,
+}
+
+/// The step 3.6 time budget (`pace.rs`) applied to a stand-in work routine.
+/// V0 = the requested observation. Clobbers the caller-saved registers.
+pub(crate) fn emit_pace_probe<E: PortableAsm>(a: &mut E, what: PaceProbe) {
+    const CAP: u64 = 1 << 40;
+    let budget = super::RT_BUDGET;
+    match what {
+        PaceProbe::Counter => a.load_ptr_disp32(R::V0, R::V3, d(super::pace::COUNTER)),
+        PaceProbe::BudgetTicks => a.load_ptr_disp32(R::V0, R::V3, d(super::pace::BUDGET_TICKS)),
+        PaceProbe::SpinningUnits | PaceProbe::SpinningNs => {
+            let never = a.create_text_label();
+            super::pace::monotonic_ns(a);
+            a.push_reg(R::V0);
+            super::pace::arm(a);
+            // Spend the whole chunk, never finish.
+            let spend = |a: &mut E| {
+                a.mov_imm64(R::V0, 0);
+                a.store_ptr_disp32(R::V3, d(budget), R::V0);
+            };
+            super::pace::run(a, budget, Some(CAP), 1, spend, never);
+            a.bind_text_label(never);
+            super::pace::monotonic_ns(a);
+            a.pop_reg(R::V1);
+            a.sub_reg_reg(R::V0, R::V1);
+            if matches!(what, PaceProbe::SpinningUnits) {
+                super::pace::unspent(a, budget, R::V1, R::V2);
+                a.mov_imm64(R::V0, CAP);
+                a.sub_reg_reg(R::V0, R::V1);
+            }
+        }
+        PaceProbe::BlockedUnits => {
+            let never = a.create_text_label();
+            super::pace::arm(a);
+            super::pace::run(a, budget, Some(CAP), 8, |a| a.mov_imm64(R::V0, 0), never);
+            a.bind_text_label(never);
+            super::pace::unspent(a, budget, R::V1, R::V2);
+            a.mov_imm64(R::V0, CAP);
+            a.sub_reg_reg(R::V0, R::V1);
+        }
+        PaceProbe::Completed => {
+            let complete = a.create_text_label();
+            let done = a.create_text_label();
+            super::pace::arm(a);
+            super::pace::run(a, budget, Some(CAP), 8, |a| a.mov_imm64(R::V0, 1), complete);
+            a.mov_imm64(R::V0, 0);
+            a.jmp_label(done);
+            a.bind_text_label(complete);
+            a.mov_imm64(R::V0, 1);
+            a.bind_text_label(done);
+        }
+    }
+}

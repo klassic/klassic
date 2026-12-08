@@ -1,11 +1,28 @@
 //! `--gc-log` pause accounting for `--gc=generational`.
 //!
 //! A pause is an interval in which the mutator does collector work instead
-//! of running the program: the mark-start snapshot, the relocation pause, a
-//! phase finish, or (without a worker) one allocation quantum. Each is timed
-//! from before the collector lock is requested until after it is released,
-//! so lock wait is part of the sample. The clock is read only in `--gc-log`
-//! builds; without the flag nothing is emitted.
+//! of running the program. Each is timed from before the collector lock is
+//! requested until after it is released, so lock wait is part of the
+//! sample, and each falls in exactly one kind (step 3.6):
+//!
+//! - `max_mark_start_ns`: an Old or Young mark-start snapshot;
+//! - `max_relocate_ns`: a Young or Full flip, or an Old-only relocation
+//!   start (a phase they finish on the way is part of that pause);
+//! - `max_finish_ns`: a pause that finished a relocation phase, wherever
+//!   it was reached: an allocation quantum, the worker's hand-off, or an
+//!   allocation stall;
+//! - `max_mark_finish_ns`: the mark-finish rendezvous;
+//! - `max_quantum_ns`: an allocation quantum that stopped nobody.
+//!
+//! `pauses`, `total_pause_ns`, `max_pause_ns`, `min_pause_ns` and the
+//! `pause_le_*` buckets count each pause once. Two other views overlap
+//! these on purpose and are not added to them: `stopped_*` /
+//! `safepoint_*` (and `--gc-pause-samples`) time every global stop once,
+//! from the stop request to the release, whichever pause asked for it;
+//! `assist_*` (`pace.rs`) is the lock-hold part of each quantum and stall
+//! step. A stall (`stall.rs`) excludes the finish pause inside it. The
+//! clock is read only in `--gc-log` builds; without the flag nothing is
+//! emitted.
 use super::{
     HeapGeometry, Labels, RT_PAUSE_COUNT, RT_PAUSE_LE_1MS, RT_PAUSE_LE_1US, RT_PAUSE_LE_10US,
     RT_PAUSE_LE_100US, RT_PAUSE_MAX, RT_PAUSE_OVER_1MS, RT_PAUSE_START, RT_PAUSE_TOTAL, Runtime, d,

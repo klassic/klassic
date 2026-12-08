@@ -8,18 +8,16 @@
 //! of the collector lock, before it opens the relocation pause; the worker
 //! keeps working in between. A mark that spans several Young flips gets a
 //! tracing quantum when Young subsequently exhausts, sized by its backlog
-//! once it is overdue (`old_assist.rs`). The wait is timed as one stall
-//! (`stalls`, `total_stall_ns`, `max_stall_ns` in `--gc-log`). With parallel
-//! mutators the final rendezvous is also counted in the pause histogram,
-//! so the stall and pause totals can overlap.
+//! once it is overdue (`old_assist.rs`). Each lock hold is one quantum of
+//! the time budget (`pace.rs`). The wait is timed as one stall (`stalls`,
+//! `total_stall_ns`, `max_stall_ns` in `--gc-log`). A phase finish
+//! rendezvous inside the stall is a finish pause (`pause.rs`) and its time
+//! is excluded from the stall, so no stop is counted twice.
 use super::{
     HeapGeometry, Labels, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN, RT_RC_STAGE, RT_STALL_COUNT,
     RT_STALL_MAX, RT_STALL_START, RT_STALL_TOTAL, d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
-
-/// Objects relocated or traced per lock hold.
-const STEP_OBJECTS: u64 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cause {
@@ -139,40 +137,63 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::old_assist::reset(a);
     a.bind_text_label(step);
     super::worker::lock(a, l);
+    // Each lock hold is one quantum of the time budget (`pace.rs`).
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l);
     let reclaim = a.create_text_label();
     let mark = a.create_text_label();
     let next = a.create_text_label();
+    let released = a.create_text_label();
+    let scanned = a.create_text_label();
     // The open relocation phase first: its end opens the reclamation job.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, reclaim);
     // The phase stays open while the Old boundary walk reads from-space.
-    super::old_boundary::step(a, l, STEP_OBJECTS, next);
-    a.mov_imm64(R::V0, STEP_OBJECTS);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
-    a.call_label(l.cheney);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, next);
+    super::old_boundary::paced_step(a, l, super::pace::STALL_CAP, next);
+    let cheney = l.cheney;
+    super::pace::run(
+        a,
+        super::RT_BUDGET,
+        Some(super::pace::STALL_CAP),
+        super::pace::CHUNK,
+        |a| a.call_label(cheney),
+        scanned,
+    );
+    a.jmp_label(next);
+    a.bind_text_label(scanned);
+    // The finish is a pause of its own, not part of this assist or of the
+    // stall's time.
+    super::pace::assist_end(a, l);
     if l.mutators.is_some() {
         super::pause::begin(a, l);
     }
     super::worker::finish_with_rendezvous(a, l);
     if l.mutators.is_some() {
         super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+        exclude_from_stall(a, l);
     }
     super::worker::request_work(a);
-    a.jmp_label(next);
+    a.jmp_label(released);
     a.bind_text_label(reclaim);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mark);
-    super::reclaim::set_budget(a, super::reclaim::WORKER_CHUNK);
-    a.call_label(l.reclaim_step);
+    let reclaim_step = l.reclaim_step;
+    super::pace::run(
+        a,
+        super::RT_RC_BUDGET,
+        Some(super::pace::STALL_RECLAIM_CAP),
+        super::pace::RECLAIM_CHUNK,
+        |a| a.call_label(reclaim_step),
+        next,
+    );
     a.jmp_label(next);
     a.bind_text_label(mark);
     // The Young lane runs to completion: the flip consumes its cut.
-    super::young_lane::stall_step(a, l, STEP_OBJECTS, next);
+    super::young_lane::stall_step(a, l, super::pace::STALL_CAP, next);
     if let Some(w) = &l.worker {
+        let complete = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, finished);
@@ -181,33 +202,36 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         a.jcc_label(C::NotEqual, finished);
         // A Full flip needs the completed trace. A Young flip gives an
         // overdue trace one bounded quantum, sized by its backlog and spent
-        // in chunks between lock holds, while mutators still run.
+        // in time-bounded lock holds, while mutators still run.
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
-            let traced = a.create_text_label();
             unless_full(a, g, young);
-            trace_mark(a, w.mark_loop, STEP_OBJECTS);
-            a.jmp_label(traced);
+            trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
+            a.jmp_label(next);
             a.bind_text_label(young);
             super::old_assist::unless_due(a, finished);
-            super::old_assist::take_chunk(a, STEP_OBJECTS, finished);
-            a.call_label(w.mark_assist_loop);
-            a.bind_text_label(traced);
+            super::old_assist::take_chunk(a, super::pace::STALL_CAP, finished);
+            trace_mark(a, w.mark_assist_loop, None, complete);
+            super::old_assist::refund(a);
+            a.jmp_label(next);
         } else {
             unless_full(a, g, finished);
-            trace_mark(a, w.mark_loop, STEP_OBJECTS);
+            trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
+            a.jmp_label(next);
         }
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, next);
+        a.bind_text_label(complete);
         super::mark::complete(a, g, &super::lane::OLD);
         a.jmp_label(finished);
     } else {
         a.jmp_label(finished);
     }
     a.bind_text_label(next);
+    super::pace::assist_end(a, l);
+    a.bind_text_label(released);
     super::worker::unlock(a, l);
     a.jmp_label(step);
     a.bind_text_label(finished);
+    super::pace::assist_end(a, l);
     super::worker::unlock(a, l);
     if l.timing {
         a.plat_read_monotonic_ns();
@@ -238,8 +262,32 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     a.bind_text_label(done);
 }
 
-fn trace_mark<E: PortableAsm>(a: &mut E, mark_loop: E::TextLabel, budget: u64) {
-    a.mov_imm64(R::V0, budget);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
-    a.call_label(mark_loop);
+/// One time-bounded step of an Old trace through `mark_loop`, capped at
+/// `cap` units or, without one, at the chunk `old_assist::take_chunk`
+/// sized. Jumps to `complete` when the trace drained.
+fn trace_mark<E: PortableAsm>(
+    a: &mut E,
+    mark_loop: E::TextLabel,
+    cap: Option<u64>,
+    complete: E::TextLabel,
+) {
+    super::pace::run(
+        a,
+        super::RT_BUDGET,
+        cap,
+        super::pace::CHUNK,
+        |a| a.call_label(mark_loop),
+        complete,
+    );
+}
+
+/// Right after `pause::end` (V0 = the finish's duration): move the stall's
+/// start forward by it, so the stall excludes the finish rendezvous.
+fn exclude_from_stall<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if !l.timing {
+        return;
+    }
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_START));
+    a.add_reg_reg(R::V1, R::V0);
+    a.store_ptr_disp32(R::V3, d(RT_STALL_START), R::V1);
 }

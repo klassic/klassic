@@ -116,6 +116,36 @@ pub(super) fn step<E: PortableAsm>(
     a.bind_text_label(done);
 }
 
+/// `step` for a mutator quantum: the walk advances in `pace::run` chunks
+/// until the armed time budget or `cap` units run out, then jumps to
+/// `unfinished`; falls through once nothing is left to walk.
+pub(super) fn paced_step<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    cap: u64,
+    unfinished: E::TextLabel,
+) {
+    let Some(w) = &l.worker else {
+        return;
+    };
+    let done = a.create_text_label();
+    let walk = a.create_text_label();
+    if_pending(a, walk);
+    a.jmp_label(done);
+    a.bind_text_label(walk);
+    let entry = w.old_boundary;
+    super::pace::run(
+        a,
+        RT_BUDGET,
+        Some(cap),
+        super::pace::CHUNK,
+        |a| a.call_label(entry),
+        done,
+    );
+    a.jmp_label(unfinished);
+    a.bind_text_label(done);
+}
+
 /// `old_boundary` (V3 = runtime, lock held, budget in `RT_BUDGET`):
 /// V0 = 1 once the walk is complete, 0 when the budget ran out. A later
 /// call resumes inside the same object. Clobbers V0, V1, V2, V6..V9.

@@ -272,6 +272,29 @@ pub(super) fn set_paced_budget<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V0);
 }
 
+/// One mutator reclamation quantum (lock held, or the only thread): the
+/// paced qwords of `set_paced_budget`, cut short by the time budget
+/// (`pace.rs`). Clobbers the caller-saved registers.
+pub(super) fn paced_quantum<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let out = a.create_text_label();
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l);
+    set_paced_budget(a);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_BUDGET));
+    super::pace::set_left(a, R::V0);
+    let step = l.reclaim_step;
+    super::pace::run(
+        a,
+        RT_RC_BUDGET,
+        None,
+        super::pace::RECLAIM_CHUNK,
+        |a| a.call_label(step),
+        out,
+    );
+    a.bind_text_label(out);
+    super::pace::assist_end(a, l);
+}
+
 pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
     let (cursor, limit) = pair(0);
@@ -488,6 +511,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LEN));
     a.store_ptr_disp32(R::V3, d(super::sparse_old::FREE), R::V1);
     a.bind_text_label(no_retired);
+    // The job is over: what the phase evacuated is ready for reuse.
+    super::pace::retire_close(a, l);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(set_stage);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);

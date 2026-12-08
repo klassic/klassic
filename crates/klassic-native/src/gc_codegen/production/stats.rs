@@ -179,6 +179,16 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("total_stall_ns", RT_STALL_TOTAL),
         ("max_stall_ns", RT_STALL_MAX),
         ("max_young_stall_ns", offset_of!(Runtime, young_stall_max)),
+        ("pace_counter", pace::COUNTER),
+        ("pace_budget_ns", pace::BUDGET),
+        ("pace_budget_ticks", pace::BUDGET_TICKS),
+        ("assists", pace::ASSISTS),
+        ("assist_total_ns", pace::ASSIST_TOTAL),
+        ("assist_max_ns", pace::ASSIST_MAX),
+        ("assist_overruns", pace::OVERRUNS),
+        ("retired_phases", pace::RETIRES),
+        ("retire_latency_total_ns", pace::RETIRE_TOTAL),
+        ("retire_latency_ns", pace::RETIRE_MAX),
     ]
     .into_iter()
     .map(move |(name, offset)| {

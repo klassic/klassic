@@ -249,8 +249,7 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
-    super::reclaim::set_paced_budget(a);
-    a.call_label(l.reclaim_step);
+    super::reclaim::paced_quantum(a, l);
     a.bind_text_label(out);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
@@ -282,17 +281,27 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     unless_short(a, g.half / 8, skip);
     super::pause::begin(a, l);
     lock(a, l);
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l);
     // The worker had the lock in between.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, out);
-    a.mov_imm64(R::V0, super::mark::ASSIST_BUDGET);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
-    a.call_label(w.mark_loop);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, out);
+    let drained = a.create_text_label();
+    let mark_loop = w.mark_loop;
+    super::pace::run(
+        a,
+        super::RT_BUDGET,
+        Some(super::mark::ASSIST_BUDGET),
+        super::pace::CHUNK,
+        |a| a.call_label(mark_loop),
+        drained,
+    );
+    a.jmp_label(out);
+    a.bind_text_label(drained);
     super::mark::complete(a, g, &super::lane::OLD);
     a.bind_text_label(out);
+    super::pace::assist_end(a, l);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.bind_text_label(skip);
@@ -336,6 +345,8 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     unless_behind(a, relaxed);
     super::pause::begin(a, l);
     lock(a, l);
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l);
     // The worker had the lock in between.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
@@ -343,19 +354,29 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);
-    super::old_boundary::step(a, l, super::QUANTUM_OBJECTS, out);
-    a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
-    a.call_label(l.cheney);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, out);
-    a.bind_text_label(finish);
-    finish_with_rendezvous(a, l);
-    request_work(a);
+    super::old_boundary::paced_step(a, l, super::QUANTUM_OBJECTS, out);
+    let cheney = l.cheney;
+    super::pace::run(
+        a,
+        super::RT_BUDGET,
+        Some(super::QUANTUM_OBJECTS),
+        super::pace::CHUNK,
+        |a| a.call_label(cheney),
+        finish,
+    );
     a.bind_text_label(out);
+    super::pace::assist_end(a, l);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.bind_text_label(relaxed);
+    a.ret();
+    // A pause that finishes the phase is a finish pause.
+    a.bind_text_label(finish);
+    super::pace::assist_end(a, l);
+    finish_with_rendezvous(a, l);
+    request_work(a);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
     a.ret();
     a.bind_text_label(mutator);
 }

@@ -339,7 +339,7 @@ pub(super) fn worker_turn<E: PortableAsm>(
 }
 
 /// In an allocation stall before a flip (lock held): publish this
-/// mutator's SATB buffer and give the unfinished lane one bounded step,
+/// mutator's SATB buffer and give the unfinished lane one time-bounded step,
 /// then jump to `next` to re-check. Falls through once the lane is done.
 pub(super) fn stall_step<E: PortableAsm>(
     a: &mut E,
@@ -361,6 +361,20 @@ pub(super) fn stall_step<E: PortableAsm>(
     if_unfinished(a, step);
     a.jmp_label(done);
     a.bind_text_label(step);
-    quantum(a, w, budget, next);
+    // One time-bounded step (`pace.rs`), at most `budget` units.
+    let drained = a.create_text_label();
+    let entry = w.young_mark_loop;
+    super::pace::run(
+        a,
+        RT_BUDGET,
+        Some(budget),
+        super::pace::CHUNK,
+        |a| a.call_label(entry),
+        drained,
+    );
+    a.jmp_label(next);
+    a.bind_text_label(drained);
+    store_rt_imm(a, YOUNG.done, 1);
+    a.jmp_label(next);
     a.bind_text_label(done);
 }
