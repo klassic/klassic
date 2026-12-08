@@ -25,8 +25,8 @@
 //! Entry allocation is serialized between mutators. A rendezvous stops
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
-    RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
+    Labels, RT_HEAP_BASE, RT_MARK_CYCLES, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
+    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -132,11 +132,39 @@ fn each<E: PortableAsm>(
     a.bind_text_label(done);
 }
 
+/// While relocation consumes a valid Young cut (`young_lane.rs`), a Young
+/// referent (V0, preserved) the cut left unmarked is dead. Otherwise the
+/// relocation sweep clears an entry whose Young referent it did not copy.
+fn admit_young<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
+    let keep = a.create_text_label();
+    let unmarked = a.create_text_label();
+    let scratch = [R::V0, R::V1, R::V2, R::V6, R::V7, R::V8];
+    a.load_ptr_disp32(R::V2, R::V3, d(super::lane::YOUNG.valid));
+    a.test_reg_reg(R::V2, R::V2);
+    let done = a.create_text_label();
+    a.jcc_label(C::Equal, done);
+    push_all(a, &scratch);
+    a.mov_reg_reg(R::V1, R::V0);
+    heap_offset(a, R::V1, R::V8, keep);
+    a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
+    a.jcc_label(C::AboveOrEqual, keep);
+    super::mark::test_mark(a, R::V8, R::V6, R::V7);
+    a.jcc_label(C::Equal, unmarked);
+    a.bind_text_label(keep);
+    pop_all(a, &scratch);
+    a.jmp_label(done);
+    a.bind_text_label(unmarked);
+    pop_all(a, &scratch);
+    a.jmp_label(dead);
+    a.bind_text_label(done);
+}
+
 /// A pre-cut entry must pass the frozen mark before being used or healed.
 /// Publish the admission before healing can replace the pre-cut address.
 /// The reader loads the referent with acquire ordering before checking the
 /// stamp, so seeing a healed address also sees its admission.
 fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
+    admit_young(a, dead);
     let done = a.create_text_label();
     let live = a.create_text_label();
     let unmarked = a.create_text_label();
@@ -152,12 +180,9 @@ fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
     a.cmp_reg_reg(R::V6, R::V2);
     a.jcc_label(C::Equal, live);
     heap_offset(a, R::V0, R::V8, unmarked);
-    if super::lane::OLD.ignores_young {
-        // The Old cut says nothing about a Young referent. Relocation
-        // clears it if the Young collection does not copy it.
-        a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
-        a.jcc_label(C::Below, live);
-    }
+    // The Old cut says nothing about a Young referent (`admit_young`).
+    a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
+    a.jcc_label(C::Below, live);
     super::mark::test_mark(a, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.load_ptr_disp32(R::V8, R::V9, GENERATION);
@@ -370,13 +395,15 @@ pub(super) fn emit_weak<E: PortableAsm>(
     if let Some(w) = &l.worker {
         let marked = a.create_text_label();
         let others = [R::V0, R::V6, R::V7, R::V8, R::V9];
-        a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_ACTIVE));
+        a.load_ptr_disp32(R::V2, R::V3, d(super::lane::OLD.active));
+        a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
+        a.or_reg_reg(R::V2, R::V1);
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, done);
         push_all(a, &others);
         heap_offset(a, R::V0, R::V2, marked);
         a.call_label(w.lock);
-        super::mark::enqueue_barrier(a, w.mark_ref);
+        super::mark::enqueue_barrier(a, w);
         a.call_label(w.unlock);
         a.bind_text_label(marked);
         pop_all(a, &others);

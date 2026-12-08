@@ -520,6 +520,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.mov_imm64(Reg::X0, 0);
     a.str_imm(Reg::X0, Reg::X20, o.snap as u32);
     a.str_imm(Reg::X0, Reg::X20, o.mark_snap as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.young_mark_snap as u32);
     mapped(
         a,
         o.shadow,

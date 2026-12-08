@@ -89,6 +89,10 @@ fn unless_pending<E: PortableAsm>(
         a.jcc_label(C::NotEqual, pending);
     }
     if l.worker.is_some() {
+        // The Young lane must be drained before the flip decides its cut,
+        // including what this mutator's SATB buffer still holds.
+        super::young_lane::flush_own_satb(a, l);
+        super::young_lane::if_unfinished(a, pending);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, target);
@@ -161,6 +165,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     a.call_label(l.reclaim_step);
     a.jmp_label(next);
     a.bind_text_label(mark);
+    // The Young lane runs to completion: the flip consumes its cut.
+    super::young_lane::stall_step(a, l, STEP_OBJECTS, next);
     if let Some(w) = &l.worker {
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);

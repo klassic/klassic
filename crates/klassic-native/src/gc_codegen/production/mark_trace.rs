@@ -224,9 +224,11 @@ pub(super) const fn old_mark_span_disp() -> i32 {
 /// the lock. V10 preserves the queue preference across calls to mark_ref.
 pub(super) fn emit_mark_loop<E: PortableAsm>(
     a: &mut E,
+    l: &Labels<E::TextLabel>,
     w: &super::worker::WorkerLabels<E::TextLabel>,
     lane: &Lane,
 ) {
+    let lb = lane.labels(w);
     let resume = a.create_text_label();
     let top = a.create_text_label();
     let field_loop = a.create_text_label();
@@ -240,11 +242,11 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     let take_old = a.create_text_label();
     let take_object = a.create_text_label();
     let snapshot_done = a.create_text_label();
-    a.bind_text_label(w.mark_assist_loop);
+    a.bind_text_label(lb.mark_assist_loop);
     a.push_reg(R::V10);
     a.mov_imm64(R::V10, 1);
     a.jmp_label(resume);
-    a.bind_text_label(w.mark_loop);
+    a.bind_text_label(lb.mark_loop);
     a.push_reg(R::V10);
     a.mov_imm64(R::V10, 0);
     a.bind_text_label(resume);
@@ -253,20 +255,25 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     a.jcc_label(C::NotEqual, field_loop);
     a.bind_text_label(top);
     // The root snapshot first: one live-at-start cell per budget unit.
+    let after_roots = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(lane.roots_pending));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, stack);
+    a.jcc_label(C::Equal, after_roots);
     super::threads::peek(a, lane.snap, lane.root_rec, lane.root_scan, snapshot_done);
     super::scan::spend(a, paused);
     super::threads::advance(a, lane.root_scan);
     a.atomic_load_acquire(R::V0, R::V2);
     // A cell holds a raw word: a reference iff it addresses the heap.
     super::enums::heap_offset(a, R::V0, R::V2, top);
-    a.call_label(w.mark_ref);
+    a.call_label(lb.mark_ref);
     a.jmp_label(top);
     a.bind_text_label(snapshot_done);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(lane.roots_pending), R::V0);
+    super::lane::set_roots_pending(a, lane, 0);
+    a.bind_text_label(after_roots);
+    // Then the remembered-set roots, for a lane that has them.
+    if let Some(roots) = lane.remset_roots {
+        super::young_lane::remset_roots(a, l, lb.mark_ref, roots, paused);
+    }
     a.bind_text_label(stack);
     a.load_ptr_disp32(R::V0, R::V3, d(lane.young_stack_len));
     a.load_ptr_disp32(R::V1, R::V3, d(lane.old_stack_len));
@@ -306,7 +313,7 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V0, R::V7, 0);
     super::fields::field_offset(a, R::V0, R::V2, next_field);
-    a.call_label(w.mark_ref);
+    a.call_label(lb.mark_ref);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(lane.field));
     a.add_reg_imm32(R::V7, 1);

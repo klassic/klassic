@@ -289,6 +289,43 @@ pub(super) struct Runtime {
     pub(super) old_boundary_field: u64,
     pub(super) old_boundary_count: u64,
     pub(super) old_boundary_objects: u64,
+    /// The Young lane (`young_lane.rs`), laid out like the Old lane's
+    /// words above. Every word is written under the collector lock (in a
+    /// stop or a quantum). The helper words stay zero: the second worker
+    /// serves only the Old lane.
+    pub(super) young_mark_active: u64,
+    pub(super) young_mark_done: u64,
+    pub(super) young_mark_valid: u64,
+    pub(super) young_mark_cut: u64,
+    pub(super) young_mstack_len: u64,
+    pub(super) young_old_stack_len: u64,
+    pub(super) young_m_obj: u64,
+    pub(super) young_m_field: u64,
+    pub(super) young_m_count: u64,
+    pub(super) young_mroot_rec: u64,
+    pub(super) young_mroot_scan: u64,
+    pub(super) young_mroots_pending: u64,
+    pub(super) young_helper_obj: u64,
+    pub(super) young_helper_field: u64,
+    pub(super) young_helper_count: u64,
+    pub(super) young_helper_inflight: u64,
+    /// The Young lane's remembered-set roots: entries `[cursor, end)` of
+    /// the current set, `end` taken at the Young mark start.
+    pub(super) young_remset_cursor: u64,
+    pub(super) young_remset_end: u64,
+    /// Young/Full collection count at the last Young lane start, plus one.
+    pub(super) young_start_collection: u64,
+    pub(super) young_marks_started: u64,
+    pub(super) young_marks_completed: u64,
+    pub(super) young_marks_abandoned: u64,
+    pub(super) young_marked: u64,
+    /// The primary worker's next lane when both have work (collector lock).
+    pub(super) mark_lane_turn: u64,
+    /// Nonzero while either lane still scans its root snapshot: the inline
+    /// root-store barrier's single flag. Written under the collector lock;
+    /// mutators read it without the lock as one aligned word (a stale
+    /// nonzero only sends a store through the slow path).
+    pub(super) mroots_any_pending: u64,
     pub(super) mark_cycles: u64,
     pub(super) old_pressure_mark_starts: u64,
     pub(super) old_marks_finished_independently: u64,

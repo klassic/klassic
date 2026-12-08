@@ -83,6 +83,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // collection that reaches here some other way.
     a.call_label(l.finish);
     a.call_label(l.reclaim_all);
+    // Every SATB buffer is published: the Young lane's cut is decided here.
+    super::young_lane::at_flip(a, l);
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
@@ -279,6 +281,9 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // starts govern the move, and reclamation will retire the old epoch.
     super::store_rt_imm(a, super::lane::OLD.cut, 0);
     super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
+    // The Young lane reads the current remembered set, which this
+    // relocation flips, and its holders, which it moves: give it up.
+    super::young_lane::abandon(a);
     a.call_label(l.flush_remembered);
     // Old holders can move even though all their Young referents stay.
     // Re-register kept slots and discover moved holders' new slot addresses.
@@ -482,6 +487,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker_entry().is_some() {
         a.store_ptr_disp32(R::V3, d(super::RT_WORKER_DONE), R::V0);
         a.store_ptr_disp32(R::V3, d(super::RT_MARK_VALID), R::V0);
+        // The relocation has consumed the Young lane's cut.
+        a.store_ptr_disp32(R::V3, d(super::lane::YOUNG.valid), R::V0);
         // Fold the worker's private counters (it is stopped).
         for (total, part) in [
             (super::RT_PROMOTED, super::RT_W_PROMOTED),

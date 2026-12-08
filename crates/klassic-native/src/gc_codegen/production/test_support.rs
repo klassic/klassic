@@ -55,6 +55,15 @@ pub(crate) enum Counter {
     YoungHelperSurvivors,
     OldBoundaryPending,
     OldBoundaryObjects,
+    YoungMarkActive,
+    YoungMarkValid,
+    YoungMarksStarted,
+    YoungMarksCompleted,
+    YoungMarksAbandoned,
+    YoungMarked,
+    YoungStackLen,
+    OldStackLen,
+    RootsAnyPending,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -104,6 +113,15 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
         Counter::OldBoundaryPending => super::old_boundary::PENDING,
         Counter::OldBoundaryObjects => super::old_boundary::OBJECTS,
+        Counter::YoungMarkActive => super::lane::YOUNG.active,
+        Counter::YoungMarkValid => super::lane::YOUNG.valid,
+        Counter::YoungMarksStarted => super::young_lane::STARTED,
+        Counter::YoungMarksCompleted => super::young_lane::COMPLETED,
+        Counter::YoungMarksAbandoned => super::young_lane::ABANDONED,
+        Counter::YoungMarked => super::young_lane::MARKED,
+        Counter::YoungStackLen => super::lane::YOUNG.young_stack_len,
+        Counter::OldStackLen => super::lane::OLD.old_stack_len,
+        Counter::RootsAnyPending => super::lane::ROOTS_ANY_PENDING,
     })
 }
 
@@ -140,6 +158,8 @@ pub(crate) struct HarnessLabels<T> {
     pub young_help_copy: T,
     pub mark_finish: T,
     pub old_boundary: T,
+    pub young_mark_start: T,
+    pub young_mark_loop: T,
     pub lock: T,
     pub unlock: T,
     pub cheney: T,
@@ -174,6 +194,8 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         young_help_copy: w.young_help_copy,
         mark_finish: w.mark_finish,
         old_boundary: w.old_boundary,
+        young_mark_start: w.young_mark_start,
+        young_mark_loop: w.young_mark_loop,
         lock: w.lock,
         unlock: w.unlock,
         cheney: l.cheney,

@@ -45,7 +45,14 @@ fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtim
         a.jcc_label(C::Equal, relocate);
         a.load_ptr_disp32(R::V0, R::V0, 0);
         heap_offset(a, R::V0, R::V2, empty);
+        // `lit_mark` names the lane whose snapshot is being taken.
+        let young = a.create_text_label();
+        a.cmp_reg_imm8(R::V1, super::young_lane::LITERALS_TO_YOUNG as i8);
+        a.jcc_label(C::Equal, young);
         a.call_label(w.mark_ref);
+        a.jmp_label(empty);
+        a.bind_text_label(young);
+        a.call_label(w.young_mark_ref);
         a.jmp_label(empty);
         a.bind_text_label(relocate);
     }
