@@ -135,6 +135,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_LEN));
     a.store_ptr_disp32(R::V3, d(end), R::V0);
     store_rt_imm(a, YOUNG.active, 1);
+    super::masks::publish(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);

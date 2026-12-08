@@ -557,6 +557,8 @@ fn emit_mark_finish<E: PortableAsm>(
     // the rendezvous. Publishing this mutator's buffer can rearm tracing.
     a.call_label(l.flush_satb_locked);
     drain(a, lane, false);
+    // A validated lane no longer adds its stale parity to the store mask.
+    super::masks::publish(a);
     a.load_ptr_disp32(R::V0, R::V3, d(lane.valid));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
@@ -626,6 +628,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, l.fail);
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
+    super::masks::publish(a);
     bump(a, RT_MARK_CYCLES, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
