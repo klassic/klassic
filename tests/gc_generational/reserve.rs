@@ -42,18 +42,25 @@ fn the_reserve_size_follows_the_hard_max() {
     }
 }
 
-/// Forty live 256 KiB strings leave the 32 MiB heap's Old half about a
-/// megabyte of room, and a tree of small strings then outgrows Young, so
-/// every flip is a full collection. The Young survivors that do not fit
-/// to-space are promoted past the accounted capacity into the reserve, and
-/// the program finishes with the evaluator's output under `--gc-verify`.
+/// Forty live 256 KiB strings leave the 32 MiB heap's Old half about one
+/// and a half MiB of room below its capacity, and a balanced tree of small
+/// strings then outgrows Young, so every flip is a full collection. The
+/// Young survivors that do not fit to-space are promoted past the accounted
+/// capacity into the reserve, and the program finishes with the
+/// evaluator's output under `--gc-verify`.
 ///
-/// How much a full collection keeps in Young depends on how much the
-/// mutator allocated while it ran, so the Old bytes it copies vary by a few
-/// hundred KiB from run to run: a run may stay below the capacity, and one
-/// may (as before the reserve existed) need more than the whole half and
-/// end with the out-of-memory error. Every run must be one of those
-/// outcomes, and one of a few runs must finish through the reserve.
+/// How much a full collection keeps in Young depends on how many to-space
+/// pages the mutator takes while the phase runs. Within one host that
+/// varies by about a page from run to run, but between hosts it shifts by
+/// more than the 384 KiB reserve: the tree that reaches the reserve on one
+/// machine stays below the capacity on a slower CI runner, and a tree a
+/// few hundred leaves larger needs more than the whole half and ends with
+/// the honest out-of-memory error. The Old bytes grow with the tree, so the
+/// test searches the fixture's tree size: a run below the capacity grows
+/// the tree and an out-of-memory run shrinks it, by a doubling step until
+/// both outcomes were seen and then to halfway between the latest of each.
+/// Every run must be one of those outcomes, and the search must reach a
+/// run that finishes through the reserve.
 ///
 /// Linux only: the split is calibrated for its worker timing. A PE build of
 /// the same fixture runs every flip as a full collection that keeps more of
@@ -61,55 +68,117 @@ fn the_reserve_size_follows_the_hard_max() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn a_full_relocation_past_old_capacity_finishes_in_the_reserve() {
+    const ATTEMPTS: usize = 40;
+    const LEAVES: (u64, u64) = (8_000, 40_000);
+    const MAX_STEP: u64 = 3_200;
     let source = include_str!("reserve_spill.kl");
-    let expected = evaluate("reserve_spill_eval", source);
     assert_eq!(
-        expected,
-        "10485830
-1291040
-"
+        evaluate("reserve_spill_eval", source),
+        spill_output(SPILL_LEAVES)
     );
-    let executable = build_32m("reserve_spill", &["--gc-verify", "--gc-log"], source);
-    let mut outcomes = Vec::new();
-    for _ in 0..10 {
-        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
+    let mut executables = std::collections::HashMap::new();
+    let mut leaves = SPILL_LEAVES;
+    // The latest tree sizes that stayed below the capacity and that ran
+    // out of memory.
+    let (mut below, mut above) = (None, None);
+    let mut step = 400;
+    let mut walk = Vec::new();
+    let mut reached = None;
+    for _ in 0..ATTEMPTS {
+        let executable = executables.entry(leaves).or_insert_with(|| {
+            build_32m(
+                "reserve_spill",
+                &["--gc-verify", "--gc-log"],
+                &spill_source(source, leaves),
+            )
+        });
+        let run = run_built(executable, &[], Some(std::time::Duration::from_secs(60)));
         let stderr = String::from_utf8_lossy(&run.stderr);
-        if run.status.code() == Some(1) {
-            assert!(run.stdout.is_empty(), "{stderr}");
+        let used = if run.status.code() == Some(1) {
+            assert!(run.stdout.is_empty(), "{leaves}: {stderr}");
             assert!(
                 stderr.contains(
                     "out of memory (--gc=generational live data exceeds an Old semispace)"
                 ),
-                "{stderr}"
+                "{leaves}: {stderr}"
             );
-            outcomes.push(None);
-            continue;
-        }
-        assert!(run.status.success(), "{stderr}");
-        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{stderr}");
-        let stats = gc_stats(&stderr);
-        assert!(stats["full_collections"] > 0, "{stats:?}");
-        assert_eq!(stats["objects"], stats["published"], "{stats:?}");
-        assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
-        assert!(
-            stats["reserve_used_max"] <= stats["reserve_bytes"],
-            "{stats:?}"
-        );
-        assert_eq!(
-            stats["reserve_phases"] > 0,
-            stats["reserve_used_max"] > 0,
-            "{stats:?}"
-        );
-        outcomes.push(Some(stats["reserve_used_max"]));
-        if stats["reserve_phases"] > 0 {
+            None
+        } else {
+            assert!(run.status.success(), "{leaves}: {stderr}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                spill_output(leaves),
+                "{leaves}: {stderr}"
+            );
+            let stats = gc_stats(&stderr);
+            assert!(stats["full_collections"] > 0, "{leaves}: {stats:?}");
+            assert_eq!(stats["objects"], stats["published"], "{leaves}: {stats:?}");
+            assert_eq!(stats["unmarked_copied"], 0, "{leaves}: {stats:?}");
+            assert!(
+                stats["reserve_used_max"] <= stats["reserve_bytes"],
+                "{leaves}: {stats:?}"
+            );
+            assert_eq!(
+                stats["reserve_phases"] > 0,
+                stats["reserve_used_max"] > 0,
+                "{leaves}: {stats:?}"
+            );
+            Some(stats["reserve_used_max"])
+        };
+        walk.push((leaves, used));
+        if used.is_some_and(|bytes| bytes > 0) {
+            reached = Some(leaves);
             break;
         }
+        // Below the capacity: grow the tree. Out of memory: shrink it.
+        if used.is_some() {
+            below = Some(leaves);
+        } else {
+            above = Some(leaves);
+        }
+        leaves = match (below, above) {
+            (Some(below), Some(above)) => (below + above) / 2,
+            (Some(below), None) => below + step,
+            (None, Some(above)) => above.saturating_sub(step),
+            (None, None) => unreachable!("every run is one of the outcomes"),
+        }
+        .clamp(LEAVES.0, LEAVES.1);
+        step = (step * 2).min(MAX_STEP);
     }
-    let _ = fs::remove_file(executable);
-    assert!(
-        outcomes
-            .iter()
-            .any(|used| used.is_some_and(|bytes| bytes > 0)),
-        "{outcomes:?}"
-    );
+    for executable in executables.values() {
+        let _ = fs::remove_file(executable);
+    }
+    eprintln!("(leaves, reserve bytes used): {walk:?}");
+    let leaves = reached.unwrap_or_else(|| panic!("(leaves, reserve bytes used): {walk:?}"));
+    // The run through the reserve printed what the evaluator prints.
+    if leaves != SPILL_LEAVES {
+        assert_eq!(
+            evaluate("reserve_spill_eval", &spill_source(source, leaves)),
+            spill_output(leaves),
+            "{walk:?}"
+        );
+    }
+}
+
+/// The tree size `reserve_spill.kl` declares.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SPILL_LEAVES: u64 = 15_300;
+
+/// `reserve_spill.kl` with a tree of `leaves` leaves.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn spill_source(source: &str, leaves: u64) -> String {
+    let line = format!("val leaves = {SPILL_LEAVES}\n");
+    assert!(source.contains(&line), "the fixture declares {line}");
+    source.replace(&line, &format!("val leaves = {leaves}\n"))
+}
+
+/// What `reserve_spill.kl` prints with a tree of `leaves` leaves: the
+/// chain's forty 256 KiB strings with the suffixes 0 to 39, then the
+/// leaves `"s#{lo}"` doubled four times.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn spill_output(leaves: u64) -> String {
+    let digits = |n: u64| n.to_string().len() as u64;
+    let chain: u64 = (0..40).map(|i| (256 << 10) + digits(i)).sum();
+    let tree: u64 = (0..leaves).map(|lo| 16 * (1 + digits(lo))).sum();
+    format!("{chain}\n{tree}\n")
 }
