@@ -464,8 +464,8 @@ pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {
 /// whether the batch is still outside the lock (clobbers V0).
 pub(crate) fn emit_helper_batch<E: PortableAsm>(a: &mut E, inflight: u64, count: u64) {
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(super::mark_help::OBJECT), R::V0);
-    a.store_ptr_disp32(R::V3, d(super::mark_help::FIELD), R::V0);
-    super::store_rt_imm(a, super::mark_help::COUNT, count);
-    super::store_rt_imm(a, super::mark_help::INFLIGHT, inflight);
+    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_object), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_field), R::V0);
+    super::store_rt_imm(a, super::lane::OLD.helper_count, count);
+    super::store_rt_imm(a, super::lane::OLD.helper_inflight, inflight);
 }
