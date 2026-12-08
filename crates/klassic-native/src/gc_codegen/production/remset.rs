@@ -17,7 +17,9 @@
 //! the cycle lands in a set the scan is not reading, and a live Young
 //! referent is kept for the next cycle. The load barrier covers a slot the
 //! scan has not reached. When the phase finishes the previous set is
-//! empty. A full collection rebuilds both sets as Old objects move.
+//! empty. A full collection rebuilds both sets as Old objects move; while
+//! a sparse Old page moves, a previous-set entry inside it is rewritten to
+//! the holder's copy before it is used (`remset_remap.rs`).
 //!
 //! A slot bitmap (`rbits`, one bit per 8-byte heap word) records which slots
 //! are in either set, so a slot is appended at most once however often it is
@@ -370,12 +372,14 @@ fn scan_entry<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, active_holder);
-    // The copied holder will register its Young fields at the new slots.
-    a.load_ptr_disp32(R::V1, R::V3, d(scan.slot));
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-    a.sub_reg_reg(R::V1, R::V2);
+    // A slot in the moving page is rewritten to the holder's copy first
+    // (`remset_remap.rs`); a slot of a dead holder is dropped.
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));
+    a.sub_reg_reg(R::V2, R::V1);
+    a.mov_reg_reg(R::V1, R::V2);
     super::sparse_old::source_offset(a, active_holder);
-    a.jmp_label(next);
+    super::remset_remap::remap(a, fwd, scan.slot, scan.observed, active_holder, next);
     a.bind_text_label(active_holder);
     a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));
     a.atomic_load_acquire(R::V0, R::V2);

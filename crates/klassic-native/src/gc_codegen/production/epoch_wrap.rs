@@ -1,0 +1,280 @@
+//! Step 2.6: what happens when a collector epoch wraps.
+//!
+//! Several words are compared as 32-bit tags. Each one used to stop the
+//! program at its wrap point (or, for the remembered set, relied on the
+//! wrap being harmless without saying so). Every wrap is now handled
+//! where the epoch advances, in a context that already excludes the
+//! readers that matter, and is counted in `epoch_wraps`:
+//!
+//! - **Remembered-set epoch** (`remset_epoch`). The word is 64 bits, but a
+//!   set entry keeps only its low 32 bits next to the slot offset
+//!   (`remset::ENTRY_OFFSET_BITS`). Only the current and the previous set
+//!   ever hold entries, and `checked_entry` compares stamps modulo 2^32,
+//!   so the stamps are unambiguous anyway; the guard makes that
+//!   independent of the argument: the Young collection whose flip would
+//!   take the low 32 bits from 2^32 - 1 to 0 is forced to be a full
+//!   collection (`collect.rs`), which empties both sets before any entry
+//!   carries a post-wrap stamp, and an Old-only relocation is not opened
+//!   at that epoch (it flips the sets too). The full collection is the
+//!   existing path, so the forced stop is the ordinary full-collection
+//!   pause, once per 2^32 flips. Everything else that reads the epoch
+//!   uses all 64 bits and never wraps in practice: mutator batch stamps
+//!   (`TH_REMEMBERED_EPOCH`), `remset_full_moved_epoch` and
+//!   `remset_page_moved` (`remset_lease.rs` compares them with an
+//!   unsigned below), and the certified-bit parity `epoch & 1`, which
+//!   keeps alternating across the 32-bit boundary because 2^32 is even.
+//! - **Per-space mark epochs** (`mark_epochs`, `mark_bits.rs`). A bitmap
+//!   word carries the 32-bit epoch it was written in. At the wrap the
+//!   space's bitmap words are zeroed (tag 0, never current) and then the
+//!   epoch restarts at 1 with a release store. A reader in between sees
+//!   either a current mark or nothing, which is what the advance itself
+//!   allows. Zeroing is one pass over the space's bitmap (1/512 of its
+//!   bytes) inside the advance's existing rendezvous or retirement.
+//! - **Liveness tag** (`mark_tag`). The per-Old-page accounting
+//!   (`old_mark_pages`, `old_mark_span_ends`) and the weak cutoff
+//!   (`weak_mark_epoch`) are tagged with the lane start's 32-bit tag. It
+//!   used to be `mark_cycles`, which made the program fail after 2^32
+//!   lane starts; `mark_cycles` now only counts. At the wrap both page
+//!   tables (two words per Old page) are zeroed and the tag restarts at
+//!   1, so tag 0 still means "no mark" to the weak sweep. A weak entry's
+//!   stamp is rewritten by every sweep, so no stale stamp can equal a
+//!   restarted tag.
+//! - **Relocation scan frontiers** (`young_scan_epoch`, `scan.rs`). The
+//!   upper 32 bits tag each page's saved frontier. At the wrap the
+//!   frontier table (one word per Young page) is cleared under the
+//!   collector lock while no scanner runs.
+//! - **Old inbound holder incarnations** (`old_inbound.rs`). A row entry
+//!   carries its holder page's 32-bit incarnation. When a page's
+//!   incarnation wraps, every inbound row is marked saturated: no entry of
+//!   any row is read again until reclamation reformats the row, and a
+//!   saturated row sends its page's relocation through the full inbound
+//!   walk, which is always correct.
+//!
+//! Mark colors and the remembered parity are one-hot bits that flip at
+//! each lane start or flip (`fields.rs`, `masks.rs`); they have no counter
+//! to wrap.
+//!
+//! `--gc-epoch-stress` starts every one of these just below its wrap point
+//! so that ordinary programs cross each wrap within a few collections.
+use super::{
+    HEAP_PAGE_BYTES, L, OLD_HALF, PAGES, RT_REMSET_EPOCH, RT_YOUNG_SCAN_EPOCH, RT_YOUNG_SCAN_TOP,
+    Runtime, YOUNG_END, YOUNG_SEMI_BYTES, copy::bump, d, lea_rt, store_rt_imm,
+};
+use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::offset_of;
+
+pub(super) const WRAPS: usize = offset_of!(Runtime, epoch_wraps);
+pub(super) const MARK_TAG: usize = offset_of!(Runtime, mark_tag);
+const MARK_EPOCHS: usize = offset_of!(Runtime, mark_epochs);
+const U32_MAX: u64 = u32::MAX as u64;
+/// Bitmap words per Young semispace and per Old half (`mark_bits.rs`:
+/// one word per 512 heap bytes).
+const BITMAP_SHIFT: u8 = 9;
+const YOUNG_WORDS: u64 = YOUNG_SEMI_BYTES >> BITMAP_SHIFT;
+const OLD_WORDS: u64 = OLD_HALF >> BITMAP_SHIFT;
+const _: () = assert!(YOUNG_WORDS.is_power_of_two() && OLD_WORDS.is_power_of_two());
+const _: () = assert!(YOUNG_END == HEAP_PAGE_BYTES + 2 * YOUNG_SEMI_BYTES);
+
+/// Start values under `--gc-epoch-stress`. Each wraps within three
+/// advances (the inbound incarnation at its page's first retirement).
+pub(super) const STRESS_REMSET_EPOCH: u64 = (1 << 32) - 3;
+pub(super) const STRESS_MARK_EPOCH: u64 = U32_MAX - 2;
+pub(super) const STRESS_MARK_TAG: u64 = U32_MAX - 2;
+pub(super) const STRESS_SCAN_EPOCH: u64 = ((1 << 32) - 3) << 32;
+pub(super) const STRESS_INBOUND: u64 = U32_MAX;
+
+/// Startup under `--gc-epoch-stress` (V3 = runtime; clobbers V0, V1).
+/// Before any thread exists, so plain stores.
+pub(super) fn stress<E: PortableAsm>(a: &mut E) {
+    store_rt_imm(a, RT_REMSET_EPOCH, STRESS_REMSET_EPOCH);
+    for space in 0..4 {
+        store_rt_imm(a, MARK_EPOCHS + space * 8, STRESS_MARK_EPOCH);
+    }
+    store_rt_imm(a, MARK_TAG, STRESS_MARK_TAG);
+    store_rt_imm(a, RT_YOUNG_SCAN_EPOCH, STRESS_SCAN_EPOCH);
+    let each = a.create_text_label();
+    a.push_reg(R::V2);
+    lea_rt(a, R::V1, L.old_inbound_epochs as usize);
+    lea_rt(
+        a,
+        R::V2,
+        (L.old_inbound_epochs + super::OLD_MARK_PAGE_COUNT * 8) as usize,
+    );
+    a.mov_imm64(R::V0, STRESS_INBOUND);
+    a.bind_text_label(each);
+    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.add_reg_imm32(R::V1, 8);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, each);
+    a.pop_reg(R::V2);
+}
+
+/// In a Young collection's pause, before the full/young decision (V3 =
+/// runtime; clobbers V0, V2, preserves V1): jump to `full` and count a
+/// wrap when this flip would take the stamp's low 32 bits to zero.
+pub(super) fn remset_full_due<E: PortableAsm>(a: &mut E, full: E::TextLabel) {
+    let not_due = a.create_text_label();
+    remset_at_wrap(a, not_due);
+    bump(a, WRAPS, R::V0);
+    a.jmp_label(full);
+    a.bind_text_label(not_due);
+}
+
+/// Jump to `not_due` unless the remembered epoch's low 32 bits are
+/// 2^32 - 1. Clobbers V0 and V2.
+pub(super) fn remset_at_wrap<E: PortableAsm>(a: &mut E, not_due: E::TextLabel) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.mov_imm64(R::V2, U32_MAX);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, not_due);
+}
+
+/// `young_scan_epoch` advanced to V0 = 0: clear every page's frontier and
+/// restart at the first epoch. The caller holds the collector lock in a
+/// pause and no relocation scan is running. Clobbers V1; V0 = the epoch.
+pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    let each = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    a.push_reg(R::V2);
+    lea_rt(a, R::V1, RT_YOUNG_SCAN_TOP);
+    lea_rt(a, R::V2, RT_YOUNG_SCAN_TOP + PAGES as usize * 8);
+    a.bind_text_label(each);
+    // Under the collector lock with no scanner: a plain store.
+    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.add_reg_imm32(R::V1, 8);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, each);
+    a.pop_reg(R::V2);
+    bump(a, WRAPS, R::V0);
+    a.mov_imm64(R::V0, 1 << 32);
+    a.bind_text_label(done);
+}
+
+/// Advance the mark epoch at address V2 (`mark_bits::advance`), wrapping
+/// from 2^32 - 1 to 1 after zeroing the space's bitmap words. Clobbers
+/// V0, V1.
+pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E) {
+    let normal = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.mov_imm64(R::V1, U32_MAX);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, normal);
+    clear_space_bitmap(a);
+    bump(a, WRAPS, R::V0);
+    a.mov_imm64(R::V0, 1);
+    // Readers must see the zeroed words before the restarted epoch.
+    a.atomic_store_release(R::V2, R::V0);
+    a.jmp_label(done);
+    a.bind_text_label(normal);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V2, 0, R::V0);
+    a.bind_text_label(done);
+}
+
+/// Zero the bitmap words of the space whose epoch is at V2. Clobbers V0,
+/// V1; preserves the rest.
+fn clear_space_bitmap<E: PortableAsm>(a: &mut E) {
+    let old = a.create_text_label();
+    let words = a.create_text_label();
+    let each = a.create_text_label();
+    a.push_reg(R::V6);
+    a.push_reg(R::V7);
+    // V6 = space index: 0 and 1 are Young semispaces, 2 and 3 Old halves.
+    a.mov_reg_reg(R::V6, R::V2);
+    a.sub_reg_reg(R::V6, R::V3);
+    a.sub_reg_imm32(R::V6, d(MARK_EPOCHS));
+    a.shr_reg_imm8(R::V6, 3);
+    a.mov_reg_reg(R::V7, R::V6);
+    a.cmp_reg_imm32(R::V6, 2);
+    a.jcc_label(C::AboveOrEqual, old);
+    a.shl_reg_imm8(R::V7, YOUNG_WORDS.trailing_zeros() as u8);
+    a.add_reg_imm32(R::V7, (HEAP_PAGE_BYTES >> BITMAP_SHIFT) as i32);
+    a.mov_imm64(R::V1, YOUNG_WORDS);
+    a.jmp_label(words);
+    a.bind_text_label(old);
+    a.sub_reg_imm32(R::V7, 2);
+    a.shl_reg_imm8(R::V7, OLD_WORDS.trailing_zeros() as u8);
+    a.add_reg_imm32(R::V7, (YOUNG_END >> BITMAP_SHIFT) as i32);
+    a.mov_imm64(R::V1, OLD_WORDS);
+    a.bind_text_label(words);
+    a.shl_reg_imm8(R::V7, 3);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, d(L.mbits as usize));
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(each);
+    // A concurrent `mark_bits::set` CASes against whatever it read.
+    a.atomic_store_release(R::V7, R::V0);
+    a.add_reg_imm32(R::V7, 8);
+    a.sub_reg_imm8(R::V1, 1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, each);
+    a.pop_reg(R::V7);
+    a.pop_reg(R::V6);
+}
+
+/// At a lane start, before `mark_tag` is incremented (V3 = runtime, every
+/// mutator parked, collector lock held; clobbers V0, V1, V2): at the wrap
+/// zero both per-Old-page tables and restart the tag, so the increment
+/// that follows yields 1.
+pub(super) fn mark_tag<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    let each = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(MARK_TAG));
+    a.mov_imm64(R::V2, U32_MAX);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, done);
+    const _: () =
+        assert!(L.old_mark_span_ends == L.old_mark_pages + super::OLD_MARK_PAGE_COUNT * 8);
+    lea_rt(a, R::V1, L.old_mark_pages as usize);
+    lea_rt(
+        a,
+        R::V2,
+        (L.old_mark_pages + 2 * super::OLD_MARK_PAGE_COUNT * 8) as usize,
+    );
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(each);
+    // An Old marker may still account a page (helper batch): it CASes.
+    a.atomic_store_release(R::V1, R::V0);
+    a.add_reg_imm32(R::V1, 8);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, each);
+    store_rt_imm(a, MARK_TAG, 0);
+    bump(a, WRAPS, R::V0);
+    a.bind_text_label(done);
+}
+
+/// V2 = an Old page's next holder incarnation (V1 = its address, both
+/// preserved). If it passed 2^32 - 1, mark every inbound row saturated
+/// and restart at 0. Mutators are parked. Clobbers V0.
+pub(super) fn inbound_incarnation<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    let each = a.create_text_label();
+    a.mov_imm64(R::V0, U32_MAX);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.push_reg(R::V6);
+    a.push_reg(R::V7);
+    lea_rt(a, R::V6, L.old_inbound_rows as usize);
+    lea_rt(
+        a,
+        R::V7,
+        (L.old_inbound_rows + super::OLD_MARK_PAGE_COUNT * super::old_inbound::ROW_BYTES) as usize,
+    );
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(each);
+    // Recorders read the row word with acquire loads (`old_inbound.rs`).
+    a.atomic_store_release(R::V6, R::V0);
+    a.add_reg_imm32(R::V6, super::old_inbound::ROW_BYTES as i32);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::Below, each);
+    a.pop_reg(R::V7);
+    a.pop_reg(R::V6);
+    bump(a, WRAPS, R::V0);
+    a.mov_imm64(R::V2, 0);
+    a.bind_text_label(done);
+}

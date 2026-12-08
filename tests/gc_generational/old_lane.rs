@@ -8,8 +8,8 @@
 //! `an_old_object_reachable_only_from_young_survives_the_old_mark`.
 use super::*;
 
-#[test]
-fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
+/// `old_lane.kl.in` with its wide Old holder record.
+fn old_lane_source() -> String {
     use std::fmt::Write;
 
     let extra_fields = 16_385;
@@ -22,10 +22,15 @@ fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
     holder.push_str(")\ndef kept(holder: OldHolder): String = holder match { case Wide(link");
     holder.push_str(&", _".repeat(extra_fields));
     holder.push_str(") => link }");
-    let source = include_str!("old_lane.kl.in")
+    include_str!("old_lane.kl.in")
         .replace("@HOLDER@", &holder)
         .replace("@SEED@", &"s".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122548));
+        .replace("@FILLER@", &"f".repeat(122548))
+}
+
+#[test]
+fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
+    let source = old_lane_source();
     let expected = evaluate("old_lane_eval", &source);
     let input = write_source("old_lane", &source);
     let executable = temp_path("old_lane", "bin");
@@ -137,4 +142,42 @@ fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
     }
     assert!(gc["old_mark_young_cycles_max"] <= 8, "{gc:?}");
     assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+}
+
+/// Step 2.6: the same program, but the main mutator re-boxes on every
+/// fifth iteration. The `holder` cell is promoted onto the sparse Old page
+/// that moves, and between flips it holds the only reference to the
+/// latest Young box, so the remembered set's previous half names a slot
+/// inside the moving page when the relocation opens. The scan rewrites that
+/// entry to the cell's copy (`remset_remap.rs`) instead of dropping it.
+/// The directed case is the harness test
+/// `a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder`.
+#[test]
+fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
+    let source = old_lane_source().replace("i / 500 * 500", "i / 5 * 5");
+    let expected = evaluate("old_lane_remap_eval", &source);
+    let input = write_source("old_lane_remap", &source);
+    let executable = temp_path("old_lane_remap", "bin");
+    let built = build(
+        &["--gc-log-format=json", "--gc-verify"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    let gc = json_gc_summary(&stderr);
+    eprintln!("{gc:?}");
+    assert_eq!(gc["full_collections"], 0, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+    assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
+    assert!(gc["remset_remapped"] > 0, "{gc:?}");
 }

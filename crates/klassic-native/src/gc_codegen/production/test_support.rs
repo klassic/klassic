@@ -74,6 +74,10 @@ pub(crate) enum Counter {
     SlowStores,
     RemsetRerecorded,
     RemsetStaleDropped,
+    RemsetRemapped,
+    EpochWraps,
+    MarkTag,
+    YoungScanEpoch,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -141,7 +145,17 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::SlowStores => super::store_fast::SLOW_STORES,
         Counter::RemsetRerecorded => super::remset_lease::RERECORDED,
         Counter::RemsetStaleDropped => super::remset_lease::STALE_DROPPED,
+        Counter::RemsetRemapped => super::remset_remap::REMAPPED,
+        Counter::EpochWraps => super::epoch_wrap::WRAPS,
+        Counter::MarkTag => super::epoch_wrap::MARK_TAG,
+        Counter::YoungScanEpoch => super::RT_YOUNG_SCAN_EPOCH,
     })
+}
+
+/// V0 = the mark epoch of space `space` (0, 1 Young; 2, 3 Old).
+pub(crate) fn emit_mark_epoch<E: PortableAsm>(a: &mut E, space: usize) {
+    let offset = std::mem::offset_of!(super::Runtime, mark_epochs) + space * 8;
+    a.load_ptr_disp32(R::V0, R::V3, d(offset));
 }
 
 /// Try to retire Young space before the mark helper has published its batch.
@@ -327,7 +341,7 @@ fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, displacement: i32) {
     a.load_ptr_disp32(R::V0, R::V1, displacement);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 32);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_CYCLES));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Equal, current);
     a.mov_imm64(R::V0, 0);

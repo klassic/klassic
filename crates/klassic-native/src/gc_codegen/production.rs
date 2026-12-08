@@ -26,6 +26,7 @@ mod alloc;
 mod collect;
 mod copy;
 mod enums;
+mod epoch_wrap;
 mod fields;
 mod identity;
 mod lane;
@@ -45,6 +46,7 @@ mod reclaim;
 mod reclaim_old;
 mod remset;
 mod remset_lease;
+mod remset_remap;
 mod roots;
 mod runtime;
 mod scan;
@@ -421,6 +423,9 @@ pub(crate) struct Labels<T> {
     pub(crate) park_end: T,
     pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
+    /// `--gc-epoch-stress`: start the epochs near their wrap points
+    /// (`epoch_wrap.rs`).
+    pub(crate) epoch_stress: bool,
     pub(crate) pause_samples: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
 }
@@ -514,6 +519,7 @@ impl<T: Copy> Labels<T> {
             park_end: create(),
             summarize_old_mark: create(),
             verify_heap: false,
+            epoch_stress: false,
             pause_samples: false,
             mutators: None,
         }

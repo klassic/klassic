@@ -2,7 +2,7 @@
 //! mark loop, the two work stacks in the mark arena, and the remap of
 //! pending work when Young relocation moves it. Split from `mark.rs`.
 use super::{
-    L, Labels, RT_HEAP_BASE, RT_MARK_CYCLES, YOUNG_END,
+    L, Labels, RT_HEAP_BASE, YOUNG_END,
     copy::{DESCRIPTOR, HEADER, PAYLOAD, bump, footprint},
     d,
     lane::Lane,
@@ -164,7 +164,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: 
     a.load_ptr_disp32(R::V8, R::V8, PAYLOAD);
     footprint(a, R::V8, R::V8);
     old_mark_page_address(a, addr, off);
-    a.load_ptr_disp32(bit, R::V3, d(RT_MARK_CYCLES));
+    a.load_ptr_disp32(bit, R::V3, d(super::epoch_wrap::MARK_TAG));
     let retry = a.create_text_label();
     let current = a.create_text_label();
     a.bind_text_label(retry);
