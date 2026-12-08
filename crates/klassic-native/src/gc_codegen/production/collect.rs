@@ -121,7 +121,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
-    super::mark_bits::reuse_young_half(a, l);
+    super::mark_bits::reuse_young_half(a);
     if l.worker.is_some() {
         super::mark::adopt_cut(a, &super::lane::OLD);
     }
@@ -138,6 +138,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, forced);
+    // The flip that wraps the remembered stamps' low 32 bits empties both
+    // sets instead (`epoch_wrap.rs`).
+    super::epoch_wrap::remset_full_due(a, forced);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
@@ -169,7 +172,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
-    super::mark_bits::reuse_old_half(a, l);
+    super::mark_bits::reuse_old_half(a);
     if l.worker.is_some() {
         super::mark::reset_old_trigger(a);
     }
@@ -277,6 +280,12 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
+    // This relocation flips the remembered sets too: leave the flip that
+    // wraps their stamps to the forced full collection.
+    let not_wrapping = a.create_text_label();
+    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
+    a.jmp_label(done);
+    a.bind_text_label(not_wrapping);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
     super::sparse_old::open(a, l, false);
@@ -329,7 +338,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // The pause ends here: to-space and promoted objects are scanned by the
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.
-    super::scan::emit_cheney_init(a, l);
+    super::scan::emit_cheney_init(a);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
     super::worker::open_phase(a, l);
@@ -461,7 +470,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, resume.filter(|_| bounded));
-    super::sparse_old::retire(a, l);
+    super::sparse_old::retire(a);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);

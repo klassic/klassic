@@ -5,9 +5,9 @@
 //! Epoch changes hold the collector lock and either stop mutators or
 //! retire a snapshot that no reader or writer can still use.
 use super::{
-    HALF, HEAP_BYTES, HEAP_PAGE_BYTES, L, Labels, OLD_HALF, RT_MARK_ACTIVE, RT_MARK_CYCLES,
-    RT_MARK_VALID, RT_OLD_BASE, RT_SPACE_BASE, Runtime, STARTS_WORDS, YOUNG_END, YOUNG_SEMI_BYTES,
-    d, lea_rt, store_rt_imm,
+    HALF, HEAP_BYTES, HEAP_PAGE_BYTES, L, OLD_HALF, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID,
+    RT_OLD_BASE, RT_SPACE_BASE, Runtime, STARTS_WORDS, YOUNG_END, YOUNG_SEMI_BYTES, d, lea_rt,
+    store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -27,22 +27,18 @@ pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
 /// Start a lane's trace with fresh marks in its own generation: spaces 0
 /// and 1 are the Young semispaces, 2 and 3 the Old halves. The other lane's
 /// marks are untouched.
-pub(super) fn advance_trace_epochs<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    lane: &super::lane::Lane,
-) {
+pub(super) fn advance_trace_epochs<E: PortableAsm>(a: &mut E, lane: &super::lane::Lane) {
     let spaces = if lane.ignores_old { 0..2 } else { 2..4 };
     for space in spaces {
         lea_rt(a, R::V2, EPOCHS + space * 8);
-        advance(a, l.fail);
+        advance(a);
     }
 }
 
 /// Reclamation has consumed the Old mark and weak sweep has finished. A
 /// standalone cut or a continuing trace still has readers and writers.
 /// Only the Old epochs advance: the Young lane may be tracing.
-pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn retire_trace<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
     for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::lane::OLD.cut] {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
@@ -54,31 +50,28 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, done);
     a.store_ptr_disp32(R::V3, RETIRED_CYCLE, R::V0);
-    advance_trace_epochs(a, l, &super::lane::OLD);
+    advance_trace_epochs(a, &super::lane::OLD);
     a.bind_text_label(done);
 }
 
-pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
     a.shr_reg_imm8(R::V2, HALF.trailing_zeros() as u8);
     epoch_address(a, R::V2);
-    advance(a, l.fail);
+    advance(a);
 }
 
-pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
     old_space_index(a, R::V2);
     epoch_address(a, R::V2);
-    advance(a, l.fail);
+    advance(a);
 }
 
-fn advance<E: PortableAsm>(a: &mut E, fail: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V2, 0);
-    a.mov_imm64(R::V1, u32::MAX as u64);
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, fail);
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V2, 0, R::V0);
+/// The epoch at V2 moves on; at its 32-bit wrap the space's words are
+/// cleared first (`epoch_wrap.rs`). Clobbers V0, V1.
+fn advance<E: PortableAsm>(a: &mut E) {
+    super::epoch_wrap::advance_mark_epoch(a);
 }
 
 fn old_space_index<E: PortableAsm>(a: &mut E, dst: R) {

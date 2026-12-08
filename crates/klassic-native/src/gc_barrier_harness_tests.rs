@@ -473,6 +473,27 @@ fn run_configured(
     verify: bool,
     discard: bool,
 ) -> std::process::Output {
+    run_built(body, arg, worker_thread, verify, discard, false)
+}
+
+/// `run_configured` with `--gc-epoch-stress` (`epoch_wrap.rs`) as well.
+fn run_epoch_stressed(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+) -> std::process::Output {
+    run_built(body, arg, worker_thread, verify, false, true)
+}
+
+fn run_built(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+    discard: bool,
+    epoch_stress: bool,
+) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
@@ -481,6 +502,7 @@ fn run_configured(
     generator.gc_generational = true;
     generator.gc_verify = verify;
     generator.gc_discard_retired = discard;
+    generator.gc_epoch_stress = epoch_stress;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,
@@ -545,6 +567,7 @@ fn leased_young_payload_delays_page_retirement() {
 }
 
 mod colors;
+mod epochs;
 mod mark_help;
 mod masks;
 mod remset;

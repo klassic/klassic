@@ -154,15 +154,14 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
 
 /// With mutators stopped, invalidate every recorded slot in the retired
 /// holder page before its payload and bitmap can be reused.
-pub(super) fn retire<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn retire<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, ROW, 0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_RO_LO));
     epoch_address(a, R::V1);
     a.load_ptr_disp32(R::V2, R::V1, 0);
     a.add_reg_imm32(R::V2, 1);
-    a.mov_imm64(R::V0, u32::MAX as u64);
-    a.cmp_reg_reg(R::V2, R::V0);
-    a.jcc_label(C::Above, l.fail);
+    // A 32-bit wrap saturates every row first (`epoch_wrap.rs`).
+    super::epoch_wrap::inbound_incarnation(a);
     a.atomic_store_release(R::V1, R::V2);
 }
 

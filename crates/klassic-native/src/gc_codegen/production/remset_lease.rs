@@ -19,7 +19,12 @@
 //!    the new slots. The moved words were written with `field_color`
 //!    (both remembered bits), so no dropped slot is left looking
 //!    certified. Holders outside the moved page keep their addresses and
-//!    are re-recorded. Remapping remembered slots in general is Step 2.6.
+//!    are re-recorded. The relocation scan remaps a *published* entry of
+//!    a moving page to the holder's copy (`remset_remap.rs`, Step 2.6), but
+//!    a held batch is not remapped: it can outlive the move and the page's
+//!    retirement, after which neither the page's saved starts nor its
+//!    forwarding records exist to find the holder, and the move has
+//!    registered the copy's Young fields already.
 //! 2. The slot is re-read. Null, external, Old and malformed words are
 //!    dropped: nothing in the Young generation depends on the slot.
 //! 3. A Young word goes through the load barrier's slow path

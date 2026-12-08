@@ -116,7 +116,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
-    super::mark_bits::advance_trace_epochs(a, l, &YOUNG);
+    super::mark_bits::advance_trace_epochs(a, &YOUNG);
     super::fields::flip_mark_color(a, &YOUNG);
     a.mov_imm64(R::V0, 0);
     let (cursor, end) = YOUNG

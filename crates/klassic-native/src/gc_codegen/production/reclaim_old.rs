@@ -148,7 +148,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.shr_reg_imm8(R::V9, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V9, 3);
     a.add_reg_reg(R::V9, R::V3);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_MARK_CYCLES));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.load_ptr_disp32(R::V1, R::V9, L.old_mark_pages as i32);
     a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);

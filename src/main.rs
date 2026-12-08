@@ -150,6 +150,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: --gc-verify requires a --gc=generational build");
         return Err(1);
     }
+    if command.config.gc_epoch_stress
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
+    {
+        eprintln!("error: --gc-epoch-stress requires a direct --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_pause_samples
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
@@ -311,6 +317,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_discard_retired: discards_retired_pages,
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
+                gc_epoch_stress: command.config.gc_epoch_stress,
                 gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
@@ -328,6 +335,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && !command.config.gc_verify
                     && !command.config.gc_pause_samples
                     && !command.config.gc_pre_touch
+                    && !command.config.gc_epoch_stress
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;

@@ -25,8 +25,8 @@
 //! Entry allocation is serialized between mutators. A rendezvous stops
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARK_CYCLES, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
-    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
+    Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK, RT_WEAK_CLEARED,
+    RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -54,7 +54,7 @@ pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
 /// Publish the weak liveness cutoff at mark validation, with the mutators
 /// stopped. The bitmap stays available through the weak sweep.
 pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_CYCLES));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
     super::store_rt_imm(a, SWEEP_CURSOR, 0);
 }

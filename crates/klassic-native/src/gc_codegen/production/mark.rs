@@ -64,7 +64,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, L.old_mark_pages as usize);
     a.mov_imm64(R::V1, super::OLD_MARK_PAGE_COUNT);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_MARK_CYCLES));
+    a.load_ptr_disp32(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
     a.mov_imm64(R::V10, 0); // number of physically covered pages
@@ -606,7 +606,7 @@ fn emit_mark_start<E: PortableAsm>(
     // A swept cut has no outstanding weak readers. Change its epoch
     // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, lane.cut, 0);
-    super::mark_bits::advance_trace_epochs(a, l, lane);
+    super::mark_bits::advance_trace_epochs(a, lane);
     super::fields::flip_mark_color(a, lane);
     a.mov_imm64(R::V0, 0);
     for field in [
@@ -621,15 +621,14 @@ fn emit_mark_start<E: PortableAsm>(
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
+    // The per-page liveness tag restarts after clearing its tables at
+    // the 32-bit wrap, instead of matching old table entries.
+    super::epoch_wrap::mark_tag(a);
     a.mov_imm64(R::V0, 1);
-    // The per-page liveness tag must not wrap and match old table entries.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_CYCLES));
-    a.mov_imm64(R::V2, u32::MAX as u64);
-    a.cmp_reg_reg(R::V1, R::V2);
-    a.jcc_label(C::AboveOrEqual, l.fail);
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
     bump(a, RT_MARK_CYCLES, R::V0);
+    bump(a, super::epoch_wrap::MARK_TAG, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);

@@ -192,6 +192,17 @@ pub(super) struct Runtime {
     /// The first remembered epoch after the last full collection moved
     /// every Old holder. Written in that pause with every mutator parked.
     pub(super) remset_full_moved_epoch: u64,
+    /// Step 2.6 (`remset_remap.rs`): previous-set entries whose slot lay
+    /// in a moving sparse Old page and were rewritten to the forwarded
+    /// holder. Atomic increments (primary scanner and helper).
+    pub(super) remset_remapped: u64,
+    /// Step 2.6 (`epoch_wrap.rs`): epoch wraps handled. Incremented under
+    /// the collector lock only.
+    pub(super) epoch_wraps: u64,
+    /// The 32-bit liveness tag of the latest lane start (`epoch_wrap.rs`).
+    /// Written at a lane start under the collector lock with every mutator
+    /// parked; read by markers and reclamation after that rendezvous.
+    pub(super) mark_tag: u64,
     /// M-G6 worker: ticket lock, wake sequence (futex word), liveness,
     /// phase-scanned flag, objects scanned by the worker, pending wake,
     /// and the field word a Cheney heal expects (CAS).

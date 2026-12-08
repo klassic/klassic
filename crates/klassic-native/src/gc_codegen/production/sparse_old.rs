@@ -171,7 +171,7 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E) {
 
 /// All inbound slots and weak handles have been resolved. Preserve the
 /// linear allocation walk while background reclamation zeroes the page.
-pub(super) fn retire<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn retire<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LIMIT));
     a.test_reg_reg(R::V0, R::V0);
@@ -189,7 +189,7 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
     a.mov_imm64(R::V0, OBJECT_PUBLISHED);
     a.store_ptr_disp32(R::V2, super::identity::STATE, R::V0);
-    super::old_inbound::retire(a, l);
+    super::old_inbound::retire(a);
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, CYCLES, R::V0);
     a.bind_text_label(done);

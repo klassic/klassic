@@ -51,6 +51,9 @@ pub struct NativeCompilerConfig {
     pub gc_stress: bool,
     /// Touch the direct generational heap before managed execution.
     pub gc_pre_touch: bool,
+    /// `--gc-epoch-stress`: start the generational collector's 32-bit
+    /// epochs just below their wrap points (`production/epoch_wrap.rs`).
+    pub gc_epoch_stress: bool,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
@@ -827,6 +830,7 @@ fn compile_internal(
             generator.gc_discard_retired = config.gc_discard_retired;
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
+            generator.gc_epoch_stress = config.gc_epoch_stress;
             generator.gc_large_pages = config.gc_large_pages;
             generator.gc_poison = config.gc_poison;
             generator.gc_generational = config.gc_generational;
@@ -4686,6 +4690,7 @@ struct NativeCodeGenerator {
     gc_discard_retired: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
+    gc_epoch_stress: bool,
     gc_large_pages: GcLargePages,
     /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
     /// unbarriered dereference faults on a non-canonical address and the
@@ -5159,6 +5164,7 @@ impl NativeCodeGenerator {
             gc_discard_retired: false,
             gc_stress: false,
             gc_pre_touch: false,
+            gc_epoch_stress: false,
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             // Evacuation is ON: the collector moves live objects out of
@@ -40281,6 +40287,7 @@ impl NativeCodeGenerator {
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
         labels.verify_heap = self.gc_verify;
+        labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());

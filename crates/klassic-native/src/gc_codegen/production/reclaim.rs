@@ -308,7 +308,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::NotEqual, clear_stage);
     super::old_reuse::step(a, l, top);
     walk_old_page(a, l, top);
-    super::mark_bits::retire_trace(a, l);
+    super::mark_bits::retire_trace(a);
     a.jmp_label(next_stage);
     a.bind_text_label(clear_stage);
     // V9 = runtime + (stage - 1) * 16: the stage's pair is at `pair(0)`.

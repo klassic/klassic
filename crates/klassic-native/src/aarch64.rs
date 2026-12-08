@@ -2674,6 +2674,7 @@ struct Emitter {
     gc_pause_samples: bool,
     gc_stress: bool,
     gc_pre_touch: bool,
+    gc_epoch_stress: bool,
     gc_poison: bool,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
@@ -14711,6 +14712,7 @@ pub(crate) fn emit_macho_program(
         gc_pause_samples: config.gc_pause_samples,
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
+        gc_epoch_stress: config.gc_epoch_stress,
         gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),

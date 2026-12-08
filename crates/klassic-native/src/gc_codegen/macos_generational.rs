@@ -78,6 +78,7 @@ impl Emitter {
             .with_timing(gc_log)
             .with_worker(hooks, || asm.new_label());
         labels.verify_heap = self.gc_verify;
+        labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
         let mutators = self
             .box_mutable_captures

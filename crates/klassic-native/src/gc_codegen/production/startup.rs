@@ -115,6 +115,9 @@ pub(super) fn emit_startup<E: PortableAsm>(
     super::mark_bits::initialize(a);
     super::mark::reset_old_trigger(a);
     store_rt_imm(a, RT_FIELD_COLOR, super::fields::initial_field_color());
+    if l.epoch_stress {
+        super::epoch_wrap::stress(a);
+    }
     // Builtin descriptors; raw bytes (id 1) is the only one M-G1 allocates.
     lea_rt(a, R::V7, RT_BUILTINS);
     a.call_label(l.builtin_prepare);
