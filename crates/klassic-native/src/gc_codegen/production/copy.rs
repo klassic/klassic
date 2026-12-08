@@ -14,7 +14,7 @@
 use super::identity;
 use super::threads::{self, Word};
 use super::{
-    HEAP_BYTES, L, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MARK_VALID,
+    HEAP_BYTES, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MARK_VALID,
     RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO,
     RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
     RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
@@ -400,16 +400,7 @@ fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.mov_reg_reg(R::V1, R::V2);
-    a.shr_reg_imm8(R::V1, 4);
-    a.and_reg_imm32(R::V1, 63);
-    a.mov_imm64(R::V6, 1);
-    a.shl_reg_count(R::V6);
-    a.shr_reg_imm8(R::V2, 10);
-    a.shl_reg_imm8(R::V2, 3);
-    a.add_reg_reg(R::V2, R::V3);
-    a.load_ptr_disp32(R::V7, R::V2, L.mbits as i32);
-    a.test_reg_reg(R::V7, R::V6);
+    super::mark_bits::test(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, checked);
     bump(a, counter, R::V2);
     a.bind_text_label(checked);

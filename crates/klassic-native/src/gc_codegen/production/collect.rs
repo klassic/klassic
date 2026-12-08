@@ -119,6 +119,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
+    super::mark_bits::reuse_young_half(a, l);
     if l.worker.is_some() {
         super::mark::adopt_cut(a);
     }
@@ -166,6 +167,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
+    super::mark_bits::reuse_old_half(a, l);
     if l.worker.is_some() {
         super::mark::reset_old_trigger(a);
     }
@@ -274,7 +276,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     // The sparse page moves before Young can use this snapshot. Its saved
-    // starts govern the move, and phase close will clear the bitmap.
+    // starts govern the move, and reclamation will retire the old epoch.
     super::store_rt_imm(a, super::mark::CUT, 0);
     super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
     a.call_label(l.flush_remembered);

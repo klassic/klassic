@@ -300,7 +300,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     if l.verify_heap {
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 0);
         super::lea_rt(a, R::V7, super::L.verify_starts as usize);
-        a.mov_imm64(R::V1, super::MBITS_WORDS);
+        a.mov_imm64(R::V1, super::OBJECT_START_WORDS);
         a.call_label(l.zero);
     }
     a.call_label(walk_heap);

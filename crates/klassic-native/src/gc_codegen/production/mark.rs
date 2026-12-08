@@ -3,7 +3,8 @@
 //! A short mark-start pause (the worker stopped) records which RootCells
 //! are live and visits any roots still held in raw shadow-stack slots.
 //! The worker then scans RootCells and traces the heap in budgeted quanta
-//! while the mutator runs. The previous reclamation job clears the bitmap.
+//! while the mutator runs. Marks are valid in the current epoch of their
+//! semispace. Young relocation can reuse a half during the same trace.
 //! Objects allocated during marking are born marked. The SATB barrier
 //! records overwritten references, and mutators publish their batches
 //! before the mark-finish rendezvous validates a drained trace. The
@@ -23,6 +24,7 @@ use super::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
+pub(super) use super::mark_bits::test as test_mark;
 use super::threads::{SATB_CAPACITY, TH_SATB_SLOTS, TH_SATB_TOP, TH_SELF};
 
 const TRIGGER_STEP: i32 = 8;
@@ -160,36 +162,11 @@ pub(super) fn remap_pending<E: PortableAsm>(
     a.bind_text_label(done);
 }
 
-/// `word` = the bitmap word of payload offset `off`, `bit` = its mask;
-/// then `test word, bit` (NotEqual: marked). Clobbers V1.
-pub(super) fn test_mark<E: PortableAsm>(a: &mut E, off: R, bit: R, word: R) {
-    a.mov_reg_reg(R::V1, off);
-    a.shr_reg_imm8(R::V1, 4);
-    a.and_reg_imm32(R::V1, 63);
-    a.mov_imm64(bit, 1);
-    a.shl_reg_count(bit);
-    a.mov_reg_reg(word, off);
-    a.shr_reg_imm8(word, 10);
-    a.shl_reg_imm8(word, 3);
-    a.add_reg_reg(word, R::V3);
-    a.load_ptr_disp32(word, word, L.mbits as i32);
-    a.test_reg_reg(word, bit);
-}
-
 /// Atomically set the mark bit of payload offset `off` (preserved); V0 =
-/// the previous bitmap word, `bit` = the mask. Clobbers V1, V8, V9, `addr`.
+/// the previous current-epoch bits, `bit` = the mask. Clobbers V1, V8,
+/// V9 and `addr`.
 fn set_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
-    a.mov_reg_reg(R::V1, off);
-    a.shr_reg_imm8(R::V1, 4);
-    a.and_reg_imm32(R::V1, 63);
-    a.mov_imm64(bit, 1);
-    a.shl_reg_count(bit);
-    a.mov_reg_reg(addr, off);
-    a.shr_reg_imm8(addr, 10);
-    a.shl_reg_imm8(addr, 3);
-    a.add_reg_reg(addr, R::V3);
-    a.add_reg_imm32(addr, L.mbits as i32);
-    a.atomic_fetch_or(addr, bit);
+    super::mark_bits::set(a, off, addr, bit);
     account_old_mark(a, off, addr, bit);
 }
 
@@ -401,7 +378,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Keep an Old request pending even while a short-lived blocker owns
     // the bitmap. The next allocation can then start the trace.
     latch_old_pressure(a, l);
-    // The reclamation job clears the mark bitmap: wait for it to end.
+    // Let reclamation finish using the prior snapshot before advancing its epoch.
     // A certified page consumes the previous mark before another cycle.
     for flag in [
         RT_PHASE_OPEN,
@@ -1061,7 +1038,6 @@ pub(super) fn object_fields<E: PortableAsm>(a: &mut E, leaf: E::TextLabel) {
 /// mark_start (mutator, from `alloc`): the snapshot pause.
 fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
     let busy = a.create_text_label();
-    let clean = a.create_text_label();
     let release = a.create_text_label();
     a.bind_text_label(entry);
     super::pause::begin(a, l);
@@ -1071,20 +1047,18 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     super::worker::try_lock(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, busy);
+    for flag in [RT_PHASE_OPEN, super::RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, release);
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(CUT));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, clean);
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, release);
-    // All weak slices have closed. Stop black allocation before clearing
-    // the previous bitmap. Keep the Old start pending until that job ends.
+    // A swept cut has no outstanding weak readers. Change its epoch
+    // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, CUT, 0);
-    super::reclaim::open_mark_reset_job(a, l);
-    super::worker::request_work(a);
-    a.jmp_label(release);
-    a.bind_text_label(clean);
-    // The bitmap is already clear: fresh from the mapping, or zeroed by
-    // the reclamation job of the phase that used it.
+    super::mark_bits::advance_trace_epochs(a, l);
     a.mov_imm64(R::V0, 0);
     for field in [
         RT_MSTACK_LEN,
@@ -1105,7 +1079,6 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, l.fail);
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
-    a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V0);
     bump(a, RT_MARK_CYCLES, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);

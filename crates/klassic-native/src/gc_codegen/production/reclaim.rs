@@ -3,8 +3,8 @@
 //! When a relocation phase finishes, from-space holds only garbage, but
 //! before its pages can serve as to-space again their payload, object-start
 //! bits, forward cells and mark records must be zeroed (and, after a full
-//! collection, the abandoned Old half and its remembered-slot bits; in
-//! worker builds also the mark bitmap for the next cycle). That is tens of megabytes, so it is not part
+//! collection, the abandoned Old half and its remembered-slot bits).
+//! That is tens of megabytes, so it is not part
 //! of any pause: `open_job` only records what to reclaim, and
 //! `reclaim_step` zeroes a bounded number of qwords of it under the
 //! collector lock -- from the GC worker while the mutator runs (64 KiB per
@@ -16,15 +16,13 @@
 //! from the other end of each page range.
 //!
 //! The job is eleven (cursor, limit) pairs in `Runtime::rc`: two page ranges
-//! `[index, end)` (stages 1-2) and five zero ranges `(address, qwords)`
-//! (stages 3-7), followed by optional sparse Old metadata and payload
-//! ranges. Before erasing the mark bitmap in stage 5, the job walks
-//! the marked portion of Old to select a relocation candidate and, where
-//! supported, discard dead pages.
+//! `[index, end)` (stages 1-2), zero ranges `(address, qwords)` and an
+//! Old page scan (stage 5). The scan selects a relocation candidate and,
+//! where supported, discards dead pages. Mark changes are epoch advances.
 use super::{
-    HALF, L, Labels, MBITS_WORDS, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE,
-    RT_RC, RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS,
-    collect::arena, d, imm, lea_rt, load_runtime, scan::page_ptr, worker::WorkerLabels,
+    HALF, L, Labels, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE, RT_RC,
+    RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS, collect::arena, d,
+    imm, lea_rt, load_runtime, scan::page_ptr, worker::WorkerLabels,
 };
 use crate::gc_abi::{AllocationPage, ForwardTable, HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, PAGE_READY};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -41,8 +39,7 @@ const PAYLOAD_CURSORS: usize = offset_of!(super::Runtime, rc_payload_cursors);
 const PAYLOAD_INFLIGHT: usize = offset_of!(super::Runtime, rc_payload_inflight);
 pub(super) const WORKER_ALIVE: usize = offset_of!(super::Runtime, reclaim_worker_alive);
 pub(super) const WORKER_PAGES: usize = offset_of!(super::Runtime, reclaim_worker_pages);
-const MARK_BITMAP_STAGE: i8 = 5;
-const MARK_WORDS_PER_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES / (16 * 64);
+const OLD_SCAN_STAGE: i8 = 5;
 const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
 const OLD_END: usize = offset_of!(super::Runtime, rc_old_end);
 const OLD_LIVE_END: usize = offset_of!(super::Runtime, rc_old_live_end);
@@ -106,7 +103,6 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(no_slots);
     a.store_ptr_disp32(R::V3, limit, R::V1);
-    open_mark_bitmap_range(a, l);
     // Retire Old's published starts. Young's starts are reclaimed together
     // with the rest of each used page's metadata.
     let (cursor, limit) = pair(6);
@@ -146,54 +142,13 @@ pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E) {
     open_mark_ranges(a);
 }
 
-/// Drop a swept snapshot so Old pressure can schedule another mark.
-/// The bitmap is cleared a quantum at a time while the mutators run.
-pub(super) fn open_mark_reset_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    open_mark_ranges(a);
-    open_mark_bitmap_range(a, l);
-}
-
 fn open_mark_ranges<E: PortableAsm>(a: &mut E) {
     super::old_reuse::stop_preparing(a);
     a.mov_imm64(R::V0, 0);
-    for index in MARK_BITMAP_STAGE as usize - 1..STAGES as usize {
+    for index in OLD_SCAN_STAGE as usize..STAGES as usize {
         a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
     }
-    super::store_rt_imm(a, RT_RC_STAGE, MARK_BITMAP_STAGE as u64);
-}
-
-fn open_mark_bitmap_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    // The mark bitmap, when a mark cycle used it (worker builds only).
-    let (cursor, limit) = pair(MARK_BITMAP_STAGE as usize - 1);
-    a.mov_imm64(R::V1, 0);
-    if l.worker.is_some() {
-        let clean = a.create_text_label();
-        let whole = a.create_text_label();
-        let selected = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MBITS_DIRTY));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, clean);
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, whole);
-        // Preserve Old and to-space marks for the overlapping cycle.
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-        a.add_reg_imm32(R::V0, 1);
-        a.shl_reg_imm8(R::V0, (MARK_WORDS_PER_PAGE * 8).trailing_zeros() as u8);
-        a.add_reg_reg(R::V0, R::V3);
-        a.add_reg_imm32(R::V0, L.mbits as i32);
-        a.mov_imm64(R::V1, HALF * MARK_WORDS_PER_PAGE);
-        a.jmp_label(selected);
-        a.bind_text_label(whole);
-        a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V1);
-        a.mov_reg_reg(R::V0, R::V3);
-        a.add_reg_imm32(R::V0, L.mbits as i32);
-        a.mov_imm64(R::V1, MBITS_WORDS);
-        a.bind_text_label(selected);
-        a.store_ptr_disp32(R::V3, cursor, R::V0);
-        a.bind_text_label(clean);
-    }
-    a.store_ptr_disp32(R::V3, limit, R::V1);
+    super::store_rt_imm(a, RT_RC_STAGE, OLD_SCAN_STAGE as u64);
 }
 
 fn open_young_ranges<E: PortableAsm>(a: &mut E) {
@@ -366,15 +321,7 @@ fn save_old_candidate_starts<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_PAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.push_reg(R::V6);
-    a.mov_reg_reg(R::V6, R::V0);
-    a.shr_reg_imm8(R::V6, 7);
-    a.add_reg_reg(R::V6, R::V3);
-    a.add_reg_imm32(R::V6, L.mbits as i32);
-    super::lea_rt(a, R::V7, OLD_CANDIDATE_STARTS);
-    a.mov_imm64(R::V1, STARTS_WORDS * 8);
-    a.rep_movsb();
-    a.pop_reg(R::V6);
+    super::mark_bits::snapshot_old_page(a, OLD_CANDIDATE_STARTS);
     super::copy::bump(a, OLD_PAGE_CANDIDATES, R::V0);
     a.bind_text_label(done);
 }
@@ -464,11 +411,12 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, spent);
     let clear_stage = a.create_text_label();
-    a.cmp_reg_imm8(R::V0, MARK_BITMAP_STAGE);
+    a.cmp_reg_imm8(R::V0, OLD_SCAN_STAGE);
     a.jcc_label(C::NotEqual, clear_stage);
     super::old_reuse::step(a, l, top);
     walk_old_page(a, l, top);
-    a.mov_imm64(R::V0, MARK_BITMAP_STAGE as u64);
+    super::mark_bits::retire_trace(a, l);
+    a.jmp_label(next_stage);
     a.bind_text_label(clear_stage);
     // V9 = runtime + (stage - 1) * 16: the stage's pair is at `pair(0)`.
     a.mov_reg_reg(R::V9, R::V0);
@@ -888,7 +836,7 @@ fn walk_old_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, top: E::Te
     a.bind_text_label(save);
     save_old_candidate_starts(a);
     super::store_rt_imm(a, OLD_END, 0);
-    // Reload the remaining budget before advancing to bitmap clearing.
+    // Reload the remaining budget before advancing to the next stage.
     a.jmp_label(top);
     a.bind_text_label(idle);
 }

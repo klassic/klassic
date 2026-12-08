@@ -29,6 +29,7 @@ mod enums;
 mod fields;
 mod identity;
 mod mark;
+mod mark_bits;
 mod mark_help;
 mod offsets;
 mod old_inbound;
@@ -309,8 +310,9 @@ struct Runtime {
     old_coalesced_extents: u64,
     old_hole_promotions: u64,
     old_trimmed_bytes: u64,
-    /// A mark cycle set bits the next reclamation job must clear.
-    mbits_dirty: u64,
+    /// Liveness epochs of the two Young and two Old semispaces.
+    mark_epochs: [u64; 4],
+    retired_mark_cycle: u64,
     cb_page: u64,
     cb_off: u64,
     progress: u64,
@@ -489,7 +491,7 @@ const fn layout() -> Layout {
     let remset2 = round_up(remset + REMSET_ENTRIES * 8, 64);
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
-    let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
+    let mstack = round_up(mbits + mark_bits::WORDS * 8, 64);
     let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
     let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
     let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
@@ -498,8 +500,8 @@ const fn layout() -> Layout {
     let old_inbound_rows = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
     let old_inbound_epochs = old_inbound_rows + OLD_MARK_PAGE_COUNT * old_inbound::ROW_BYTES;
     let object_starts = round_up(old_inbound_epochs + OLD_MARK_PAGE_COUNT * 8, 64);
-    let verify_starts = object_starts + MBITS_WORDS * 8;
-    let pause_samples = round_up(verify_starts + MBITS_WORDS * 8, 64);
+    let verify_starts = object_starts + OBJECT_START_WORDS * 8;
+    let pause_samples = round_up(verify_starts + OBJECT_START_WORDS * 8, 64);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let total = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
@@ -579,8 +581,8 @@ pub(crate) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
 pub(super) const REMSET_ENTRIES: u64 = 1 << 20;
 /// Remembered-slot bitmap: one bit per 8-byte heap word.
 pub(super) const RBITS_WORDS: u64 = HEAP_BYTES / 8 / 64;
-/// Mark bitmap: one bit per 16-byte heap granule.
-pub(super) const MBITS_WORDS: u64 = HEAP_BYTES / 16 / 64;
+/// Object-start bitmap: one bit per 16-byte heap granule.
+pub(super) const OBJECT_START_WORDS: u64 = HEAP_BYTES / 16 / 64;
 /// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
 /// Concurrent marking starts once this many Young pages are in use.

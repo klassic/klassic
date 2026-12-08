@@ -156,6 +156,8 @@ impl<'a> H<'a> {
     }
 
     pub(super) fn mark_start(&mut self) {
+        // Direct harness calls bypass the allocator's idle-job check.
+        self.g.call_label(self.l.reclaim_all);
         self.g.call_label(self.l.mark_start);
     }
 

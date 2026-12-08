@@ -592,6 +592,79 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
 }
 
 #[test]
+fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, HEAP_PAGE_BYTES + 64, A);
+        h.alloc(1, 16, B);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        h.g.call_label(h.l.mark_finish);
+        h.g.call_label(h.l.reclaim_all);
+        h.report_counter("cycles_after_sweep", Counter::MarkCycles);
+        h.report("old_first_mark", |h| h.marked(Src::Root(A)));
+        h.report("young_first_mark", |h| h.marked(Src::Root(B)));
+
+        h.mark_start();
+        h.report_counter("cycles_on_restart", Counter::MarkCycles);
+        h.report("old_before_revisit", |h| h.marked(Src::Root(A)));
+        h.report("young_before_revisit", |h| h.marked(Src::Root(B)));
+        h.drain_marks();
+        h.report("old_second_mark", |h| h.marked(Src::Root(A)));
+        h.report("young_second_mark", |h| h.marked(Src::Root(B)));
+        h.report_counter("no_relocation", Counter::Collections);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("cycles_after_sweep"), 1);
+    assert_eq!(output.get("old_first_mark"), 1);
+    assert_eq!(output.get("young_first_mark"), 1);
+    assert_eq!(output.get("cycles_on_restart"), 2);
+    assert_eq!(output.get("old_before_revisit"), 0);
+    assert_eq!(output.get("young_before_revisit"), 0);
+    assert_eq!(output.get("old_second_mark"), 1);
+    assert_eq!(output.get("young_second_mark"), 1);
+    assert_eq!(output.get("no_relocation"), 0);
+}
+
+#[test]
+fn reusing_a_young_half_invalidates_its_marks_during_the_same_old_trace() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, HEAP_PAGE_BYTES + 64, A);
+        h.alloc(2, 8192, B);
+        h.value(Src::Raw(B));
+        h.keep(B_AGAIN);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.mark_step(3); // Both roots are marked, and the Young object is partial.
+        h.report("young_before_flip", |h| h.marked(Src::Raw(B_AGAIN)));
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report("young_copy_mark", |h| h.marked(Src::Root(B)));
+        emit_collection(h.g, &h.l);
+        h.report_counter("same_mark_cycle", Counter::MarkCycles);
+        h.report_counter("mark_still_active", Counter::MarkActive);
+        h.report("reused_half_mark", |h| h.marked(Src::Raw(B_AGAIN)));
+        h.report("old_mark_after_two_flips", |h| h.marked(Src::Root(A)));
+        h.settle();
+        h.report("promoted_mark", |h| h.marked(Src::Root(B)));
+        h.report("promoted", |h| h.is_old(Src::Root(B)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("young_before_flip"), 1);
+    assert_eq!(output.get("young_copy_mark"), 1);
+    assert_eq!(output.get("same_mark_cycle"), 1);
+    assert_eq!(output.get("mark_still_active"), 1);
+    assert_eq!(output.get("reused_half_mark"), 0);
+    assert_eq!(output.get("old_mark_after_two_flips"), 1);
+    assert_eq!(output.get("promoted_mark"), 1);
+    assert_eq!(output.get("promoted"), 1);
+}
+
+#[test]
 fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
