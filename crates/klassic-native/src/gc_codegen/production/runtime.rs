@@ -276,6 +276,19 @@ pub(super) struct Runtime {
     pub(super) mark_helper_marked: u64,
     pub(super) mark_helper_remaps: u64,
     pub(super) old_fields_traced_during_young: u64,
+    /// The Old lane's walk of the Young pages present at its start
+    /// (`old_boundary.rs`). Every word is read and written under the
+    /// collector lock, or by the relocation quantum that owns the phase
+    /// state when no worker is alive.
+    pub(super) old_boundary_pending: u64,
+    pub(super) old_boundary_page: u64,
+    pub(super) old_boundary_end: u64,
+    pub(super) old_boundary_space_end: u64,
+    pub(super) old_boundary_low: u64,
+    pub(super) old_boundary_offset: u64,
+    pub(super) old_boundary_field: u64,
+    pub(super) old_boundary_count: u64,
+    pub(super) old_boundary_objects: u64,
     pub(super) mark_cycles: u64,
     pub(super) old_pressure_mark_starts: u64,
     pub(super) old_marks_finished_independently: u64,

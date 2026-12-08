@@ -378,8 +378,9 @@ fn entries_flip_survive_while_young_and_are_dropped_when_old_or_dead() {
 }
 
 /// X is Old with an entry for a Young Y, but nothing reaches X any more and
-/// a complete mark says so: the entry is dropped (counted) instead of
-/// keeping Y alive, and Y is not copied.
+/// a complete Old mark says so. The Old lane leaves Young unmarked, so its
+/// cut cannot prove Y dead: the entry is kept and Y is copied as floating
+/// garbage. Completion-plan step 1.4 (the Young lane) restores the drop.
 fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
@@ -404,12 +405,12 @@ fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
-fn an_entry_of_a_dead_holder_is_dropped_by_a_complete_mark() {
+fn an_old_mark_does_not_drop_the_entry_of_a_dead_holder() {
     let o = run(dead_holder, 0, false);
     assert_eq!(o.get("len_before"), 1, "{}", o.text());
-    assert_eq!(o.get("dropped_after"), o.get("dropped_before") + 1);
-    assert_eq!(o.get("len_after"), 0);
-    assert_eq!(o.get("kept"), 0);
+    assert_eq!(o.get("dropped_after"), o.get("dropped_before"));
+    assert_eq!(o.get("len_after"), 1);
+    assert_eq!(o.get("kept"), 1);
     assert_eq!(o.get("unmarked_copied"), 0);
 }
 

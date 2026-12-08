@@ -137,6 +137,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, reclaim);
+    // The phase stays open while the Old boundary walk reads from-space.
+    super::old_boundary::step(a, l, STEP_OBJECTS, next);
     a.mov_imm64(R::V0, STEP_OBJECTS);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);

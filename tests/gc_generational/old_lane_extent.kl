@@ -1,0 +1,49 @@
+enum Holder { case Text(bytes: String) }
+enum Box { case Boxed(link: String) }
+def unbox(box: Box): String = box match { case Boxed(link) => link }
+def dbl(s: String, n: Int): String = {
+    mutable value = s
+    mutable remaining = n
+    while (remaining > 0) {
+        value = value + value
+        remaining -= 1
+    }
+    value
+}
+mutable box = Boxed("")
+def churn(part: String): Int = {
+    mutable total = 0
+    mutable i = 0
+    while (i < 2300) {
+        val chunk = part + part
+        total += length(chunk)
+        box = Boxed(unbox(box))
+        i += 1
+    }
+    total
+}
+val seed = dbl("s", 15)
+val p0 = dbl("ppppppp", 14)
+println(churn(seed))
+val p1 = p0 + p0
+val p2 = p1 + p1
+val p3 = p2 + p2
+val p4 = p3 + p3
+val p5 = p4 + p4
+val p6 = p5 + p5
+val keep = p6 + p6
+def abandonHole(left: String, right: String): Int = Text(left + right) match { case Text(bytes) => length(bytes) }
+val hole = abandonHole(p6, p4)
+box = Boxed(p6 + p4)
+val guard = p0 + p0
+println(churn(seed))
+// Let background reclamation retire the dead extent before reuse.
+sleep(200)
+val replacement = p6 + p4
+println(length(replacement))
+println(substring(replacement, 0, 4) == "pppp")
+println(length(unbox(box)))
+println(substring(unbox(box), 0, 4) == "pppp")
+println(unbox(box) == replacement)
+assert(length(guard) == 229376)
+assert(length(p0) + length(p1) + length(p2) + length(p3) + length(p4) + length(p5) + length(p6) + length(keep) == 29245440)

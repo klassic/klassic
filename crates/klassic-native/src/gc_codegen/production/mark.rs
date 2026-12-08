@@ -421,12 +421,14 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
     let work = if full { a.create_text_label() } else { none };
-    for field in [
+    let fields = [
         lane.roots_pending,
         lane.count,
         lane.helper_count,
         lane.young_stack_len,
-    ] {
+    ];
+    // Validation also requires the lane's boundary walk to be complete.
+    for field in fields.into_iter().chain(lane.boundary_pending) {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, work);
@@ -439,7 +441,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
         a.bind_text_label(work);
         bump(a, RT_MARK_DRAINS, R::V0);
         a.mov_imm64(R::V0, 0);
-        for field in [
+        let fields = [
             lane.active,
             lane.done,
             lane.valid,
@@ -448,7 +450,8 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
             lane.count,
             lane.helper_count,
             lane.roots_pending,
-        ] {
+        ];
+        for field in fields.into_iter().chain(lane.boundary_pending) {
             a.store_ptr_disp32(R::V3, d(field), R::V0);
         }
         a.mov_imm64(R::V0, HALF);
@@ -481,6 +484,12 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     let known = a.create_text_label();
     a.bind_text_label(w.mark_ref);
     super::starts::require(a, R::V2, R::V6, R::V7, l.fail);
+    if lane.ignores_young {
+        // The Old lane reaches Old objects behind Young through its
+        // boundary walk (`old_boundary.rs`), not by tracing Young.
+        a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+        a.jcc_label(C::Below, known);
+    }
     set_mark(a, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);
@@ -504,6 +513,9 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     a.ret();
 
     emit_mark_loop(a, w, lane);
+    if lane.boundary_pending.is_some() {
+        super::old_boundary::emit(a, w);
+    }
     super::mark_help::emit(a, w, lane);
     emit_mark_start(a, l, lane, w.mark_start);
     emit_mark_finish(a, l, lane, w.mark_finish);
@@ -609,6 +621,9 @@ fn emit_mark_start<E: PortableAsm>(
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(lane.roots_pending), R::V0);
     super::threads::snapshot(a, lane.snap, lane.root_rec, lane.root_scan);
+    if lane.boundary_pending.is_some() {
+        super::old_boundary::start(a);
+    }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     a.call_label(l.literals);

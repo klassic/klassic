@@ -369,7 +369,10 @@ fn scan_entry<E: PortableAsm>(
     a.sub_reg_reg(R::V6, R::V2);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::AboveOrEqual, keep);
-    if l.worker.is_some() {
+    // The Old lane leaves Young unmarked, so its cut cannot prove a Young
+    // referent dead: keep the entry until a Young lane supplies that cut
+    // (completion-plan step 1.4).
+    if l.worker.is_some() && !super::lane::OLD.ignores_young {
         // After a complete mark, an unmarked referent is garbage and so is
         // every Old holder of it: drop the entry instead of copying it.
         let live = a.create_text_label();

@@ -77,6 +77,8 @@ pub(super) struct WorkerLabels<T> {
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
+    /// The Old lane's Young boundary walk (`old_boundary.rs`).
+    pub(super) old_boundary: T,
     pub(super) mark_loop: T,
     pub(super) mark_assist_loop: T,
     pub(super) mark_help: T,
@@ -101,6 +103,7 @@ impl<T: Copy> WorkerLabels<T> {
             young_help_copy: create(),
             young_help_forward: create(),
             mark_ref: create(),
+            old_boundary: create(),
             mark_loop: create(),
             mark_assist_loop: create(),
             mark_help: create(),
@@ -330,6 +333,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);
+    super::old_boundary::step(a, l, super::QUANTUM_OBJECTS, out);
     a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
@@ -515,6 +519,16 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.jcc_label(C::NotEqual, relocate);
     a.mov_imm64(R::V0, WORKER_QUANTUM);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    // Walk the Young boundary first: mark validation waits for it.
+    let walk = a.create_text_label();
+    let walked = a.create_text_label();
+    super::old_boundary::if_pending(a, walk);
+    a.jmp_label(walked);
+    a.bind_text_label(walk);
+    a.call_label(w.old_boundary);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    a.bind_text_label(walked);
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
@@ -529,6 +543,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, idle);
+    // The phase cannot close while the Old boundary walk reads from-space.
+    super::old_boundary::step(a, l, WORKER_QUANTUM, scanned);
     a.mov_imm64(R::V0, WORKER_QUANTUM);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(w.wcheney);

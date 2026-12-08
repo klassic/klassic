@@ -35,6 +35,7 @@ mod mark_help;
 mod mark_satb;
 mod mark_trace;
 mod offsets;
+mod old_boundary;
 mod old_inbound;
 mod old_reuse;
 mod pause;

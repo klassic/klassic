@@ -174,6 +174,14 @@ impl<'a> H<'a> {
         self.g.call_label(self.l.unlock);
     }
 
+    /// One step of the Old lane's Young boundary walk.
+    pub(super) fn boundary_step(&mut self, budget: u64) {
+        self.g.call_label(self.l.lock);
+        emit_scan_budget(self.g, budget);
+        self.g.call_label(self.l.old_boundary);
+        self.g.call_label(self.l.unlock);
+    }
+
     /// Pop the newest RootCell (root cells are LIFO).
     pub(super) fn pop_root(&mut self) {
         self.g.call_label(self.l.root_pop);

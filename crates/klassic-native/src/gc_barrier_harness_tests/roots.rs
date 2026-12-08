@@ -181,7 +181,12 @@ fn frame_roots_use_the_main_mutators_tls_record() {
 
 /// A rooted record with a scalar in field 1; its raw address is kept too.
 fn rooted_record(h: &mut H<'_>, slot: u32, raw: u32, magic: u64) {
-    h.alloc(2, 16, slot);
+    rooted_record_of(h, 16, slot, raw, magic);
+}
+
+/// As `rooted_record`, with `bytes` of payload (a page or more is Old).
+fn rooted_record_of(h: &mut H<'_>, bytes: u64, slot: u32, raw: u32, magic: u64) {
+    h.alloc(2, bytes, slot);
     h.set_scalar(Src::Raw(slot), 1, magic);
     h.value(Src::Raw(slot));
     h.keep(raw);
@@ -246,12 +251,14 @@ fn the_relocation_scan_moves_a_root_the_mutator_never_reads() {
 }
 
 /// A mark cycle starts with A and B rooted. Before the marker has visited
-/// the cells, B's cell is popped and A's cell is overwritten with C.
+/// the cells, B's cell is popped and A's cell is overwritten with C. The
+/// three records are Old, which is what the Old lane marks.
 fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
     let mut h = H::begin(g);
-    rooted_record(&mut h, A, A_RAW, 1);
-    rooted_record(&mut h, B, B_RAW, 2);
-    h.alloc(2, 16, C);
+    rooted_record_of(&mut h, HEAP_PAGE_BYTES, A, A_RAW, 1);
+    rooted_record_of(&mut h, HEAP_PAGE_BYTES, B, B_RAW, 2);
+    h.alloc(2, HEAP_PAGE_BYTES, C);
     h.value(Src::Raw(C));
     h.keep(C_RAW);
     h.mark_start();

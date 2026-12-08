@@ -72,6 +72,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("mark_flip_assists", mark::FLIP_ASSISTS),
         ("mark_trigger_pages", RT_MARK_TRIGGER_PAGES),
         ("marked", RT_MARKED),
+        ("old_boundary_objects", old_boundary::OBJECTS),
         ("mark_drains", RT_MARK_DRAINS),
         ("unmarked_copied", RT_UNMARKED),
         ("remset_dropped", RT_REMSET_DROPPED),
