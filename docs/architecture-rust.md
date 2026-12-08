@@ -3229,3 +3229,5 @@ creation error and exercises the synchronous fallback. Native CI measures
 worker activity while the program sleeps.
 
 The production collector's oversized modules were split without behavior changes: `production/mark.rs` keeps the mark start, trigger, finish and drain and re-exports `mark_trace.rs` (marking, the mark loop and the work stacks) and `mark_satb.rs` (the SATB pre-barrier and buffer flush); `reclaim_old.rs` holds the Old page selection of background reclamation; and the `Runtime` block moved to `production/runtime.rs`.
+
+A machine-code harness test now pins that the primary mark loop does not report completion while the mark helper holds a claimed field batch outside the collector lock, and validates normally once the helper releases it (completion plan step 1.1).
