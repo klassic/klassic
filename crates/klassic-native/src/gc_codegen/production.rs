@@ -52,6 +52,7 @@ mod stall;
 mod starts;
 mod startup;
 mod stats;
+mod store_fast;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod threads;
@@ -62,6 +63,7 @@ mod young_lane;
 use offsets::*;
 use runtime::Runtime;
 pub(crate) use stats::{log_delimiters, log_fields};
+pub(crate) use store_fast::YOUNG_PAYLOADS;
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
@@ -372,6 +374,9 @@ pub(crate) struct Labels<T> {
     /// Heap-field store (legacy `gc_store_pointer` ABI): V7 = field
     /// address, V6 = payload address or null.
     pub field_store: T,
+    /// `--gc-verify` check of a store fast-path hit (`store_fast.rs`): V0
+    /// = old word, V6 = value, V7 = field address. Preserves every register.
+    pub field_store_check: T,
     pub flush_remembered: T,
     pub flush_satb: T,
     flush_satb_locked: T,
@@ -479,6 +484,7 @@ impl<T: Copy> Labels<T> {
             quantum: create(),
             field_load: create(),
             field_load_check: create(),
+            field_store_check: create(),
             field_store: backend.field_store,
             flush_remembered: create(),
             flush_satb: create(),

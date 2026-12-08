@@ -91,6 +91,10 @@ pub(super) struct Runtime {
     pub(super) load_recolored: u64,
     /// Loads that missed the inline fast path (`--gc-log` builds only).
     pub(super) slow_loads: u64,
+    /// Stores that missed the inline fast path (`--gc-log` and
+    /// `--gc-verify` builds only). Shared: `increment_shared_word` is
+    /// atomic in builds that can spawn mutators.
+    pub(super) slow_stores: u64,
     pub(super) old_scan: u64,
     pub(super) promoted: u64,
     pub(super) remset_len: u64,

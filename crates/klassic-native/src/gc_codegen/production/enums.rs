@@ -23,6 +23,7 @@ pub(super) fn emit_enums<E: PortableAsm>(
 ) {
     super::fields::emit_field_load(a, l, runtime);
     super::fields::emit_field_store(a, l, runtime);
+    super::store_fast::emit_check(a, l, runtime);
     emit_forward_cell(a, l, runtime);
     emit_deep_equal(a, l, runtime);
 }

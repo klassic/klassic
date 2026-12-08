@@ -123,13 +123,28 @@ fn bad_masks_follow_each_color_change() {
     let word = |name: &str| output.get(name) as u64;
     assert_eq!(word("null"), 0, "{text}");
     // The certified Old->Young word written with no lane marking passes
-    // both masks; the word written while both lanes mark passes the
-    // masks of that time.
+    // both masks; the word written while both lanes mark passes the load
+    // mask of that time, never the store mask: while a lane marks, the
+    // store mask holds its whole mark field (step 2.4, no store fast path
+    // while SATB must record).
     assert_eq!(word("certified") & initial.0, 0, "{text}");
     assert_eq!(word("certified") & initial.1, 0, "{text}");
     assert_eq!(word("marking") & both.0, 0, "{text}");
-    assert_eq!(word("marking") & both.1, 0, "{text}");
-    // A Young lane start makes the earlier word's Young parity stale.
+    assert_ne!(word("marking") & both.1, 0, "{text}");
+    let marks = u64::from(crate::gc_abi::YOUNG_MARK_MASK | crate::gc_abi::OLD_MARK_MASK);
+    assert_eq!(both.1 & marks, marks, "{text}");
+    assert_eq!(
+        young.1 & marks,
+        u64::from(crate::gc_abi::YOUNG_MARK_MASK),
+        "{text}"
+    );
+    assert_eq!(
+        finished.1 & marks,
+        u64::from(crate::gc_abi::YOUNG_MARK_MASK),
+        "{text}"
+    );
+    assert_eq!(initial.1 & marks, 0, "{text}");
+    // A Young lane start sends the earlier word to the slow path too.
     assert_ne!(word("certified") & young.1, 0, "{text}");
     // After the flip the pre-flip word's remap color is stale for loads;
     // the healed word is remap-good.

@@ -71,6 +71,7 @@ pub(crate) enum Counter {
     StoreBad,
     SparseLimit,
     LoadRecolored,
+    SlowStores,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -135,6 +136,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::StoreBad => super::masks::RT_STORE_BAD,
         Counter::SparseLimit => super::sparse_old::LIMIT,
         Counter::LoadRecolored => super::fields::RECOLORED,
+        Counter::SlowStores => super::store_fast::SLOW_STORES,
     })
 }
 

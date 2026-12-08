@@ -8,32 +8,35 @@
 //!   word (address shifted left by one, bit 0 set) to the slow path, which
 //!   decodes it. Null is zero and passes; it needs no decoding. Mark bits
 //!   are not tested: a load only needs a remap-good word (ZGC semantics).
-//! - `TH_STORE_BAD = TH_LOAD_BAD | stale parity of each marking lane |
+//! - `TH_STORE_BAD = TH_LOAD_BAD | whole mark field of each marking lane |
 //!   uncertified remembered bit`. While the Young lane is marking it adds
-//!   `YOUNG_MARK_MASK & !good_young`, while the Old lane is marking
-//!   `OLD_MARK_MASK & !good_old`. It always adds the remembered bit of the
-//!   other remembered-set epoch parity, so only a word certified in the
-//!   current epoch (`emit_field_store`) passes; a word stored with both
-//!   remembered bits (the published `field_color`) does not.
+//!   all of `YOUNG_MARK_MASK`, while the Old lane is marking all of
+//!   `OLD_MARK_MASK`. Every managed word has one bit set in each mark field,
+//!   so no managed word passes while a lane marks. It always adds the
+//!   remembered bit of the other remembered-set epoch parity, so only a
+//!   word certified in the current epoch (`emit_field_store`) passes; a
+//!   word stored with both remembered bits (the published `field_color`)
+//!   does not.
 //!
-//! What a zero `word & TH_STORE_BAD` guarantees: the word is null, or a
-//! managed word with the current remap color, certified for the current
-//! remembered-set parity, and carrying the current parity of each lane
-//! that is marking. One parity bit cannot tell the current cycle from the
-//! one two lane starts earlier, and the remembered parity repeats every
-//! two epochs, so it does NOT guarantee that the word was written during
-//! the current mark or epoch. A slot an Old holder has kept since two Old
-//! mark starts ago (Old->Old words are never rewritten by a Young flip, and
-//! an Old-only relocation keeps the remap color) passes as if it had been
-//! written by this mark. Step 2.4 must not skip the SATB record on that
-//! test alone. The simplest sound option is to put the whole mark field of
-//! each marking lane in the store mask (no store fast path while a lane
-//! marks); a parity-precise fast path also needs every slot reachable at a
-//! lane start to be recolored to the current parity before the next start
-//! of that lane, which an abandoned or unfinished trace does not provide.
+//! What a zero `word & TH_STORE_BAD` guarantees: the word is null, or no
+//! lane is marking and the word is a managed word with the current remap
+//! color, certified for the current remembered-set parity. One parity bit
+//! cannot tell the current cycle from the one two lane starts earlier, so
+//! a parity-precise store mask would let a slot an Old holder kept since
+//! two Old mark starts ago (Old->Old words are never rewritten by a Young
+//! flip, and an Old-only relocation keeps the remap color) pass as if it
+//! had been written by this mark, and the store fast path (completion
+//! plan step 2.4, `store_fast.rs`) would skip its SATB record. The whole
+//! mark field of each marking lane is therefore in the store mask: no
+//! store takes the fast path while a lane marks. A parity-precise fast
+//! path would also need every slot reachable at a lane start recolored to
+//! the current parity before the next start of that lane, which an
+//! abandoned or unfinished trace does not provide. The remembered parity
+//! repeats every two epochs too; `store_fast.rs` argues why a certified
+//! word cannot survive into the epoch after next.
 //! Null also passes, but null never certifies a remembered slot
-//! (`gc_abi::PhaseSnapshot::is_good`): a store fast path must route it to
-//! the slow path, or prove the new value needs no remembering.
+//! (`gc_abi::PhaseSnapshot::is_good`): the store fast path routes a null
+//! old word to the slow path.
 //!
 //! While a sparse Old page is evacuating (`sparse_old::LIMIT != 0`, from
 //! the relocation open to its close in `finish`) the load mask is
@@ -112,13 +115,10 @@ fn compute<E: PortableAsm>(a: &mut E) {
         a.load_ptr_disp32(R::V2, R::V3, d(lane.active));
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, idle);
-        // Mark fields are disjoint: set the whole field, then clear the
-        // current parity.
+        // The whole field, both parities: no store fast path while this
+        // lane marks (SATB must see every overwrite).
         a.mov_imm64(R::V2, u64::from(lane.mark_color));
         a.or_reg_reg(R::V1, R::V2);
-        a.load_ptr_disp32(R::V2, R::V3, d(RT_FIELD_COLOR));
-        a.and_reg_imm32(R::V2, i32::from(lane.mark_color));
-        a.xor_reg_reg(R::V1, R::V2);
         a.bind_text_label(idle);
     }
     a.load_ptr_disp32(R::V0, R::V3, d(RT_FIELD_COLOR));
@@ -236,7 +236,7 @@ pub(crate) fn expected(color: u64, young: bool, old: bool, epoch: u64, sparse: b
     let mut store = load;
     for (active, mask) in [(young, YOUNG_MARK_MASK), (old, OLD_MARK_MASK)] {
         if active {
-            store |= u64::from(mask) & !color;
+            store |= u64::from(mask);
         }
     }
     let certified = 1u64 << (u64::from(REMEMBERED_MASK.trailing_zeros()) + (epoch & 1));
@@ -253,15 +253,20 @@ mod tests {
         let color = 0x2000 | 0x200 | 0x400 | 0x30;
         let (load, store) = expected(color, true, false, 1, false);
         assert_eq!(load, 0xd001);
-        assert_eq!(store, 0xd001 | 0x100 | 0x10);
+        assert_eq!(store, 0xd001 | 0x300 | 0x10);
         let offset = 0x4_0000u64 << 16;
         let certified = offset | 0x2000 | 0x200 | 0x800 | 0x20;
         assert_eq!(certified & load, 0);
-        assert_eq!(certified & store, 0, "the Old lane is idle");
+        // While the Young lane marks no managed word passes the store mask,
+        // whatever its Young parity.
+        assert_ne!(certified & store, 0, "the Young lane is marking");
+        let (_, idle) = expected(color, false, false, 1, false);
+        assert_eq!(idle, 0xd001 | 0x10);
+        assert_eq!(certified & idle, 0, "no lane is marking");
         // A stale remap color, a stale Young parity, an uncertified word.
         assert_ne!((offset | 0x1000 | 0x200 | 0x400 | 0x20) & load, 0);
         assert_ne!((offset | 0x2000 | 0x100 | 0x400 | 0x20) & store, 0);
-        assert_ne!((offset | 0x2000 | 0x200 | 0x400 | 0x30) & store, 0);
+        assert_ne!((offset | 0x2000 | 0x200 | 0x400 | 0x30) & idle, 0);
         assert_ne!(((0x1234u64 << 1) | 1) & load, 0, "external words fail");
         // While a sparse Old page moves, every managed word is slow; null
         // still passes.

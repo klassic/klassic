@@ -148,7 +148,7 @@ pub(super) fn emit_flush_remembered<E: PortableAsm>(
 
 /// Address of the slot-bit word of `slot` in `word` and its mask in `mask`
 /// (V3 = runtime). Clobbers V0 and V1 (the shift count).
-fn slot_bit<E: PortableAsm>(a: &mut E, slot: R, word: R, mask: R) {
+pub(super) fn slot_bit<E: PortableAsm>(a: &mut E, slot: R, word: R, mask: R) {
     a.mov_reg_reg(word, slot);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(word, R::V0);
