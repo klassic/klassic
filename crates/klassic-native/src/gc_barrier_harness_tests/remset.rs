@@ -3,7 +3,9 @@
 //! `field_store` writes into them.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_delayed_young_claim, emit_full_collection,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const X: u32 = 0;
@@ -19,6 +21,206 @@ const MAGIC_B: u64 = 0x6262;
 fn young(h: &mut H, slot: u32, magic: u64) {
     h.alloc(2, 16, slot);
     h.set_scalar(Src::Raw(slot), 1, magic);
+}
+
+#[test]
+fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_slot() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    const FIELD: u32 = (HEAP_PAGE_BYTES / 8) as u32;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, HEAP_PAGE_BYTES + 16, X);
+        h.root(X);
+        h.report("x_old", |h| h.is_old(Src::Root(X)));
+        h.report("x_before", |h| h.value(Src::Root(X)));
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), FIELD, Src::Raw(Y), true);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_young_flip", Counter::RemsetFlipped);
+        h.report("after_young", |h| h.deref_field(Src::Root(X), FIELD, 1));
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report("x_after", |h| h.value(Src::Root(X)));
+        h.report("after_full", |h| h.deref_field(Src::Root(X), FIELD, 1));
+        h.report("slot_in_moved_record", |h| {
+            h.entry_is_slot(0, Src::Root(X), FIELD)
+        });
+        h.gc_more(2);
+        h.settle();
+        h.report("after_later_young", |h| {
+            h.deref_field(Src::Root(X), FIELD, 1)
+        });
+        h.report_counter("unmarked_copied", Counter::Unmarked);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("x_old"), 1);
+    assert_eq!(output.get("entries_at_young_flip"), 1);
+    assert_ne!(output.get("x_before"), output.get("x_after"));
+    assert_eq!(output.get("slot_in_moved_record"), 1);
+    for stage in ["after_young", "after_full", "after_later_young"] {
+        assert_eq!(output.get(stage), MAGIC_Y as i64, "{stage}");
+    }
+    assert_eq!(output.get("unmarked_copied"), 0);
+}
+
+#[test]
+fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
+    const DELAYED: u32 = 6;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, crate::gc_abi::HEAP_PAGE_BYTES + 16, X);
+        h.root(X);
+        young(&mut h, NODE, MAGIC_Y);
+        h.value(Src::Raw(NODE));
+        h.g.call_label(h.l.weak_new);
+        h.keep(W);
+        young(&mut h, Y, MAGIC_A);
+        h.store(Src::Raw(Y), 0, Src::Raw(NODE), true);
+        young(&mut h, HEAD, MAGIC_B);
+        young(&mut h, HOLD, MAGIC_B);
+        h.store(Src::Root(X), 0, Src::Raw(HEAD), true);
+        h.store(Src::Root(X), 1, Src::Raw(Y), true);
+        h.store(Src::Root(X), 2, Src::Raw(HOLD), true);
+
+        emit_collection(h.g, &h.l);
+        h.report("assisted", |h| h.g.call_label(h.l.young_help));
+        emit_delayed_young_claim(h.g, &h.l);
+        h.keep(DELAYED);
+        h.report_counter("open_with_lease", Counter::PhaseOpen);
+        h.value(Src::Raw(DELAYED));
+        h.g.call_label(h.l.young_help_copy);
+        h.report_counter("young_survivors", Counter::YoungHelperSurvivors);
+        h.settle();
+        for (field, label) in ["primary_page", "late_page", "helper_page"]
+            .into_iter()
+            .enumerate()
+        {
+            h.report(label, |h| {
+                h.load_address(Src::Root(X), field as u32);
+                h.g.shr_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+            });
+        }
+        h.report("parent", |h| h.deref_field(Src::Root(X), 1, 1));
+        h.report("child_alive", |h| {
+            h.value(Src::Raw(W));
+            h.g.call_label(h.l.weak_alive);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("assisted"), 1, "{}", output.text());
+    assert_eq!(output.get("open_with_lease"), 1, "{}", output.text());
+    assert_eq!(output.get("young_survivors"), 2);
+    assert!(output.get("primary_page") < output.get("helper_page"));
+    assert_eq!(output.get("late_page"), output.get("helper_page"));
+    assert_eq!(output.get("parent"), MAGIC_A as i64);
+    assert_eq!(output.get("child_alive"), 1);
+}
+
+#[test]
+fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.report_counter("registered_before_pause", Counter::RemsetLen);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_flip", Counter::RemsetFlipped);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 0, 1));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("registered_before_pause"), 0);
+    assert_eq!(output.get("entries_at_flip"), 1);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
+}
+
+#[test]
+fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("holder_is_old", |h| h.is_old(Src::Root(X)));
+        h.repeat(384, |h| {
+            h.value(Src::Root(X));
+            h.g.call_label(h.l.weak_new);
+        });
+        h.mark_start();
+        h.drain_marks();
+        h.g.call_label(h.l.mark_finish);
+        h.report_counter("sweep_yielded", Counter::WeakMarkYields);
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.report_counter("pending_at_flip", Counter::MarkCut);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("adopted_cut", Counter::MarkCut);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 0, 1));
+        h.report_counter("unmarked_copied", Counter::Unmarked);
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("holder_is_old"), 1);
+    assert_eq!(output.get("sweep_yielded"), 1);
+    assert_eq!(output.get("pending_at_flip"), 1);
+    assert_eq!(output.get("adopted_cut"), 0);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
+    assert_eq!(output.get("unmarked_copied"), 0);
+}
+
+#[test]
+fn a_remembered_entry_from_the_wrong_epoch_fails_before_use() {
+    use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.g.call_label(h.l.flush_remembered);
+        emit_corrupt_current_entry_epoch(h.g);
+        emit_collection(h.g, &h.l);
+        h.settle();
+    }
+    let output = super::run_output(probe, 0, false, false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+}
+
+#[test]
+fn a_full_mutator_buffer_publishes_without_losing_slots() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 256, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        for field in 0..20 {
+            h.store(Src::Root(X), field, Src::Raw(Y), true);
+        }
+        h.report_counter("published_on_overflow", Counter::RemsetLen);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("entries_at_flip", Counter::RemsetFlipped);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 19, 1));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("published_on_overflow"), 16);
+    assert_eq!(output.get("entries_at_flip"), 20);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
 }
 
 /// Two Old objects X and W; stores into X.
@@ -38,6 +240,7 @@ fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report("y_old", |h| h.is_old(Src::Raw(Y)));
     // Old field <- Young referent: registered.
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_young_store", Counter::RemsetLen);
     h.report("entry0_is_x_f0", |h| h.entry_is_slot(0, Src::Root(X), 0));
     // Old field <- null, a non-heap word, an Old object; Young field <-
@@ -49,12 +252,14 @@ fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report_counter("len_after_other_stores", Counter::RemsetLen);
     // The same slot stored a thousand times is still one entry.
     h.repeat(1000, |h| h.store(Src::Root(X), 0, Src::Raw(Y), true));
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_repeats", Counter::RemsetLen);
     // Two slots stored alternately: two entries, however long it runs.
     h.repeat(500, |h| {
         h.store(Src::Root(X), 0, Src::Raw(Y), true);
         h.store(Src::Root(X), 1, Src::Raw(Y), true);
     });
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_after_alternating", Counter::RemsetLen);
 }
 
@@ -91,6 +296,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
     h.store(Src::Root(X), 1, Src::Raw(Y), true);
     h.store(Src::Root(X), 1, Src::Null, true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_before", Counter::RemsetLen);
     h.report_counter("flips_before", Counter::RemsetFlips);
     h.report_counter("flipped_before", Counter::RemsetFlipped);
@@ -118,6 +324,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     young(&mut h, Y, MAGIC_A);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
     h.store(Src::Root(X), 0, Src::Null, true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_5_before", Counter::RemsetLen);
     h.gc_until(5);
     h.settle();
@@ -127,6 +334,7 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
     // through it.
     young(&mut h, Y, MAGIC_B);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_6_before", Counter::RemsetLen);
     h.gc_until(6);
     h.settle();
@@ -180,6 +388,7 @@ fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
     h.settle();
     young(&mut h, Y, MAGIC_Y);
     h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
     h.report_counter("len_before", Counter::RemsetLen);
     h.pop_root();
     h.mark_start();
@@ -267,6 +476,45 @@ fn a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot() {
     assert_eq!(o.get("f0_magic_later"), MAGIC_B as i64);
     assert_eq!(o.get("f1_magic_later"), MAGIC_A as i64);
     assert!(o.get("len_later") <= 2);
+}
+
+#[test]
+fn a_full_collection_heals_edges_in_both_directions() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        young(&mut h, Y, MAGIC_Y);
+        h.root(Y);
+        h.store(Src::Root(X), 0, Src::Root(Y), true);
+        h.store(Src::Root(Y), 0, Src::Root(X), true);
+        h.report("old_before", |h| h.value(Src::Root(X)));
+        h.report("young_before", |h| h.value(Src::Root(Y)));
+
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report("old_after", |h| h.value(Src::Root(X)));
+        h.report("young_after", |h| h.value(Src::Root(Y)));
+        h.report("y_is_old", |h| h.is_old(Src::Root(Y)));
+        h.report("x_points_to_y", |h| {
+            h.field_is(Src::Root(X), 0, Src::Root(Y))
+        });
+        h.report("y_points_to_x", |h| {
+            h.field_is(Src::Root(Y), 0, Src::Root(X))
+        });
+        h.report_counter("remembered", Counter::RemsetLen);
+        h.report("new_slot", |h| h.entry_is_slot(0, Src::Root(X), 0));
+    }
+    let output = run(probe, 0, false);
+    assert_ne!(output.get("old_before"), output.get("old_after"));
+    assert_ne!(output.get("young_before"), output.get("young_after"));
+    assert_eq!(output.get("y_is_old"), 0);
+    assert_eq!(output.get("x_points_to_y"), 1);
+    assert_eq!(output.get("y_points_to_x"), 1);
+    assert_eq!(output.get("remembered"), 1);
+    assert_eq!(output.get("new_slot"), 1);
 }
 
 /// With the real worker thread running (marking and relocating concurrently

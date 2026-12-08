@@ -1,86 +1,171 @@
-//! The runtime-block fields the backend's `--gc-log` report prints.
+//! Field order and meanings for the direct generational GC report.
 use super::*;
 
-/// Stats readable by the backend's `--gc-log` report, as offsets into the
-/// runtime block.
-pub(crate) struct StatOffsets {
-    pub collections: i32,
-    pub full_collections: i32,
-    pub healed: i32,
-    pub promoted: i32,
-    pub allocated_bytes: i32,
-    pub pages_used: i32,
-    pub objects: i32,
-    pub published: i32,
-    pub worker_scanned: i32,
-    pub worker_copies: i32,
-    pub worker_lost: i32,
-    pub mutator_copies: i32,
-    pub mutator_lost: i32,
-    pub mark_cycles: i32,
-    pub marked: i32,
-    pub mark_drains: i32,
-    pub unmarked_copied: i32,
-    pub remset_dropped: i32,
-    pub remset_len: i32,
-    pub remset_flips: i32,
-    pub remset_flipped: i32,
-    pub remset_kept: i32,
-    pub weak_handles: i32,
-    pub weak_cleared: i32,
-    pub pauses: i32,
-    pub pause_max: i32,
-    pub pause_min_inverse: i32,
-    pub pause_total: i32,
-    pub pause_le_1us: i32,
-    pub pause_le_10us: i32,
-    pub pause_le_100us: i32,
-    pub pause_le_1ms: i32,
-    pub pause_over_1ms: i32,
-    pub pause_max_mark_start: i32,
-    pub pause_max_relocate: i32,
-    pub pause_max_finish: i32,
-    pub pause_max_quantum: i32,
+/// Each item has its output label, runtime offset and whether to decode
+/// the complemented minimum pause value.
+pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)> {
+    [
+        ("collections", RT_COLLECTIONS),
+        ("full_collections", RT_FULL_COLLECTIONS),
+        ("young_from_bytes", RT_YOUNG_FROM_BYTES),
+        ("healed", RT_HEALED),
+        ("promoted_bytes", RT_PROMOTED),
+        (
+            "allocated_bytes",
+            RT_CTX + offset_of!(MutatorContext, allocated_bytes),
+        ),
+        ("pages_used", RT_PAGES_USED),
+        ("pretouched_bytes", RT_PRETOUCHED_BYTES),
+        ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
+        (
+            "discarded_payload_bytes",
+            offset_of!(Runtime, discarded_payload_bytes),
+        ),
+        ("objects", RT_OBJECTS),
+        ("published", RT_VERIFIED),
+        ("old_objects", offset_of!(Runtime, old_objects)),
+        ("old_published", offset_of!(Runtime, old_verified)),
+        ("old_reused_allocations", old_reuse::REUSED),
+        ("old_split_allocations", old_reuse::SPLIT),
+        ("old_coalesced_extents", old_reuse::COALESCED),
+        ("old_trimmed_bytes", old_reuse::TRIMMED),
+        ("old_sparse_cycles", sparse_old::CYCLES),
+        ("old_only_collections", sparse_old::OLD_ONLY_COLLECTIONS),
+        ("old_page_candidates", reclaim::OLD_PAGE_CANDIDATES),
+        ("old_sparse_moved_objects", sparse_old::MOVED),
+        ("old_helper_copies", super::copy::OLD_HELPER_COPIES),
+        ("young_helper_copies", super::copy::YOUNG_HELPER_COPIES),
+        (
+            "young_helper_survivors",
+            super::copy::YOUNG_HELPER_SURVIVORS,
+        ),
+        ("helper_lost_copies", super::copy::HELPER_LOST),
+        ("old_sparse_reuses", sparse_old::REUSES),
+        ("old_sparse_indexed_cycles", old_inbound::INDEXED),
+        ("old_sparse_indexed_slots", old_inbound::SLOTS),
+        (
+            "old_hole_promotions",
+            offset_of!(Runtime, old_hole_promotions),
+        ),
+        ("worker_scanned", RT_WORKER_SCANNED),
+        ("worker_copies", RT_WORKER_COPIES),
+        ("worker_lost", RT_WORKER_LOST),
+        ("reclaim_worker_started", reclaim::WORKER_ALIVE),
+        ("reclaim_worker_pages", reclaim::WORKER_PAGES),
+        ("mutator_copies", RT_MUTATOR_COPIES),
+        ("mutator_lost", RT_MUTATOR_LOST),
+        ("mark_cycles", RT_MARK_CYCLES),
+        ("mark_helper_fields", mark_help::FIELDS),
+        ("mark_helper_marked", mark_help::MARKED),
+        (
+            "old_fields_traced_during_young",
+            mark_help::OLD_FIELDS_DURING_YOUNG,
+        ),
+        ("mark_helper_remaps", mark_help::REMAPS),
+        ("old_pressure_mark_starts", mark::OLD_PRESSURE_STARTS),
+        (
+            "old_marks_finished_independently",
+            mark::INDEPENDENT_FINISHES,
+        ),
+        ("mark_young_overlaps", RT_MARK_YOUNG_OVERLAPS),
+        ("mark_max_young_overlaps", mark::MAX_YOUNG_OVERLAPS),
+        ("mark_flip_assists", mark::FLIP_ASSISTS),
+        ("mark_trigger_pages", RT_MARK_TRIGGER_PAGES),
+        ("marked", RT_MARKED),
+        ("mark_drains", RT_MARK_DRAINS),
+        ("unmarked_copied", RT_UNMARKED),
+        ("remset_dropped", RT_REMSET_DROPPED),
+        ("remset_len", RT_REMSET_LEN),
+        ("remset_flips", RT_REMSET_FLIPS),
+        ("remset_epoch", RT_REMSET_EPOCH),
+        (
+            "weak_relocation_yields",
+            offset_of!(Runtime, weak_relocation_yields),
+        ),
+        ("weak_mark_yields", weak::MARK_SWEEP_YIELDS),
+        (
+            "old_mark_start_pages",
+            offset_of!(Runtime, old_mark_start_pages),
+        ),
+        (
+            "old_mark_covered_pages",
+            offset_of!(Runtime, old_mark_covered_pages),
+        ),
+        (
+            "old_mark_footprint_bytes",
+            offset_of!(Runtime, old_mark_footprint_bytes),
+        ),
+        (
+            "old_candidate_page",
+            offset_of!(Runtime, old_candidate_report_page),
+        ),
+        (
+            "old_candidate_live_bytes",
+            offset_of!(Runtime, old_candidate_report_live_bytes),
+        ),
+        (
+            "discarded_dead_old_bytes",
+            offset_of!(Runtime, discarded_dead_old_bytes),
+        ),
+        ("remset_flipped", RT_REMSET_FLIPPED),
+        ("remset_kept", RT_REMSET_KEPT),
+        ("weak_handles", RT_WEAK_LEN),
+        ("weak_cleared", RT_WEAK_CLEARED),
+        ("pauses", RT_PAUSE_COUNT),
+        ("global_stops", offset_of!(Runtime, global_stops)),
+        (
+            "shadow_roots_visited",
+            offset_of!(Runtime, shadow_roots_visited),
+        ),
+        (
+            "safepoint_total_ns",
+            offset_of!(Runtime, safepoint_total_ns),
+        ),
+        ("safepoint_max_ns", offset_of!(Runtime, safepoint_max_ns)),
+        ("stopped_total_ns", offset_of!(Runtime, stopped_total_ns)),
+        ("stopped_max_ns", offset_of!(Runtime, stopped_max_ns)),
+        ("pause_samples", offset_of!(Runtime, pause_sample_len)),
+        (
+            "pause_samples_dropped",
+            offset_of!(Runtime, pause_samples_dropped),
+        ),
+        ("park_samples", offset_of!(Runtime, park_sample_len)),
+        (
+            "park_samples_dropped",
+            offset_of!(Runtime, park_samples_dropped),
+        ),
+        ("max_pause_ns", RT_PAUSE_MAX),
+        ("min_pause_ns", RT_PAUSE_MIN_INVERSE),
+        ("total_pause_ns", RT_PAUSE_TOTAL),
+        ("pause_le_1us", RT_PAUSE_LE_1US),
+        ("pause_le_10us", RT_PAUSE_LE_10US),
+        ("pause_le_100us", RT_PAUSE_LE_100US),
+        ("pause_le_1ms", RT_PAUSE_LE_1MS),
+        ("pause_over_1ms", RT_PAUSE_OVER_1MS),
+        ("max_mark_start_ns", RT_PAUSE_MAX_MARK_START),
+        ("max_mark_finish_ns", mark::MAX_FINISH_NS),
+        ("max_relocate_ns", RT_PAUSE_MAX_RELOCATE),
+        ("max_finish_ns", RT_PAUSE_MAX_FINISH),
+        ("max_quantum_ns", RT_PAUSE_MAX_QUANTUM),
+        ("stalls", RT_STALL_COUNT),
+        ("total_stall_ns", RT_STALL_TOTAL),
+        ("max_stall_ns", RT_STALL_MAX),
+    ]
+    .into_iter()
+    .map(move |(name, offset)| {
+        let label = if json {
+            format!(",\"{name}\":")
+        } else {
+            format!(" {name}=")
+        };
+        (label, d(offset), offset == RT_PAUSE_MIN_INVERSE)
+    })
 }
 
-pub(crate) fn stat_offsets() -> StatOffsets {
-    StatOffsets {
-        collections: d(RT_COLLECTIONS),
-        full_collections: d(RT_FULL_COLLECTIONS),
-        healed: d(RT_HEALED),
-        promoted: d(RT_PROMOTED),
-        allocated_bytes: d(RT_CTX + offset_of!(MutatorContext, allocated_bytes)),
-        pages_used: d(RT_PAGES_USED),
-        objects: d(RT_OBJECTS),
-        published: d(RT_VERIFIED),
-        worker_scanned: d(RT_WORKER_SCANNED),
-        worker_copies: d(RT_WORKER_COPIES),
-        worker_lost: d(RT_WORKER_LOST),
-        mutator_copies: d(RT_MUTATOR_COPIES),
-        mutator_lost: d(RT_MUTATOR_LOST),
-        mark_cycles: d(RT_MARK_CYCLES),
-        marked: d(RT_MARKED),
-        mark_drains: d(RT_MARK_DRAINS),
-        unmarked_copied: d(RT_UNMARKED),
-        remset_dropped: d(RT_REMSET_DROPPED),
-        remset_len: d(RT_REMSET_LEN),
-        remset_flips: d(RT_REMSET_FLIPS),
-        remset_flipped: d(RT_REMSET_FLIPPED),
-        remset_kept: d(RT_REMSET_KEPT),
-        weak_handles: d(RT_WEAK_LEN),
-        weak_cleared: d(RT_WEAK_CLEARED),
-        pauses: d(RT_PAUSE_COUNT),
-        pause_max: d(RT_PAUSE_MAX),
-        pause_min_inverse: d(RT_PAUSE_MIN_INVERSE),
-        pause_total: d(RT_PAUSE_TOTAL),
-        pause_le_1us: d(RT_PAUSE_LE_1US),
-        pause_le_10us: d(RT_PAUSE_LE_10US),
-        pause_le_100us: d(RT_PAUSE_LE_100US),
-        pause_le_1ms: d(RT_PAUSE_LE_1MS),
-        pause_over_1ms: d(RT_PAUSE_OVER_1MS),
-        pause_max_mark_start: d(RT_PAUSE_MAX_MARK_START),
-        pause_max_relocate: d(RT_PAUSE_MAX_RELOCATE),
-        pause_max_finish: d(RT_PAUSE_MAX_FINISH),
-        pause_max_quantum: d(RT_PAUSE_MAX_QUANTUM),
+pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
+    if json {
+        (br#"{"collector":"generational","event":"summary""#, b"}\n")
+    } else {
+        (b"gc[generational]:", b"\n")
     }
 }

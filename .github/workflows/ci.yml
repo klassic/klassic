@@ -3,9 +3,94 @@ name: CI
 on:
   pull_request:
   push:
+  workflow_dispatch:
+    inputs:
+      gc_performance:
+        description: Collect long GC traces on GitHub-hosted runners
+        type: boolean
+        default: false
+      gc_baseline:
+        description: With gc_performance, compare this commit SHA on the same macOS runner
+        type: string
+        default: ''
 
 jobs:
+  gc-performance:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            python: python3
+            compiler: target/release/klassic
+          - runner: windows-latest
+            python: python
+            compiler: target/release/klassic.exe
+          - runner: macos-latest
+            python: python3
+            compiler: target/release/klassic
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compiler
+        run: cargo build --release
+      - name: Measure native collector
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
+          ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
+      - name: Upload GC performance traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-performance-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/klassic-gc-performance/*.json
+            ${{ runner.temp }}/klassic-gc-performance/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/*.sample.txt
+
+  gc-performance-comparison:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
+    runs-on: macos-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both compilers
+        env:
+          GC_BASELINE: ${{ inputs.gc_baseline }}
+        run: |
+          if [[ ! "$GC_BASELINE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "gc_baseline must be a full commit SHA" >&2
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "$GC_BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/klassic-gc-baseline" "$GC_BASELINE"
+          cargo build --release --manifest-path "$RUNNER_TEMP/klassic-gc-baseline/Cargo.toml"
+          cargo build --release
+      - name: Compare native collectors on this runner
+        run: |
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/klassic-gc-baseline" rev-parse HEAD
+          python3 docs/gc/repro/hosted-gc-report.py target/release/klassic \
+            "$RUNNER_TEMP/klassic-gc-comparison" \
+            --baseline "$RUNNER_TEMP/klassic-gc-baseline/target/release/klassic"
+      - name: Upload GC comparison traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-performance-comparison-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.json
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.kl
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.sample.txt
+
   test:
+    if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,7 +111,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
       - name: Build release binary
         run: cargo build --release
@@ -38,6 +132,7 @@ jobs:
   # crash-checked here on every push. A guard test fails the job if the
   # runner ever stops being arm64 (which would silently skip them).
   test-macos:
+    if: ${{ !inputs.gc_performance }}
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -55,7 +150,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
       - name: Generational pause times on arm64 hardware
         # A measurement, not a speed gate: it fails only when a workload
@@ -70,6 +174,7 @@ jobs:
   # are cfg-gated to Windows, so the generated machine code is
   # crash-checked here on every push.
   test-windows:
+    if: ${{ !inputs.gc_performance }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -84,7 +189,16 @@ jobs:
         run: cargo build -p klassic-runtime
 
       - name: Test
+        env:
+          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
+
+      - name: Upload native GC acceptance samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/klassic-gc-acceptance
+          if-no-files-found: error
 
   # --------------------------------------------------------------------
   # Cross-execution guarantee.
@@ -117,6 +231,7 @@ jobs:
   # tests/cross-exec/ is required to build there, and to execute
   # correctly on Linux.
   cross-build:
+    if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -225,6 +340,30 @@ jobs:
           cargo test -p klassic-native gc_macho_clock_fixture_has_real_import
           test -s cross-exec-out/macos/gc/worker.macho
           test -s cross-exec-out/macos/gc/clock.macho
+          target/debug/klassic --gc-log-format=json --gc-verify \
+            --target aarch64-apple-darwin build tests/gc_generational/sparse_old_page.kl \
+            -o cross-exec-out/macos/gc/sparse-old-page.macho
+          python3 - <<'PY'
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          template = Path("tests/gc_generational/sparse_old_move.kl.in").read_text()
+          template = template.replace("@HOLDER@", "def hold(link: String): String = link\n"
+                                                   "def kept(holder: String): String = holder")
+          with tempfile.TemporaryDirectory() as directory:
+              source = Path(directory) / "sparse-old-move.kl"
+              # Temporary enum boxes can occupy different amounts of Old on
+              # the two backends. Exercise consecutive 16-byte boundary cuts.
+              for length in range(122580, 122821, 16):
+                  source.write_text(template.replace("@SEED@", "s" * 8192)
+                                    .replace("@FILLER@", "f" * length))
+                  subprocess.run([
+                      "target/debug/klassic", "--gc-log-format=json", "--gc-verify",
+                      "--target", "aarch64-apple-darwin", "build", str(source),
+                      "-o", f"cross-exec-out/macos/gc/sparse-old-move-{length}.macho",
+                  ], check=True)
+          PY
 
       - name: Upload Windows cross-exec bundle
         uses: actions/upload-artifact@v4
@@ -239,6 +378,7 @@ jobs:
           path: cross-exec-out/macos
 
   cross-exec-windows:
+    if: ${{ !inputs.gc_performance }}
     needs: cross-build
     runs-on: windows-latest
     steps:
@@ -292,6 +432,7 @@ jobs:
           }
 
   cross-exec-macos:
+    if: ${{ !inputs.gc_performance }}
     needs: cross-build
     runs-on: macos-latest
     steps:
@@ -304,9 +445,10 @@ jobs:
           name: cross-exec-macos
           path: cross-exec-out
 
-      - name: Execute required cross-built GC workers and clock
+      - name: Execute required cross-built GC fixtures
         run: |
           python3 - <<'PY'
+          import json
           import platform
           import subprocess
           from pathlib import Path
@@ -320,6 +462,39 @@ jobs:
                                       timeout=45, check=True)
               assert not result.stdout and not result.stderr, result
               print(f"PASS: Linux-generated GC {name} fixture on macOS ARM64")
+
+          image = Path("cross-exec-out/gc/sparse-old-page.macho")
+          image.chmod(0o755)
+          result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
+          assert result.returncode == 0, result
+          assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
+          gc = json.loads(result.stderr)
+          assert gc["full_collections"] == 0, gc
+          assert gc["old_mark_footprint_bytes"] <= 2 * 128 * 1024, gc
+          if gc["old_candidate_page"] > 0:
+              assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
+          else:
+              assert gc["old_page_candidates"] > 0 or gc["old_sparse_moved_objects"] > 0, gc
+          print("PASS: Linux-generated sparse Old page fixture on macOS ARM64")
+
+          trials = sorted(Path("cross-exec-out/gc").glob("sparse-old-move-*.macho"))
+          assert trials, "missing sparse Old move fixtures"
+          for image in trials:
+              image.chmod(0o755)
+              length = image.stem.split("-")[-1]
+              result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
+              assert result.returncode == 0, result
+              expected = f"196608000\n{length}\n442368004\ntrue\nkeep\n16384\n"
+              assert result.stdout == expected.encode(), result
+              gc = json.loads(result.stderr)
+              assert gc["full_collections"] == 0, gc
+              if gc["old_only_collections"] > 0:
+                  assert gc["old_sparse_moved_objects"] >= 2, gc
+                  assert gc["old_sparse_indexed_cycles"] > 0, gc
+                  print(f"PASS: Old-only relocation with two mutators on macOS ARM64 ({length})")
+                  break
+          else:
+              raise AssertionError("no Apple Silicon fixture completed Old-only relocation")
           PY
 
       - name: Run each cross-built program and diff against the evaluator

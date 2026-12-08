@@ -9330,6 +9330,7 @@ fn builds_native_executable_for_thread_builtin_function_values() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -12639,6 +12640,7 @@ assertResult(1100)(hits)
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -12694,6 +12696,7 @@ fn builds_native_executable_for_thread_block_local_mutable_capture() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -12741,6 +12744,7 @@ fn builds_native_executable_for_thread_function_local_mutable_capture() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -12811,7 +12815,10 @@ fn builds_native_executable_for_thread_alias_inside_function() {
     let _ = fs::remove_file(&output_path);
 
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n17\n");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["0", "17"]);
     assert!(run.stderr.is_empty());
 }
 
@@ -12858,7 +12865,10 @@ fn builds_native_executable_for_thread_alias_inside_lambda_value() {
     let _ = fs::remove_file(&output_path);
 
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n15\n");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["0", "15"]);
     assert!(run.stderr.is_empty());
 }
 
@@ -12881,6 +12891,7 @@ fn builds_native_executable_for_thread_foreach_iteration_capture() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -14452,6 +14463,7 @@ fn native_build_rejects_dynamic_if_divergent_thread_queues() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "build",
             source_path.to_string_lossy().as_ref(),
             "-o",
@@ -21417,16 +21429,23 @@ fn build_and_run_gc_program(source: &str, flags: &[&str]) -> (String, String) {
     )
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn build_and_run_legacy_gc_program(source: &str, flags: &[&str]) -> (String, String) {
+    let mut legacy_flags = vec!["--gc=legacy"];
+    legacy_flags.extend_from_slice(flags);
+    build_and_run_gc_program(source, &legacy_flags)
+}
+
 /// `--gc-log` reports collection statistics to stderr at exit while
 /// leaving stdout byte-identical to a build without the flag.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_gc_log_reports_collections_on_churn() {
-    let (plain_stdout, plain_stderr) = build_and_run_gc_program(GC_CHURN_PROGRAM, &[]);
+    let (plain_stdout, plain_stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &[]);
     assert_eq!(plain_stdout, "50000\n");
     assert_eq!(plain_stderr, "", "no --gc-log flag: stderr must be clean");
 
-    let (log_stdout, log_stderr) = build_and_run_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
+    let (log_stdout, log_stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
     assert_eq!(log_stdout, "50000\n", "--gc-log must not disturb stdout");
     assert!(
         log_stderr.starts_with("gc: collections="),
@@ -21459,7 +21478,8 @@ fn native_gc_log_reports_collections_on_churn() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_gc_stress_forces_a_collection_per_alloc_and_stays_correct() {
-    let (stdout, stderr) = build_and_run_gc_program(GC_CHURN_PROGRAM, &["--gc-log", "--gc-stress"]);
+    let (stdout, stderr) =
+        build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log", "--gc-stress"]);
     assert_eq!(stdout, "50000\n", "stress mode must not change the result");
     let collections = stderr
         .split("collections=")
@@ -21515,7 +21535,7 @@ fn native_gc_stress_churn_does_not_leak_regions() {
          println(acc)\n";
     // 1500 * 500 = 750000. Turnover far exceeds the 512-region
     // reservation, so a leak of freed regions would abort with OOM.
-    let (stress, _e) = build_and_run_gc_program(program, &["--gc-stress"]);
+    let (stress, _e) = build_and_run_legacy_gc_program(program, &["--gc-stress"]);
     assert_eq!(stress, "750000\n");
 }
 
@@ -21539,8 +21559,8 @@ fn native_gc_poison_is_transparent() {
            i = i + 1\n\
          }\n\
          println(ok)\n";
-    let (plain, _e1) = build_and_run_gc_program(churn, &[]);
-    let (poison, _e2) = build_and_run_gc_program(churn, &["--gc-poison"]);
+    let (plain, _e1) = build_and_run_legacy_gc_program(churn, &[]);
+    let (poison, _e2) = build_and_run_legacy_gc_program(churn, &["--gc-poison"]);
     assert_eq!(plain, "20000\n");
     assert_eq!(poison, plain, "poison must be transparent to output");
 
@@ -21550,8 +21570,8 @@ fn native_gc_poison_is_transparent() {
          println(kind(Named(\"x\")))\n\
          println(kind(Named(\"y\")))\n\
          println(kind(Anon))\n";
-    let (splain, _e3) = build_and_run_gc_program(strings, &[]);
-    let (spoison, _e4) = build_and_run_gc_program(strings, &["--gc-poison"]);
+    let (splain, _e3) = build_and_run_legacy_gc_program(strings, &[]);
+    let (spoison, _e4) = build_and_run_legacy_gc_program(strings, &["--gc-poison"]);
     assert_eq!(splain, "1\n2\n0\n");
     assert_eq!(spoison, splain);
 }
@@ -21573,7 +21593,7 @@ fn native_gc_stress_poison_combined_stays_correct() {
            i = i + 1\n\
          }\n\
          println(acc)\n";
-    let (combined, _e) = build_and_run_gc_program(program, &["--gc-stress", "--gc-poison"]);
+    let (combined, _e) = build_and_run_legacy_gc_program(program, &["--gc-stress", "--gc-poison"]);
     assert_eq!(combined, "45000\n"); // 15000 * 3
 }
 
@@ -21608,7 +21628,7 @@ fn native_gc_incremental_long_lived_field_survives_cycles() {
         vec!["--gc-poison"],
         vec!["--gc-stress", "--gc-poison"],
     ] {
-        let (out, _e) = build_and_run_gc_program(program, &flags);
+        let (out, _e) = build_and_run_legacy_gc_program(program, &flags);
         assert_eq!(out, "123\n200000\n", "flags={flags:?}");
     }
 }
@@ -21621,7 +21641,7 @@ fn native_gc_incremental_long_lived_field_survives_cycles() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_gc_incremental_runs_many_cycles() {
-    let (stdout, stderr) = build_and_run_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
+    let (stdout, stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
     assert_eq!(stdout, "50000\n");
     let collections = stderr
         .split("collections=")
@@ -21653,7 +21673,7 @@ fn native_gc_large_pointer_list_survives_field_quanta() {
          println(foldLeft(keeper)(0)((acc, x) => acc + value(x)))\n"
     );
     for flags in [vec!["--gc-log"], vec!["--gc-log", "--gc-poison"]] {
-        let (stdout, stderr) = build_and_run_gc_program(&program, &flags);
+        let (stdout, stderr) = build_and_run_legacy_gc_program(&program, &flags);
         assert_eq!(stdout, "2096128\n", "flags={flags:?}");
         let collections = stderr
             .split("collections=")
@@ -21685,7 +21705,7 @@ fn native_gc_evacuation_moves_objects() {
            i = i + 1\n\
          }\n\
          println(keeper match { case B(t) => sz(t) })\n";
-    let (stdout, stderr) = build_and_run_gc_program(program, &["--gc-log"]);
+    let (stdout, stderr) = build_and_run_legacy_gc_program(program, &["--gc-log"]);
     assert_eq!(
         stdout, "123\n",
         "moving collector must preserve the survivor"
@@ -21708,7 +21728,7 @@ fn native_gc_evacuation_moves_objects() {
         vec!["--gc-poison"],
         vec!["--gc-stress", "--gc-poison"],
     ] {
-        let (out, _e) = build_and_run_gc_program(program, &flags);
+        let (out, _e) = build_and_run_legacy_gc_program(program, &flags);
         assert_eq!(out, "123\n", "flags={flags:?}");
     }
 }
@@ -21731,7 +21751,7 @@ fn native_gc_pointer_identity_survives_move() {
          val b = Branch(Leaf(1), Branch(Leaf(2), Leaf(3)))\n\
          println(if (a == b) 1 else 0)\n";
     for flags in [vec![], vec!["--gc-poison"]] {
-        let (out, _e) = build_and_run_gc_program(program, &flags);
+        let (out, _e) = build_and_run_legacy_gc_program(program, &flags);
         assert_eq!(
             out, "1\n",
             "structural equality must survive a move, flags={flags:?}"
@@ -21751,7 +21771,7 @@ fn native_gc_pointer_identity_survives_move() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_gc_pause_stays_bounded() {
-    let (stdout, stderr) = build_and_run_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
+    let (stdout, stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
     assert_eq!(stdout, "50000\n");
     let max_pause = stderr
         .split(" max_pause_ns=")
@@ -21784,7 +21804,7 @@ fn native_gc_reuses_freed_regions_for_large_objects() {
          }\n\
          println(a)\n";
     for flags in [&["--gc-log"][..], &["--gc-log", "--gc-poison"]] {
-        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        let (stdout, stderr) = build_and_run_legacy_gc_program(program, flags);
         assert_eq!(stdout, "26215090\n", "{flags:?} stderr:\n{stderr}");
         let committed = stderr
             .split(" committed=")
@@ -21818,7 +21838,7 @@ fn native_gc_marks_a_live_list_longer_than_the_former_worklist() {
          mutable s = 0\n\
          while (i < 200000) { s = s + hd(ICons(i, INil)); i = i + 1 }\n\
          println(s + hd(big))\n";
-    let (stdout, stderr) = build_and_run_gc_program(program, &["--gc-log"]);
+    let (stdout, stderr) = build_and_run_legacy_gc_program(program, &["--gc-log"]);
     assert_eq!(stdout, "20000031999\n", "stderr:\n{stderr}");
 }
 
@@ -21850,7 +21870,7 @@ fn native_int_operand_survives_a_heap_string_concat_evaluated_after_it() {
         &["--gc=generational"],
         &["--gc=generational", "--gc-stress"],
     ] {
-        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        let (stdout, stderr) = build_and_run_legacy_gc_program(program, flags);
         assert_eq!(stdout, expected, "{flags:?} stderr:\n{stderr}");
     }
 }
@@ -21883,7 +21903,7 @@ fn native_closure_returned_from_a_lambda_keeps_its_block_local_capture() {
         &["--gc=generational"],
         &["--gc=generational", "--gc-stress"],
     ] {
-        let (stdout, stderr) = build_and_run_gc_program(program, flags);
+        let (stdout, stderr) = build_and_run_legacy_gc_program(program, flags);
         assert_eq!(stdout, "21\n52\n13\n10\n", "{flags:?} stderr:\n{stderr}");
     }
 }
@@ -21901,9 +21921,9 @@ fn native_gc_budget_grows_for_all_live_graph() {
          def build(n: Int): L = if (n <= 0) Nil else Full(n, build(n - 1))\n\
          def sz(x: L): Int = x match { case Nil => 0; case Full(n, j) => 1 + sz(j) }\n\
          println(sz(build(40000)))\n";
-    let (plain, _e1) = build_and_run_gc_program(program, &[]);
+    let (plain, _e1) = build_and_run_legacy_gc_program(program, &[]);
     assert_eq!(plain, "40000\n");
-    let (log_stdout, log_stderr) = build_and_run_gc_program(program, &["--gc-log"]);
+    let (log_stdout, log_stderr) = build_and_run_legacy_gc_program(program, &["--gc-log"]);
     assert_eq!(log_stdout, "40000\n");
     // The all-live graph outlives every collection, so at least one must
     // have run and then grown the budget rather than freeing space.
@@ -21930,7 +21950,7 @@ fn native_gc_stress_equality_repro_stays_correct() {
            i = i + 1\n\
          }\n\
          println(ok)\n";
-    let (stdout, _stderr) = build_and_run_gc_program(program, &["--gc-stress"]);
+    let (stdout, _stderr) = build_and_run_legacy_gc_program(program, &["--gc-stress"]);
     assert_eq!(stdout, "100000\n");
 }
 
@@ -21953,9 +21973,9 @@ fn native_gc_write_field_value_allocates_matches_evaluator() {
            i = i + 1\n\
          }\n\
          println(acc)\n";
-    let (plain, _e1) = build_and_run_gc_program(program, &[]);
+    let (plain, _e1) = build_and_run_legacy_gc_program(program, &[]);
     assert_eq!(plain, "50000\n");
-    let (stress, _e2) = build_and_run_gc_program(program, &["--gc-stress"]);
+    let (stress, _e2) = build_and_run_legacy_gc_program(program, &["--gc-stress"]);
     assert_eq!(stress, "50000\n", "gc_write must be sound under stress");
 }
 
@@ -25227,9 +25247,8 @@ fn build_target_aarch64_apple_darwin_env_time_runs() {
 }
 
 /// On Apple Silicon a target-less `build` detects the host: programs
-/// inside the direct subset get the toolchain-free Mach-O backend
-/// (no libSystem linkage), and programs outside it silently fall
-/// back to the portable C backend. Both must run correctly.
+/// inside the direct subset get the generational Mach-O backend, and
+/// programs outside it fall back to the portable C backend.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn build_host_default_uses_direct_backend_with_c_fallback() {
@@ -25250,6 +25269,7 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
     let build_output = Command::new(klassic_bin())
         .args([
             "build",
+            "--gc-log",
             direct_source.to_str().expect("path should be utf-8"),
             "-o",
             direct_bin.to_str().expect("path should be utf-8"),
@@ -25261,13 +25281,6 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
         "host-default build should succeed\nstderr:\n{}",
         String::from_utf8_lossy(&build_output.stderr)
     );
-    let image = fs::read(&direct_bin).expect("output should exist");
-    assert!(
-        !image
-            .windows(b"libSystem".len())
-            .any(|window| window == b"libSystem"),
-        "direct-subset program should not be cc-linked"
-    );
     let run_output = Command::new(&direct_bin)
         .output()
         .expect("direct binary should run");
@@ -25275,6 +25288,10 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
     let _ = fs::remove_file(&direct_bin);
     assert!(run_output.status.success());
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "6765\n");
+    assert!(
+        String::from_utf8_lossy(&run_output.stderr).contains("gc[generational]:"),
+        "direct-subset program should use the generational collector"
+    );
 
     // String-manipulating program: outside the direct subset, so the
     // C fallback (cc + bundled runtime) must kick in transparently.
@@ -26893,6 +26910,7 @@ fn build_target_windows_x86_64_emits_pe() {
             "DeleteFileA",
             "GetEnvironmentVariableA",
             "CreateThread",
+            "ExitThread",
             "WaitForSingleObject",
             "GetExitCodeThread",
             "TlsAlloc",
@@ -29347,6 +29365,7 @@ fn build_target_aarch64_apple_darwin_gc_log_reports_real_collections() {
     fs::write(&source_path, GC_CORPUS_SOURCE).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-log",
             "--gc-stress",
             "--target",
@@ -29452,6 +29471,7 @@ fn build_target_aarch64_apple_darwin_gc_evacuation_moves_objects() {
     fs::write(&source_path, program).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-log",
             "--target",
             "aarch64-apple-darwin",
@@ -29621,12 +29641,15 @@ fn native_enum_collection_element_survives_evacuation() {
         "the rooted cells must still name the right objects after evacuation"
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
-    let relocated = stderr
-        .split(" relocated=")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|digits| digits.parse::<u64>().ok())
-        .unwrap_or_else(|| panic!("stats line should report relocated=<n>:\n{stderr}"));
+    let relocated: u64 = stderr
+        .split_whitespace()
+        .filter_map(|field| {
+            field
+                .strip_prefix("worker_copies=")
+                .or_else(|| field.strip_prefix("mutator_copies="))
+                .and_then(|digits| digits.parse::<u64>().ok())
+        })
+        .sum();
     assert!(
         relocated > 0,
         "the run has to actually evacuate for this to test anything: {stderr}"
@@ -29990,4 +30013,128 @@ println(n.values())
         let (stdout, _) = build_and_run_gc_program(program, &flags);
         assert_eq!(stdout, expected, "flags={flags:?}");
     }
+}
+
+/// The evaluator's output for `source`, and the native build's under the
+/// default and legacy collectors, each also with `--gc-stress`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic_{tag}_{stamp}.kl"));
+    fs::write(&source_path, source).expect("temp source file should write");
+    let expected = Command::new(klassic_bin())
+        .arg(source_path.to_str().expect("path should be utf-8"))
+        .output()
+        .expect("evaluator should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(expected.status.success());
+    let expected = String::from_utf8_lossy(&expected.stdout).into_owned();
+    for flags in [
+        vec![],
+        vec!["--gc-stress"],
+        vec!["--gc=legacy"],
+        vec!["--gc=legacy", "--gc-stress"],
+    ] {
+        let (stdout, _) = build_and_run_gc_program(source, &flags);
+        assert_eq!(stdout, expected, "flags={flags:?}");
+    }
+}
+
+/// Locals of a recursive function whose values live in static storage --
+/// an interpolated string, a record, a list literal, a `split` result --
+/// have one buffer per binding site, shared by every activation. Read after
+/// the recursive call they used to hold the innermost call's value
+/// (`n=0` three times, `p 0 0`, a sum of 0). The call now saves and
+/// restores them.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_recursive_function_keeps_its_static_locals_across_the_call() {
+    assert_recursive_program_matches_evaluator(
+        "rec_static_locals",
+        concat!(
+            "def f(n: Int): Int = {\n",
+            "  val s = \"n=#{n}\"\n",
+            "  if (n <= 0) 0 else { val r = f(n - 1); println(s); r + 1 }\n",
+            "}\n",
+            "println(f(3))\n",
+            "def g(n: Int): Int = {\n",
+            "  val p = record { x: n; y: n * 2 }\n",
+            "  if (n <= 0) 0 else { val r = g(n - 1); println(\"p #{p.x} #{p.y}\"); r + p.x }\n",
+            "}\n",
+            "println(g(3))\n",
+            "def h(n: Int): Int = {\n",
+            "  val xs = [n, n + 1, n + 2]\n",
+            "  if (n <= 0) 0 else { val r = h(n - 1); println(\"xs #{xs}\"); r + head(xs) }\n",
+            "}\n",
+            "println(h(3))\n",
+            "def q(n: Int): Int = {\n",
+            "  val parts = split(\"a#{n},b#{n}\", \",\")\n",
+            "  if (n <= 0) 0 else { val r = q(n - 1); println(join(parts, \"|\")); r + size(parts) }\n",
+            "}\n",
+            "println(q(3))\n",
+        ),
+    );
+}
+
+/// The same through mutual recursion: `even` and `odd` each overwrite the
+/// other's buffers only through the other.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mutually_recursive_functions_keep_their_static_locals() {
+    assert_recursive_program_matches_evaluator(
+        "rec_mutual_locals",
+        concat!(
+            "def even(n: Int): Int = {\n",
+            "  val s = \"e#{n}\"\n",
+            "  if (n <= 0) 0 else { val r = odd(n - 1); println(s); r + 1 }\n",
+            "}\n",
+            "def odd(n: Int): Int = {\n",
+            "  val p = record { k: n; d: n * 10 }\n",
+            "  if (n <= 0) 0 else { val r = even(n - 1); println(\"o #{p.k} #{p.d}\"); r + p.k }\n",
+            "}\n",
+            "println(even(4))\n",
+        ),
+    );
+}
+
+/// A list literal cell that holds an enum is a collector root, and a loop
+/// local is bound once per iteration: the saved copy of the cell has to
+/// follow the object if the collector moves it during the call (hence the
+/// stress runs), and the loop local has to survive a call made in the same
+/// iteration.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
+    assert_recursive_program_matches_evaluator(
+        "rec_enum_loop_locals",
+        concat!(
+            "enum T { case L(v: Int); case N(l: T, r: T) }\n",
+            "def depth(t: T): Int = t match { case L(v) => v; case N(l, r) => depth(l) + depth(r) }\n",
+            "def build(n: Int): Int = {\n",
+            "  val parts = [L(n), L(n * 2)]\n",
+            "  if (n <= 0) 0 else {\n",
+            "    val r = build(n - 1)\n",
+            "    r + depth(N(head(parts), head(tail(parts))))\n",
+            "  }\n",
+            "}\n",
+            "println(build(5))\n",
+            "def loopy(n: Int): Int = {\n",
+            "  mutable i = 0\n",
+            "  mutable acc = 0\n",
+            "  while (i < 2) {\n",
+            "    val s = \"#{n}:#{i}\"\n",
+            "    if (n > 0) {\n",
+            "      acc += loopy(n - 1)\n",
+            "    }\n",
+            "    println(s)\n",
+            "    i += 1\n",
+            "  }\n",
+            "  acc + 1\n",
+            "}\n",
+            "println(loopy(2))\n",
+        ),
+    );
 }

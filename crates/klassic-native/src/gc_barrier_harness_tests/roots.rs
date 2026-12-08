@@ -4,8 +4,12 @@
 //! pause only records which cells are live (the marker visits them, and a
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
+    emit_old_pressure, emit_scan_budget, emit_unpublished_promotion_probe,
+};
+use crate::portable_asm::PortableAsm;
+use crate::{NativeCodeGenerator, Reg};
 
 const A: u32 = 0;
 const B: u32 = 1;
@@ -14,6 +18,166 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn relocation_resumes_inside_a_large_object() {
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.set_scalar(Src::Raw(B), 1, MAGIC_A);
+        h.store(Src::Raw(A), 1000, Src::Raw(B), true);
+        h.root(A);
+        if mode == 2 {
+            h.gc_until(1);
+            h.settle();
+            h.load_address(Src::Root(A), 1000);
+            h.keep(B);
+        }
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 2); // one frame root and the start of its object
+        h.g.call_label(if mode == 1 {
+            h.l.worker_cheney
+        } else {
+            h.l.cheney
+        });
+        h.g.call_label(h.l.unlock);
+        h.report("source", |h| h.value(Src::Raw(B)));
+        h.report("field_after_quantum", |h| {
+            h.load_address(Src::Root(A), 1000)
+        });
+        h.settle();
+        h.report("field_after_finish", |h| h.load_address(Src::Root(A), 1000));
+        h.report("holder_is_old", |h| h.is_old(Src::Root(A)));
+        h.report("payload", |h| h.deref_field(Src::Root(A), 1000, 1));
+    }
+    for mode in 0..3 {
+        let output = run(probe, mode, false);
+        assert_eq!(output.get("field_after_quantum"), output.get("source"));
+        assert_ne!(output.get("field_after_finish"), output.get("source"));
+        assert_eq!(output.get("holder_is_old"), i64::from(mode == 2));
+        assert_eq!(output.get("payload"), MAGIC_A as i64);
+    }
+}
+
+#[test]
+fn old_pressure_delays_promotion_across_young_cycles() {
+    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        emit_old_pressure(h.g, pressure);
+        h.gc_until(1);
+        h.settle();
+        // At 62% the policy should retain the prior threshold.
+        emit_old_pressure(h.g, 62);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_after_two", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.gc_until(3);
+        h.settle();
+        h.report("old_after_three", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    let normal = run(probe, 0, false);
+    assert_eq!(normal.get("old_after_two"), 1);
+    let pressure = run(probe, 80, false);
+    assert_eq!(pressure.get("old_after_two"), 0);
+    assert_eq!(pressure.get("old_after_three"), 1);
+    assert_eq!(pressure.get("payload"), MAGIC_A as i64);
+}
+
+#[test]
+fn object_identity_survives_young_relocation_promotion_and_full_collection() {
+    fn report_id(h: &mut H<'_>, name: &str, slot: u32) {
+        h.report(name, |h| {
+            h.value(Src::Root(slot));
+            emit_object_identity(h.g);
+        });
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        rooted_record(&mut h, B, B_RAW, MAGIC_A);
+        report_id(&mut h, "original", A);
+        report_id(&mut h, "same_bytes", B);
+        h.gc_until(1);
+        report_id(&mut h, "young_copy", A);
+        h.gc_until(2);
+        h.settle();
+        report_id(&mut h, "promoted_copy", A);
+        h.report("promoted", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.report("promoted_address", |h| h.value(Src::Root(A)));
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report("full_address", |h| h.value(Src::Root(A)));
+        report_id(&mut h, "full_copy", A);
+    }
+
+    let output = run(probe, 0, false);
+    let original = output.get("original");
+    assert!(original > 0);
+    assert_ne!(output.get("same_bytes"), original);
+    assert_eq!(output.get("young_copy"), original);
+    assert_eq!(output.get("promoted_copy"), original);
+    assert_eq!(output.get("promoted"), 1);
+    assert_eq!(output.get("full_collections"), 1);
+    assert_ne!(output.get("promoted_address"), output.get("full_address"));
+    assert_eq!(output.get("full_copy"), original);
+}
+
+#[test]
+fn mutator_scan_waits_for_a_resolved_promotion() {
+    fn probe(g: &mut NativeCodeGenerator, descriptor_written: u64) {
+        let mut h = H::begin(g);
+        h.gc_until(1);
+        h.report("scan_done", |h| {
+            emit_unpublished_promotion_probe(h.g, &h.l, descriptor_written != 0)
+        });
+    }
+    assert_eq!(run(probe, 0, false).get("scan_done"), 0);
+    assert_eq!(run(probe, 1, false).get("scan_done"), 0);
+}
+
+#[test]
+fn frame_roots_use_the_main_mutators_tls_record() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.report("tls_owns_root", |h| {
+            let o = crate::gc_codegen::production::thread_offsets();
+            let done = h.g.asm.create_text_label();
+            h.g.asm.mov_imm64(Reg::Rdi, 0x1003); // ARCH_GET_FS
+            h.g.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+            h.g.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
+            h.g.asm.syscall();
+            h.g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            h.g.asm.jcc_label(crate::Condition::NotEqual, done);
+            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 0);
+            h.g.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+            h.g.asm.jcc_label(crate::Condition::Equal, done);
+            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, o.top);
+            h.g.asm.load_rbp_slot(Reg::Rdx, 8);
+            h.g.asm.cmp_reg_reg(Reg::Rcx, Reg::Rdx);
+            h.g.asm.jcc_label(crate::Condition::NotEqual, done);
+            h.g.asm.mov_imm64(Reg::Rax, 1);
+            h.g.asm.bind_text_label(done);
+        });
+    }
+    assert_eq!(run(probe, 0, false).get("tls_owns_root"), 1);
+}
 
 /// A rooted record with a scalar in field 1; its raw address is kept too.
 fn rooted_record(h: &mut H<'_>, slot: u32, raw: u32, magic: u64) {
@@ -95,11 +259,13 @@ fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
     h.report("a_marked_at_start", |h| h.marked(Src::Raw(A_RAW)));
     // Pop B's cell: the reference it loses is marked first.
     h.pop_root();
+    h.g.call_label(h.l.flush_satb);
     h.report("b_marked_after_pop", |h| h.marked(Src::Raw(B_RAW)));
     // Overwrite A's cell with C: A is marked first; C is not (a new value
     // is marked when the marker visits the cell).
     h.value(Src::Raw(C_RAW));
     h.set_root(A);
+    h.g.call_label(h.l.flush_satb);
     h.report("a_marked_after_store", |h| h.marked(Src::Raw(A_RAW)));
     h.report("c_marked_after_store", |h| h.marked(Src::Raw(C_RAW)));
     h.report_counter("marked_after_store", Counter::Marked);
@@ -127,4 +293,318 @@ fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     assert_eq!(o.get("c_marked_after_drain"), 1, "{}", o.text());
     assert_eq!(o.get("marked_after_drain"), 3, "{}", o.text());
     assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
+}
+#[test]
+fn barriers_reject_interiors_and_retired_payloads() {
+    use crate::gc_codegen::production::test_support::emit_collection;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+
+    fn invalid(g: &mut NativeCodeGenerator, scenario: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 32, 0);
+        if scenario == 0 {
+            // Raw RootCells must not let an unaligned interior alias an
+            // object's start bit when the concurrent marker reads them.
+            h.value(Src::Raw(0));
+            h.g.add_reg_imm32(R::V0, 8);
+            h.keep(0);
+            h.root(0);
+            h.mark_start();
+            h.drain_marks();
+        } else {
+            h.alloc(2, 16, 1);
+            h.root(1);
+            if scenario == 1 {
+                h.value(Src::Raw(0));
+                h.g.add_reg_imm32(R::V0, 16);
+                h.keep(0);
+            } else {
+                emit_collection(h.g, &h.l);
+                h.settle();
+            }
+            h.store(Src::Root(1), 0, Src::Raw(0), true);
+            h.load_barriered(Src::Root(1), 0);
+        }
+    }
+
+    for scenario in 0..3 {
+        let output = super::run_output(invalid, scenario, false, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_large_allocation_retries_after_the_full_relocation_closes() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 24 << 20, 0);
+        h.set_scalar(Src::Raw(0), 0, MAGIC_A);
+        h.root(0);
+        h.report("before", |h| h.value(Src::Root(0)));
+        h.alloc(1, 28 << 20, 1);
+        h.alloc(1, 24 << 20, 2);
+        h.report_counter("full", Counter::FullCollections);
+        h.report_counter("phase_open", Counter::PhaseOpen);
+        h.report("after", |h| h.value(Src::Root(0)));
+        h.report("kept_payload", |h| h.load(Src::Root(0), 0));
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("full"), 1);
+    assert_eq!(output.get("phase_open"), 0);
+    assert_ne!(output.get("before"), output.get("after"));
+    assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+}
+
+#[test]
+fn young_promotion_reserve_excludes_unused_page_tails() {
+    use crate::gc_abi::ObjectHeader;
+    use crate::gc_codegen::production::test_support::emit_collection;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 40 * 1024 * 1024, 0);
+        h.root(0);
+        h.report("old_before", |h| h.value(Src::Root(0)));
+        for _ in 0..3 {
+            h.alloc(1, 65_536, 1); // only one of these fits in each Young page
+        }
+        h.alloc(2, 16, 2);
+        h.root(2);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("first_source_bytes", Counter::YoungFromBytes);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("second_source_bytes", Counter::YoungFromBytes);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("old_after", |h| h.value(Src::Root(0)));
+    }
+
+    let observed = run(probe, 0, false);
+    let header = size_of::<ObjectHeader>() as i64;
+    assert_eq!(
+        observed.get("first_source_bytes"),
+        3 * (65_536 + header) + 16 + header
+    );
+    // The copied survivor plus the allocation used to settle the phase.
+    assert_eq!(observed.get("second_source_bytes"), 2 * (16 + header));
+    assert_eq!(observed.get("full"), 0, "{}", observed.text());
+    assert_eq!(observed.get("old_before"), observed.get("old_after"));
+}
+
+#[test]
+fn canceled_old_copy_protects_both_pages_of_a_split_header() {
+    use crate::gc_codegen::production::test_support::{
+        emit_canceled_old_header, emit_old_header_tag,
+    };
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        emit_canceled_old_header(h.g);
+        for (page, label) in ["first", "second", "third"].into_iter().enumerate() {
+            h.report(label, |h| emit_old_header_tag(h.g, page));
+        }
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("first"), 1);
+    assert_eq!(output.get("second"), 1);
+    assert_eq!(output.get("third"), 0);
+}
+
+#[test]
+fn remembered_field_colors_follow_the_young_epoch() {
+    use crate::gc_abi::REMEMBERED_MASK;
+    use crate::gc_codegen::production::test_support::emit_collection;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, 0);
+        h.root(0);
+        h.gc_until(2);
+        h.settle();
+        h.report("holder_is_old", |h| h.is_old(Src::Root(0)));
+        h.alloc(1, 16, 1);
+        h.store(Src::Root(0), 0, Src::Raw(1), true);
+        h.report("even_epoch", |h| h.load(Src::Root(0), 0));
+        emit_collection(h.g, &h.l);
+        h.load_barriered(Src::Root(0), 0);
+        h.report("healed_without_certificate", |h| h.load(Src::Root(0), 0));
+        h.settle();
+        h.alloc(1, 16, 2);
+        h.store(Src::Root(0), 0, Src::Raw(2), true);
+        h.report("odd_epoch", |h| h.load(Src::Root(0), 0));
+    }
+    let result = run(probe, 0, false);
+    let color = |key| result.get(key) as u64 & u64::from(REMEMBERED_MASK);
+    assert_eq!(result.get("holder_is_old"), 1);
+    assert_eq!(color("even_epoch"), 0x10);
+    assert_eq!(
+        color("healed_without_certificate"),
+        u64::from(REMEMBERED_MASK)
+    );
+    assert_eq!(color("odd_epoch"), 0x20);
+}
+
+#[test]
+fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
+    use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const ODD: u64 = 0x1235;
+        let mut h = H::begin(g);
+        h.alloc(2, 32, 0);
+        h.root(0);
+        h.alloc(1, 16, 1);
+        h.store(Src::Root(0), 0, Src::Raw(1), true);
+        h.store(Src::Root(0), 1, Src::Null, true);
+        h.store(Src::Root(0), 2, Src::Imm(ODD), true);
+        h.report("before", |h| h.load(Src::Root(0), 0));
+        h.report("null", |h| h.load_barriered(Src::Root(0), 1));
+        h.report("external_bits", |h| h.load(Src::Root(0), 2));
+        emit_collection(h.g, &h.l);
+        h.report("external_address", |h| h.load_barriered(Src::Root(0), 2));
+        h.report("stale_bits", |h| h.load(Src::Root(0), 0));
+        h.report("forwarded_address", |h| h.load_barriered(Src::Root(0), 0));
+        h.report("healed_bits", |h| h.load(Src::Root(0), 0));
+        h.report("healed_address", |h| h.load_address(Src::Root(0), 0));
+        for (label, full) in [
+            ("old_flipped", true),
+            ("both_second", false),
+            ("wrapped", true),
+        ] {
+            h.settle();
+            if full {
+                emit_full_collection(h.g, &h.l);
+            } else {
+                emit_collection(h.g, &h.l);
+            }
+            h.load_barriered(Src::Root(0), 0);
+            h.report(label, |h| h.load(Src::Root(0), 0));
+        }
+    }
+
+    let output = run(probe, 0, false);
+    let before = output.get("before") as u64;
+    let after = output.get("healed_bits") as u64;
+    let color = |parity: u8| {
+        u64::from(
+            PhaseSnapshot::new(Phase::Idle, Phase::Idle, parity << 2, 0)
+                .unwrap()
+                .color_unremembered(),
+        )
+    };
+    assert!(before >> 16 >= HEAP_PAGE_BYTES);
+    assert_eq!(before & 0xffff, color(0));
+    assert_eq!(output.get("stale_bits") as u64, before);
+    assert_ne!(before >> 16, after >> 16);
+    assert_eq!(after & 0xffff, color(1));
+    assert_eq!(output.get("old_flipped") as u64 & 0xffff, color(2));
+    assert_eq!(output.get("both_second") as u64 & 0xffff, color(3));
+    assert_eq!(output.get("wrapped") as u64 & 0xffff, color(0));
+    assert_eq!(
+        output.get("forwarded_address"),
+        output.get("healed_address")
+    );
+    assert_eq!(output.get("null"), 0);
+    assert_eq!(output.get("external_bits"), 0x246b);
+    assert_eq!(output.get("external_address"), 0x1235);
+}
+
+#[test]
+fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
+    use crate::gc_codegen::production::test_support::emit_collection;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+    use crate::{NativeValue, Reg, Span, en_ident, en_int};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const REFERENT: u32 = 20;
+        const BOX: u32 = 21;
+        let mut h = H::begin(g);
+        h.alloc(1, 16, REFERENT);
+        h.alloc(1, 16, BOX);
+        h.value(Src::Raw(REFERENT));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(BOX));
+        h.g.store_ptr_disp32(R::V0, 0, R::V1);
+        h.g.push_scope();
+        let slot = h.g.allocate_slot("boxed".into(), NativeValue::HeapPointer);
+        h.value(Src::Raw(BOX));
+        h.g.store_var_slot(slot, Reg::Rax);
+        emit_collection(h.g, &h.l);
+        h.report("bits", |h| h.value(Src::Raw(REFERENT)));
+        let span = Span::new(0, 0);
+        let arguments = [en_ident("boxed", span), en_int(0, span)];
+        h.report("integer", |h| {
+            h.g.compile_gc_read(&arguments, span).expect("read Int");
+        });
+        h.report("double", |h| {
+            h.g.compile_gc_read_double(&arguments, span)
+                .expect("read Double");
+        });
+        h.g.pop_scope();
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("integer"), output.get("bits"));
+    assert_eq!(output.get("double"), output.get("bits"));
+}
+
+#[test]
+fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::portable_asm::{PortableAsm, Reg as R};
+
+    fn corrupt(g: &mut NativeCodeGenerator, ptr_bytes: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, ptr_bytes, 0);
+        h.alloc(2, ptr_bytes, 1);
+        h.value(Src::Raw(0));
+        h.g.add_reg_imm32(R::V0, 16); // aligned, but not an object start
+        h.keep(2);
+        h.store(Src::Raw(1), 0, Src::Raw(2), true);
+    }
+
+    for size in [32, HEAP_PAGE_BYTES] {
+        let output = super::run_output(corrupt, size, false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}
+
+#[test]
+fn heap_verification_rejects_corrupt_young_and_old_headers() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+    use crate::portable_asm::{PortableAsm, Reg as R};
+    use std::mem::{offset_of, size_of};
+
+    fn corrupt(g: &mut NativeCodeGenerator, scenario: u64) {
+        let mut h = H::begin(g);
+        let size = if scenario == 0 { 16 } else { HEAP_PAGE_BYTES };
+        h.alloc(1, size, 0);
+        h.value(Src::Raw(0));
+        let (field, bad_value) = if scenario == 2 {
+            (offset_of!(ObjectHeader, payload_bytes), u64::MAX)
+        } else {
+            (offset_of!(ObjectHeader, descriptor_id), 99)
+        };
+        h.g.mov_imm64(R::V1, bad_value);
+        h.g.store_ptr_disp32(
+            R::V0,
+            field as i32 - size_of::<ObjectHeader>() as i32,
+            R::V1,
+        );
+    }
+
+    for scenario in 0..3 {
+        let output = super::run_output(corrupt, scenario, false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
 }

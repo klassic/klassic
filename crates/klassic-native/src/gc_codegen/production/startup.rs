@@ -6,11 +6,19 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
+    pre_touch: bool,
 ) {
     a.bind_text_label(l.startup);
     a.push_reg(R::V3);
     // Metadata mapping; the runtime block sits at its start.
-    a.mov_imm64(R::V7, L.total);
+    a.mov_imm64(
+        R::V7,
+        if l.pause_samples {
+            L.total
+        } else {
+            super::round_up(L.pause_samples, 4096)
+        },
+    );
     a.call_label(l.map);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
@@ -19,13 +27,17 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.store_ptr_disp32(R::V1, 0, R::V3);
     // Heap mapping: offset 0 is never a page, so page i starts at (i+1) pages.
     a.mov_imm64(R::V7, HEAP_BYTES);
-    a.call_label(l.map);
+    a.call_label(l.heap_map.unwrap_or(l.map));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);
+    if pre_touch {
+        emit_pre_touch(a);
+    }
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);
+    store_rt_imm(a, RT_IDENTITY_HIGH, 1);
     // Page table: every page READY, owning its start bitmap and forward table.
     let page = |field: usize| d(field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -92,15 +104,21 @@ pub(super) fn emit_startup<E: PortableAsm>(
         HALF * CELLS_PER_PAGE,
     );
     store_rt_imm(a, RT_SPACE_END, HALF);
-    store_rt_imm(a, RT_COPY_LOW, HALF);
     store_rt_imm(a, RT_BOUNDS, HALF << 32);
     store_rt_imm(a, RT_OLD_TOP, YOUNG_END);
     store_rt_imm(a, RT_OLD_BASE, YOUNG_END);
     store_rt_imm(a, RT_REMSET_BASE, L.remset);
-    // Every worker copy shares this record: it has survived one collection,
-    // so the next one promotes it. (Left at zero, worker-copied objects
-    // never aged and stayed Young for ever.)
     store_rt_imm(a, RT_SURVIVOR + offset_of!(MarkRecord, age), 1);
+    store_rt_imm(a, RT_SURVIVOR_TWICE + offset_of!(MarkRecord, age), 2);
+    store_rt_imm(a, RT_PROMOTION_AGE, 1);
+    store_rt_imm(a, RT_MARK_TRIGGER_PAGES, MARK_TRIGGER_PAGES);
+    super::mark_bits::initialize(a);
+    super::mark::reset_old_trigger(a);
+    store_rt_imm(
+        a,
+        RT_FIELD_COLOR,
+        color() | u64::from(crate::gc_abi::REMEMBERED_MASK),
+    );
     // Builtin descriptors; raw bytes (id 1) is the only one M-G1 allocates.
     lea_rt(a, R::V7, RT_BUILTINS);
     a.call_label(l.builtin_prepare);
@@ -181,4 +199,21 @@ pub(super) fn emit_startup<E: PortableAsm>(
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();
+}
+
+/// Touch the heap mapping before workers start. A 4 KiB stride also
+/// covers native pages larger than 4 KiB. Offset zero stays reserved.
+fn emit_pre_touch<E: PortableAsm>(a: &mut E) {
+    const STRIDE: i32 = 4096;
+    let touch = a.create_text_label();
+    a.mov_reg_reg(R::V1, R::V0);
+    a.add_reg_imm32(R::V1, imm(HEAP_BYTES));
+    a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
+    a.mov_imm64(R::V2, 0);
+    a.bind_text_label(touch);
+    a.store_ptr_disp32(R::V0, 0, R::V2);
+    a.add_reg_imm32(R::V0, STRIDE);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, touch);
+    store_rt_imm(a, RT_PRETOUCHED_BYTES, HEAP_BYTES - HEAP_PAGE_BYTES);
 }

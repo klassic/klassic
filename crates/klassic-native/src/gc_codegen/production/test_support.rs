@@ -10,14 +10,31 @@ use super::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use super::reclaim::emit_payload_lease_probe;
+
 /// A runtime counter or flag the harness can report.
 #[derive(Clone, Copy)]
 pub(crate) enum Counter {
     Collections,
     FullCollections,
+    YoungFromBytes,
     Marked,
     MarkCycles,
+    MarkYoungOverlaps,
+    MarkMaxYoungOverlaps,
+    MarkFlipAssists,
+    MarkHelperFields,
+    MarkHelperRemaps,
+    OldFieldsMarkedDuringYoung,
     MarkActive,
+    MarkDrains,
+    MarkValid,
+    MarkCut,
+    WeakMarkYields,
+    MarkTriggerPages,
+    MarkLockTickets,
+    WorkRequests,
     Unmarked,
     PhaseOpen,
     RemsetLen,
@@ -27,15 +44,38 @@ pub(crate) enum Counter {
     RemsetKept,
     WorkerScanned,
     Healed,
+    WeakCleared,
+    DiscardedDeadOldBytes,
+    OldCandidatePage,
+    OldCandidateLiveBytes,
+    OldSparseIndexedCycles,
+    OldSparseIndexedSlots,
+    OldOnlyCollections,
+    OldHelperCopies,
+    YoungHelperSurvivors,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
     d(match counter {
         Counter::Collections => RT_COLLECTIONS,
         Counter::FullCollections => RT_FULL_COLLECTIONS,
+        Counter::YoungFromBytes => super::RT_YOUNG_FROM_BYTES,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
+        Counter::MarkYoungOverlaps => super::RT_MARK_YOUNG_OVERLAPS,
+        Counter::MarkMaxYoungOverlaps => mark::MAX_YOUNG_OVERLAPS,
+        Counter::MarkFlipAssists => mark::FLIP_ASSISTS,
+        Counter::MarkHelperFields => super::mark_help::FIELDS,
+        Counter::MarkHelperRemaps => super::mark_help::REMAPS,
+        Counter::OldFieldsMarkedDuringYoung => super::mark_help::OLD_FIELDS_DURING_YOUNG,
         Counter::MarkActive => RT_MARK_ACTIVE,
+        Counter::MarkDrains => super::RT_MARK_DRAINS,
+        Counter::MarkValid => super::RT_MARK_VALID,
+        Counter::MarkCut => super::mark::CUT,
+        Counter::WeakMarkYields => super::weak::MARK_SWEEP_YIELDS,
+        Counter::MarkTriggerPages => super::RT_MARK_TRIGGER_PAGES,
+        Counter::MarkLockTickets => super::RT_LOCK_NEXT,
+        Counter::WorkRequests => super::RT_WORK_SEQ,
         Counter::Unmarked => RT_UNMARKED,
         Counter::PhaseOpen => RT_PHASE_OPEN,
         Counter::RemsetLen => RT_REMSET_LEN,
@@ -45,7 +85,32 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetKept => RT_REMSET_KEPT,
         Counter::WorkerScanned => RT_WORKER_SCANNED,
         Counter::Healed => super::RT_HEALED,
+        Counter::WeakCleared => super::RT_WEAK_CLEARED,
+        Counter::DiscardedDeadOldBytes => {
+            std::mem::offset_of!(super::Runtime, discarded_dead_old_bytes)
+        }
+        Counter::OldCandidatePage => super::reclaim::OLD_CANDIDATE_PAGE,
+        Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
+        Counter::OldSparseIndexedCycles => {
+            std::mem::offset_of!(super::Runtime, old_sparse_indexed_cycles)
+        }
+        Counter::OldSparseIndexedSlots => {
+            std::mem::offset_of!(super::Runtime, old_sparse_indexed_slots)
+        }
+        Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
+        Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
+        Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
     })
+}
+
+/// Try to retire Young space before the mark helper has published its batch.
+pub(crate) fn emit_finish_with_mark_lease<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+) {
+    super::store_rt_imm(a, super::mark_help::INFLIGHT, 1);
+    a.call_label(l.finish);
+    super::store_rt_imm(a, super::mark_help::INFLIGHT, 0);
 }
 
 /// The labels a harness program calls.
@@ -53,14 +118,31 @@ pub(crate) struct HarnessLabels<T> {
     pub alloc: T,
     pub field_store: T,
     pub field_load: T,
+    pub flush_remembered: T,
+    pub flush_satb: T,
     pub root_adopt: T,
     pub root_load: T,
     pub root_pop: T,
     pub root_store: T,
+    pub weak_new: T,
+    pub weak_get: T,
+    pub weak_alive: T,
     pub mark_start: T,
     pub mark_loop: T,
+    pub mark_assist_loop: T,
+    pub mark_help: T,
+    pub old_help: T,
+    pub young_help: T,
+    pub young_help_copy: T,
+    pub mark_finish: T,
     pub lock: T,
     pub unlock: T,
+    pub cheney: T,
+    pub worker_cheney: T,
+    pub reclaim_all: T,
+    pub collect_old: T,
+    collect: T,
+    finish: T,
 }
 
 pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
@@ -69,15 +151,163 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         alloc: l.alloc,
         field_store: l.field_store,
         field_load: l.field_load,
+        flush_remembered: l.flush_remembered,
+        flush_satb: l.flush_satb,
         root_adopt: l.root_adopt,
         root_load: l.root_load,
         root_pop: l.root_pop,
         root_store: l.root_store,
+        weak_new: l.weak_new,
+        weak_get: l.weak_get,
+        weak_alive: l.weak_alive,
         mark_start: w.mark_start,
         mark_loop: w.mark_loop,
+        mark_assist_loop: w.mark_assist_loop,
+        mark_help: w.mark_help,
+        old_help: w.old_help,
+        young_help: w.young_help,
+        young_help_copy: w.young_help_copy,
+        mark_finish: w.mark_finish,
         lock: w.lock,
         unlock: w.unlock,
+        cheney: l.cheney,
+        worker_cheney: w.wcheney,
+        reclaim_all: l.reclaim_all,
+        collect_old: l.collect_old,
+        collect: l.collect,
+        finish: l.finish,
     }
+}
+
+/// Claim the next Young slot and let the primary scan run before the
+/// helper resumes it. The immutable slot index is returned in V0.
+pub(crate) fn emit_delayed_young_claim<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::remset::SCAN_END));
+    super::remset::claim_helper(a);
+    a.push_reg(R::V0);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(l.worker_cheney);
+    a.call_label(l.finish);
+    a.pop_reg(R::V0);
+}
+
+/// Simulate the interval while the second copier has the row's last slot.
+/// Return the primary's completion bit without retiring the Old page.
+pub(crate) fn emit_old_copy_lease_probe<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+) {
+    let lease = super::old_inbound::INFLIGHT;
+    super::store_rt_imm(a, lease, 1);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(l.worker_cheney);
+    a.push_reg(R::V0);
+    a.call_label(l.finish);
+    a.pop_reg(R::V0);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V3, d(lease), R::V1);
+}
+
+/// Model a concurrent promotion before its forwarding claim has
+/// resolved. V0 reports the scan's completion bit.
+pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+    descriptor_written: bool,
+) {
+    let top = d(super::RT_OLD_TOP);
+    a.load_ptr_disp32(R::V1, R::V3, top);
+    a.push_reg(R::V1);
+    if descriptor_written {
+        use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
+        use std::mem::offset_of;
+
+        a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V6, R::V1);
+        a.mov_imm64(R::V0, 64);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+        a.mov_imm64(R::V0, OBJECT_INITIALIZING);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
+        a.mov_imm64(R::V0, 2);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
+    }
+    a.add_reg_imm32(R::V1, super::copy::HEADER + 64);
+    a.store_ptr_disp32(R::V3, top, R::V1);
+    a.mov_imm64(R::V1, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V1);
+    a.call_label(l.cheney);
+    a.pop_reg(R::V1);
+    a.store_ptr_disp32(R::V3, top, R::V1);
+}
+
+/// V0 = object payload address -> V0 = its allocation identity.
+pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V0, super::identity::PAYLOAD_STATE);
+    a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+}
+
+/// V0 = Old payload pointer -> charge for its page during the current mark.
+pub(crate) fn emit_old_mark_page_bytes<E: PortableAsm>(a: &mut E) {
+    emit_old_mark_page_word(a, 0);
+}
+
+/// V0 = Old payload pointer -> exclusive Old-relative end of a live span.
+pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
+    emit_old_mark_page_word(a, mark::old_mark_span_disp());
+}
+
+/// A losing promotion whose header straddles the first two Old pages.
+pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
+    let payload = YOUNG_END + super::HEAP_PAGE_BYTES + 16;
+    a.mov_imm64(R::V0, (payload << 16) | super::color());
+    super::starts::protect_old_header(a);
+    super::starts::publish(a, true);
+    super::starts::unpublish(a, true);
+}
+
+pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::L.old_headers as usize + page * 8));
+}
+
+fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, displacement: i32) {
+    let current = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    mark::old_mark_page_address(a, R::V1, R::V0);
+    a.load_ptr_disp32(R::V0, R::V1, displacement);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 32);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_CYCLES));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Equal, current);
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(done);
+    a.bind_text_label(current);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.bind_text_label(done);
+}
+
+/// Enter a full relocation cycle (V3 = runtime).
+pub(crate) fn emit_full_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    super::store_rt_imm(a, super::RT_FORCE_FULL, 1);
+    emit_collection(a, l);
+}
+
+pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    a.call_label(l.collect);
+}
+
+/// Set synthetic Old occupancy before a Young pause; the harness never
+/// walks the unpopulated prefix and promotion appends at its end.
+pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
+    let promotion_limit = super::OLD_HALF - super::YOUNG_SEMI_BYTES;
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0
@@ -129,10 +359,72 @@ pub(crate) fn emit_current_entry<E: PortableAsm>(a: &mut E, index: u32) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V1, R::V3);
     a.load_ptr_disp32(R::V0, R::V1, (index * 8) as i32);
+    super::remset::decode_entry(a);
 }
 
-/// Let `mark_loop` run until its stack is empty (V3 = runtime; clobbers V0).
-pub(crate) fn emit_unbounded_budget<E: PortableAsm>(a: &mut E) {
-    a.mov_imm64(R::V0, u64::MAX);
+/// Flip the low epoch bit of the first current entry without moving its slot.
+pub(crate) fn emit_corrupt_current_entry_epoch<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
+    a.add_reg_reg(R::V1, R::V3);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.mov_imm64(R::V2, 1 << super::remset::ENTRY_OFFSET_BITS);
+    a.xor_reg_reg(R::V0, R::V2);
+    a.store_ptr_disp32(R::V1, 0, R::V0);
+}
+
+/// Set a scan quantum (V3 = runtime; clobbers V0).
+pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
+    a.mov_imm64(R::V0, budget);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+}
+
+pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
+    mark::drain(a, true);
+}
+
+/// V0 = raw payload address, returns 1 if selected from the Old page.
+pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
+    let absent = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32);
+    a.jcc_label(C::AboveOrEqual, absent);
+    super::starts::location(
+        a,
+        super::reclaim::OLD_CANDIDATE_STARTS as u64,
+        R::V0,
+        R::V6,
+        R::V2,
+    );
+    a.load_ptr_disp32(R::V0, R::V6, 0);
+    a.test_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::Equal, absent);
+    a.mov_imm64(R::V0, 1);
+    a.jmp_label(done);
+    a.bind_text_label(absent);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+}
+
+pub(crate) fn emit_corrupt_old_candidate_start<E: PortableAsm>(a: &mut E) {
+    let starts = d(super::reclaim::OLD_CANDIDATE_STARTS);
+    a.load_ptr_disp32(R::V0, R::V3, starts);
+    a.mov_imm64(R::V1, 1); // Page boundary, before its first possible payload.
+    a.or_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, starts, R::V0);
+}
+
+/// Inject the page count observed when a mark completed.
+pub(crate) fn emit_mark_finish_sample<E: PortableAsm>(a: &mut E, pages: u64) {
+    super::store_rt_imm(a, super::RT_MARK_FINISHED_PAGES, pages);
+}
+pub(crate) fn emit_field_bits<E: PortableAsm>(a: &mut E) {
+    super::fields::encode_field(a, R::V6, R::V0, R::V1);
+}
+
+pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {
+    super::fields::decode_field(a, R::V0, R::V1);
 }

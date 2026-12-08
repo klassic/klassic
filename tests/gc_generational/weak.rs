@@ -225,6 +225,38 @@ fn a_handle_made_on_one_thread_is_read_on_another() {
 }
 
 #[test]
+fn a_full_weak_table_can_reuse_every_cleared_slot() {
+    let source = format!(
+        "{PRELUDE}\
+         def fill(t: Tree, count: Int): Weak<Tree> = {{\n\
+           mutable last = weakRef(t)\n\
+           mutable i = 1\n\
+           while (i < count) {{ last = weakRef(t); i += 1 }}\n\
+           last\n\
+         }}\n\
+         def make(): Weak<Tree> = fill(Leaf(1), 4096)\n\
+         val old = make()\n\
+         mutable rounds = 0\n\
+         while (weakAlive(old) && rounds < 200) {{ churn(20000); rounds += 1 }}\n\
+         val held = Leaf(2)\n\
+         val newFirst = weakRef(held)\n\
+         val newLast = fill(held, 4095)\n\
+         println(weakAlive(old))\n\
+         println(total(weakGet(newFirst, Leaf(-1))))\n\
+         println(total(weakGet(newLast, Leaf(-1))))\n"
+    );
+    let (stdout, stderr) = run(
+        "weak_reuse_full",
+        &["--gc=generational", "--gc-log"],
+        &source,
+    );
+    assert_eq!(stdout, "false\n2\n2\n");
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["weak_handles"], 4096, "stats: {stats:?}");
+    assert_eq!(stats["weak_cleared"], 4096, "stats: {stats:?}");
+}
+
+#[test]
 fn a_full_weak_table_is_a_runtime_error() {
     let source = format!(
         "{PRELUDE}\
@@ -252,7 +284,7 @@ fn a_full_weak_table_is_a_runtime_error() {
 fn weak_handles_need_the_generational_collector_and_a_heap_referent() {
     let stderr = build_failure_stderr(
         "weak_legacy",
-        &[],
+        &["--gc=legacy"],
         &format!("{PRELUDE}val w = weakRef(build(3))\nprintln(weakAlive(w))\n"),
     );
     assert!(

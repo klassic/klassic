@@ -1,22 +1,19 @@
 //! M-G3: heap objects that hold references (enum records and lists).
 //!
-//! Heap fields hold payload addresses, as on the legacy path: generic enum
-//! payloads are written and read through untyped (scalar) funnels, so a
-//! field cannot carry reference bits. Evacuation treats a field word as a
-//! reference exactly when it addresses the heap (the legacy range rule),
-//! and rewrites it with the copy's address. RootCells keep reference bits.
+//! Enum pointer slots hold encoded references and use the pointer barriers.
+//! Boxed scalars are raw bytes. The frame and literal root slots retain raw
+//! addresses.
 //! This file composes heap-field barriers from `fields.rs`, remembered-set
 //! roots, collection-literal cells and structural equality. Copying is in
 //! `copy.rs`, the scan in `scan.rs`, marking in `mark.rs`.
 use super::{
-    L, Labels, RT_FORWARD_CELL, RT_LIT_MARK,
+    L, Labels, RT_LIT_MARK,
     copy::{DESCRIPTOR, PAYLOAD, forward_target, unless_forwarded},
     d, decode, encode, load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
-// Preserve the existing helper paths used by mark, scan and remset.
-pub(super) use super::fields::{heap_offset, young_offset};
+pub(super) use super::fields::heap_offset;
 
 const _: () = assert!(L.pages > 0);
 pub(super) fn emit_enums<E: PortableAsm>(
@@ -52,14 +49,14 @@ fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtim
         a.jmp_label(empty);
         a.bind_text_label(relocate);
     }
-    a.store_ptr_disp32(R::V3, d(RT_FORWARD_CELL), R::V0);
+    super::threads::FORWARD_CELL.store(a, R::V0);
     a.load_ptr_disp32(R::V0, R::V0, 0);
     encode(a, R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     a.call_label(l.forward);
     decode(a, R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FORWARD_CELL));
+    super::threads::FORWARD_CELL.load(a, R::V1);
     a.store_ptr_disp32(R::V1, 0, R::V0);
     a.bind_text_label(empty);
     a.pop_reg(R::V3);
@@ -80,6 +77,11 @@ fn emit_deep_equal<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime:
     let slot_next = a.create_text_label();
     let min_done = a.create_text_label();
     a.bind_text_label(l.deep_equal);
+    a.push_reg(R::V3);
+    load_runtime(a, runtime);
+    a.call_label(l.deep_equal_body);
+    a.pop_reg(R::V3);
+    a.ret();
     a.bind_text_label(l.deep_equal_body);
     // During an open relocation phase an operand may be an evacuated
     // source: follow its forwarding word to the copy. Each descriptor is
@@ -93,10 +95,7 @@ fn emit_deep_equal<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime:
         unless_forwarded(a, desc, R::V1, direct);
         a.mov_reg_reg(operand, desc);
         forward_target(a, operand, R::V1);
-        a.push_reg(R::V3);
-        load_runtime(a, runtime);
         decode(a, operand, R::V0);
-        a.pop_reg(R::V3);
         a.load_ptr_disp32(desc, operand, DESCRIPTOR);
         a.bind_text_label(direct);
     }
@@ -163,6 +162,8 @@ fn emit_deep_equal<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime:
     a.load_ptr_disp32(R::V1, R::V10, 0);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, slot_next);
+    super::fields::decode_field(a, R::V0, R::V9);
+    super::fields::decode_field(a, R::V1, R::V9);
     // Recurse on the referents (payload addresses); keep a, b, index, count.
     a.push_reg(R::V7);
     a.push_reg(R::V6);

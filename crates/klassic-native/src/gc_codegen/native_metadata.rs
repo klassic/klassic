@@ -6,6 +6,15 @@ use crate::{Condition, NativeCodeGenerator, Reg};
 /// `(bytes) -> zeroed_page_aligned_pointer_or_null`; bytes is a page multiple.
 #[allow(dead_code)]
 pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
+    emit_linux_anonymous_map(out, 0);
+}
+
+pub(crate) fn emit_linux_hugetlb_map(out: &mut NativeCodeGenerator) {
+    // MAP_HUGETLB | MAP_HUGE_2MB. The caller rounds length to 2 MiB.
+    emit_linux_anonymous_map(out, 0x40000 | (21 << 26));
+}
+
+fn emit_linux_anonymous_map(out: &mut NativeCodeGenerator, flags: u64) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     a.test_reg_reg(Reg::Rdi, Reg::Rdi);
@@ -16,7 +25,7 @@ pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
     a.mov_reg_reg(Reg::Rsi, Reg::Rdi);
     a.mov_imm64(Reg::Rdi, 0);
     a.mov_imm64(Reg::Rdx, 3); // PROT_READ | PROT_WRITE
-    a.mov_imm64(Reg::R10, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+    a.mov_imm64(Reg::R10, 0x22 | flags); // MAP_PRIVATE | MAP_ANONYMOUS
     a.mov_imm64(Reg::R8, u64::MAX); // fd=-1
     a.mov_imm64(Reg::R9, 0);
     a.mov_imm64(Reg::Rax, 9); // mmap
@@ -27,6 +36,64 @@ pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
     a.ret();
     a.bind_text_label(fail);
     a.mov_imm64(Reg::Rax, 0);
+    a.ret();
+}
+
+/// Clear a retired payload range in a private anonymous mapping. Discard
+/// whole OS pages and zero the two unaligned edges. V7 = address, V1 =
+/// qwords. Return the discarded byte count, or zero if the caller needs to
+/// zero the whole range itself.
+pub(crate) fn emit_linux_discard_payload(out: &mut NativeCodeGenerator) {
+    let a = &mut out.asm;
+    let fail = a.create_text_label();
+    let done = a.create_text_label();
+    let saved = [
+        Reg::Rcx,
+        Reg::Rsi,
+        Reg::Rdx,
+        Reg::Rdi,
+        Reg::R8,
+        Reg::R9,
+        Reg::R10,
+        Reg::R11,
+    ];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(Reg::R8, Reg::Rdi); // start
+    a.mov_reg_reg(Reg::R9, Reg::Rcx);
+    a.shl_reg_imm8(Reg::R9, 3);
+    a.add_reg_reg(Reg::R9, Reg::R8); // end
+    a.mov_reg_reg(Reg::R10, Reg::R8);
+    a.add_reg_imm32(Reg::R10, 4095);
+    a.and_reg_imm32(Reg::R10, -4096); // first full page
+    a.mov_reg_reg(Reg::Rsi, Reg::R9);
+    a.and_reg_imm32(Reg::Rsi, -4096); // end of last full page
+    a.cmp_reg_reg(Reg::R10, Reg::Rsi);
+    a.jcc_label(Condition::AboveOrEqual, fail);
+    a.sub_reg_reg(Reg::Rsi, Reg::R10); // bytes to discard
+    a.mov_reg_reg(Reg::Rdi, Reg::R10);
+    a.mov_imm64(Reg::Rdx, 4); // MADV_DONTNEED
+    a.mov_imm64(Reg::Rax, 28); // madvise
+    a.syscall();
+    a.test_reg_reg(Reg::Rax, Reg::Rax);
+    a.jcc_label(Condition::NotEqual, fail);
+    a.mov_reg_reg(Reg::Rdi, Reg::R8);
+    a.mov_reg_reg(Reg::Rcx, Reg::R10);
+    a.sub_reg_reg(Reg::Rcx, Reg::R8);
+    a.bytes(&[0xf3, 0xaa]); // rep stosb with AL = 0
+    a.add_reg_reg(Reg::Rdi, Reg::Rsi);
+    a.mov_reg_reg(Reg::Rcx, Reg::R9);
+    a.sub_reg_reg(Reg::Rcx, Reg::Rdi);
+    a.bytes(&[0xf3, 0xaa]); // trailing bytes
+    a.mov_reg_reg(Reg::Rax, Reg::Rsi);
+    a.jmp_label(done);
+    a.bind_text_label(fail);
+    a.mov_imm64(Reg::Rax, 0);
+    a.bind_text_label(done);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
     a.ret();
 }
 

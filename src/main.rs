@@ -12,8 +12,8 @@ use cli::{
 };
 use klassic_eval::{Evaluator, EvaluatorConfig, set_script_args};
 use klassic_native::{
-    GenerationalBackendConfig, GenerationalModuleSource, NativeBackend, NativeCompilerConfig,
-    NativeTarget, UserModuleSource, compile_source_to_c,
+    GcLargePages, GenerationalBackendConfig, GenerationalModuleSource, NativeBackend,
+    NativeCompilerConfig, NativeTarget, UserModuleSource, compile_source_to_c,
     compile_source_to_c_generational_with_modules, compile_source_to_llvm,
     compile_source_to_llvm_generational_with_modules,
     compile_source_with_prelude_and_modules_for_target,
@@ -124,6 +124,62 @@ fn main() -> ExitCode {
 }
 
 fn run(command: ParsedCommand) -> Result<(), u8> {
+    let build = matches!(command.action, RunAction::BuildFile { .. });
+    let direct_target = if command.config.explicit_target {
+        Some(command.config.native_target)
+    } else {
+        NativeTarget::host()
+    };
+    let uses_canonical_gc =
+        command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
+    let discards_retired_pages = build
+        && command.config.gc_generational
+        && !uses_canonical_gc
+        && direct_target == Some(NativeTarget::LinuxX86_64)
+        && command.config.gc_large_pages == GcLargePages::Off
+        && command.config.canonical_gc_options
+            == Some(GenerationalBackendConfig {
+                uncommit_delay_ns: Some(0),
+                ..Default::default()
+            });
+    if command.config.gc_log_json && (!build || !command.config.gc_generational) {
+        eprintln!("error: --gc-log-format=json requires a --gc=generational build");
+        return Err(1);
+    }
+    if command.config.gc_verify && (!build || !command.config.gc_generational) {
+        eprintln!("error: --gc-verify requires a --gc=generational build");
+        return Err(1);
+    }
+    if command.config.gc_pause_samples
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
+    {
+        eprintln!("error: --gc-pause-samples requires a direct --gc=generational build");
+        return Err(1);
+    }
+    if command.config.gc_pre_touch
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
+    {
+        eprintln!("error: --gc-pre-touch requires a direct --gc=generational build");
+        return Err(1);
+    }
+    if command.config.gc_large_pages != GcLargePages::Off
+        && (!build
+            || !command.config.gc_generational
+            || uses_canonical_gc
+            || direct_target != Some(NativeTarget::LinuxX86_64))
+    {
+        eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
+        return Err(1);
+    }
+    if command.config.canonical_gc_options.is_some()
+        && !(build && (uses_canonical_gc || discards_retired_pages))
+    {
+        eprintln!("error: GC heap bounds and delayed uncommit require a generational C/LLVM build");
+        eprintln!(
+            "       --gc-uncommit-delay-ms=0 also works on direct Linux x86-64 with ordinary pages"
+        );
+        return Err(1);
+    }
     match command.action {
         RunAction::BuildFile { input, output } => {
             let text = match fs::read_to_string(&input) {
@@ -133,15 +189,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     return Err(1);
                 }
             };
-            if command.config.gc_generational
-                && (command.config.c_backend || command.config.llvm_backend)
-            {
+            if uses_canonical_gc {
                 if command.config.gc_poison {
                     eprintln!("error: --gc-poison is not accepted with --gc=generational");
-                    return Err(1);
-                }
-                if command.config.gc_log {
-                    eprintln!("error: --gc-log is not yet supported by canonical C/LLVM output");
                     return Err(1);
                 }
                 if command.config.native_target != NativeTarget::LinuxX86_64 {
@@ -168,8 +218,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     })
                     .collect::<Vec<_>>();
                 let config = GenerationalBackendConfig {
-                    flags: u64::from(command.config.gc_stress),
-                    ..Default::default()
+                    flags: u64::from(command.config.gc_stress)
+                        | (u64::from(command.config.gc_log) << 1)
+                        | (u64::from(command.config.gc_verify) << 2)
+                        | (u64::from(command.config.gc_log_json) << 3),
+                    ..command.config.canonical_gc_options.unwrap_or_default()
                 };
                 let generated = if command.config.llvm_backend {
                     compile_source_to_llvm_generational_with_modules(
@@ -244,12 +297,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             // the direct Mach-O backend, Linux x86_64 → direct ELF);
             // an explicit --target selects a cross build. Hosts with
             // no direct backend route through the portable C path.
-            let target = if command.config.explicit_target {
-                Some(command.config.native_target)
-            } else {
-                NativeTarget::host()
-            };
-            let Some(target) = target else {
+            let Some(target) = direct_target else {
                 return build_with_c_backend(&input, &text, &output);
             };
             let config = NativeCompilerConfig {
@@ -257,17 +305,29 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 deny_trust: command.config.deny_trust,
                 warn_trust: command.config.warn_trust,
                 gc_log: command.config.gc_log,
+                gc_log_json: command.config.gc_log_json,
+                gc_verify: command.config.gc_verify,
+                gc_pause_samples: command.config.gc_pause_samples,
+                gc_discard_retired: discards_retired_pages,
                 gc_stress: command.config.gc_stress,
+                gc_pre_touch: command.config.gc_pre_touch,
+                gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
                 // Kept in step with the fallback branch below: a backend that
                 // has to choose between a partial implementation and
                 // declining needs to know which of the two the driver will
                 // turn into a working program.
-                // The C fallback keeps the legacy collector, so it is not
-                // available under --gc=generational.
+                // Allow the existing C fallback on the host when the
+                // generational collector was selected by default. For
+                // generational-only diagnostics the caller needs a direct
+                // executable, since C cannot supply those diagnostics here.
                 fallback_backend_available: !command.config.explicit_target
-                    && !command.config.gc_generational
+                    && !command.config.gc_generational_explicit
+                    && !command.config.gc_log_json
+                    && !command.config.gc_verify
+                    && !command.config.gc_pause_samples
+                    && !command.config.gc_pre_touch
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;
@@ -284,9 +344,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     // the host default (not an explicit --target) a
                     // program outside its subset falls back to the
                     // portable C backend, which covers more today.
-                    if !command.config.explicit_target
-                        && target.backend() == NativeBackend::DirectAarch64
-                    {
+                    if config.fallback_backend_available {
                         return build_with_c_backend(&input, &text, &output);
                     }
                     eprintln!("{error}");

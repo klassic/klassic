@@ -14,7 +14,7 @@
 //! Darwin arm64 syscall convention: number in `x16`, arguments in
 //! `x0..`, trap via `svc #0x80`. BSD numbers: `exit` = 1, `write` = 4.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, MatchArm, Pattern, StringPart, UnaryOp};
@@ -87,9 +87,6 @@ const GC_EVAC_OFF: bool = false;
 
 const SYS_MMAP: u16 = 197;
 
-/// Darwin `__getcwd(buf, size)`: fills `buf`, answers 0 on success.
-const SYS_GETCWD: u16 = 326;
-
 /// Bytes reserved on the machine stack for one rendered Double. The front
 /// `DOUBLE_NUMERATOR_BYTES` hold the exact-fraction path's numerator digits
 /// and the rest holds the assembled text, whose longest form is a sign, a
@@ -156,6 +153,8 @@ enum Reg {
     /// Callee-saved: GC bad-colour test mask (`BadMask`).
     #[allow(dead_code)]
     X26 = 26,
+    /// Callee-saved: current mutator record in generational code.
+    X28 = 28,
     /// The frame pointer, as a base register for the GC's rbp-relative
     /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
     /// the frame through the bare `FP` const and `mov_fp_sp`.
@@ -234,6 +233,8 @@ struct DataLabel(usize);
 enum BranchKind {
     /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).
     Address(Reg),
+    /// Position-independent address using a signed 32-bit displacement.
+    FarAddress(Reg),
     /// `b label` — 26-bit signed word offset.
     Unconditional,
     /// `bl label` — 26-bit signed word offset, link register.
@@ -333,7 +334,7 @@ impl Assembler {
                     | (pair * 2),
             );
         }
-        self.mov_imm64(Reg::X0, 6); // Darwin CLOCK_MONOTONIC, not Linux's clock id
+        self.mov_imm64(Reg::X0, 4); // Darwin CLOCK_MONOTONIC_RAW
         self.add_reg_sp_imm(Reg::X1, 656);
         self.call_import(macho::ImportSymbol::ClockGettime);
         self.word(0x2a00_03e0); // mov w0, w0: C int result's upper half is unspecified
@@ -431,12 +432,27 @@ impl Assembler {
         // Placeholder opcodes; offsets are patched in `finish`.
         match self.branches.last().expect("just pushed").kind {
             BranchKind::Address(reg) => self.word(0x1000_0000 | reg as u32),
+            BranchKind::FarAddress(reg) => {
+                self.word(0x1000_0000 | reg as u32); // adr reg, .
+                self.movz(Reg::X10, 0, 0);
+                self.movk(Reg::X10, 0, 1);
+                self.word(0x8b2a_c000 | ((reg as u32) << 5) | reg as u32); // add reg, reg, w10, sxtw
+            }
             BranchKind::Unconditional => self.word(0x1400_0000),
             BranchKind::Link => self.word(0x9400_0000),
             BranchKind::Conditional(cond) => self.word(0x5400_0000 | cond as u32),
             BranchKind::CompareZero(reg) => self.word(0xb400_0000 | reg as u32),
             BranchKind::CompareNonZero(reg) => self.word(0xb500_0000 | reg as u32),
         }
+    }
+
+    fn patch_jump(&mut self, at: usize, label: Label) {
+        self.code[at..at + 4].copy_from_slice(&0x1400_0000_u32.to_le_bytes());
+        self.branches.push(BranchFixup {
+            code_offset: at,
+            label,
+            kind: BranchKind::Unconditional,
+        });
     }
 
     /// Resolve every recorded branch against its bound label.
@@ -448,6 +464,18 @@ impl Assembler {
             word_bytes.copy_from_slice(&self.code[fixup.code_offset..fixup.code_offset + 4]);
             let word = u32::from_le_bytes(word_bytes);
             let patched = match fixup.kind {
+                BranchKind::FarAddress(_) => {
+                    let delta = i32::try_from(target as i64 - fixup.code_offset as i64)
+                        .expect("thread body offset fits in 32 bits")
+                        as u32;
+                    for (index, bits) in [(4, delta & 0xffff), (8, delta >> 16)] {
+                        let offset = fixup.code_offset + index;
+                        let bytes = &mut self.code[offset..offset + 4];
+                        let instruction = u32::from_le_bytes(bytes.try_into().unwrap());
+                        bytes.copy_from_slice(&(instruction | (bits << 5)).to_le_bytes());
+                    }
+                    word
+                }
                 BranchKind::Address(_) => {
                     let delta = target as i64 - fixup.code_offset as i64;
                     assert!(
@@ -818,9 +846,9 @@ impl Assembler {
         self.bind(no_sign);
     }
 
-    /// Print the signed integer in x0 followed by a newline with one
-    /// write syscall. Clobbers x0-x5/x16.
-    fn emit_print_int_line(&mut self) {
+    /// Format a signed integer and newline in a native stack buffer
+    /// and prepare the write arguments.
+    fn prepare_int_line_write(&mut self) {
         self.sub_sp_imm(32);
         self.emit_int_digits(true);
         // write(1, x1, (sp+32) - x1)
@@ -828,8 +856,6 @@ impl Assembler {
         self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
         self.mov_imm64(Reg::X0, STDOUT_FD);
         self.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.svc_0x80();
-        self.add_sp_imm(32);
     }
 
     /// `cmp x0, #0`
@@ -1060,6 +1086,16 @@ impl Assembler {
         self.word(0x3800_1400 | ((base as u32) << 5) | src as u32);
     }
 
+    /// `ldr xt, [xn], #8`
+    fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
+        self.word(0xf840_8400 | ((base as u32) << 5) | dst as u32);
+    }
+
+    /// `str xt, [xn], #8`
+    fn str_post_increment(&mut self, src: Reg, base: Reg) {
+        self.word(0xf800_8400 | ((base as u32) << 5) | src as u32);
+    }
+
     /// `stp x29, x30, [sp, #-16]!` — function prologue link save.
     fn push_frame_record(&mut self) {
         self.word(0xa9bf_7bfd);
@@ -1085,6 +1121,7 @@ impl Assembler {
 enum PortDataAddr {
     Rodata(usize),
     Bss(DataLabel),
+    Mutator(u32),
 }
 
 /// Scratch register for immediate materialization and large-displacement
@@ -1298,6 +1335,7 @@ impl portable_asm::PortableAsm for Assembler {
         match label {
             PortDataAddr::Rodata(off) => self.load_rodata_address(reg, off),
             PortDataAddr::Bss(dl) => self.load_data_address(reg, dl),
+            PortDataAddr::Mutator(off) => self.add_reg_imm(reg, Reg::X28, off),
         }
     }
 
@@ -1542,6 +1580,7 @@ impl portable_asm::PortableAsm for Assembler {
         match data {
             PortDataAddr::Rodata(off) => self.load_rodata_address(Reg::X1, off),
             PortDataAddr::Bss(dl) => self.load_data_address(Reg::X1, dl),
+            PortDataAddr::Mutator(off) => self.add_reg_imm(Reg::X1, Reg::X28, off),
         }
         Assembler::mov_imm64(self, Reg::X2, len as u64);
         Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_WRITE));
@@ -2435,7 +2474,11 @@ struct Emitter {
     fallback_backend_available: bool,
     /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
     gc_log: bool,
+    gc_log_json: bool,
+    gc_verify: bool,
+    gc_pause_samples: bool,
     gc_stress: bool,
+    gc_pre_touch: bool,
     gc_poison: bool,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
@@ -2452,6 +2495,11 @@ struct Emitter {
     /// refused rather than expanded forever.
     printing_lowered_enums: Vec<u32>,
     scopes: Vec<HashMap<String, (u32, ValueType)>>,
+    /// Frame offsets that hold a RootCell pointer, in adoption order.
+    cell_slots: Vec<u32>,
+    /// RootCell stack depth on entry to each lexical binding scope.
+    cell_scope_bases: Vec<usize>,
+    deferred_cells: Option<DeferredCells>,
     /// Lambda bodies interned by `val f = (x) => ...`, and the names bound to
     /// them, scoped like ordinary locals. A lambda has no runtime
     /// representation here: it is compiled where it is *called*, with the
@@ -2510,10 +2558,9 @@ struct Emitter {
     /// variant carries here. `Never` means "not known from this value", which
     /// is what a nullary constructor says about the other variants' payloads.
     enum_shapes: Vec<(usize, Vec<Vec<ValueType>>)>,
-    /// Bodies handed to `thread`, run after the program's own statements.
-    /// Not a thread: the hand-emitted x86-64 backend makes the same
-    /// approximation, and matching it keeps the targets' output identical.
+    /// Deferred thread bodies on the legacy backend.
     queued_threads: Vec<(usize, Span)>,
+    spawned_threads: Vec<SpawnedThread>,
     /// Values assigned to a `mutable` binding later in the block it is
     /// declared in, collected before the block is compiled so the binding's
     /// slot can be typed for all of them.
@@ -2533,6 +2580,17 @@ struct Emitter {
     /// Slots are handed back when an inlined lambda's parameters die, so the
     /// current offset is not the frame's size -- this is.
     max_local_offset: u32,
+    box_mutable_captures: bool,
+    boxed_mutable_slots: HashSet<u32>,
+}
+
+struct SpawnedThread {
+    entry: Label,
+    lambda: usize,
+    frame_bytes: u32,
+    boxed_slots: HashSet<u32>,
+    cell_slots: Vec<u32>,
+    span: Span,
 }
 
 impl Emitter {
@@ -2604,10 +2662,13 @@ impl Emitter {
             return Ok(ValueType::Enum(shape));
         }
         // `Result<JsonStep, String>`: a generic enum applied to concrete types.
-        if let Some((head, arguments)) = split_type_arguments(bare)
-            && let Some(shape) = self.instantiate_generic_enum(head, &arguments, span)
-        {
-            return Ok(ValueType::Enum(shape));
+        if let Some((head, arguments)) = split_type_arguments(bare) {
+            if head == "Weak" && arguments.len() == 1 {
+                return Ok(ValueType::Int);
+            }
+            if let Some(shape) = self.instantiate_generic_enum(head, &arguments, span) {
+                return Ok(ValueType::Enum(shape));
+            }
         }
         // `List<X>` / `Set<X>` over anything nameable, not just the three
         // spellings written out below.
@@ -3298,6 +3359,7 @@ impl Emitter {
         let loop_start = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(loop_start);
+        self.emit_gen_mutator_poll();
         self.asm.load_local(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.emit_gc_load_ptr(Reg::X0, 0);
@@ -3472,21 +3534,135 @@ impl Emitter {
 
     /// Hand slots back: the offset shrinks, the high-water mark does not.
     fn release_locals_to(&mut self, offset: u32) {
+        // An argument's cleanup can declare a root in the caller's scope.
+        let offset = self
+            .cell_slots
+            .iter()
+            .map(|slot| slot + 8)
+            .fold(offset, u32::max);
         self.next_local_offset = offset;
+        self.boxed_mutable_slots.retain(|slot| *slot < offset);
     }
 
     fn declare_local(&mut self, name: &str, ty: ValueType) -> u32 {
         let offset = self.reserve_locals(8);
+        self.bind_local(name, ty, offset);
+        offset
+    }
+
+    fn bind_local(&mut self, name: &str, ty: ValueType, offset: u32) {
         self.scopes
             .last_mut()
             .expect("emitter scope")
             .insert(name.to_string(), (offset, ty));
-        offset
+    }
+
+    /// Keep the value in x0 in a frame slot until the current scope ends.
+    fn store_scoped_value(&mut self, rooted: bool) -> u32 {
+        let deferred_root = rooted
+            && self
+                .deferred_cells
+                .as_ref()
+                .is_some_and(|cells| cells.depth == self.cell_scope_bases.len());
+        if deferred_root {
+            // The entry code fills this slot before any branch or temporary
+            // runs. Use a slot no previous code can touch.
+            self.next_local_offset = self.max_local_offset;
+        }
+        let slot = self.reserve_locals(8);
+        if deferred_root {
+            self.deferred_cells
+                .as_mut()
+                .expect("deferred root cells")
+                .roots
+                .push(slot);
+            self.cell_slots.push(slot);
+            self.emit_store_cell(slot);
+        } else {
+            self.asm.store_local(Reg::X0, slot);
+            if rooted {
+                self.adopt_binding_root(slot);
+            }
+        }
+        slot
+    }
+
+    fn load_binding(&mut self, offset: u32) {
+        self.asm.load_local(Reg::X0, offset);
+        if self.cell_slots.contains(&offset) {
+            self.emit_root_cell_call(self.gen_labels().root_load);
+        }
+    }
+
+    /// The portable root barrier preserves the other portable registers.
+    /// AArch64's atomic sequences also use these three assembler temporaries.
+    fn emit_root_cell_call(&mut self, label: Label) {
+        for reg in [Reg::X10, Reg::X11, Reg::X12] {
+            self.asm.push(reg);
+        }
+        portable_asm::PortableAsm::call_label(&mut self.asm, label);
+        for reg in [Reg::X12, Reg::X11, Reg::X10] {
+            self.asm.pop(reg);
+        }
+    }
+
+    fn adopt_binding_root(&mut self, offset: u32) {
+        if self.gc_gen.is_some() {
+            debug_assert!(!self.cell_slots.contains(&offset));
+            self.cell_slots.push(offset);
+            self.emit_adopt_cell(offset);
+        } else {
+            self.emit_root_frame_slot(offset);
+        }
+    }
+
+    fn emit_adopt_cell(&mut self, offset: u32) {
+        self.asm.push(Reg::X0);
+        self.asm.add_reg_imm(Reg::X0, Reg::X29, offset);
+        self.emit_root_cell_call(self.gen_labels().root_adopt);
+        self.asm.pop(Reg::X0);
+    }
+
+    fn emit_store_cell(&mut self, offset: u32) {
+        self.asm.push(Reg::X1);
+        self.asm.add_reg_imm(Reg::X1, Reg::X29, offset);
+        self.emit_root_cell_call(self.gen_labels().root_store);
+        self.asm.pop(Reg::X1);
+    }
+
+    fn emit_pop_cells(&mut self, count: usize) {
+        if count != 0 {
+            let pop = self.gen_labels().root_pop;
+            for reg in [Reg::X10, Reg::X11, Reg::X12] {
+                self.asm.push(reg);
+            }
+            for _ in 0..count {
+                portable_asm::PortableAsm::call_label(&mut self.asm, pop);
+            }
+            for reg in [Reg::X12, Reg::X11, Reg::X10] {
+                self.asm.pop(reg);
+            }
+        }
     }
 
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        if matches!(
+            expr,
+            Expr::If { .. }
+                | Expr::Binary {
+                    op: BinaryOp::LogicalAnd | BinaryOp::LogicalOr,
+                    ..
+                }
+        ) {
+            self.with_deferred_cells(|emitter| emitter.expression_inner(expr))
+        } else {
+            self.expression_inner(expr)
+        }
+    }
+
+    fn expression_inner(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
         match expr {
             Expr::Int { value, .. } => {
                 self.asm.mov_imm64(Reg::X0, *value as u64);
@@ -3593,7 +3769,18 @@ impl Emitter {
                     }
                     return Err(unsupported(*span, &format!("identifier `{name}`")));
                 };
-                self.asm.load_local(Reg::X0, offset);
+                self.load_binding(offset);
+                if self.boxed_mutable_slots.contains(&offset) {
+                    if is_heap_pointer(ty) {
+                        self.emit_gc_load_ptr(Reg::X0, 0);
+                    } else {
+                        portable_asm::PortableAsm::atomic_load_acquire(
+                            &mut self.asm,
+                            portable_asm::Reg::V0,
+                            portable_asm::Reg::V0,
+                        );
+                    }
+                }
                 Ok(ty)
             }
             Expr::Binary { lhs, op, rhs, span } => self.binary(lhs, *op, rhs, *span),
@@ -4239,10 +4426,9 @@ impl Emitter {
         }
     }
 
-    /// `FileOutput#write`/`FileOutput#append`(path, content): `path`
-    /// is a compile-time string literal already interned as a
-    /// NUL-terminated rodata blob at `path_offset`; the content
-    /// string object (`[len][bytes]`) is expected in x0. Opens with
+    /// `FileOutput#write`/`FileOutput#append`(path, content): x0 is
+    /// the NUL-terminated path and the content object is rooted
+    /// on the stack. Opens with
     /// `O_WRONLY|O_CREAT|` (`O_TRUNC` or `O_APPEND`), writes the
     /// content bytes, then closes -- aborting with a source-located
     /// message on any syscall failure (M14, issue #538).
@@ -4254,32 +4440,34 @@ impl Emitter {
         };
         self.asm.mov_imm64(Reg::X1, flags);
         self.asm.mov_imm64(Reg::X2, DEFAULT_FILE_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_OPEN));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to open file\n");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
         self.pop_rooted(Reg::X4); // content object
 
-        self.asm.ldr_imm(Reg::X2, Reg::X4, 0); // content len
-        self.asm.add_reg_imm(Reg::X1, Reg::X4, 8); // content bytes
-        self.asm.mov_reg(Reg::X0, Reg::X3); // fd
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.asm.svc_0x80();
+        self.asm.mov_reg(Reg::X0, Reg::X4);
+        if !self.emit_gen_string_write(Reg::X3) {
+            self.asm.ldr_imm(Reg::X2, Reg::X4, 0); // content len
+            self.asm.add_reg_imm(Reg::X1, Reg::X4, 8); // content bytes
+            self.asm.mov_reg(Reg::X0, Reg::X3); // fd
+            self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
+            self.asm.svc_0x80();
+        }
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to write file\n");
 
         self.asm.mov_reg(Reg::X0, Reg::X3); // fd
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
-        self.asm.svc_0x80();
+        self.emit_gen_native_syscall();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to close file\n");
 
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
-    /// `FileInput#all`(path): opens the NUL-terminated path (rodata,
-    /// `path_offset`) with `O_RDONLY`, reads up to `READ_CAP` bytes
+    /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
+    /// `O_RDONLY` and reads up to `READ_CAP` bytes
     /// into a scratch heap buffer, closes, then copies exactly the
     /// bytes actually read into a fresh, exact-size string object
     /// (M14, issue #538). Every value that must survive an
@@ -4290,20 +4478,18 @@ impl Emitter {
     fn emit_file_read_all(&mut self) {
         self.asm.mov_imm64(Reg::X1, O_RDONLY);
         self.asm.mov_imm64(Reg::X2, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_OPEN));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to open file\n");
-        self.emit_read_fd_to_string();
+        self.emit_read_fd_to_string(true);
     }
 
-    /// Read everything left on the descriptor in x0 into a fresh string
-    /// object, left in x0, and close it. Standard input is a descriptor
-    /// nobody opened, which is why this is separate from opening a file.
-    fn emit_read_fd_to_string(&mut self) {
+    /// Read the descriptor in x0 into a fresh string, returned in x0.
+    /// Close owned file descriptors and leave standard input open.
+    fn emit_read_fd_to_string(&mut self, close_fd: bool) {
         const READ_CAP: u64 = 1_048_576;
         if self.gc_gen.is_some() {
-            self.emit_generational_read_fd_to_string(READ_CAP);
+            self.emit_generational_read_fd_to_string(READ_CAP, close_fd);
             return;
         }
 
@@ -4326,15 +4512,13 @@ impl Emitter {
         // x0 = bytes actually read
         self.asm.push(Reg::X0); // bytes_read
         self.asm.push(Reg::X5); // scratch buffer ptr
-        self.asm.push(Reg::X3); // fd
-
-        self.asm.mov_reg(Reg::X0, Reg::X3);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
-
-        self.asm.pop(Reg::X3); // fd, discarded
+        if close_fd {
+            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
+            self.asm.svc_0x80();
+            self.asm
+                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+        }
         self.asm.pop(Reg::X5); // scratch buffer ptr
         self.asm.pop(Reg::X2); // bytes_read (content length)
 
@@ -4360,8 +4544,7 @@ impl Emitter {
     /// aborts with a source-located message (M14, issue #538).
     fn emit_file_delete(&mut self) {
         const ENOENT: u32 = 2;
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_UNLINK));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_UNLINK, &[Reg::X0]);
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, ENOENT);
@@ -4380,8 +4563,7 @@ impl Emitter {
     /// already-existing path) (M15, issue #538).
     fn emit_dir_mkdir(&mut self) {
         self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MKDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#mkdir failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4398,8 +4580,7 @@ impl Emitter {
     fn emit_dir_mkdir_tolerating_eexist(&mut self) {
         const EEXIST: u32 = 17;
         self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MKDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, EEXIST);
@@ -4416,8 +4597,7 @@ impl Emitter {
     /// (errors on a non-empty or missing directory) (M15, issue
     /// #538).
     fn emit_dir_delete(&mut self) {
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_RMDIR));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_RMDIR, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#delete failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4458,8 +4638,7 @@ impl Emitter {
         self.asm.mov_reg(Reg::X1, Reg::X7);
         self.asm.mov_reg(Reg::X2, Reg::X6);
         self.asm.mov_imm64(Reg::X3, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_FSTATAT64));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_FSTATAT64, &[Reg::X1]);
 
         let success = self.asm.new_label();
         let done = self.asm.new_label();
@@ -4480,8 +4659,7 @@ impl Emitter {
     /// Aborts with a source-located message on any failure, matching
     /// the evaluator's `fs::rename` (M15, issue #538).
     fn emit_dir_move(&mut self) {
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_RENAME));
-        self.asm.svc_0x80();
+        self.emit_path_syscall(SYS_RENAME, &[Reg::X0, Reg::X1]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#move failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -5200,14 +5378,23 @@ impl Emitter {
     /// the same diagnostic the portable routines use for their tables.
     fn emit_shadow_push_routine(&mut self, label: Label) {
         let (base, top) = self.shadow_cells();
+        let (base, top) = if self.gc_gen.is_some() {
+            let offsets = crate::gc_codegen::production::thread_offsets();
+            (
+                PortDataAddr::Mutator(offsets.shadow as u32),
+                PortDataAddr::Mutator(offsets.shadow_top as u32),
+            )
+        } else {
+            (PortDataAddr::Bss(base), PortDataAddr::Bss(top))
+        };
         let text = self
             .asm
             .intern_rodata(b"klassic gc: shadow stack overflow\n");
         crate::portable_asm::emit_gc_shadow_push_runtime(
             &mut self.asm,
             label,
-            PortDataAddr::Bss(base),
-            PortDataAddr::Bss(top),
+            base,
+            top,
             PortDataAddr::Rodata(text),
             b"klassic gc: shadow stack overflow\n".len(),
         );
@@ -5216,13 +5403,18 @@ impl Emitter {
     /// `bl`-called: drop one shadow-stack root. Preserves every register.
     fn emit_shadow_pop_routine(&mut self, label: Label) {
         let (_, top) = self.shadow_cells();
+        let top = if self.gc_gen.is_some() {
+            PortDataAddr::Mutator(crate::gc_codegen::production::thread_offsets().shadow_top as u32)
+        } else {
+            PortDataAddr::Bss(top)
+        };
         let text = self
             .asm
             .intern_rodata(b"klassic gc: shadow stack underflow\n");
         crate::portable_asm::emit_gc_shadow_pop_runtime(
             &mut self.asm,
             label,
-            PortDataAddr::Bss(top),
+            top,
             PortDataAddr::Rodata(text),
             b"klassic gc: shadow stack underflow\n".len(),
         );
@@ -5267,24 +5459,32 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X10, key.len() as u64);
     }
 
-    /// `Dir#current()`: Darwin's `__getcwd` fills a buffer and answers 0, so
-    /// the length comes from scanning to the terminator rather than from the
-    /// return value. The buffer is transient and lives on the machine stack,
-    /// not in the GC heap, for the same reason the `stat` buffer does: a raw
-    /// header-less block would desynchronise the sweep's block walk.
+    /// `Dir#current()`: libSystem getcwd returns the supplied native
+    /// buffer on success or a null pointer on failure.
     fn emit_dir_current(&mut self) {
         const PATH_BUF_SIZE: u32 = 4096;
-        self.asm.sub_sp_imm(PATH_BUF_SIZE);
+        // Allocate the buffer with the immediate form of sub, whose operand
+        // is limited to 12 bits.
+        self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
+        self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
-        self.asm.mov_reg(Reg::X6, Reg::X0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_GETCWD));
-        self.asm.svc_0x80();
+        self.emit_gen_native_import(macho::ImportSymbol::Getcwd);
+        let ready = self.asm.new_label();
+        self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
         self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Dir#current failed\n");
-        self.asm.mov_reg(Reg::X0, Reg::X6);
+            .emit_write_rodata(STDERR_FD, b"klassic: Dir#current failed\n");
+        self.asm.emit_exit(1);
+        self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
-        self.asm.add_sp_imm(PATH_BUF_SIZE);
+        self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
+        self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
+    }
+
+    fn emit_print_int_line(&mut self) {
+        self.asm.prepare_int_line_write();
+        self.emit_gen_native_syscall();
+        self.asm.add_sp_imm(32);
     }
 
     fn emit_heap_string_from_cstring(&mut self) {
@@ -5538,11 +5738,20 @@ impl Emitter {
         self.asm.mov_reg(Reg::X5, Reg::X0); // the documented result register
     }
 
-    /// Copy `[count]` bytes between the byte pointers in `src`/`dst`;
-    /// `count` reaches zero, `src`/`dst` advance, `scratch` clobbered.
+    /// Copy `count` bytes into a separate destination in normal memory.
+    /// `count` reaches zero, `src`/`dst` advance, `scratch` is clobbered.
     fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
+        let words = self.asm.new_label();
         let copy_loop = self.asm.new_label();
         let done = self.asm.new_label();
+        self.asm.bind(words);
+        self.asm.cmp_imm(count, 8);
+        self.asm
+            .branch(copy_loop, BranchKind::Conditional(Cond::Cc));
+        self.asm.ldr_post_increment(scratch, src);
+        self.asm.str_post_increment(scratch, dst);
+        self.asm.sub_reg_imm(count, count, 8);
+        self.asm.branch(words, BranchKind::Unconditional);
         self.asm.bind(copy_loop);
         self.asm.branch(done, BranchKind::CompareZero(count));
         self.asm.ldrb_post_increment(scratch, src);
@@ -7268,14 +7477,14 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     fn emit_println_set(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
-        self.asm.push(Reg::X0);
+        self.push_rooted(Reg::X0);
         self.asm.emit_write_rodata(STDOUT_FD, b"%(");
-        self.asm.pop(Reg::X3);
-        self.asm.push(Reg::X3);
+        self.pop_rooted(Reg::X3);
+        self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
         self.asm.bind(loop_start);
-        self.asm.pop(Reg::X3);
-        self.asm.push(Reg::X3);
+        self.pop_rooted(Reg::X3);
+        self.push_rooted(Reg::X3);
         self.emit_gc_load_ptr(Reg::X3, 0); // x0 = element (barriered)
         // Scalar elements are boxed in the cell; unbox before printing
         // (string elements are already the pointer).
@@ -7283,15 +7492,15 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_unbox_scalar();
         }
         self.emit_print_elem(elem, span)?;
-        self.asm.pop(Reg::X3);
+        self.pop_rooted(Reg::X3);
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
         self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.asm.push(Reg::X3);
+        self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
         self.asm.emit_write_rodata(STDOUT_FD, b", ");
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(close);
-        self.asm.pop(Reg::X3);
+        self.pop_rooted(Reg::X3);
         self.asm.emit_write_rodata(STDOUT_FD, b")\n");
         Ok(())
     }
@@ -7475,11 +7684,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     .nested_inner()
                     .expect("a nested element is a list of its inner element");
                 self.emit_list_to_str(inner, "[", "]", span)?;
-                self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
-                self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
-                self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.asm.svc_0x80();
+                self.emit_print_str_fragment();
             }
             ListElem::Int => {
                 self.asm.sub_sp_imm(32);
@@ -7492,11 +7697,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.add_sp_imm(32);
             }
             ListElem::Str => {
-                self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
-                self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
-                self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.asm.svc_0x80();
+                self.emit_print_str_fragment();
             }
             ListElem::Bool => {
                 let false_label = self.asm.new_label();
@@ -7545,14 +7746,14 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 return Err(unsupported(span, "printing a record with this field type"));
             }
         }
-        self.asm.push(Reg::X0); // the object survives the writes
+        self.push_rooted(Reg::X0); // the object survives the writes
         self.asm.emit_write_rodata(STDOUT_FD, opener.as_bytes());
         for (position, (_, ty)) in fields.iter().enumerate() {
             if position > 0 {
                 self.asm.emit_write_rodata(STDOUT_FD, b", ");
             }
-            self.asm.pop(Reg::X0);
-            self.asm.push(Reg::X0);
+            self.pop_rooted(Reg::X0);
+            self.push_rooted(Reg::X0);
             self.emit_gc_load_ptr(Reg::X0, (position * 8) as u32); // barriered
             // A field that may not be there -- `Map#get`'s answer is the one
             // every map entry carries -- prints the word `null` when it is
@@ -7579,7 +7780,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
             self.emit_print_elem(list_elem_of(*ty).expect("checked above"), span)?;
         }
-        self.asm.pop(Reg::X0); // discard the saved object
+        self.pop_rooted(Reg::X0); // discard the saved object
         self.asm.emit_write_rodata(STDOUT_FD, b")");
         Ok(())
     }
@@ -7602,7 +7803,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
         let variants = self.generic_enums[enum_index].1.clone();
         let end = self.asm.new_label();
-        self.asm.push(Reg::X0); // the value survives the writes below
+        self.push_rooted(Reg::X0); // the value survives the writes below
         for (tag, (variant, arity)) in variants.iter().enumerate() {
             // A payload this shape never carries means no value of it is this
             // variant, which is the same reading `match` takes of `Never`.
@@ -7610,8 +7811,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 continue;
             }
             let next = self.asm.new_label();
-            self.asm.pop(Reg::X0);
-            self.asm.push(Reg::X0);
+            self.pop_rooted(Reg::X0);
+            self.push_rooted(Reg::X0);
             self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
             self.emit_unbox_scalar();
             self.asm.cmp_imm(Reg::X0, tag as u32);
@@ -7624,8 +7825,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     if position > 0 {
                         self.asm.emit_write_rodata(STDOUT_FD, b", ");
                     }
-                    self.asm.pop(Reg::X0);
-                    self.asm.push(Reg::X0);
+                    self.pop_rooted(Reg::X0);
+                    self.push_rooted(Reg::X0);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
                         self.emit_unbox_scalar();
@@ -7655,7 +7856,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.asm.bind(next);
         }
         self.asm.bind(end);
-        self.asm.pop(Reg::X0); // discard the saved value
+        self.pop_rooted(Reg::X0); // discard the saved value
         Ok(())
     }
 
@@ -7694,11 +7895,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             return Err(unsupported(span, "printing an enum with no variants"));
         }
         let end = self.asm.new_label();
-        self.asm.push(Reg::X0); // the value survives the writes below
+        self.push_rooted(Reg::X0); // the value survives the writes below
         for (tag, (name, fields)) in variants.iter().enumerate() {
             let next = self.asm.new_label();
-            self.asm.pop(Reg::X0);
-            self.asm.push(Reg::X0);
+            self.pop_rooted(Reg::X0);
+            self.push_rooted(Reg::X0);
             self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
             self.emit_unbox_scalar();
             self.asm.cmp_imm(Reg::X0, tag as u32);
@@ -7710,8 +7911,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     if position > 0 {
                         self.asm.emit_write_rodata(STDOUT_FD, b", ");
                     }
-                    self.asm.pop(Reg::X0);
-                    self.asm.push(Reg::X0);
+                    self.pop_rooted(Reg::X0);
+                    self.push_rooted(Reg::X0);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     match repr {
                         LoweredFieldRepr::Int => {
@@ -7744,7 +7945,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.asm.bind(next);
         }
         self.asm.bind(end);
-        self.asm.pop(Reg::X0); // discard the saved value
+        self.pop_rooted(Reg::X0); // discard the saved value
         Ok(())
     }
 
@@ -7795,12 +7996,32 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// println of the string object in x0: one write for the payload,
     /// one for the newline.
     fn emit_println_str(&mut self) {
-        self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
-        self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
-        self.asm.mov_imm64(Reg::X0, STDOUT_FD);
+        self.emit_print_str_to(STDOUT_FD);
+        self.emit_native_output(STDOUT_FD, b"\n");
+    }
+
+    fn emit_native_output(&mut self, fd: u64, bytes: &[u8]) {
+        let data = self.asm.intern_rodata(bytes);
+        self.asm.mov_imm64(Reg::X0, fd);
+        self.asm.load_rodata_address(Reg::X1, data);
+        self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.asm.svc_0x80();
-        self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+        self.emit_gen_native_syscall();
+    }
+
+    fn emit_print_str_fragment(&mut self) {
+        self.emit_print_str_to(STDOUT_FD);
+    }
+
+    fn emit_print_str_to(&mut self, fd: u64) {
+        self.asm.mov_imm64(Reg::X1, fd);
+        if !self.emit_gen_string_write(Reg::X1) {
+            self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+            self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
+            self.asm.mov_imm64(Reg::X0, fd);
+            self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
+            self.asm.svc_0x80();
+        }
     }
 
     /// The shared heap-grow routine: mmap a fresh segment into
@@ -7833,7 +8054,71 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
+        if matches!(name, "weakRef" | "weakGet" | "weakAlive") && self.gc_gen.is_none() {
+            return Err(unsupported(
+                span,
+                "native weak handles without --gc=generational",
+            ));
+        }
         match (name, arguments.len()) {
+            ("weakRef", 1) => {
+                let ty = self.expression(&arguments[0])?;
+                if !matches!(
+                    ty,
+                    ValueType::Ptr
+                        | ValueType::Str
+                        | ValueType::LoweredEnum(_)
+                        | ValueType::Enum(_)
+                        | ValueType::Record(_)
+                ) {
+                    return Err(unsupported(span, "native weak handle to this type"));
+                }
+                let new = self.gen_labels().weak_new;
+                portable_asm::PortableAsm::call_label(&mut self.asm, new);
+                let made = self.asm.new_label();
+                self.asm.mov_imm64(Reg::X1, u64::MAX);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.branch(made, BranchKind::Conditional(Cond::Ne));
+                self.asm
+                    .emit_write_rodata(STDERR_FD, b"weakRef: too many weak handles\n");
+                self.asm.emit_exit(1);
+                self.asm.bind(made);
+                Ok(Some(ValueType::Int))
+            }
+            ("weakGet", 2) => {
+                if self.expression(&arguments[0])? != ValueType::Int {
+                    return Err(unsupported(span, "native weakGet for a non-handle"));
+                }
+                self.asm.push(Reg::X0);
+                let fallback = self.expression(&arguments[1])?;
+                if !matches!(
+                    fallback,
+                    ValueType::Ptr
+                        | ValueType::Str
+                        | ValueType::LoweredEnum(_)
+                        | ValueType::Enum(_)
+                        | ValueType::Record(_)
+                ) {
+                    return Err(unsupported(span, "native weakGet with this fallback type"));
+                }
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.asm.pop(Reg::X0);
+                let get = self.gen_labels().weak_get;
+                portable_asm::PortableAsm::call_label(&mut self.asm, get);
+                let alive = self.asm.new_label();
+                self.asm.branch(alive, BranchKind::CompareNonZero(Reg::X0));
+                self.asm.mov_reg(Reg::X0, Reg::X1);
+                self.asm.bind(alive);
+                Ok(Some(fallback))
+            }
+            ("weakAlive", 1) => {
+                if self.expression(&arguments[0])? != ValueType::Int {
+                    return Err(unsupported(span, "native weakAlive for a non-handle"));
+                }
+                let alive = self.gen_labels().weak_alive;
+                portable_asm::PortableAsm::call_label(&mut self.asm, alive);
+                Ok(Some(ValueType::Bool))
+            }
             ("length", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "length of a non-string"));
@@ -7942,7 +8227,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             // The same line on standard error.
             ("printlnError", 1) => {
                 if let Some(line) = Self::literal_line(&arguments[0])? {
-                    self.asm.emit_write_rodata(STDERR_FD, line.as_bytes());
+                    self.emit_native_output(STDERR_FD, line.as_bytes());
                     self.asm.mov_imm64(Reg::X0, 0);
                     return Ok(Some(ValueType::Unit));
                 }
@@ -7952,12 +8237,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         "printing this to standard error",
                     ));
                 }
-                self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
-                self.asm.add_reg_imm(Reg::X1, Reg::X0, 8); // bytes
-                self.asm.mov_imm64(Reg::X0, STDERR_FD);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.asm.svc_0x80();
-                self.asm.emit_write_rodata(STDERR_FD, b"\n");
+                self.emit_print_str_to(STDERR_FD);
+                self.emit_native_output(STDERR_FD, b"\n");
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Unit))
             }
@@ -8142,8 +8423,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if self.expression(&arguments[0])? != ValueType::Int {
                     return Err(unsupported(span, "Random#seed of a non-Int"));
                 }
-                let cell = self.random_state_cell();
-                self.asm.load_data_address(Reg::X1, cell);
+                self.emit_random_state_address();
                 self.asm.str_imm(Reg::X0, Reg::X1, 0);
                 Ok(Some(ValueType::Unit))
             }
@@ -8151,9 +8431,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if self.expression(&arguments[0])? != ValueType::Int {
                     return Err(unsupported(span, "Random#nextInt of a non-Int"));
                 }
-                let cell = self.random_state_cell();
                 self.asm.mov_reg(Reg::X4, Reg::X0); // bound
-                self.asm.load_data_address(Reg::X1, cell);
+                self.emit_random_state_address();
                 self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
                 self.asm.mov_imm64(Reg::X2, 6_364_136_223_846_793_005);
                 self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X2);
@@ -8725,18 +9004,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             // fallback otherwise -- so unlike `get` this answers with the
             // value's own type. The fallback is only evaluated when it is
             // needed, which is what the stdlib's own definition does.
-            ("getOrElse", 3) | ("Map#getOrElse", 3) => {
-                let map_ty = self.expression(&arguments[0])?;
+            ("getOrElse", 3) | ("Map#getOrElse", 3) => self.with_deferred_cells(|emitter| {
+                let map_ty = emitter.expression(&arguments[0])?;
                 let (key_elem, value_elem) = match map_ty {
                     ValueType::Map(key, value) => (key, value),
                     ValueType::EmptyMap => {
-                        self.expression(&arguments[1])?;
-                        return Ok(Some(self.expression(&arguments[2])?));
+                        emitter.expression(&arguments[1])?;
+                        return Ok(Some(emitter.expression(&arguments[2])?));
                     }
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                self.push_rooted(Reg::X0);
-                let key_ty = self.expression(&arguments[1])?;
+                emitter.push_rooted(Reg::X0);
+                let key_ty = emitter.expression(&arguments[1])?;
                 if list_elem_of(key_ty) != Some(key_elem) {
                     return Err(unsupported(
                         arguments[1].span(),
@@ -8744,31 +9023,31 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     ));
                 }
                 if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
+                    emitter.emit_box_scalar();
                 }
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
-                self.emit_map_lookup(key_elem);
-                let absent = self.asm.new_label();
-                let end = self.asm.new_label();
+                emitter.asm.mov_reg(Reg::X1, Reg::X0);
+                emitter.pop_rooted(Reg::X0);
+                emitter.emit_map_lookup(key_elem);
+                let absent = emitter.asm.new_label();
+                let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
-                self.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 8);
+                emitter.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
+                emitter.emit_gc_load_ptr(Reg::X0, 8);
                 if is_boxed_scalar(value_ty) {
-                    self.emit_unbox_scalar();
+                    emitter.emit_unbox_scalar();
                 }
-                self.asm.branch(end, BranchKind::Unconditional);
-                self.asm.bind(absent);
-                let fallback_ty = self.expression(&arguments[2])?;
+                emitter.asm.branch(end, BranchKind::Unconditional);
+                emitter.asm.bind(absent);
+                let fallback_ty = emitter.expression(&arguments[2])?;
                 if !assignable(fallback_ty, value_ty) {
                     return Err(unsupported(
                         arguments[2].span(),
                         "a fallback of a different type than the map's values",
                     ));
                 }
-                self.asm.bind(end);
+                emitter.asm.bind(end);
                 Ok(Some(value_ty))
-            }
+            }),
             // `CommandLine#args()`: the arguments this binary was run with,
             // as a list of strings, taken from the `argv` the entry point
             // stashed. Skips element 0, the program name, like the
@@ -8919,12 +9198,17 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Never))
             }
+            ("StandardInput#all", 0) => {
+                self.asm.mov_imm64(Reg::X0, 0); // stdin
+                self.emit_read_fd_to_string(false);
+                Ok(Some(ValueType::Str))
+            }
             // `StandardInput#lines()`: everything on standard input, split the
             // way `FileInput#lines` splits a file -- no trailing empty line.
             ("StandardInput#lines", 0) => {
                 let mark = self.open_temp_roots();
                 self.asm.mov_imm64(Reg::X0, 0); // fd 0
-                self.emit_read_fd_to_string();
+                self.emit_read_fd_to_string(false);
                 let text = self.declare_local("__stdin_text", ValueType::Str);
                 self.asm.store_local(Reg::X0, text);
                 self.emit_root_frame_slot(text);
@@ -9010,22 +9294,19 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let wait = self.asm.new_label();
                 let done = self.asm.new_label();
                 self.asm.bind(wait);
+                self.emit_gen_mutator_poll();
                 self.emit_time_now_millis(); // x0 = now
                 self.asm.add_reg_sp_imm(Reg::X1, 0);
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // deadline
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.branch(done, BranchKind::Conditional(Cond::Ge));
+                self.emit_gen_sleep_step();
                 self.asm.branch(wait, BranchKind::Unconditional);
                 self.asm.bind(done);
                 self.asm.pop(Reg::X1); // deadline, discarded
                 self.asm.mov_imm64(Reg::X0, 0); // Unit
                 Ok(Some(ValueType::Unit))
             }
-            // `thread(block)` runs the block after the program's own statements
-            // rather than beside them. Creating a thread on Darwin needs a
-            // syscall whose number this host cannot verify, and the x86-64
-            // backend queues them the same way, so the targets agree on what a
-            // program prints -- which is what a program can observe here.
             ("thread", 1) => {
                 let Some((params, body)) = self.lambda_argument(&arguments[0]) else {
                     return Err(unsupported(arguments[0].span(), "threading this argument"));
@@ -9037,7 +9318,41 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     ));
                 }
                 let index = self.intern_lambda(params, body);
-                self.queued_threads.push((index, span));
+                if let Some(spawn) = self.gen_thread_spawn() {
+                    let entry = self.asm.new_label();
+                    let frame_bytes = self.next_local_offset;
+                    self.asm.mov_reg(Reg::X0, Reg::X29);
+                    self.asm.mov_imm64(Reg::X1, u64::from(frame_bytes));
+                    self.asm.branch(entry, BranchKind::FarAddress(Reg::X2));
+                    if self.cell_slots.is_empty() {
+                        self.asm.mov_imm64(Reg::X3, 0);
+                    } else {
+                        self.asm
+                            .rodata
+                            .resize(self.asm.rodata.len().next_multiple_of(8), 0);
+                        let offsets = self.asm.rodata.len();
+                        for offset in &self.cell_slots {
+                            self.asm
+                                .rodata
+                                .extend_from_slice(&u64::from(*offset).to_le_bytes());
+                        }
+                        self.asm.rodata.extend_from_slice(&u64::MAX.to_le_bytes());
+                        self.asm.load_rodata_address(Reg::X3, offsets);
+                    }
+                    self.asm.push_frame_record();
+                    self.asm.branch(spawn, BranchKind::Link);
+                    self.asm.pop_frame_record();
+                    self.spawned_threads.push(SpawnedThread {
+                        entry,
+                        lambda: index,
+                        frame_bytes,
+                        boxed_slots: self.boxed_mutable_slots.clone(),
+                        cell_slots: self.cell_slots.clone(),
+                        span,
+                    });
+                } else {
+                    self.queued_threads.push((index, span));
+                }
                 self.asm.mov_imm64(Reg::X0, 0); // Unit
                 Ok(Some(ValueType::Unit))
             }
@@ -9510,8 +9825,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             ("Dir#exists", 1) | ("FileOutput#exists", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
                 self.asm.mov_imm64(Reg::X1, 0); // F_OK
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_ACCESS));
-                self.asm.svc_0x80();
+                self.emit_path_syscall(SYS_ACCESS, &[Reg::X0]);
                 self.asm.cset_syscall_succeeded();
                 Ok(Some(ValueType::Bool))
             }
@@ -11150,16 +11464,21 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     // `floor`/`int`/`ceil` are Int-valued here, like the
                     // evaluator's -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
-                    "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "Map#size"
-                    | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd" | "Math#powInt"
-                    | "Math#sqrtInt" => {
+                    "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "weakRef"
+                    | "Map#size" | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd"
+                    | "Math#powInt" | "Math#sqrtInt" => {
                         return Some(ValueType::Int);
                     }
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"
                     | "containsValue" | "Map#containsKey" | "Map#isEmpty" | "Map#containsValue"
                     | "Set#isEmpty" | "Set#contains" | "startsWith" | "endsWith"
-                    | "String#isInt" | "String#isDouble" => {
+                    | "String#isInt" | "String#isDouble" | "weakAlive" => {
                         return Some(ValueType::Bool);
+                    }
+                    "weakGet" => {
+                        return arguments.get(1).and_then(|fallback| {
+                            self.static_type_under(fallback, locals, depth + 1)
+                        });
                     }
                     "String#parseInt" => return Some(ValueType::Int),
                     // The set builders, so `std.set`'s extension methods can
@@ -11850,6 +12169,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// happened while these were pushed one by one, so opening and closing
     /// them is a single operation now.
     fn push_binding_scopes(&mut self) {
+        self.cell_scope_bases.push(self.cell_slots.len());
         self.scopes.push(HashMap::new());
         self.lambda_bindings.push(HashMap::new());
         self.dict_bindings.push(HashMap::new());
@@ -11860,6 +12180,12 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
 
     /// Close the scopes `push_binding_scopes` opened.
     fn pop_binding_scopes(&mut self) {
+        let base = self
+            .cell_scope_bases
+            .pop()
+            .expect("emitter binding root scope");
+        self.emit_pop_cells(self.cell_slots.len() - base);
+        self.cell_slots.truncate(base);
         self.scopes.pop();
         self.lambda_bindings.pop();
         self.dict_bindings.pop();
@@ -12005,11 +12331,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             let mut captured = Vec::with_capacity(arguments.len());
             for (param, argument) in lambda_params.iter().zip(arguments) {
                 let ty = self.expression(argument)?;
-                let slot = self.reserve_locals(8);
-                self.asm.store_local(Reg::X0, slot);
-                if is_heap_pointer(ty) {
-                    self.emit_root_frame_slot(slot);
-                }
+                let slot = self.store_scoped_value(is_heap_pointer(ty));
                 captured.push((param.clone(), slot, ty));
             }
             return Ok(Some(self.intern_lambda_capturing(
@@ -12053,11 +12375,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let mut captured = Vec::with_capacity(arguments.len());
         for (param, argument) in function.params.iter().zip(arguments) {
             let ty = self.expression(argument)?;
-            let slot = self.reserve_locals(8);
-            self.asm.store_local(Reg::X0, slot);
-            if is_heap_pointer(ty) {
-                self.emit_root_frame_slot(slot);
-            }
+            let slot = self.store_scoped_value(is_heap_pointer(ty));
             captured.push((param.clone(), slot, ty));
         }
         Ok(Some(self.intern_lambda_capturing(
@@ -12329,6 +12647,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // Evaluate the arguments in the caller's scope, before the parameters
         // shadow anything, and park each one in its own slot.
         let mut bound = Vec::with_capacity(params.len());
+        let mut argument_roots = 0;
+        let generational = self.gc_gen.is_some();
         let saved_offset = self.next_local_offset;
         for argument in arguments {
             let ty = self.expression(argument)?;
@@ -12337,12 +12657,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
             let offset = self.reserve_locals(8);
             self.asm.store_local(Reg::X0, offset);
+            if generational && is_heap_pointer(ty) {
+                // A later argument can collect before the lambda body's
+                // scope exists. The scope will still own the eventual pop.
+                self.emit_root_address(Reg::X29, offset);
+                argument_roots += 1;
+            }
             bound.push((offset, ty));
         }
         self.push_binding_scopes();
         // What the lambda closed over, before its parameters shadow anything.
         self.install_captured_env(index);
-        self.scope_root_counts.push(0);
+        self.scope_root_counts.push(argument_roots);
         for (param, (offset, ty)) in params.iter().zip(bound.iter()) {
             self.scopes
                 .last_mut()
@@ -12350,7 +12676,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 .insert(param.clone(), (*offset, *ty));
             // A heap-reference parameter is a root for the body's duration,
             // exactly like a binding of the same type would be.
-            if is_heap_pointer(*ty) {
+            if !generational && is_heap_pointer(*ty) {
                 self.emit_root_frame_slot(*offset);
             }
         }
@@ -12426,6 +12752,16 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
 
     /// The generator's state cell, reserved on first use so a program that
     /// never asks for a random number carries no data section for one.
+    fn emit_random_state_address(&mut self) {
+        if self.gc_gen.is_some() {
+            let offset = crate::gc_codegen::production::thread_offsets().random as u32;
+            self.asm.add_reg_imm(Reg::X1, Reg::X28, offset);
+        } else {
+            let state = self.random_state_cell();
+            self.asm.load_data_address(Reg::X1, state);
+        }
+    }
+
     fn random_state_cell(&mut self) -> DataLabel {
         match self.random_state_cell {
             Some(cell) => cell,
@@ -12611,6 +12947,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let frame_patch = self.asm.sub_sp_placeholder();
         self.asm.mov_fp_sp();
 
+        let saved_cells = std::mem::take(&mut self.cell_slots);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
         for (param, lambda) in &lambda_params {
@@ -12632,6 +12969,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // as an unrelated slot in the next, and the widening guard read it as
         // "already matched". The set belongs to one activation of one body.
         let saved_matched = std::mem::take(&mut self.matched_enum_slots);
+        let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
         let mut param_slots = Vec::new();
@@ -12645,8 +12983,9 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         // Root the heap-reference parameters only after every argument
         // register has been spilled -- the root push itself uses x0.
         for offset in param_slots {
-            self.emit_root_frame_slot(offset);
+            self.adopt_binding_root(offset);
         }
+        self.emit_gen_mutator_poll();
         let body_ty = self.expression(&body)?;
         self.pop_binding_scopes();
         // Drop this activation's roots before returning; the result is in
@@ -12663,6 +13002,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.next_local_offset = saved_offset;
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
+        self.boxed_mutable_slots = saved_boxed;
+        self.cell_slots = saved_cells;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -12711,7 +13052,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         }
         let argument = &arguments[0];
         if let Some(line) = Self::literal_line(argument)? {
-            self.asm.emit_write_rodata(STDOUT_FD, line.as_bytes());
+            self.emit_native_output(STDOUT_FD, line.as_bytes());
             return Ok(());
         }
         if let Some(number) = self.static_double_of(argument) {
@@ -12721,7 +13062,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         }
         match self.expression(argument)? {
             ValueType::Int => {
-                self.asm.emit_print_int_line();
+                self.emit_print_int_line();
                 Ok(())
             }
             ValueType::Double => {
@@ -12798,7 +13139,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     ListElem::Map(..) => {
                         return Err(unsupported(argument.span(), "printing a nullable map"));
                     }
-                    ListElem::Int => self.asm.emit_print_int_line(),
+                    ListElem::Int => self.emit_print_int_line(),
                     ListElem::Str => self.emit_println_str(),
                     ListElem::Bool => {
                         let false_label = self.asm.new_label();
@@ -12852,6 +13193,61 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
+            self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
+        } else {
+            self.statement_inner(expr)
+        }
+    }
+
+    fn with_deferred_cells<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        let depth = self.cell_scope_bases.len();
+        if self.gc_gen.is_none()
+            || self
+                .deferred_cells
+                .as_ref()
+                .is_some_and(|cells| cells.depth == depth)
+        {
+            return emit(self);
+        }
+        // A declaration in the enclosing scope gets one cell even if its
+        // initializer is conditional or runs on every iteration. Discover
+        // these roots while emitting the body, then wire up the entry jump.
+        let entry = self.asm.code.len();
+        self.asm.word(0xd503_201f); // nop
+        let body = self.asm.new_label();
+        self.asm.bind(body);
+        let outer = self.deferred_cells.replace(DeferredCells {
+            depth,
+            roots: Vec::new(),
+        });
+        let result = emit(self);
+        let cells =
+            std::mem::replace(&mut self.deferred_cells, outer).expect("deferred root cells");
+        let result = result?;
+        if !cells.roots.is_empty() {
+            let init = self.asm.new_label();
+            let done = self.asm.new_label();
+            self.asm.patch_jump(entry, init);
+            self.asm.branch(done, BranchKind::Unconditional);
+            self.asm.bind(init);
+            self.asm.push(Reg::X0);
+            self.asm.mov_imm64(Reg::X0, 0);
+            for offset in cells.roots {
+                self.asm.store_local(Reg::X0, offset);
+                self.emit_adopt_cell(offset);
+            }
+            self.asm.pop(Reg::X0);
+            self.asm.branch(body, BranchKind::Unconditional);
+            self.asm.bind(done);
+        }
+        Ok(result)
+    }
+
+    fn statement_inner(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match expr {
             Expr::Block { expressions, .. } => {
                 self.push_binding_scopes();
@@ -13047,14 +13443,23 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 // assignments are already in the tree, so the slot's type is
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
-                let offset = self.declare_local(name, ty);
-                self.asm.store_local(Reg::X0, offset);
-                // M7: a binding that holds a heap reference becomes a
-                // precise GC root for the rest of its scope. Rooting after
-                // the store (rather than zero-then-root) is safe because
-                // nothing allocates in between.
-                if is_heap_pointer(ty) {
-                    self.emit_root_frame_slot(offset);
+                let boxed = *mutable && self.box_mutable_captures;
+                if boxed {
+                    if is_heap_pointer(ty) {
+                        self.push_rooted(Reg::X0);
+                        self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
+                        self.pop_rooted(Reg::X1);
+                        self.asm.mov_reg(Reg::X2, Reg::X0);
+                        self.emit_gc_store_field(Reg::X2, 0, Reg::X1);
+                        self.asm.mov_reg(Reg::X0, Reg::X2);
+                    } else {
+                        self.emit_box_scalar();
+                    }
+                }
+                let offset = self.store_scoped_value(is_heap_pointer(ty) || boxed);
+                self.bind_local(name, ty, offset);
+                if boxed {
+                    self.boxed_mutable_slots.insert(offset);
                 }
                 Ok(())
             }
@@ -13091,7 +13496,25 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 if !fits {
                     return Err(unsupported(*span, "assignment changing a type"));
                 }
-                self.asm.store_local(Reg::X0, offset);
+                if self.boxed_mutable_slots.contains(&offset) {
+                    self.asm.push(Reg::X0);
+                    self.load_binding(offset);
+                    self.asm.mov_reg(Reg::X1, Reg::X0);
+                    self.asm.pop(Reg::X0);
+                    if is_heap_pointer(expected) {
+                        self.emit_gc_store_field(Reg::X1, 0, Reg::X0);
+                    } else {
+                        portable_asm::PortableAsm::atomic_store_release(
+                            &mut self.asm,
+                            portable_asm::Reg::V1,
+                            portable_asm::Reg::V0,
+                        );
+                    }
+                } else if self.cell_slots.contains(&offset) {
+                    self.emit_store_cell(offset);
+                } else {
+                    self.asm.store_local(Reg::X0, offset);
+                }
                 Ok(())
             }
             Expr::While {
@@ -13100,6 +13523,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let loop_label = self.asm.new_label();
                 let end_label = self.asm.new_label();
                 self.asm.bind(loop_label);
+                self.emit_gen_mutator_poll();
                 let condition_ty = self.expression(condition)?;
                 if condition_ty != ValueType::Bool {
                     return Err(unsupported(condition.span(), "a non-Bool condition"));
@@ -13155,6 +13579,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
         }
     }
+}
+
+struct DeferredCells {
+    depth: usize,
+    roots: Vec<u32>,
 }
 
 /// Register every monomorphic, fully annotated top-level record
@@ -14070,25 +14499,28 @@ pub(crate) fn emit_macho_program(
     expr: &Expr,
     lowered_enums: std::collections::HashSet<String>,
     lowered_enum_table: LoweredEnumTable,
-    gc_log: bool,
-    gc_stress: bool,
-    gc_poison: bool,
-    gc_generational: bool,
-    fallback_backend_available: bool,
+    config: crate::NativeCompilerConfig,
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter {
         lowered_enums,
         lowered_enum_table,
-        gc_log,
-        gc_stress,
-        gc_poison,
-        fallback_backend_available,
+        gc_log: config.gc_log || config.gc_log_json || config.gc_pause_samples,
+        gc_log_json: config.gc_log_json,
+        gc_verify: config.gc_verify,
+        gc_pause_samples: config.gc_pause_samples,
+        gc_stress: config.gc_stress,
+        gc_pre_touch: config.gc_pre_touch,
+        gc_poison: config.gc_poison,
+        box_mutable_captures: config.gc_generational
+            && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
+        fallback_backend_available: config.fallback_backend_available,
         ..Emitter::default()
     };
     emitter.scopes.push(HashMap::new());
     emitter.lambda_bindings.push(HashMap::new());
     emitter.dict_bindings.push(HashMap::new());
     emitter.alias_bindings.push(HashMap::new());
+    emitter.cell_scope_bases.push(0);
     emitter.scope_root_counts.push(0);
     collect_records(expr, &mut emitter);
     collect_functions(expr, &mut emitter);
@@ -14109,9 +14541,9 @@ pub(crate) fn emit_macho_program(
     // (it only reserves __bss cells / rodata / labels), so calling it here
     // and emitting the routine bodies after main is unchanged.
     let gc = emitter.reserve_gc_state();
-    if gc_generational {
+    if config.gc_generational {
         emitter.prepare_generational();
-        emitter.emit_generational_startup(gc.shadow_stack);
+        emitter.emit_generational_startup();
     } else {
         emitter.emit_gc_init_heap(&gc);
         emitter.emit_gc_init_colors(&gc, GC_EVAC_OFF);
@@ -14129,21 +14561,52 @@ pub(crate) fn emit_macho_program(
     for (index, span) in std::mem::take(&mut emitter.queued_threads) {
         emitter.emit_inline_lambda_call(index, &[], span)?;
     }
+    emitter.emit_gen_thread_join();
     let frame_size = emitter.max_local_offset.div_ceil(16) * 16;
     if frame_size >= 4096 {
         return Err(unsupported(expr.span(), "this many local variables"));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
-    if gc_log && gc_generational {
+    if emitter.gc_log && config.gc_generational {
         emitter.emit_generational_log_report();
-    } else if gc_log {
+    } else if config.gc_log {
         emitter.emit_gc_log_report(&gc);
+    } else if config.gc_verify && config.gc_generational {
+        emitter.emit_generational_verify();
     }
     emitter.asm.emit_exit(0);
 
     // Emit reached functions; their bodies may reach more.
     let mut emitted = vec![false; emitter.functions.len()];
-    while let Some(index) = emitter.pending.pop() {
+    loop {
+        if let Some(thread) = emitter.spawned_threads.pop() {
+            let saved_offset = emitter.next_local_offset;
+            let saved_max = emitter.max_local_offset;
+            let saved_boxes =
+                std::mem::replace(&mut emitter.boxed_mutable_slots, thread.boxed_slots);
+            let saved_matched = std::mem::take(&mut emitter.matched_enum_slots);
+            let saved_cells = std::mem::replace(&mut emitter.cell_slots, thread.cell_slots);
+            emitter.next_local_offset = thread.frame_bytes;
+            emitter.max_local_offset = thread.frame_bytes;
+            emitter.asm.bind(thread.entry);
+            emitter.asm.push_frame_record();
+            emitter.emit_inline_lambda_call(thread.lambda, &[], thread.span)?;
+            emitter.emit_pop_cells(emitter.cell_slots.len());
+            emitter.asm.pop_frame_record();
+            emitter.asm.ret();
+            if emitter.max_local_offset >= 4096 {
+                return Err(unsupported(thread.span, "this many thread-frame locals"));
+            }
+            emitter.next_local_offset = saved_offset;
+            emitter.max_local_offset = saved_max;
+            emitter.boxed_mutable_slots = saved_boxes;
+            emitter.matched_enum_slots = saved_matched;
+            emitter.cell_slots = saved_cells;
+            continue;
+        }
+        let Some(index) = emitter.pending.pop() else {
+            break;
+        };
         // Emitting a body can *add* functions: a generic def reached from
         // here gets a fresh specialisation per argument-type tuple, appended
         // to `functions` and queued. So the seen-set has to grow with the
@@ -14179,8 +14642,8 @@ pub(crate) fn emit_macho_program(
     }
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
-    if gc_generational {
-        emitter.emit_generational_runtime(gc.shadow_stack, gc.shadow_stack_top);
+    if config.gc_generational {
+        emitter.emit_generational_runtime();
     } else {
         emitter.emit_gc_runtime(&gc);
     }
@@ -14363,11 +14826,7 @@ mod tests {
                     &expr,
                     Default::default(),
                     Default::default(),
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
+                    crate::NativeCompilerConfig::default(),
                 )
                 .unwrap();
                 let filename = format!("{name}_{count}.macho");

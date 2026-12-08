@@ -3196,3 +3196,34 @@ the last eighth of the semispace), so that workload abandons no mark. The
 relocation assist is paced by the backlog (`worker::unless_behind`: free
 pages below twice the unscanned pages plus a margin), not by a fixed share
 of to-space, so programs whose worker keeps up are not assisted at all.
+
+A call that can re-enter the function being compiled (both in
+`recursive_function_names`) now preserves the static storage of that
+function's locals: interpolated strings, line lists, and the cells of
+record and list literals have one buffer per binding site, so an inner
+activation overwrote them and a local read after a recursive call held the
+innermost call's value. `compile_call_preserving_frame_statics` copies the
+bytes into a heap string and the cells into frame slots (rooted when they
+hold a reference) before evaluating the arguments, and copies them back
+after the call. The Linux and Windows x86-64 paths share it; the Mach-O
+backend did not have the defect.
+
+Under `--gc=generational` a collection that finds the previous cycle unfinished (an open relocation phase, its reclamation job, or an unfinished mark) completes that work in an allocation stall before its relocation pause (`gc_codegen/production/stall.rs`): bounded steps of 1024 objects, each one hold of the collector lock, timed as `stalls`/`total_stall_ns`/`max_stall_ns` in `--gc-log` instead of as pause time. The in-pause completion remains only as a fallback.
+
+On direct ELF Linux x86-64, `--gc=generational` runs managed mutators in
+parallel. FS addresses the RootCell stack, TLAB, and per-site data for each
+mutator. Mutable qword and string captures use shared managed boxes, so their
+lifetime follows the live captures. The collector rendezvouses at compiler
+polls, allocations and native blocking boundaries. Allocation on an owned
+Young page bypasses the registry gate, and relocation tracks the published
+frontier of each page.
+
+The direct collector assigns a stable identity from a mutator-local batch
+and carries it through Young copying, promotion, and full collections.
+Linux bounds the final scan at the retirement rendezvous and resumes
+concurrent scanning when the closing pass exhausts its object budget.
+
+On Apple Silicon, the direct generational collector can launch a worker
+through libSystem's pthread API. The Mach-O emulator returns a pthread
+creation error and exercises the synchronous fallback. Native CI measures
+worker activity while the program sleeps.

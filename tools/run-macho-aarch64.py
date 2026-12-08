@@ -20,11 +20,9 @@ program whose answer depends on the host being macOS.
 
 Imported functions are bound the way dyld would: the eager binding opcodes
 (LC_DYLD_INFO_ONLY) name a symbol and a GOT slot, and each slot receives the
-address of a `ret` in a trap page whose execution is emulated here. Only
-`_clock_gettime` is implemented (a deterministic clock that advances by a
-microsecond per read), which is what `--gc-log` pause timing calls; an
-unbound slot used to hold zero, and calling it ended the emulation silently
-with status 0."""
+address of a `ret` in a trap page whose execution is emulated here.
+The clock and the pthread operations used by the collector are modeled
+cooperatively."""
 import struct, sys, os
 from unicorn import *
 from unicorn.arm64_const import *
@@ -37,7 +35,7 @@ TRAP_BASE  = 0x0000_3000_0000_0000
 SYS_EXIT, SYS_READ, SYS_WRITE, SYS_OPEN, SYS_CLOSE = 1, 3, 4, 5, 6
 SYS_UNLINK, SYS_GETPID, SYS_GETTIMEOFDAY = 10, 20, 116
 SYS_MMAP, SYS_MUNMAP, SYS_ACCESS, SYS_RENAME = 197, 73, 33, 128
-SYS_MKDIR, SYS_RMDIR, SYS_GETCWD, SYS_FSTATAT64 = 136, 137, 326, 470
+SYS_MKDIR, SYS_RMDIR, SYS_FSTATAT64 = 136, 137, 470
 
 # Darwin's open(2) flag values, which are not Linux's.
 DARWIN_O = {0x0001: os.O_WRONLY, 0x0002: os.O_RDWR, 0x0008: os.O_APPEND,
@@ -131,7 +129,30 @@ def run(path, argv=None, trace=False):
         traps[TRAP_BASE + 4 * index] = symbol
         uc.mem_write(slot, struct.pack('<Q', TRAP_BASE + 4 * index))
 
+    # Collector creation still exercises its synchronous fallback. Managed
+    # pthreads share memory and take turns at scheduler and sleep calls.
+    thread_exit = TRAP_BASE + 0xffc
+    suspended = []
+    mutexes = set()
+    locked = set()
+    waiters = {}
+    next_thread = 1
+
+    def resume(keep_current):
+        if keep_current:
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            suspended.append((uc.context_save(), None))
+        context, mutex = suspended.pop(0)
+        if mutex is not None:
+            assert mutex not in locked
+            locked.add(mutex)
+        uc.context_restore(context)
+
     def imported(uc, address, size, user):
+        nonlocal next_thread
+        if address == thread_exit:
+            resume(False)
+            return
         symbol = traps.get(address)
         if symbol == '_clock_gettime':
             # int clock_gettime(clockid_t, struct timespec *): a clock that
@@ -139,6 +160,72 @@ def run(path, argv=None, trace=False):
             state['clock'] += 1000
             sec, nsec = divmod(NOW_SECONDS * 1_000_000_000 + state['clock'], 1_000_000_000)
             uc.mem_write(uc.reg_read(UC_ARM64_REG_X1), struct.pack('<qq', sec, nsec))
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_getcwd':
+            buf = uc.reg_read(UC_ARM64_REG_X0)
+            capacity = uc.reg_read(UC_ARM64_REG_X1)
+            cwd = os.fsencode(os.getcwd()) + b'\0'
+            if len(cwd) <= capacity:
+                uc.mem_write(buf, cwd)
+            else:
+                uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_create':
+            argument = uc.reg_read(UC_ARM64_REG_X3)
+            if argument == 0:
+                uc.reg_write(UC_ARM64_REG_X0, 11)  # Collector EAGAIN
+                return
+            entry = uc.reg_read(UC_ARM64_REG_X2)
+            out = uc.reg_read(UC_ARM64_REG_X0)
+            stack = STACK_BASE + next_thread * STACK_SIZE
+            uc.mem_map(stack, STACK_SIZE)
+            uc.mem_write(out, struct.pack('<Q', next_thread))
+            next_thread += 1
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            parent = uc.context_save()
+            uc.reg_write(UC_ARM64_REG_SP, stack + STACK_SIZE)
+            uc.reg_write(UC_ARM64_REG_X0, argument)
+            uc.reg_write(UC_ARM64_REG_LR, thread_exit)
+            uc.reg_write(UC_ARM64_REG_PC, entry)
+            suspended.append((uc.context_save(), None))
+            uc.context_restore(parent)
+        elif symbol in ('_pthread_mutex_init', '_pthread_mutex_destroy',
+                        '_pthread_mutex_lock', '_pthread_mutex_unlock'):
+            mutex = uc.reg_read(UC_ARM64_REG_X0)
+            if symbol == '_pthread_mutex_init':
+                mutexes.add(mutex)
+            elif symbol == '_pthread_mutex_destroy':
+                assert mutex not in locked
+                mutexes.remove(mutex)
+            elif symbol == '_pthread_mutex_lock':
+                assert mutex in mutexes and mutex not in locked
+                locked.add(mutex)
+            else:
+                locked.remove(mutex)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_cond_init':
+            waiters[uc.reg_read(UC_ARM64_REG_X0)] = []
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_cond_wait':
+            condition = uc.reg_read(UC_ARM64_REG_X0)
+            mutex = uc.reg_read(UC_ARM64_REG_X1)
+            locked.remove(mutex)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            waiters[condition].append((uc.context_save(), mutex))
+            resume(False)
+        elif symbol == '_pthread_cond_broadcast':
+            parked = waiters[uc.reg_read(UC_ARM64_REG_X0)]
+            suspended.extend(parked)
+            parked.clear()
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol in ('_sched_yield', '_usleep'):
+            if symbol == '_usleep':
+                state['clock'] += 1000 * uc.reg_read(UC_ARM64_REG_X0)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            if suspended:
+                resume(True)
+        elif symbol == '_pthread_detach':
             uc.reg_write(UC_ARM64_REG_X0, 0)
         else:
             state['err'].append(f'[emu] unhandled import {symbol}\n'.encode())
@@ -186,13 +273,9 @@ def run(path, argv=None, trace=False):
         elif num == SYS_GETTIMEOFDAY:
             tv = uc.reg_read(UC_ARM64_REG_X0)
             if tv:
-                uc.mem_write(tv, struct.pack('<qq', NOW_SECONDS, 0))
+                sec, usec = divmod(NOW_SECONDS * 1_000_000 + state['clock'] // 1000, 1_000_000)
+                uc.mem_write(tv, struct.pack('<qq', sec, usec))
             ok(0)
-        elif num == SYS_GETCWD:
-            buf = uc.reg_read(UC_ARM64_REG_X0)
-            cwd = os.getcwd().encode() + b'\0'
-            uc.mem_write(buf, cwd)
-            ok(len(cwd))
         elif num == SYS_OPEN:
             path = cstring(uc, uc.reg_read(UC_ARM64_REG_X0))
             raw = uc.reg_read(UC_ARM64_REG_X1)

@@ -1,0 +1,45 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+def build(depth: Int): Tree =
+  if (depth == 0) Leaf(depth) else Branch(build(depth - 1), build(depth - 1))
+def nodes(tree: Tree): Int = tree match {
+  case Leaf(value) => value + 1
+  case Branch(left, right) => nodes(left) + nodes(right)
+}
+def doubles(input: String, steps: Int): String =
+  if (steps == 0) input else doubles(input + input, steps - 1)
+def oldTailBytes(): Int = length(doubles("t", 18))
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+def prime(input: String): Tree = {
+  val keep = Leaf(346)
+  // Age the survivor and seed together before the bulk tree can put
+  // either one across a page boundary during promotion.
+  assert(churn(input, 8000) == 131072000)
+  val dead = build(16)
+  println(churn(input, 20000))
+  println(nodes(dead))
+  keep
+}
+val input = doubles("s", 13)
+val keep = prime(input)
+// Put a dead extent after the promoted survivors so a sparse live page
+// is fully below the Old frontier regardless of promotion order.
+assert(oldTailBytes() == 262144)
+println(churn(input, 21000))
+// Let the worker finish its trace and let allocating code advance the
+// mark-finish rendezvous and any Old-only evacuation it schedules.
+mutable poll = 0
+while (poll < 12) {
+  sleep(25)
+  churn(input, 4)
+  poll += 1
+}
+println(nodes(keep))

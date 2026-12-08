@@ -14,11 +14,15 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportSymbol {
     ClockGettime,
+    Getcwd,
     Mmap,
     Munmap,
     Mprotect,
     Madvise,
+    Usleep,
+    SchedYield,
     PthreadCreate,
+    PthreadDetach,
     PthreadJoin,
     PthreadKeyCreate,
     PthreadKeyDelete,
@@ -32,17 +36,22 @@ pub(crate) enum ImportSymbol {
     PthreadCondDestroy,
     PthreadCondWait,
     PthreadCondSignal,
+    PthreadCondBroadcast,
 }
 
 impl ImportSymbol {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ClockGettime => "_clock_gettime",
+            Self::Getcwd => "_getcwd",
             Self::Mmap => "_mmap",
             Self::Munmap => "_munmap",
             Self::Mprotect => "_mprotect",
             Self::Madvise => "_madvise",
+            Self::Usleep => "_usleep",
+            Self::SchedYield => "_sched_yield",
             Self::PthreadCreate => "_pthread_create",
+            Self::PthreadDetach => "_pthread_detach",
             Self::PthreadJoin => "_pthread_join",
             Self::PthreadKeyCreate => "_pthread_key_create",
             Self::PthreadKeyDelete => "_pthread_key_delete",
@@ -56,6 +65,7 @@ impl ImportSymbol {
             Self::PthreadCondDestroy => "_pthread_cond_destroy",
             Self::PthreadCondWait => "_pthread_cond_wait",
             Self::PthreadCondSignal => "_pthread_cond_signal",
+            Self::PthreadCondBroadcast => "_pthread_cond_broadcast",
         }
     }
 }

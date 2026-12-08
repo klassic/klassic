@@ -1,0 +1,87 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val chunk = input + input
+    bytes += length(chunk)
+    i += 1
+  }
+  bytes
+}
+
+// The same executable uses as many managed mutators as it receives arguments.
+val workers = size(CommandLine#args())
+assert(workers == 1 || workers == 2 || workers == 8)
+
+mutable held = build(17, 0)
+val weak = weakRef(held)
+val dead = weakRef(Leaf(-1))
+mutable seed = "x"
+mutable exponent = 0
+while (exponent < 15) { seed = seed + seed; exponent += 1 }
+val input = seed
+
+mutable start = false
+mutable a = 0
+mutable b = 0
+mutable c = 0
+mutable d = 0
+mutable e = 0
+mutable f = 0
+mutable g = 0
+mutable index = 1
+while (index < workers) {
+  val id = index
+  thread(() => {
+    if (id == 1) { a = -1 }
+    else if (id == 2) { b = -1 }
+    else if (id == 3) { c = -1 }
+    else if (id == 4) { d = -1 }
+    else if (id == 5) { e = -1 }
+    else if (id == 6) { f = -1 }
+    else { g = -1 }
+    while (!start) { sleep(1) }
+    val result = churn(input, 16000 / workers)
+    if (id == 1) {
+      held = Branch(held, Leaf(1))
+      a = result
+    } else if (id == 2) { b = result }
+    else if (id == 3) { c = result }
+    else if (id == 4) { d = result }
+    else if (id == 5) { e = result }
+    else if (id == 6) { f = result }
+    else { g = result }
+  })
+  index += 1
+}
+while ((workers >= 2 && a == 0) || (workers == 8 && (b == 0 || c == 0 || d == 0 || e == 0 || f == 0 || g == 0))) {
+  sleep(1)
+}
+start = true
+val main = churn(input, 16000 / workers)
+while ((workers >= 2 && a < 0) || (workers == 8 && (b < 0 || c < 0 || d < 0 || e < 0 || f < 0 || g < 0))) {
+  sleep(1)
+}
+if (workers == 1) { held = Branch(held, Leaf(1)) }
+println(a + b + c + d + e + f + g + main)
+// A 1 MiB result allocates directly in Old. The accumulated allocation
+// exceeds one Old half while the strings themselves can be reclaimed.
+val big = input + input
+val bigger = big + big
+val large = bigger + bigger
+val old = large + large
+println(churn(old, 160))
+println(total(held))
+println(weakAlive(weak))
+println(weakAlive(dead))

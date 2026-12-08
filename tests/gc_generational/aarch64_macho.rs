@@ -6,6 +6,235 @@
 //! build succeeds and say so on stderr.
 use super::*;
 
+#[test]
+fn aarch64_generational_emits_a_json_summary() {
+    let Some(run) = build_and_emulate(
+        "arm_gc_log_json",
+        &[
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-stress",
+            "--gc-verify",
+            "--gc-pause-samples",
+        ],
+        GC_JSON_SOURCE,
+    ) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"37\n");
+    assert_pause_samples(&stderr);
+}
+
+#[test]
+fn aarch64_recursive_parameters_are_scanned_outside_the_pause() {
+    let definitions = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def descend(w: Wrapped, depth: Int): Int =
+  if (depth == 0) {
+    val extra = Text("def")
+    sizeOf(w) + sizeOf(extra)
+  } else 1 + descend(w, depth - 1)
+"#;
+    for (tag, body) in [
+        ("parameters", "println(descend(Text(\"abc\"), 128))"),
+        (
+            "captured_parameters",
+            r#"
+def spawn(w: Wrapped): Unit = thread(() => { sleep(10); println(descend(w, 128)) })
+spawn(Text("abc"))
+"#,
+        ),
+    ] {
+        let Some(run) = build_and_emulate(
+            tag,
+            &["--gc-stress", "--gc-verify", "--gc-log-format=json"],
+            &format!("{definitions}\n{body}"),
+        ) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{tag}: {stderr}");
+        assert_eq!(run.stdout, b"134\n", "{tag}");
+        let stats = json_gc_summary(&stderr);
+        assert!(
+            stats
+                .get("shadow_roots_visited")
+                .copied()
+                .unwrap_or(u64::MAX)
+                < 64,
+            "{tag}: expected bounded shadow-root visits, {stats:?}"
+        );
+    }
+}
+
+#[test]
+fn aarch64_recursive_locals_and_child_captures_use_root_cells() {
+    let definitions = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def descend(w: Wrapped, depth: Int): Int =
+  if (depth == 0) {
+    val extra = Text("def")
+    sizeOf(w) + sizeOf(extra)
+  } else {
+    val held = w
+    val below = descend(w, depth - 1)
+    below + sizeOf(held)
+  }
+"#;
+    for (tag, body, expected) in [
+        ("locals", "println(descend(Text(\"abc\"), 128))", "390\n"),
+        (
+            "captured_locals",
+            r#"
+def spawn(w: Wrapped): Unit = {
+  mutable owned = w
+  mutable ready = false
+  val fixed = Text("real")
+  thread(() => {
+    while (!ready) { sleep(1) }
+    println(descend(owned, 128) + sizeOf(fixed))
+  })
+  owned = Text("xy")
+  ready = true
+}
+spawn(Text("abc"))
+"#,
+            "265\n",
+        ),
+    ] {
+        let Some(run) = build_and_emulate(
+            tag,
+            &["--gc-stress", "--gc-verify", "--gc-log-format=json"],
+            &format!("{definitions}\n{body}"),
+        ) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{tag}: {stderr}");
+        assert_eq!(run.stdout, expected.as_bytes(), "{tag}");
+        let stats = json_gc_summary(&stderr);
+        assert!(stats["shadow_roots_visited"] < 64, "{tag}: {stats:?}");
+    }
+}
+
+#[test]
+fn aarch64_control_flow_preserves_binding_root_lifetimes() {
+    let source = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+def branch(take: Bool): Int = {
+  val kept = Text("keep")
+  if (take cleanup val condition = Text("cond")) val optional = Text("skip")
+  sizeOf(kept) + sizeOf(condition)
+}
+def repeat(): Int = {
+  mutable steps = 0
+  while ({ steps += 1; steps <= 50 }) val last = Text("live")
+  sizeOf(last)
+}
+def repeatCleanup(): Int = {
+  mutable steps = 0
+  while ({ steps += 1; steps <= 50 } cleanup val last = Text("live")) {}
+  sizeOf(last)
+}
+def expressionBranch(take: Bool): Int = {
+  val length = if (take) (4 cleanup val optional = Text("skip")) else 3
+  length
+}
+def shortCircuit(take: Bool): Bool = {
+  val answer = take && (true cleanup val optional = Text("skip"))
+  answer
+}
+def lambdaArgument(): Int = {
+  val identity = (n: Int) => n
+  if (identity((1 cleanup val retained = Text("test"))) == 1) val other = Text("new")
+  sizeOf(retained) + sizeOf(other)
+}
+def mapDefault(key: String): Int = {
+  val entries = Map#put(Map#empty(), "present", 9)
+  val value = Map#getOrElse(entries, key, (0 cleanup val optional = Text("skip")))
+  value
+}
+def make(s: String) = (i: Int) => length(s) + i
+def returnedLambda(take: Bool): Int = {
+  val value = if (take) (1 cleanup val add = make("fun")) else 0
+  value
+}
+def useReturnedLambda(): Int = {
+  val add = make("fun")
+  val extra = Text("extra")
+  add(sizeOf(extra))
+}
+println(branch(false))
+println(branch(true))
+println(repeat())
+println(repeatCleanup())
+println(expressionBranch(false))
+println(expressionBranch(true))
+println(shortCircuit(false))
+println(shortCircuit(true))
+println(lambdaArgument())
+println(mapDefault("present"))
+println(mapDefault("absent"))
+println(returnedLambda(false))
+println(returnedLambda(true))
+println(useReturnedLambda())
+"#;
+    let Some(run) = build_and_emulate(
+        "control_flow_roots",
+        &["--gc-stress", "--gc-verify"],
+        source,
+    ) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        run.stdout,
+        b"8\n8\n4\n4\n3\n4\nfalse\ntrue\n7\n9\n0\n0\n1\n8\n"
+    );
+}
+
+#[test]
+fn aarch64_inline_arguments_stay_live_during_later_argument_evaluation() {
+    let source = r#"
+enum Wrapped { case Text(bytes: String) }
+def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
+mutable observed = weakRef(Text("unused"))
+val remember = (s: String) => {
+  val item = Text(s)
+  observed = weakRef(item)
+  item
+}
+val churn = () => {
+  val discarded = Text("overwritten")
+  weakAlive(observed)
+}
+val combine = (first: Wrapped, alive: Bool) => if (alive) sizeOf(first) else 0
+println(combine(remember("abc"), churn()))
+"#;
+    let Some(run) = build_and_emulate(
+        "inline_argument_roots",
+        &["--gc-stress", "--gc-verify"],
+        source,
+    ) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"3\n");
+}
+
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,
 /// then `python3`, then any pyenv-installed `python3`.
 fn emulator_python() -> Option<PathBuf> {
@@ -105,6 +334,51 @@ fn aarch64_generational_matches_the_evaluator() {
     let stats = gc_stats(&stderr);
     assert!(stats["objects"] > 0, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert_eq!(stats["worker_scanned"], 0, "stats: {stats:?}");
+    }
+}
+
+#[test]
+fn aarch64_string_copies_handle_unaligned_slices_and_short_tails() {
+    let source = r#"
+def combine(a: String, b: String): String = a + b
+def slice(s: String, start: Int, end: Int): String = substring(s, start, end)
+val text = combine("ABCDEFGHI", "jklmnopq")
+println(text)
+println(slice(text, 1, 9))
+println(slice(text, 1, 17))
+println(slice(text, 2, 17))
+println(slice(text, 3, 3))
+println(combine("x", slice(text, 6, 14)))
+"#;
+    let expected = evaluate("a64_copy_eval", source);
+    let Some(run) = build_and_emulate("a64_copy", &["--gc-stress", "--gc-verify"], source) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, expected.as_bytes());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn aarch64_generational_worker_relocates_while_the_mutator_sleeps() {
+    let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+                  def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
+                  def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+                  val keep = build(200)\n\
+                  sleep(30)\n\
+                  println(total(keep))\n";
+    let flags = ["--gc=generational", "--gc-log", "--gc-stress"];
+    let run = build_and_emulate("a64_worker", &flags, source).expect("native execution");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "stderr:\n{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "20101\n");
+    assert!(gc_stats(&stderr)["worker_scanned"] > 0, "stderr:\n{stderr}");
 }
 
 #[test]
@@ -122,6 +396,116 @@ fn aarch64_generational_survives_stress_collections() {
     let stats = gc_stats(&stderr);
     assert!(stats["collections"] > 1000, "stats: {stats:?}");
     assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
+    assert!(
+        stats["min_pause_ns"] <= stats["max_pause_ns"],
+        "stats: {stats:?}"
+    );
+}
+
+#[test]
+fn aarch64_captured_mutable_boxes_survive_relocation() {
+    let source = "
+        record Item { n: Int }
+        mutable count = 2
+        mutable current = #Item(3)
+        mutable ready = false
+        mutable done = false
+        thread(() => {
+          while (!ready) { sleep(1) }
+          count += 1
+          current = #Item(current.n + count)
+          println(current.n)
+          done = true
+        })
+        count = 10
+        current = #Item(20)
+        ready = true
+        while (!done) { sleep(1) }
+    ";
+    let flags = ["--gc=generational", "--gc-stress", "--gc-verify"];
+    let Some(run) = build_and_emulate("a64_mutable_captures", &flags, source) else {
+        return;
+    };
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"31\n");
+}
+
+#[test]
+fn aarch64_safepoints_use_native_park_and_broadcast() {
+    let source = write_source("a64_safepoint_wait", "thread(() => { println(1) })");
+    let image = temp_path("a64_safepoint_wait", "macho");
+    let built = build(
+        &["--target", "aarch64-apple-darwin", "--gc=generational"],
+        &source,
+        &image,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let bytes = fs::read(&image).expect("read Mach-O imports");
+    let _ = fs::remove_file(image);
+    for name in [
+        b"_pthread_cond_wait\0".as_slice(),
+        b"_pthread_cond_broadcast\0",
+    ] {
+        assert!(
+            bytes.windows(name.len()).any(|window| window == name),
+            "missing import {}",
+            String::from_utf8_lossy(name)
+        );
+    }
+}
+
+#[test]
+fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
+    let source = "record Sample { value: Int }\n\
+                  def value(s: Sample): Int = s.value\n\
+                  def make(n: Int): Weak<Sample> = weakRef(#Sample(n))\n\
+                  val kept = #Sample(23)\n\
+                  val live = weakRef(kept)\n\
+                  val dead = make(17)\n\
+                  mutable i = 0\n\
+                  while (i < 80) { i = value(#Sample(i)) + 1 }\n\
+                  println(weakAlive(live))\n\
+                  println(value(weakGet(live, #Sample(-1))))\n\
+                  println(weakAlive(dead))\n\
+                  println(value(weakGet(dead, #Sample(-2))))\n\
+                  println(value(kept))\n";
+    let flags = ["--gc=generational", "--gc-log", "--gc-stress"];
+    let Some(run) = build_and_emulate("a64_weak", &flags, source) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\n23\nfalse\n-2\n23\n",
+        "stderr:\n{stderr}",
+    );
+    assert_eq!(gc_stats(&stderr)["weak_cleared"], 1);
+}
+
+#[test]
+fn aarch64_generational_can_pre_touch_heap_at_startup() {
+    let flags = ["--gc=generational", "--gc-log", "--gc-pre-touch"];
+    let Some(run) = build_and_emulate("a64_pre_touch", &flags, "println(1)\n") else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"1\n");
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["pretouched_bytes"], 192 << 20);
+    assert_eq!(stats["min_pause_ns"], 0);
+    assert_eq!(stats["unmarked_copied"], 0);
+    assert_eq!(stats["remset_flips"], 0);
 }
 
 #[test]

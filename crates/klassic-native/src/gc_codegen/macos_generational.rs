@@ -1,25 +1,26 @@
 //! `--gc=generational` on the direct AArch64 Mach-O backend.
 //!
 //! The generational runtime (`gc_codegen::production`) is written over
-//! `PortableAsm`, so it emits into this backend's `Assembler` unchanged --
-//! with one exception handled by `FlagAsm` below: the routines were written
-//! against x86-64, where `sub`/`and`/`or`/shifts set the flags a following
-//! `jcc` reads. AArch64's plain forms do not, so `FlagAsm` restores the x86
-//! flag contract for exactly this emission (the legacy collector keeps the
-//! plain `Assembler` impl, so default output is unchanged).
+//! `PortableAsm`. `FlagAsm` supplies the arithmetic flags the shared routines
+//! expect and orders their memory accesses for the pthread collector worker.
+//! Generational mutator code keeps its runtime record in the callee-saved x28
+//! for TLAB, SATB, remembered-set, and barrier scratch accesses.
+//! The legacy collector keeps the plain `Assembler` implementation.
 //!
-//! Roots differ from x86 on purpose. The x86 backend routes every frame slot
-//! through a RootCell (`root_adopt`/`root_load`/`root_store`). This backend
-//! already roots frame slots by *address* on its shadow stack and re-reads a
-//! slot after every allocation, because the legacy collector moves objects.
-//! The generational collector reaches those slots through the backend
-//! `literals` hook: it visits every shadow-stack entry with
-//! `forward_cell_entry`, which evacuates the referent and rewrites the slot
-//! in place. Heap fields go through `field_store` (bound at the legacy
-//! `gc_store_pointer` label) and `field_load` (the barrier trampoline).
-use super::{Assembler, Emitter, Label, PortDataAddr, Reg};
-use crate::gc_codegen::production::{self, Backend, Data, Labels};
+//! Heap-reference parameters, local declarations, and captured arguments of
+//! returned lambdas use the shared RootCell barriers and each mutator's
+//! concurrent root scan. Spawned mutators copy those bindings into private
+//! cells. Temporaries and bindings emitted by match, foreach, and inline-call
+//! helpers still use shadow slots, which the `literals` hook visits through
+//! `forward_cell_entry` while paused.
+//! Heap fields use the shared load and store barriers.
+use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
+use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
+use crate::macho::ImportSymbol;
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
+
+#[path = "macos_mutators.rs"]
+mod mutators;
 
 /// Darwin `munmap`.
 const SYS_MUNMAP: u64 = 73;
@@ -28,6 +29,7 @@ const SYS_MUNMAP: u64 = 73;
 pub(super) struct GenRuntime {
     labels: Labels<Label>,
     data: Data<PortDataAddr>,
+    mutators: Option<mutators::Mutators>,
     /// (legacy label every call site uses, generational routine) pairs:
     /// call sites rely on the legacy routines keeping x1-x12, which the
     /// generational ones do not promise, so a wrapper keeps them.
@@ -40,6 +42,10 @@ impl Emitter {
     pub(super) fn prepare_generational(&mut self) {
         use production::{FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, TOO_LARGE_TEXT};
         let map = self.asm.new_label();
+        if self.box_mutable_captures {
+            self.shadow_push_routine_label();
+            self.shadow_pop_routine_label();
+        }
         let legacy = [
             self.gc_alloc_entry_label(),
             self.gc_store_pointer_entry(),
@@ -58,7 +64,25 @@ impl Emitter {
         };
         let gc_log = self.gc_log;
         let asm = &mut self.asm;
-        let labels = Labels::new(|| asm.new_label(), map, alloc, backend).with_timing(gc_log);
+        let park = asm.new_label();
+        let hooks = WorkerHooks {
+            spawn: asm.new_label(),
+            spawn_reclaimer: asm.new_label(),
+            park,
+            park_reclaimer: park,
+            relax: asm.new_label(),
+        };
+        let mut labels = Labels::new(|| asm.new_label(), map, alloc, backend)
+            .with_timing(gc_log)
+            .with_worker(hooks, || asm.new_label());
+        labels.verify_heap = self.gc_verify;
+        labels.pause_samples = self.gc_pause_samples;
+        let mutators = self
+            .box_mutable_captures
+            .then(|| mutators::Mutators::new(asm));
+        if let Some(threads) = mutators {
+            labels.mutators = Some(threads.hooks);
+        }
         let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
         let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
         let data = Data {
@@ -72,15 +96,27 @@ impl Emitter {
         self.gc_gen = Some(GenRuntime {
             labels,
             data,
+            mutators,
             wrapped,
         });
     }
 
-    /// Startup under the flag: map the generational runtime and the shadow
-    /// stack (the only legacy table still in use).
-    pub(super) fn emit_generational_startup(&mut self, shadow_stack: PortDataAddr) {
+    /// Startup under the flag: map the runtime and the mutator's shadow stack.
+    pub(super) fn emit_generational_startup(&mut self) {
         let startup = self.gen_labels().startup;
         PortableAsm::call_label(&mut self.asm, startup);
+        let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
+        if let Some(threads) = runtime.mutators {
+            threads.initialize_resume_event(&mut self.asm);
+        }
+        let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+            unreachable!("generational runtime pointer lives in __bss");
+        };
+        self.asm.load_data_address(Reg::X28, runtime);
+        self.asm.ldr_imm(Reg::X28, Reg::X28, 0);
+        self.asm
+            .mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
+        self.asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
         let bytes = (crate::gc_layout::GC_SHADOW_STACK_LEN * 8) as u64;
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.mov_imm64(Reg::X1, bytes);
@@ -92,11 +128,11 @@ impl Emitter {
         self.asm.svc_0x80();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
-        let PortDataAddr::Bss(cell) = shadow_stack else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X10, cell);
-        self.asm.str_imm(Reg::X0, Reg::X10, 0);
+        self.asm.str_imm(
+            Reg::X0,
+            Reg::X28,
+            production::thread_offsets().shadow as u32,
+        );
     }
 
     pub(super) fn gen_labels(&self) -> &Labels<Label> {
@@ -107,10 +143,133 @@ impl Emitter {
             .labels
     }
 
+    pub(super) fn gen_thread_spawn(&self) -> Option<Label> {
+        self.gc_gen.as_ref()?.mutators.map(|threads| threads.spawn)
+    }
+
+    pub(super) fn emit_gen_thread_join(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.branch(threads.join, BranchKind::Link);
+        }
+    }
+
+    pub(super) fn emit_gen_mutator_poll(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.push_frame_record();
+            self.asm.branch(threads.hooks.poll, BranchKind::Link);
+            self.asm.pop_frame_record();
+        }
+    }
+
+    pub(super) fn emit_gen_sleep_step(&mut self) {
+        if self.gen_thread_spawn().is_some() {
+            self.asm.mov_imm64(Reg::X0, 1000);
+            self.emit_gen_native_import(ImportSymbol::Usleep);
+        }
+    }
+
+    pub(super) fn emit_gen_string_write(&mut self, fd: Reg) -> bool {
+        let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) else {
+            return false;
+        };
+        self.asm.mov_reg(Reg::X1, fd);
+        self.asm.push_frame_record();
+        self.asm.branch(threads.heap_write, BranchKind::Link);
+        self.asm.pop_frame_record();
+        true
+    }
+
+    /// Syscall whose arguments and live temporary values are native or rooted.
+    pub(super) fn emit_gen_native_syscall(&mut self) {
+        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
+            self.asm.push_frame_record();
+            self.asm.branch(threads.block, BranchKind::Link);
+            self.asm.svc_0x80();
+            self.asm.push(Reg::X10);
+            self.asm.word(0xd53b_420a); // mrs x10, nzcv
+            self.asm.push(Reg::X10);
+            self.asm.branch(threads.unblock, BranchKind::Link);
+            self.asm.pop(Reg::X10);
+            self.asm.word(0xd51b_420a); // msr nzcv, x10
+            self.asm.pop(Reg::X10);
+            self.asm.pop_frame_record();
+        } else {
+            self.asm.svc_0x80();
+        }
+    }
+
+    /// A native call with stack-backed arguments may run while the
+    /// mutator is outside the managed heap.
+    pub(super) fn emit_gen_native_import(&mut self, symbol: ImportSymbol) {
+        self.asm.push_frame_record();
+        let threads = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators);
+        if let Some(threads) = threads {
+            self.asm.branch(threads.block, BranchKind::Link);
+        }
+        self.asm.call_import(symbol);
+        if let Some(threads) = threads {
+            self.asm.branch(threads.unblock, BranchKind::Link);
+        }
+        self.asm.pop_frame_record();
+    }
+
+    /// File operations can sleep. Copy their pathname arguments out of
+    /// the managed heap before publishing the blocked state.
+    pub(super) fn emit_path_syscall(&mut self, syscall: u16, paths: &[Reg]) {
+        if self.gen_thread_spawn().is_none() {
+            self.asm.mov_imm64(Reg::X16, u64::from(syscall));
+            self.asm.svc_0x80();
+            return;
+        }
+        // XNU's MAXLONGPATHLEN includes the final NUL. Reserve the stack
+        // space in chunks that fit the AArch64 immediate form.
+        const PATH_BYTES: u32 = 8192;
+        const STACK_CHUNK: u32 = 2048;
+        const ENAMETOOLONG: u64 = 63;
+        let chunks = paths.len() as u32 * PATH_BYTES / STACK_CHUNK;
+        for _ in 0..chunks {
+            self.asm.sub_sp_imm(STACK_CHUNK);
+        }
+        let too_long = self.asm.new_label();
+        let finished = self.asm.new_label();
+        self.asm.add_reg_sp_imm(Reg::X8, 0);
+        self.asm.mov_imm64(Reg::X11, u64::from(PATH_BYTES));
+        for (index, &path) in paths.iter().enumerate() {
+            if index != 0 {
+                self.asm.add_reg(Reg::X8, Reg::X8, Reg::X11);
+            }
+            self.asm.mov_imm64(Reg::X9, 0);
+            let copy = self.asm.new_label();
+            let ready = self.asm.new_label();
+            self.asm.bind(copy);
+            self.asm.ldrb_reg_offset(Reg::X10, path, Reg::X9);
+            self.asm.strb_reg_offset(Reg::X10, Reg::X8, Reg::X9);
+            self.asm.branch(ready, BranchKind::CompareZero(Reg::X10));
+            self.asm.add_reg_imm(Reg::X9, Reg::X9, 1);
+            self.asm.cmp_reg(Reg::X9, Reg::X11);
+            self.asm
+                .branch(copy, BranchKind::Conditional(super::Cond::Ne));
+            self.asm.branch(too_long, BranchKind::Unconditional);
+            self.asm.bind(ready);
+            self.asm.mov_reg(path, Reg::X8);
+        }
+        self.asm.mov_imm64(Reg::X16, u64::from(syscall));
+        self.emit_gen_native_syscall();
+        self.asm.branch(finished, BranchKind::Unconditional);
+        self.asm.bind(too_long);
+        self.asm.mov_imm64(Reg::X0, ENAMETOOLONG);
+        self.asm.cmp_x0_zero(); // carry set, as on a failed Darwin syscall
+        self.asm.bind(finished);
+        for _ in 0..chunks {
+            self.asm.add_sp_imm(STACK_CHUNK);
+        }
+    }
+
     /// The heap-field load under the flag: x8 = field address, x0 = the
     /// loaded word on entry and the payload address on exit.
     pub(super) fn emit_generational_field_load(&mut self) {
         self.asm.ldr_imm(Reg::X0, Reg::X8, 0);
+        self.asm.atomic_fence();
         let wrapper = self.barrier_trampoline_label();
         self.asm.push_frame_record();
         self.asm.branch(wrapper, super::BranchKind::Link);
@@ -122,7 +281,7 @@ impl Emitter {
     /// a megabyte buffer is larger than a generational page, and no managed
     /// address should reach the kernel -- then only the bytes read are
     /// copied into the result string and the mapping is released.
-    pub(super) fn emit_generational_read_fd_to_string(&mut self, cap: u64) {
+    pub(super) fn emit_generational_read_fd_to_string(&mut self, cap: u64, close_fd: bool) {
         let map = self.gen_labels().map;
         self.asm.push(Reg::X0); // fd
         self.asm.mov_imm64(Reg::X5, cap);
@@ -137,20 +296,40 @@ impl Emitter {
         self.asm.pop(Reg::X3); // fd
         self.asm.push(Reg::X0); // buffer
         self.asm.push(Reg::X3);
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.asm.mov_reg(Reg::X0, Reg::X3);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.push(Reg::X0); // bytes read so far
+        let read = self.asm.new_label();
+        let read_done = self.asm.new_label();
+        self.asm.bind(read);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
         self.asm.mov_imm64(Reg::X2, cap);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
+        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X2));
+        self.asm.ldr_imm(Reg::X0, Reg::X4, 16);
+        self.asm.ldr_imm(Reg::X1, Reg::X4, 32);
+        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
         self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_READ));
-        self.asm.svc_0x80();
+        self.emit_gen_native_syscall();
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
+        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
+        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
+        self.asm.str_imm(Reg::X3, Reg::X4, 0);
+        self.asm.branch(read, BranchKind::Unconditional);
+        self.asm.bind(read_done);
+        self.asm.pop(Reg::X0); // bytes read
         self.asm.pop(Reg::X3); // fd
         self.asm.push(Reg::X0); // bytes read
-        self.asm.mov_reg(Reg::X0, Reg::X3);
-        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_CLOSE));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+        if close_fd {
+            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_CLOSE));
+            self.emit_gen_native_syscall();
+            self.asm
+                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+        }
         self.asm.pop(Reg::X2);
         self.asm.push(Reg::X2);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept
@@ -169,63 +348,134 @@ impl Emitter {
 
     /// `--gc-log`: publish/verify, then one line of runtime statistics.
     pub(super) fn emit_generational_log_report(&mut self) {
-        let verify = self.gen_labels().verify;
         let PortDataAddr::Bss(cell) = self.gc_gen.as_ref().expect("prepared").data.runtime else {
             unreachable!("the runtime cell lives in __bss");
         };
-        PortableAsm::call_label(&mut self.asm, verify);
-        let stats = production::stat_offsets();
-        self.asm
-            .emit_write_rodata(super::STDERR_FD, b"gc[generational]:");
-        for (name, offset) in [
-            (&b" collections="[..], stats.collections),
-            (&b" full_collections="[..], stats.full_collections),
-            (&b" healed="[..], stats.healed),
-            (&b" promoted_bytes="[..], stats.promoted),
-            (&b" allocated_bytes="[..], stats.allocated_bytes),
-            (&b" pages_used="[..], stats.pages_used),
-            (&b" objects="[..], stats.objects),
-            (&b" published="[..], stats.published),
-            (&b" pauses="[..], stats.pauses),
-            (&b" max_pause_ns="[..], stats.pause_max),
-            (&b" total_pause_ns="[..], stats.pause_total),
-            (&b" pause_le_1us="[..], stats.pause_le_1us),
-            (&b" pause_le_10us="[..], stats.pause_le_10us),
-            (&b" pause_le_100us="[..], stats.pause_le_100us),
-            (&b" pause_le_1ms="[..], stats.pause_le_1ms),
-            (&b" pause_over_1ms="[..], stats.pause_over_1ms),
-            (&b" max_relocate_ns="[..], stats.pause_max_relocate),
-            (&b" max_quantum_ns="[..], stats.pause_max_quantum),
-        ] {
-            self.asm.emit_write_rodata(super::STDERR_FD, name);
+        self.emit_generational_verify();
+        let summarize = self.gen_labels().summarize_old_mark;
+        PortableAsm::call_label(&mut self.asm, summarize);
+        let (start, end) = production::log_delimiters(self.gc_log_json);
+        self.asm.emit_write_rodata(super::STDERR_FD, start);
+        for (name, offset, invert) in production::log_fields(self.gc_log_json) {
+            self.asm
+                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
             self.asm.load_data_address(Reg::X0, cell);
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
             PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
-            self.asm.sub_sp_imm(32);
-            self.asm.emit_int_digits(false);
-            self.asm.add_reg_sp_imm(Reg::X2, 32);
-            self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-            self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
-            self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
-            self.asm.svc_0x80();
-            self.asm.add_sp_imm(32);
+            if invert {
+                let none = self.asm.new_label();
+                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+                self.asm.mov_imm64(Reg::X1, u64::MAX);
+                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.bind(none);
+            }
+            self.emit_gc_stat_digits();
         }
-        self.asm.emit_write_rodata(super::STDERR_FD, b"\n");
+        self.asm.emit_write_rodata(super::STDERR_FD, end);
+        if self.gc_pause_samples {
+            use production::{
+                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+                park_sample_offsets, pause_sample_offsets,
+            };
+            self.emit_generational_timing_samples(
+                cell,
+                pause_sample_offsets(),
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+            );
+            self.emit_generational_timing_samples(
+                cell,
+                park_sample_offsets(),
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+            );
+        }
+    }
+
+    fn emit_gc_stat_digits(&mut self) {
+        self.asm.sub_sp_imm(32);
+        self.asm.emit_int_digits(false);
+        self.asm.add_reg_sp_imm(Reg::X2, 32);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+        self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
+        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
+        self.asm.svc_0x80();
+        self.asm.add_sp_imm(32);
+    }
+
+    fn emit_generational_timing_samples(
+        &mut self,
+        cell: super::DataLabel,
+        (samples, len): (i32, i32),
+        fields: [&[u8]; 2],
+    ) {
+        use production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
+        let fd = super::STDERR_FD;
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.push(Reg::X19);
+        self.asm.push(Reg::X20);
+        self.asm.load_data_address(Reg::X19, cell);
+        self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
+        self.asm.ldr_imm(Reg::X20, Reg::X19, len as u32);
+        self.asm.mov_imm64(Reg::X1, samples as u64);
+        self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
+        self.asm.bind(next);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
+        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+            self.asm.emit_write_rodata(fd, prefix);
+            self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
+            self.emit_gc_stat_digits();
+        }
+        self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
+        self.asm
+            .add_reg_imm(Reg::X19, Reg::X19, PAUSE_SAMPLE_BYTES as u32);
+        self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.pop(Reg::X20);
+        self.asm.pop(Reg::X19);
+    }
+
+    pub(super) fn emit_generational_verify(&mut self) {
+        let verify = self.gen_labels().verify;
+        PortableAsm::call_label(&mut self.asm, verify);
     }
 
     /// Emit the runtime, the Darwin mapping leaf and the root hook.
-    pub(super) fn emit_generational_runtime(
-        &mut self,
-        shadow_stack: PortDataAddr,
-        shadow_top: PortDataAddr,
-    ) {
+    pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let l = &runtime.labels;
         emit_map(&mut self.asm, l.map);
+        if let Some(hooks) = l.worker_hooks() {
+            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap());
+            emit_worker_spawn(
+                &mut self.asm,
+                hooks.spawn_reclaimer,
+                l.reclaim_worker_entry().unwrap(),
+            );
+            emit_worker_wait(&mut self.asm, hooks);
+        }
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
-        emit_root_hook(&mut self.asm, l, shadow_stack, shadow_top);
+        if let Some(threads) = runtime.mutators {
+            mutators::emit_protocol(&mut self.asm, threads, l, runtime.data.runtime);
+            mutators::emit_spawn(&mut self.asm, threads, l, runtime.data.runtime);
+            mutators::emit_roots(&mut self.asm, l);
+            mutators::emit_heap_write(
+                &mut self.asm,
+                threads,
+                self.shadow_push_label.expect("mutator shadow push"),
+                self.shadow_pop_label.expect("mutator shadow pop"),
+            );
+        } else {
+            let offsets = production::thread_offsets();
+            emit_root_hook(
+                &mut self.asm,
+                l,
+                PortDataAddr::Mutator(offsets.shadow as u32),
+                PortDataAddr::Mutator(offsets.shadow_top as u32),
+            );
+        }
         let mut flags = FlagAsm(&mut self.asm);
         production::emit(
             &mut flags,
@@ -233,9 +483,83 @@ impl Emitter {
             &runtime.data,
             super::STDERR_FD,
             self.gc_stress,
+            self.gc_pre_touch,
         );
         self.gc_gen = Some(runtime);
     }
+}
+
+fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {
+    // spawn() -> 1 on success, 0 on failure. libSystem owns the worker's
+    // stack. The callback loads the runtime itself and stays in its loop
+    // until the process exits.
+    asm.bind(spawn);
+    asm.push_frame_record();
+    asm.push(Reg::X3);
+    asm.sub_sp_imm(16);
+    asm.add_reg_sp_imm(Reg::X0, 0); // pthread_t output
+    asm.mov_imm64(Reg::X1, 0); // default attributes
+    asm.branch(entry, BranchKind::Address(Reg::X2));
+    asm.mov_imm64(Reg::X3, 0); // unused callback argument
+    asm.call_import(ImportSymbol::PthreadCreate);
+    asm.word(0x2a00_03e0); // mov w0, w0: int result
+    let failed = asm.new_label();
+    asm.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    asm.mov_imm64(Reg::X0, 1);
+    let started = asm.new_label();
+    asm.branch(started, BranchKind::Unconditional);
+    asm.bind(failed);
+    asm.mov_imm64(Reg::X0, 0);
+    asm.bind(started);
+    asm.add_sp_imm(16);
+    asm.pop(Reg::X3);
+    asm.pop_frame_record();
+    asm.ret();
+}
+
+fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
+    // park(sequence, expected): return promptly if the work sequence has
+    // already changed. No wake syscall is needed on the mutator path.
+    asm.bind(hooks.park);
+    asm.atomic_load_acquire(P::V0, P::V7);
+    asm.cmp_reg(Reg::X0, Reg::X4);
+    let ready = asm.new_label();
+    asm.branch(ready, BranchKind::Conditional(Cond::Ne));
+    asm.push_frame_record();
+    asm.mov_imm64(Reg::X0, 1000);
+    asm.call_import(ImportSymbol::Usleep);
+    asm.pop_frame_record();
+    asm.bind(ready);
+    asm.ret();
+
+    // relax is called from ticket-lock and copy loops with live registers.
+    let caller_saved = [
+        Reg::X0,
+        Reg::X1,
+        Reg::X2,
+        Reg::X3,
+        Reg::X4,
+        Reg::X5,
+        Reg::X6,
+        Reg::X7,
+        Reg::X8,
+        Reg::X9,
+        Reg::X10,
+        Reg::X11,
+        Reg::X12,
+        Reg::X16,
+    ];
+    asm.bind(hooks.relax);
+    asm.push_frame_record();
+    for reg in caller_saved {
+        asm.push(reg);
+    }
+    asm.call_import(ImportSymbol::SchedYield);
+    for reg in caller_saved.into_iter().rev() {
+        asm.pop(reg);
+    }
+    asm.pop_frame_record();
+    asm.ret();
 }
 
 /// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
@@ -290,9 +614,15 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.ret();
 }
 
-/// `literals`: every shadow-stack entry is the address of a slot holding a
-/// payload address (or null); forward each referent in place. Called from
-/// `collect` with x3 = runtime, which `forward_cell_entry` preserves.
+/// Count entries walked by the stop-time shadow hook. X3 is the runtime.
+fn count_shadow_roots(a: &mut Assembler, roots: Reg) {
+    let offset = production::shadow_roots_visited_offset();
+    a.ldr_imm(Reg::X2, Reg::X3, offset);
+    a.add_reg(Reg::X2, Reg::X2, roots);
+    a.str_imm(Reg::X2, Reg::X3, offset);
+}
+
+/// `literals`: process each raw shadow slot in place, with X3 = runtime.
 fn emit_root_hook(
     asm: &mut Assembler,
     l: &Labels<Label>,
@@ -303,6 +633,11 @@ fn emit_root_hook(
     let lp = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(l.literals);
+    if l.timing_enabled() {
+        a.mov_data_addr(P::V1, shadow_top);
+        a.load_ptr_disp32(P::V1, P::V1, 0);
+        count_shadow_roots(a, Reg::X1);
+    }
     PortableAsm::mov_imm64(a, P::V0, 0);
     a.bind_text_label(lp);
     a.mov_data_addr(P::V1, shadow_top);
@@ -338,6 +673,23 @@ impl FlagAsm<'_> {
         if !Self::is_frame(r) {
             self.0.test_reg_reg(r, r);
         }
+    }
+    fn update_shared(&mut self, base: P, offset: i32, value: Option<P>, scratch: P) {
+        let a = &mut self.0;
+        let base = super::port_reg(base);
+        let scratch = super::port_reg(scratch);
+        let retry = a.new_label();
+        a.mov_imm64(Reg::X10, offset as u64);
+        a.add_reg(Reg::X10, base, Reg::X10);
+        a.bind(retry);
+        a.word(0xc85f_fc00 | (10 << 5) | scratch as u32); // ldaxr
+        if let Some(value) = value {
+            a.add_reg(scratch, scratch, super::port_reg(value));
+        } else {
+            a.add_reg_imm(scratch, scratch, 1);
+        }
+        a.word(0xc800_fc00 | (11 << 16) | (10 << 5) | scratch as u32); // stlxr
+        a.branch(retry, BranchKind::CompareNonZero(Reg::X11));
     }
 }
 
@@ -398,9 +750,34 @@ impl PortableAsm for FlagAsm<'_> {
     }
     fn load_ptr_disp32(&mut self, dst: P, base: P, disp: i32) {
         self.0.load_ptr_disp32(dst, base, disp);
+        // The shared collector originally relied on x86 load/store ordering.
+        // Order its ordinary qword reads too, including forwarding words and
+        // worker control fields. Stronger fences also keep plain accesses to
+        // interior fields valid when their addresses are unaligned.
+        self.0.atomic_fence();
     }
     fn store_ptr_disp32(&mut self, base: P, disp: i32, src: P) {
+        self.0.atomic_fence();
         self.0.store_ptr_disp32(base, disp, src);
+    }
+    fn store_private_word(&mut self, base: P, disp: i32, src: P) {
+        self.0.store_ptr_disp32(base, disp, src);
+    }
+    fn mutator_uses_tls(&self) -> bool {
+        true
+    }
+    fn load_mutator_word(&mut self, dst: P, _runtime: P, _shared: i32, local: i32) {
+        self.0.ldr_imm(super::port_reg(dst), Reg::X28, local as u32);
+    }
+    fn store_mutator_word(&mut self, _runtime: P, _shared: i32, local: i32, src: P) {
+        self.0.str_imm(super::port_reg(src), Reg::X28, local as u32);
+    }
+    fn add_shared_word(&mut self, base: P, disp: i32, value: P, scratch: P) {
+        assert_ne!(scratch, value);
+        self.update_shared(base, disp, Some(value), scratch);
+    }
+    fn increment_shared_word(&mut self, base: P, disp: i32, scratch: P) {
+        self.update_shared(base, disp, None, scratch);
     }
     fn atomic_load_acquire(&mut self, dst: P, address: P) {
         self.0.atomic_load_acquire(dst, address);

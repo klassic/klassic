@@ -2,13 +2,1607 @@
 //! emitted runtime.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::Counter;
+use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
+    emit_full_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
+    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+};
+use crate::portable_asm::PortableAsm;
 
 const A: u32 = 0;
 const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {
+    use crate::gc_codegen::production::test_support::emit_object_identity;
+    use crate::portable_asm::Reg as R;
+
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    const HANDLE: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.set_scalar(Src::Raw(A), 0, 99);
+        h.set_scalar(Src::Raw(A), (BYTES / 8 - 1) as u32, 77);
+        h.report("dead_address", |h| h.value(Src::Raw(A)));
+        h.report("dead_id", |h| {
+            h.value(Src::Raw(A));
+            emit_object_identity(h.g);
+        });
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(HANDLE);
+        h.alloc(1, BYTES, B);
+        h.set_scalar(Src::Raw(B), 0, 42);
+        h.root(B);
+        for _ in 0..2 {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+        h.alloc(1, BYTES, C);
+        h.report("reused_address", |h| h.value(Src::Raw(C)));
+        h.report("reused_id", |h| {
+            h.value(Src::Raw(C));
+            emit_object_identity(h.g);
+        });
+        for (name, object, word) in [
+            ("first_word", Src::Raw(C), 0),
+            ("last_word", Src::Raw(C), (BYTES / 8 - 1) as i32),
+            ("live_word", Src::Root(B), 0),
+        ] {
+            h.report(name, |h| {
+                h.value(object);
+                h.g.load_ptr_disp32(R::V0, R::V0, word * 8);
+            });
+        }
+        h.report("dead_weak", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report_counter("full", Counter::FullCollections);
+        // C is now dead and makes the same address eligible once more.
+        // A Full flip must empty that pool before this size is requested.
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.alloc(1, BYTES, C);
+        h.report("post_full_address", |h| h.value(Src::Raw(C)));
+        h.report_counter("after_full", Counter::FullCollections);
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("reused_address"), output.get("dead_address"));
+    assert_ne!(output.get("reused_id"), output.get("dead_id"));
+    assert_eq!(output.get("first_word"), 0);
+    assert_eq!(output.get("last_word"), 0);
+    assert_eq!(output.get("live_word"), 42);
+    assert_eq!(output.get("dead_weak"), 0);
+    assert_eq!(output.get("full"), 0);
+    assert_eq!(output.get("after_full"), 1);
+    assert_ne!(output.get("post_full_address"), output.get("dead_address"));
+}
+
+#[test]
+fn a_dead_old_extent_can_supply_three_smaller_allocations() {
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    // The middle object's 32-byte header straddles a page boundary.
+    const PART: u64 = HEAP_PAGE_BYTES * 2 - HEADER - 16;
+    const FOOTPRINT: u64 = PART + HEADER;
+    const HANDLE: u32 = 4;
+    const LIVE: u32 = 5;
+    const PARTS: [(u32, &str, &str, &str); 3] = [
+        (A, "tail", "tail_zero", "tail_value"),
+        (B, "middle", "middle_zero", "middle_value"),
+        (C, "head", "head_zero", "head_value"),
+    ];
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        fn mark_and_reclaim(h: &mut H) {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+
+        let mut h = H::begin(g);
+        h.alloc(1, FOOTPRINT * 3 - HEADER, A);
+        h.report("dead_address", |h| h.value(Src::Raw(A)));
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(HANDLE);
+        for index in 0..3 {
+            h.set_scalar(Src::Raw(A), ((index * FOOTPRINT + PART) / 8 - 1) as u32, 99);
+        }
+        h.alloc(1, PART, LIVE);
+        h.set_scalar(Src::Raw(LIVE), 0, 42);
+        h.root(LIVE);
+        mark_and_reclaim(&mut h);
+
+        for (slot, addr, zero, _) in PARTS {
+            h.alloc(1, PART, slot);
+            h.report(addr, |h| h.value(Src::Raw(slot)));
+            h.report(zero, |h| h.load(Src::Raw(slot), (PART / 8 - 1) as u32));
+            h.set_scalar(Src::Raw(slot), 0, 100 + u64::from(slot));
+            h.root(slot);
+            mark_and_reclaim(&mut h);
+        }
+        h.report_counter("full_before", Counter::FullCollections);
+        h.report("dead_weak", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        for (slot, _, _, value) in PARTS {
+            h.report(value, |h| h.load(Src::Root(slot), 0));
+        }
+        h.report("neighbor_value", |h| h.load(Src::Root(LIVE), 0));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        for (index, (slot, addr, zero, value)) in PARTS.into_iter().enumerate() {
+            let expected = output.get("dead_address") + (2 - index as i64) * FOOTPRINT as i64;
+            assert_eq!(output.get(addr), expected, "{}", output.text());
+            assert_eq!(output.get(zero), 0, "{}", output.text());
+            assert_eq!(
+                output.get(value),
+                100 + i64::from(slot),
+                "{}",
+                output.text()
+            );
+        }
+        assert_eq!(output.get("neighbor_value"), 42);
+        assert_eq!(output.get("dead_weak"), 0);
+        assert_eq!(output.get("full_before"), 0);
+    }
+}
+
+#[test]
+fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    // The right header begins 16 bytes before a page boundary.
+    const PART: u64 = HEAP_PAGE_BYTES * 2 - HEADER - 16;
+    const COMBINED: u64 = PART * 2 + HEADER;
+    const LEFT_WEAK: u32 = 4;
+    const RIGHT_WEAK: u32 = 5;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        for (object, weak, address) in [
+            (A, LEFT_WEAK, "left_address"),
+            (B, RIGHT_WEAK, "right_address"),
+        ] {
+            h.alloc(1, PART, object);
+            h.set_scalar(Src::Raw(object), 0, 99);
+            h.set_scalar(Src::Raw(object), (PART / 8 - 1) as u32, 77);
+            h.report(address, |h| h.value(Src::Raw(object)));
+            h.value(Src::Raw(object));
+            h.g.call_label(h.l.weak_new);
+            h.keep(weak);
+        }
+        h.alloc(1, PART, C);
+        h.set_scalar(Src::Raw(C), 0, 42);
+        h.root(C);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        h.alloc(1, COMBINED, A);
+        h.report("reused_address", |h| h.value(Src::Raw(A)));
+        for (name, word) in [
+            ("left_payload", 0),
+            ("former_header_size", PART / 8),
+            ("former_header_state", (PART + HEADER) / 8 - 1),
+            ("right_payload", COMBINED / 8 - 1),
+        ] {
+            h.report(name, |h| h.load(Src::Raw(A), word as u32));
+        }
+        for (weak, name) in [(LEFT_WEAK, "left_alive"), (RIGHT_WEAK, "right_alive")] {
+            h.report(name, |h| {
+                h.value(Src::Raw(weak));
+                h.g.call_label(h.l.weak_alive);
+            });
+        }
+        h.report_counter("full_before", Counter::FullCollections);
+        h.set_scalar(Src::Raw(A), (PART / 8) as u32, 113);
+        h.root(A);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("merged_value", |h| h.load(Src::Root(A), (PART / 8) as u32));
+        h.report("neighbor_value", |h| h.load(Src::Root(C), 0));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        assert_eq!(
+            output.get("right_address") - output.get("left_address"),
+            (PART + HEADER) as i64,
+        );
+        assert_eq!(
+            output.get("reused_address"),
+            output.get("left_address"),
+            "{}",
+            output.text()
+        );
+        for name in [
+            "left_payload",
+            "former_header_size",
+            "former_header_state",
+            "right_payload",
+            "left_alive",
+            "right_alive",
+            "full_before",
+        ] {
+            assert_eq!(output.get(name), 0, "{}", output.text());
+        }
+        assert_eq!(output.get("merged_value"), 113);
+        assert_eq!(output.get("neighbor_value"), 42);
+    }
+}
+
+#[test]
+fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
+    use crate::gc_codegen::production::test_support::emit_object_identity;
+
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const LARGE: u64 = HEAP_PAGE_BYTES * 2;
+    const SMALL: u64 = 64;
+    const HOLDER: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, validated: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, LARGE, A);
+        h.report("hole", |h| h.value(Src::Raw(A)));
+        h.alloc(1, SMALL, B);
+        h.set_scalar(Src::Raw(B), 0, 113);
+        h.set_scalar(Src::Raw(B), (SMALL / 8 - 1) as u32, 127);
+        h.root(B);
+        h.alloc(2, LARGE, HOLDER);
+        h.store(Src::Raw(HOLDER), 0, Src::Root(B), true);
+        h.root(HOLDER);
+        h.report("before_identity", |h| {
+            h.value(Src::Root(B));
+            emit_object_identity(h.g);
+        });
+
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        if validated != 0 {
+            h.mark_start();
+            h.drain_marks();
+            h.g.call_label(h.l.mark_finish);
+            h.g.call_label(h.l.reclaim_all);
+        }
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.report("promoted_marked", |h| h.marked(Src::Root(B)));
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        h.report("promoted", |h| h.value(Src::Root(B)));
+        h.report("first_word", |h| h.load(Src::Root(B), 0));
+        h.report("last_word", |h| {
+            h.load(Src::Root(B), (SMALL / 8 - 1) as u32)
+        });
+        h.report("after_identity", |h| {
+            h.value(Src::Root(B));
+            emit_object_identity(h.g);
+        });
+        h.report("holder_remapped", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(B))
+        });
+        h.alloc(1, LARGE - SMALL - HEADER, C);
+        h.report("prefix", |h| h.value(Src::Raw(C)));
+        h.set_scalar(Src::Raw(C), 0, 221);
+        h.root(C);
+        h.report_counter("full_before", Counter::FullCollections);
+
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("survivor_after_full", |h| h.load(Src::Root(B), 0));
+        h.report("prefix_after_full", |h| h.load(Src::Root(C), 0));
+        h.report("holder_after_full", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(B))
+        });
+    }
+
+    for (validated, discard) in [(0, false), (0, true), (1, false), (1, true)] {
+        let output = super::observe(super::run_configured(
+            probe, validated, false, true, discard,
+        ));
+        assert_eq!(
+            output.get("promoted_marked"),
+            validated as i64,
+            "{}",
+            output.text()
+        );
+        assert_eq!(
+            output.get("promoted"),
+            output.get("hole") + (LARGE - SMALL) as i64,
+            "{}",
+            output.text()
+        );
+        assert_eq!(
+            output.get("prefix"),
+            output.get("hole"),
+            "{}",
+            output.text()
+        );
+        assert_eq!(output.get("before_identity"), output.get("after_identity"));
+        assert_eq!(output.get("first_word"), 113);
+        assert_eq!(output.get("last_word"), 127);
+        assert_eq!(output.get("holder_remapped"), 1);
+        assert_eq!(output.get("full_before"), 0);
+        assert_eq!(output.get("survivor_after_full"), 113);
+        assert_eq!(output.get("prefix_after_full"), 221);
+        assert_eq!(output.get("holder_after_full"), 1);
+    }
+}
+
+#[test]
+fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
+    const DEAD: u64 = HEAP_PAGE_BYTES * 4;
+    const LIVE: u64 = HEAP_PAGE_BYTES * 2;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, DEAD, A);
+        h.report("dead", |h| h.value(Src::Raw(A)));
+        h.alloc(1, LIVE, B);
+        h.set_scalar(Src::Raw(B), 0, 153);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        emit_full_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("moved", |h| h.value(Src::Root(B)));
+        h.report("value", |h| h.load(Src::Root(B), 0));
+        h.report_counter("full", Counter::FullCollections);
+    }
+
+    let output = super::observe(super::run_output(probe, 0, false, true));
+    let source_hole = output.get("dead");
+    assert!(
+        !(source_hole..source_hole + DEAD as i64).contains(&output.get("moved")),
+        "{}",
+        output.text()
+    );
+    assert_eq!(output.get("value"), 153);
+    assert_eq!(output.get("full"), 1);
+}
+
+#[test]
+fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
+    const MIB: u64 = 1024 * 1024;
+    const LATE_HOLDER: u32 = 4;
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 31 * MIB, A);
+        h.set_scalar(Src::Raw(A), 0, 149);
+        h.root(A);
+        h.report("live_before", |h| h.value(Src::Root(A)));
+        h.alloc(1, 25 * MIB, B);
+        h.report("old_tail", |h| h.value(Src::Raw(B)));
+        h.set_scalar(Src::Raw(B), 0, 251);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+
+        if mode == 0 {
+            // Young's footprint exceeds the original 8 MiB Old headroom.
+            h.repeat(100, |h| h.alloc(1, 96 * 1024, C));
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.report_counter("young_footprint", Counter::YoungFromBytes);
+        } else if mode == 2 {
+            // A later live object turns the prepared tail into an interior
+            // hole before the new request reaches the slow path.
+            h.alloc(2, MIB, LATE_HOLDER);
+            h.store(Src::Raw(LATE_HOLDER), 0, Src::Root(A), true);
+            h.root(LATE_HOLDER);
+        }
+        // This request fits neither the original tail room nor the cleared
+        // extent by itself. Bumping from their combined start can fit it.
+        h.alloc(1, 30 * MIB, C);
+        h.report("new_allocation", |h| h.value(Src::Raw(C)));
+        h.report("initial_word", |h| h.load(Src::Raw(C), 0));
+        h.root(C);
+        h.report("live_after", |h| h.value(Src::Root(A)));
+        h.report("live_value", |h| h.load(Src::Root(A), 0));
+        h.report("old_weak", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report_counter("full", Counter::FullCollections);
+        if mode == 2 {
+            h.report("late_holder_edge", |h| {
+                h.field_is(Src::Root(LATE_HOLDER), 0, Src::Root(A))
+            });
+        }
+    }
+
+    for mode in [0, 1, 2] {
+        let output = super::observe(super::run_configured(probe, mode, false, true, true));
+        if mode == 0 {
+            assert!(
+                output.get("young_footprint") > (8 * MIB) as i64,
+                "{}",
+                output.text()
+            );
+        }
+        if mode == 2 {
+            assert_eq!(output.get("full"), 1, "{}", output.text());
+            assert_eq!(output.get("late_holder_edge"), 1);
+            assert_ne!(output.get("old_tail"), output.get("new_allocation"));
+        } else {
+            assert_eq!(output.get("full"), 0, "{}", output.text());
+            assert_eq!(output.get("live_before"), output.get("live_after"));
+            assert_eq!(output.get("old_tail"), output.get("new_allocation"));
+        }
+        assert_eq!(output.get("live_value"), 149);
+        assert_eq!(output.get("initial_word"), 0);
+        assert_eq!(output.get("old_weak"), 0);
+    }
+}
+
+#[test]
+fn old_reuse_discards_a_newly_prepared_extent_again() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const BYTES: u64 = HEAP_PAGE_BYTES * 2;
+        const POOL_SIZE: u32 = 16;
+        fn mark_and_reclaim(h: &mut H) {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        }
+
+        let mut h = H::begin(g);
+        for _ in 0..=POOL_SIZE {
+            h.alloc(1, BYTES, A);
+            // Live objects keep the dead extents separate and fill the pool.
+            h.alloc(1, BYTES, B);
+            h.root(B);
+        }
+        mark_and_reclaim(&mut h);
+        h.report_counter("initial_discard", Counter::DiscardedDeadOldBytes);
+
+        // Consume and keep the earlier candidates. The first mark discarded
+        // the final extent's continuation even though the pool was full.
+        for slot in 0..POOL_SIZE {
+            h.alloc(1, BYTES, slot);
+            h.root(slot);
+        }
+        mark_and_reclaim(&mut h);
+        h.report_counter("later_discard", Counter::DiscardedDeadOldBytes);
+    }
+    let output = super::run_with_discard(probe);
+    let initial = output.get("initial_discard");
+    let later = output.get("later_discard");
+    assert!(initial >= HEAP_PAGE_BYTES as i64 * 17);
+    assert_eq!(later - initial, HEAP_PAGE_BYTES as i64);
+}
+
+#[test]
+fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
+    const DEAD_HANDLE: u32 = 4;
+    const LIVE_HANDLE: u32 = 5;
+    const NEW_HANDLE: u32 = 6;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(DEAD_HANDLE);
+        h.alloc(2, 16, B);
+        h.root(B);
+        h.value(Src::Root(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(LIVE_HANDLE);
+        h.mark_start();
+        h.drain_marks();
+        emit_mark_validation(h.g);
+        h.report_counter("before_sweep", Counter::WeakCleared);
+        h.report("dead_alive", |h| {
+            h.value(Src::Raw(DEAD_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.report("dead_get", |h| {
+            h.value(Src::Raw(DEAD_HANDLE));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("live_alive", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.alloc(2, 16, C);
+        h.root(C);
+        h.value(Src::Root(C));
+        h.g.call_label(h.l.weak_new);
+        h.keep(NEW_HANDLE);
+        h.report("born_after_mark", |h| {
+            h.value(Src::Raw(NEW_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        emit_collection(h.g, &h.l);
+        h.report("live_get_during_relocation", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("live_alive_after_heal", |h| {
+            h.value(Src::Raw(LIVE_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+        h.settle();
+        h.report_counter("after_sweep", Counter::WeakCleared);
+        h.report("new_after_sweep", |h| {
+            h.value(Src::Raw(NEW_HANDLE));
+            h.g.call_label(h.l.weak_alive);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("before_sweep"), 0);
+    assert_eq!(output.get("dead_alive"), 0);
+    assert_eq!(output.get("dead_get"), 0);
+    assert_eq!(output.get("live_alive"), 1);
+    assert_eq!(output.get("born_after_mark"), 1);
+    assert_ne!(output.get("live_get_during_relocation"), 0);
+    assert_eq!(output.get("live_alive_after_heal"), 1);
+    assert_eq!(output.get("after_sweep"), 1);
+    assert_eq!(output.get("new_after_sweep"), 1);
+}
+
+#[test]
+fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, HEAP_PAGE_BYTES + 64, A);
+        h.alloc(1, 16, B);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        h.g.call_label(h.l.mark_finish);
+        h.g.call_label(h.l.reclaim_all);
+        h.report_counter("cycles_after_sweep", Counter::MarkCycles);
+        h.report("old_first_mark", |h| h.marked(Src::Root(A)));
+        h.report("young_first_mark", |h| h.marked(Src::Root(B)));
+
+        h.mark_start();
+        h.report_counter("cycles_on_restart", Counter::MarkCycles);
+        h.report("old_before_revisit", |h| h.marked(Src::Root(A)));
+        h.report("young_before_revisit", |h| h.marked(Src::Root(B)));
+        h.drain_marks();
+        h.report("old_second_mark", |h| h.marked(Src::Root(A)));
+        h.report("young_second_mark", |h| h.marked(Src::Root(B)));
+        h.report_counter("no_relocation", Counter::Collections);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("cycles_after_sweep"), 1);
+    assert_eq!(output.get("old_first_mark"), 1);
+    assert_eq!(output.get("young_first_mark"), 1);
+    assert_eq!(output.get("cycles_on_restart"), 2);
+    assert_eq!(output.get("old_before_revisit"), 0);
+    assert_eq!(output.get("young_before_revisit"), 0);
+    assert_eq!(output.get("old_second_mark"), 1);
+    assert_eq!(output.get("young_second_mark"), 1);
+    assert_eq!(output.get("no_relocation"), 0);
+}
+
+#[test]
+fn reusing_a_young_half_invalidates_its_marks_during_the_same_old_trace() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, HEAP_PAGE_BYTES + 64, A);
+        h.alloc(2, 8192, B);
+        h.value(Src::Raw(B));
+        h.keep(B_AGAIN);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.mark_step(3); // Both roots are marked, and the Young object is partial.
+        h.report("young_before_flip", |h| h.marked(Src::Raw(B_AGAIN)));
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report("young_copy_mark", |h| h.marked(Src::Root(B)));
+        emit_collection(h.g, &h.l);
+        h.report_counter("same_mark_cycle", Counter::MarkCycles);
+        h.report_counter("mark_still_active", Counter::MarkActive);
+        h.report("reused_half_mark", |h| h.marked(Src::Raw(B_AGAIN)));
+        h.report("old_mark_after_two_flips", |h| h.marked(Src::Root(A)));
+        h.settle();
+        h.report("promoted_mark", |h| h.marked(Src::Root(B)));
+        h.report("promoted", |h| h.is_old(Src::Root(B)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("young_before_flip"), 1);
+    assert_eq!(output.get("young_copy_mark"), 1);
+    assert_eq!(output.get("same_mark_cycle"), 1);
+    assert_eq!(output.get("mark_still_active"), 1);
+    assert_eq!(output.get("reused_half_mark"), 0);
+    assert_eq!(output.get("old_mark_after_two_flips"), 1);
+    assert_eq!(output.get("promoted_mark"), 1);
+    assert_eq!(output.get("promoted"), 1);
+}
+
+#[test]
+fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
+    const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, PAYLOAD, A);
+        h.value(Src::Raw(A));
+        h.keep(B);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        h.report("first_mark", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+        h.report("span_end", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_span_end(h.g);
+        });
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.mark_start();
+        h.report("before_revisit", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+        h.report("prior_epoch_span", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_span_end(h.g);
+        });
+        h.drain_marks();
+        h.report("second_mark", |h| {
+            h.value(Src::Root(A));
+            emit_old_mark_page_bytes(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    let bytes = (PAYLOAD + size_of::<ObjectHeader>() as u64) as i64;
+    assert_eq!(output.get("first_mark"), bytes);
+    assert_eq!(output.get("span_end"), bytes);
+    assert_eq!(output.get("before_revisit"), 0);
+    assert_eq!(output.get("prior_epoch_span"), 0);
+    assert_eq!(output.get("second_mark"), bytes);
+}
+
+#[test]
+fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
+    use crate::portable_asm::Reg as R;
+
+    const PAGE: u64 = HEAP_PAGE_BYTES;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const DENSE: u32 = 4;
+    const SPARSE: u32 = 5;
+    const TIE: u32 = 6;
+    const OUTGOING: u32 = 7;
+
+    fn collect(h: &mut H) {
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+    }
+
+    fn promote(h: &mut H, bytes: u64, slot: u32) {
+        h.alloc(2, bytes, slot);
+        h.root(slot);
+        collect(h);
+        collect(h);
+    }
+
+    fn dead_extent(h: &mut H, footprint: u64) {
+        h.alloc(1, footprint - HEADER, C);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, PAGE + 16, A);
+        h.root(A);
+        // Page 1 has a small live header and the end of a live object
+        // owned by page 0. Page 9 has a live object that extends into
+        // page 10.
+        promote(&mut h, 16, B);
+        dead_extent(&mut h, 2 * PAGE - 2 * (HEADER + 16));
+        promote(&mut h, 128, DENSE);
+        dead_extent(&mut h, 2 * PAGE - (HEADER + 128));
+        promote(&mut h, 64, SPARSE);
+        // The unrooted extent's header shares the selected page.
+        dead_extent(&mut h, 2 * PAGE - (HEADER + 64));
+        h.value(Src::Raw(C));
+        h.keep(B_AGAIN);
+        promote(&mut h, 64, TIE);
+        dead_extent(&mut h, 3 * PAGE - (HEADER + 64) - 16);
+        promote(&mut h, 16, OUTGOING);
+
+        h.report_counter("before_mark", Counter::OldCandidatePage);
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report_counter("selected_page", Counter::OldCandidatePage);
+        h.report_counter("selected_bytes", Counter::OldCandidateLiveBytes);
+        h.report("start_selected", |h| {
+            h.value(Src::Root(SPARSE));
+            emit_old_candidate_start(h.g);
+        });
+        h.report("mark_cleared", |h| h.marked(Src::Root(SPARSE)));
+        h.report("dead_start_selected", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            emit_old_candidate_start(h.g);
+        });
+        h.report("sparse_offset", |h| {
+            h.value(Src::Root(SPARSE));
+            h.g.mov_reg_reg(R::V6, R::V0);
+            super::emit_field_bits(h.g);
+            h.g.mov_reg_reg(R::V0, R::V6);
+            h.g.shr_reg_imm8(R::V0, 16);
+        });
+        match mode {
+            0 => {
+                // Only the live span and the object behind it survive.
+                for _ in 0..4 {
+                    h.pop_root();
+                }
+                h.mark_start();
+                h.drain_marks();
+                collect(&mut h);
+            }
+            1 => h.alloc(1, PAGE, C),
+            2 => {
+                emit_full_collection(h.g, &h.l);
+                h.settle();
+                h.g.call_label(h.l.reclaim_all);
+            }
+            3 => {
+                // Reuse after validation also invalidates a snapshot
+                // that the page walk has yet to visit.
+                h.mark_start();
+                h.drain_marks();
+                emit_mark_validation(h.g);
+                h.alloc(1, PAGE, C);
+                collect(&mut h);
+            }
+            4 => {}
+            5 => emit_corrupt_old_candidate_start(h.g),
+            _ => unreachable!(),
+        }
+        h.report_counter("remaining_page", Counter::OldCandidatePage);
+        h.report_counter("remaining_bytes", Counter::OldCandidateLiveBytes);
+    }
+
+    for discard in [false, true] {
+        for mode in 0..5 {
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            assert_eq!(output.get("before_mark"), 0, "{}", output.text());
+            assert_eq!(
+                output.get("selected_page"),
+                output.get("sparse_offset") - HEADER as i64,
+                "{}",
+                output.text()
+            );
+            assert_eq!(output.get("selected_bytes"), (HEADER + 64) as i64);
+            assert_eq!(output.get("start_selected"), 1, "{}", output.text());
+            assert_eq!(output.get("mark_cleared"), 0, "{}", output.text());
+            assert_eq!(output.get("dead_start_selected"), 0, "{}", output.text());
+            let (page, bytes) = if mode == 4 {
+                (output.get("selected_page"), (HEADER + 64) as i64)
+            } else {
+                (0, 0)
+            };
+            assert_eq!(output.get("remaining_page"), page, "{}", output.text());
+            assert_eq!(output.get("remaining_bytes"), bytes, "{}", output.text());
+        }
+        let invalid = super::run_configured(probe, 5, false, true, discard);
+        let stderr = String::from_utf8_lossy(&invalid.stderr);
+        assert_eq!(invalid.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    }
+}
+
+#[test]
+fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
+    use crate::gc_codegen::production::test_support::{
+        emit_object_identity, emit_old_copy_lease_probe,
+    };
+    use crate::portable_asm::Reg as R;
+
+    const PAGE: u64 = HEAP_PAGE_BYTES;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    const HOLDER: u32 = 4;
+    const DEAD_HOLDER: u32 = 5;
+    const SOURCE: u32 = 6;
+    const FILLER: u32 = 7;
+    const BOUNDARY: u32 = 8;
+    const YOUNG_HOLDER: u32 = 9;
+    const CHILD: u32 = 10;
+    const WEAK: u32 = 11;
+    const REPLACEMENT: u32 = 12;
+    const EARLIER: u32 = 13;
+    const BEFORE: u32 = 14;
+    const SECOND: u32 = 15;
+    const SECOND_FILLER: u32 = 16;
+    const RAW_WORD: u32 = 17;
+    const DEAD_YOUNG: u32 = 18;
+    const DEAD_OLD_TARGET: u32 = 19;
+
+    fn collect(h: &mut H) {
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        if mode == 1 {
+            // This equally sparse page has an earlier address, but both
+            // cuts lie inside dead large objects. Prefer the usable page.
+            h.alloc(1, PAGE + 16, C);
+            h.alloc(2, 16, EARLIER);
+            h.root(EARLIER);
+            collect(&mut h);
+            collect(&mut h);
+            h.alloc(1, 2 * PAGE - 3 * HEADER - 32, C);
+        }
+        // Two integral-page blocks let the tested source and its dead
+        // neighbor occupy a whole Old page between published headers.
+        h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+        h.root(HOLDER);
+        h.alloc(2, 2 * PAGE - HEADER, DEAD_HOLDER);
+        h.alloc(2, 16, SOURCE);
+        h.root(SOURCE);
+        h.store(Src::Root(HOLDER), 0, Src::Root(SOURCE), true);
+        h.alloc(1, PAGE - 2 * HEADER - 16, FILLER);
+        h.root(FILLER);
+        collect(&mut h);
+        collect(&mut h);
+        h.store(Src::Root(HOLDER), 1, Src::Root(SOURCE), true);
+        if mode == 2 {
+            for field in 2..160 {
+                h.store(Src::Root(HOLDER), field, Src::Root(SOURCE), true);
+            }
+        }
+        h.store(Src::Raw(DEAD_HOLDER), 0, Src::Root(FILLER), true);
+        h.pop_root();
+        if mode == 3 {
+            h.alloc(2, 16, SECOND);
+            h.root(SECOND);
+            h.alloc(1, PAGE - 2 * HEADER - 16, SECOND_FILLER);
+            h.root(SECOND_FILLER);
+            collect(&mut h);
+            collect(&mut h);
+            h.pop_root();
+            h.store(Src::Root(SOURCE), 1, Src::Root(SECOND), true);
+        }
+        h.alloc(2, PAGE, BOUNDARY);
+        h.root(BOUNDARY);
+        h.report("old_holder", |h| h.value(Src::Root(HOLDER)));
+        h.report("before", |h| h.value(Src::Root(SOURCE)));
+        h.value(Src::Root(SOURCE));
+        h.keep(BEFORE);
+        h.report("identity_before", |h| {
+            h.value(Src::Root(SOURCE));
+            emit_object_identity(h.g);
+        });
+        h.value(Src::Root(SOURCE));
+        h.g.call_label(h.l.weak_new);
+        h.keep(WEAK);
+        if mode == 4 {
+            // This surviving Young holder will have been scanned during
+            // the flip that prepares the Old candidate.
+            h.alloc(2, 16, YOUNG_HOLDER);
+            h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
+            h.root(YOUNG_HOLDER);
+            h.load_address(Src::Raw(DEAD_HOLDER), 0);
+            h.keep(DEAD_OLD_TARGET);
+        }
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report_counter("candidate", Counter::OldCandidatePage);
+
+        if mode == 4 {
+            h.report("young_before", |h| h.value(Src::Root(YOUNG_HOLDER)));
+            h.report_counter("young_cycles_before", Counter::Collections);
+            // Leave a stale edge in a dead Young record. Old-only repair
+            // must clear it even though Young objects stay in place.
+            h.alloc(2, 16, DEAD_YOUNG);
+            h.store(Src::Raw(DEAD_YOUNG), 0, Src::Raw(DEAD_OLD_TARGET), true);
+        } else {
+            h.alloc(2, 16, YOUNG_HOLDER);
+            h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Root(SOURCE), true);
+            h.root(YOUNG_HOLDER);
+        }
+        h.alloc(2, 16, CHILD);
+        h.set_scalar(Src::Raw(CHILD), 0, 83);
+        h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
+        if mode == 4 {
+            h.g.call_label(h.l.collect_old);
+            h.report("old_helper_work", |h| h.g.call_label(h.l.old_help));
+            h.repeat(2, |h| h.g.call_label(h.l.old_help));
+            h.report_counter("old_helper_copies", Counter::OldHelperCopies);
+            h.report("scan_with_old_lease", |h| {
+                emit_old_copy_lease_probe(h.g, &h.l)
+            });
+            h.report_counter("phase_with_old_lease", Counter::PhaseOpen);
+        } else {
+            emit_collection(h.g, &h.l);
+        }
+        h.store(Src::Root(HOLDER), 160, Src::Raw(BEFORE), true);
+        h.report("barriered", |h| h.load_barriered(Src::Root(HOLDER), 1));
+        h.report("during", |h| h.value(Src::Root(SOURCE)));
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("after", |h| h.value(Src::Root(SOURCE)));
+        h.report("identity_after", |h| {
+            h.value(Src::Root(SOURCE));
+            emit_object_identity(h.g);
+        });
+        h.report("stable_holder", |h| h.value(Src::Root(HOLDER)));
+        h.report("old_edge", |h| {
+            h.field_is(Src::Root(HOLDER), 0, Src::Root(SOURCE))
+        });
+        h.report("late_edge", |h| {
+            h.field_is(Src::Root(HOLDER), 160, Src::Root(SOURCE))
+        });
+        h.report("young_edge", |h| {
+            h.field_is(Src::Root(YOUNG_HOLDER), 0, Src::Root(SOURCE))
+        });
+        h.report("dead_edge", |h| h.load(Src::Raw(DEAD_HOLDER), 0));
+        h.report("weak_after", |h| {
+            h.value(Src::Raw(WEAK));
+            h.g.call_label(h.l.weak_get);
+        });
+        h.report("child_value", |h| {
+            h.load_address(Src::Root(SOURCE), 0);
+            h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        });
+        if mode == 4 {
+            h.report("young_after", |h| h.value(Src::Root(YOUNG_HOLDER)));
+            h.report_counter("young_cycles_after", Counter::Collections);
+            h.report_counter("old_only", Counter::OldOnlyCollections);
+            h.report("dead_young_edge", |h| h.load(Src::Raw(DEAD_YOUNG), 0));
+            collect(&mut h);
+            h.report("child_after_young", |h| {
+                h.load_address(Src::Root(SOURCE), 0);
+                h.g.load_ptr_disp32(R::V0, R::V0, 0);
+            });
+        }
+
+        h.alloc(1, PAGE - HEADER, REPLACEMENT);
+        h.root(REPLACEMENT);
+        collect(&mut h);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.report("replacement", |h| h.value(Src::Root(REPLACEMENT)));
+        h.report_counter("indexed", Counter::OldSparseIndexedCycles);
+        h.report_counter("indexed_slots", Counter::OldSparseIndexedSlots);
+        h.report_counter("full", Counter::FullCollections);
+        if mode == 3 {
+            h.report("second_before", |h| h.value(Src::Root(SECOND)));
+            h.value(Src::Root(SECOND));
+            super::emit_field_bits(h.g);
+            h.g.mov_reg_reg(R::V0, R::V6);
+            h.keep(RAW_WORD);
+            h.value(Src::Raw(BEFORE));
+            h.g.mov_reg_reg(R::V7, R::V0);
+            h.value(Src::Raw(RAW_WORD));
+            // This address used to be SOURCE.field[1]. It now belongs
+            // to a RawBytes object and happens to contain pointer bits.
+            h.g.store_ptr_disp32(R::V7, 8, R::V0);
+            h.mark_start();
+            h.drain_marks();
+            collect(&mut h);
+            collect(&mut h);
+            h.report("second_after", |h| h.value(Src::Root(SECOND)));
+            h.report("second_edge", |h| {
+                h.field_is(Src::Root(SOURCE), 1, Src::Root(SECOND))
+            });
+            h.report("raw_expected", |h| h.value(Src::Raw(RAW_WORD)));
+            h.report("raw_actual", |h| h.load(Src::Raw(BEFORE), 1));
+            h.report_counter("second_indexed", Counter::OldSparseIndexedCycles);
+            h.report_counter("second_indexed_slots", Counter::OldSparseIndexedSlots);
+            emit_full_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+            h.report("full_edge", |h| {
+                h.field_is(Src::Root(SOURCE), 1, Src::Root(SECOND))
+            });
+        }
+    }
+
+    for mode in 0..5 {
+        for discard in [false, true] {
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            assert!(output.get("candidate") > 0, "{}", output.text());
+            assert_ne!(
+                output.get("before"),
+                output.get("after"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(
+                output.get("after"),
+                output.get("during"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(
+                output.get("after"),
+                output.get("weak_after"),
+                "{}",
+                output.text()
+            );
+            assert_eq!(output.get("identity_before"), output.get("identity_after"));
+            assert_eq!(output.get("after"), output.get("barriered"));
+            assert_eq!(output.get("old_holder"), output.get("stable_holder"));
+            assert_eq!(output.get("old_edge"), 1);
+            assert_eq!(output.get("late_edge"), 1);
+            assert_eq!(output.get("young_edge"), 1);
+            assert_eq!(output.get("dead_edge"), 0);
+            assert_eq!(output.get("child_value"), 83);
+            assert_eq!(
+                output.get("replacement"),
+                output.get("old_holder") + (4 * PAGE) as i64
+            );
+            assert_eq!(output.get("full"), 0);
+            let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
+            assert_eq!(output.get("indexed"), cycles, "{}", output.text());
+            assert_eq!(output.get("indexed_slots"), slots, "{}", output.text());
+            if mode == 3 {
+                assert_ne!(output.get("second_before"), output.get("second_after"));
+                assert_eq!(output.get("second_edge"), 1);
+                assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
+                assert_eq!(output.get("second_indexed"), 2);
+                assert_eq!(output.get("second_indexed_slots"), 4);
+                assert_eq!(output.get("full_edge"), 1);
+            }
+            if mode == 4 {
+                assert_eq!(output.get("old_helper_work"), 1, "{}", output.text());
+                assert_eq!(output.get("old_helper_copies"), 1, "{}", output.text());
+                assert_eq!(output.get("scan_with_old_lease"), 0, "{}", output.text());
+                assert_eq!(output.get("phase_with_old_lease"), 1, "{}", output.text());
+                assert_eq!(output.get("young_before"), output.get("young_after"));
+                assert_eq!(
+                    output.get("young_cycles_before"),
+                    output.get("young_cycles_after")
+                );
+                assert_eq!(output.get("dead_young_edge"), 0);
+                assert_eq!(output.get("old_only"), 1);
+                assert_eq!(output.get("child_after_young"), 83);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_full_satb_buffer_publishes_without_losing_referents() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 160, A);
+        h.root(A);
+        for field in 0..20 {
+            h.alloc(2, 16, B);
+            h.store(Src::Root(A), field, Src::Raw(B), true);
+        }
+        h.mark_start();
+        for field in 0..20 {
+            h.store(Src::Root(A), field, Src::Null, true);
+        }
+        h.report_counter("published_on_overflow", Counter::Marked);
+        h.g.call_label(h.l.flush_satb);
+        h.report_counter("published_after_flush", Counter::Marked);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("published_on_overflow"), 16);
+    assert_eq!(output.get("published_after_flush"), 20);
+}
+
+#[test]
+fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(2, 16, B);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.root(A);
+        h.mark_start();
+        h.store(Src::Root(A), 0, Src::Null, true);
+        h.report("private", |h| h.marked(Src::Raw(B)));
+        emit_collection(h.g, &h.l);
+        h.report("published", |h| h.marked(Src::Raw(B)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("private"), 0);
+    assert_eq!(output.get("published"), 1);
+}
+
+#[test]
+fn an_unfinished_old_mark_survives_a_young_collection() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("holder_is_old", |h| h.is_old(Src::Root(A)));
+
+        h.mark_start();
+        h.mark_step(2); // suspend inside the Old holder, before field 1000
+        emit_collection(h.g, &h.l);
+        h.report_counter("collections", Counter::Collections);
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report_counter("mark_after_flip", Counter::MarkActive);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.settle();
+        h.drain_marks();
+        h.report("child_is_marked", |h| {
+            h.load_address(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("holder_is_old"), 1);
+    assert_eq!(output.get("collections"), 3);
+    assert_eq!(output.get("full_collections"), 0);
+    assert_eq!(output.get("mark_after_flip"), 1);
+    assert_eq!(output.get("overlaps"), 1);
+    assert_eq!(output.get("child_is_marked"), 1);
+}
+
+#[test]
+fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
+    fn probe(g: &mut NativeCodeGenerator, field: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, (field + 1) * 8, A);
+        h.alloc(1, 16, B);
+        h.store(Src::Raw(A), field as u32, Src::Raw(B), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+
+        // Run without background threads to model repeated flips while
+        // the workers are busy or descheduled.
+        h.mark_start();
+        h.mark_step(2);
+        for _ in 0..2 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
+        h.report("child_before_assist", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_two_flips", Counter::MarkFlipAssists);
+        emit_collection(h.g, &h.l);
+        h.report("child_after_assist", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_three_flips", Counter::MarkFlipAssists);
+        h.report_counter("mark_after_three_flips", Counter::MarkActive);
+        h.settle();
+        emit_collection(h.g, &h.l);
+        h.report("child_after_next_flip", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_four_flips", Counter::MarkFlipAssists);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.report_counter("max_overlaps", Counter::MarkMaxYoungOverlaps);
+        h.report_counter("full_collections", Counter::FullCollections);
+    }
+    for (field, assists) in [(1000, 1), (9000, 2)] {
+        let output = run(probe, field, false);
+        assert_eq!(output.get("old_holder"), 1);
+        assert_eq!(output.get("child_before_assist"), 0);
+        assert_eq!(output.get("assists_after_two_flips"), 0);
+        assert_eq!(output.get("assists_after_three_flips"), 1);
+        assert_eq!(output.get("child_after_assist"), 2 - assists);
+        assert_eq!(output.get("mark_after_three_flips"), assists - 1);
+        if assists == 2 {
+            assert_eq!(output.get("child_after_next_flip"), 1);
+        }
+        assert_eq!(output.get("assists_after_four_flips"), assists);
+        assert_eq!(output.get("overlaps"), assists + 1);
+        assert_eq!(output.get("max_overlaps"), assists + 1);
+        assert_eq!(output.get("full_collections"), 0);
+    }
+}
+
+#[test]
+fn the_overdue_assist_prefers_old_work_when_both_queues_are_ready() {
+    const YOUNG_HOLDER: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, assist: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(1, 16, B);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+        h.alloc(2, 16, YOUNG_HOLDER);
+        h.alloc(1, 16, C);
+        h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Raw(C), true);
+        h.root(YOUNG_HOLDER);
+
+        h.mark_start();
+        h.mark_step(2); // Both roots are queued.
+        // Only one of the holders can be traced in this slice.
+        if assist != 0 {
+            h.g.call_label(h.l.lock);
+            emit_scan_budget(h.g, 1);
+            h.g.call_label(h.l.mark_assist_loop);
+            h.g.call_label(h.l.unlock);
+        } else {
+            h.mark_step(1);
+        }
+        h.report("old_child_marked", |h| {
+            h.load_address(Src::Root(A), 0);
+            emit_marked(h.g);
+        });
+        h.report("young_child_marked", |h| h.marked(Src::Raw(C)));
+        h.drain_marks();
+        h.report("young_child_after_drain", |h| h.marked(Src::Raw(C)));
+    }
+    for assist in [0, 1] {
+        let output = run(probe, assist, false);
+        assert_eq!(output.get("old_holder"), 1);
+        assert_eq!(output.get("old_child_marked"), assist as i64);
+        assert_eq!(output.get("young_child_marked"), 1 - assist as i64);
+        assert_eq!(output.get("young_child_after_drain"), 1);
+    }
+}
+
+#[test]
+fn a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion() {
+    const QUEUED: u32 = 4;
+    const QUEUED_CHILD: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.alloc(2, 16, QUEUED);
+        h.alloc(2, 16, QUEUED_CHILD);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.store(Src::Raw(QUEUED), 0, Src::Raw(QUEUED_CHILD), true);
+        h.root(QUEUED);
+        h.root(A);
+        h.root(B);
+        h.mark_start();
+        h.mark_step(5); // three roots, all of B, and the beginning of A
+
+        emit_collection(h.g, &h.l);
+        h.settle();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("mark_active", Counter::MarkActive);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.report_counter("full_collections", Counter::FullCollections);
+        h.report("cursor_promoted", |h| h.is_old(Src::Root(A)));
+        h.report("black_object_still_marked", |h| h.marked(Src::Root(B)));
+        h.report("cursor_child_before_resume", |h| {
+            h.load_address(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+        h.drain_marks();
+        h.report("cursor_child_after_resume", |h| {
+            h.load_address(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+        h.report("queued_child_after_resume", |h| {
+            h.load_address(Src::Root(QUEUED), 0);
+            emit_marked(h.g);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("mark_active"), 1);
+    assert_eq!(output.get("overlaps"), 2);
+    assert_eq!(output.get("full_collections"), 0);
+    assert_eq!(output.get("cursor_promoted"), 1);
+    assert_eq!(output.get("black_object_still_marked"), 1);
+    assert_eq!(output.get("cursor_child_before_resume"), 0);
+    assert_eq!(output.get("cursor_child_after_resume"), 1);
+    assert_eq!(output.get("queued_child_after_resume"), 1);
+}
+
+#[test]
+fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.alloc(2, 16, B);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.store(Src::Root(A), 1000, Src::Raw(B), true);
+        h.mark_start();
+        h.mark_step(2);
+        emit_collection(h.g, &h.l);
+
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 2); // the frame root and suspended cursor
+        h.g.call_label(h.l.cheney);
+        h.g.call_label(h.l.unlock);
+        h.report("source_address", |h| h.value(Src::Raw(B)));
+        h.report("field_before_overwrite", |h| {
+            h.load_address(Src::Root(A), 1000)
+        });
+        h.store(Src::Root(A), 1000, Src::Null, true);
+        h.settle();
+        h.report("weak_after_relocation", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_get);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(
+        output.get("field_before_overwrite"),
+        output.get("source_address")
+    );
+    assert_ne!(output.get("weak_after_relocation"), 0);
+    assert_ne!(
+        output.get("weak_after_relocation"),
+        output.get("source_address")
+    );
+}
+
+#[test]
+fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
+    const OTHER_YOUNG: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1, Src::Raw(C), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.load_address(Src::Root(A), 1);
+        h.keep(C);
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+        h.report("old_target", |h| h.is_old(Src::Raw(C)));
+        h.alloc(2, 16, B);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.store(Src::Root(A), 0, Src::Raw(B), true);
+        h.alloc(1, 16, OTHER_YOUNG);
+        h.root(OTHER_YOUNG);
+
+        h.mark_start();
+        h.mark_step(2); // Queue both roots and leave the Old holder's fields untraced.
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 3); // Two frame roots and the queued Young root.
+        h.g.call_label(h.l.cheney);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("young_phase_open", Counter::PhaseOpen);
+        h.report("young_word_at_source", |h| h.load_address(Src::Root(A), 0));
+        h.report("young_source", |h| h.value(Src::Raw(B)));
+        h.g.call_label(h.l.mark_help);
+        h.report("old_mark_during_young", |h| h.marked(Src::Raw(C)));
+        h.report("young_mark_at_source", |h| h.marked(Src::Raw(B)));
+        h.report_counter("young_phase_after_mark", Counter::PhaseOpen);
+        h.report_counter(
+            "old_fields_during_young",
+            Counter::OldFieldsMarkedDuringYoung,
+        );
+
+        // Drop the remembered edge before the collector scans it.
+        h.store(Src::Root(A), 0, Src::Null, true);
+        h.g.call_label(h.l.lock);
+        emit_finish_with_mark_lease(h.g, &h.l);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("young_phase_while_batch_leased", Counter::PhaseOpen);
+        h.settle();
+        h.report_counter("young_phase_after_publication", Counter::PhaseOpen);
+        h.drain_marks();
+        h.report("young_target_after_relocation", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_get);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("old_holder"), 1);
+    assert_eq!(output.get("old_target"), 1);
+    assert_eq!(output.get("young_phase_open"), 1);
+    assert_eq!(
+        output.get("young_word_at_source"),
+        output.get("young_source")
+    );
+    assert_eq!(output.get("old_mark_during_young"), 1);
+    assert_eq!(output.get("young_mark_at_source"), 1);
+    assert_eq!(output.get("young_phase_after_mark"), 1);
+    assert_eq!(output.get("old_fields_during_young"), 2);
+    assert_eq!(output.get("young_phase_while_batch_leased"), 1);
+    assert_eq!(output.get("young_phase_after_publication"), 0);
+    assert_ne!(output.get("young_target_after_relocation"), 0);
+    assert_ne!(
+        output.get("young_target_after_relocation"),
+        output.get("young_source")
+    );
+}
+
+#[test]
+fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report_counter("initial", Counter::MarkTriggerPages);
+        for (name, pages, steps) in [
+            ("finished_early", 96, 1),
+            ("middle_band", 180, 1),
+            ("finished_late", 240, 1),
+            ("later_bound", 96, 20),
+            ("earlier_bound", 240, 20),
+        ] {
+            for _ in 0..steps {
+                h.mark_start();
+                h.drain_marks();
+                h.g.call_label(h.l.lock);
+                emit_mark_finish_sample(h.g, pages);
+                emit_mark_validation(h.g);
+                h.g.call_label(h.l.unlock);
+            }
+            h.report_counter(name, Counter::MarkTriggerPages);
+        }
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("initial"), 64);
+    assert_eq!(output.get("finished_early"), 72);
+    assert_eq!(output.get("middle_band"), 72);
+    assert_eq!(output.get("finished_late"), 64);
+    assert_eq!(output.get("later_bound"), 128);
+    assert_eq!(output.get("earlier_bound"), 16);
+}
+
+#[test]
+fn a_mark_quantum_can_resume_inside_a_large_object() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(2); // one root and the beginning of its object
+        h.report("near_after_first_step", |h| h.marked(Src::Raw(B)));
+        h.report("far_after_first_step", |h| h.marked(Src::Raw(C)));
+        h.drain_marks();
+        h.report("far_after_resume", |h| h.marked(Src::Raw(C)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("near_after_first_step"), 1);
+    assert_eq!(output.get("far_after_first_step"), 0);
+    assert_eq!(output.get("far_after_resume"), 1);
+}
+
+#[test]
+fn the_second_mark_worker_resumes_its_cursor_after_young_promotion() {
+    fn probe(g: &mut NativeCodeGenerator, primary_takes_over: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(1); // queue A without starting its field scan
+        h.g.call_label(h.l.mark_help);
+        h.report_counter("first_batch", Counter::MarkHelperFields);
+        h.report("marked_near", |h| h.marked(Src::Raw(B)));
+        h.report("marked_far_before_move", |h| h.marked(Src::Raw(C)));
+
+        for _ in 0..2 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
+        h.report_counter("helper_remaps", Counter::MarkHelperRemaps);
+        h.report("promoted", |h| h.is_old(Src::Root(A)));
+        if primary_takes_over != 0 {
+            h.drain_marks();
+        } else {
+            h.repeat(15, |h| h.g.call_label(h.l.mark_help));
+        }
+        h.report_counter("fields_after_resume", Counter::MarkHelperFields);
+        h.report("marked_far_after_resume", |h| {
+            h.load_address(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+    }
+    for (primary_takes_over, fields) in [(0, 1024), (1, 64)] {
+        let output = run(probe, primary_takes_over, false);
+        assert_eq!(output.get("first_batch"), 64);
+        assert_eq!(output.get("marked_near"), 1);
+        assert_eq!(output.get("marked_far_before_move"), 0);
+        assert_eq!(output.get("helper_remaps"), 2);
+        assert_eq!(output.get("promoted"), 1);
+        assert_eq!(output.get("fields_after_resume"), fields);
+        assert_eq!(output.get("marked_far_after_resume"), 1);
+    }
+}
+
+#[test]
+fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(2);
+        // A has been popped, and its only child lies beyond the cursor.
+        h.g.call_label(h.l.lock);
+        emit_mark_validation(h.g);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("mark_valid", Counter::MarkValid);
+        h.report_counter("mark_drains", Counter::MarkDrains);
+        h.report_counter("mark_trigger", Counter::MarkTriggerPages);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("mark_valid"), 0);
+    assert_eq!(output.get("mark_drains"), 1);
+    assert_eq!(output.get("mark_trigger"), 56);
+}
 
 /// A.f0 = B (B reachable only through A); a mark cycle starts; the mutator
 /// picks B up through A.f0 into a *new* root (created after the snapshot, so
@@ -29,13 +1623,17 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.mark_start();
     h.report("b_marked_at_start", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_at_start", Counter::Marked);
+    h.report_counter("requests_at_start", Counter::WorkRequests);
     h.report_counter("mark_active", Counter::MarkActive);
-    h.load(Src::Root(A), 0);
+    h.load_address(Src::Root(A), 0);
     h.keep(B_AGAIN);
     h.root(B_AGAIN);
     h.store(Src::Root(A), 0, Src::Root(C), barrier);
+    h.report("b_marked_before_flush", |h| h.marked(Src::Raw(B)));
+    h.g.call_label(h.l.flush_satb);
     h.report("b_marked_after_store", |h| h.marked(Src::Raw(B)));
     h.report_counter("marked_after_store", Counter::Marked);
+    h.report_counter("requests_after_store", Counter::WorkRequests);
     h.drain_marks();
     h.report("b_marked_after_drain", |h| h.marked(Src::Raw(B)));
     h.report("c_marked_after_drain", |h| h.marked(Src::Root(C)));
@@ -56,8 +1654,13 @@ fn satb_prebarrier_marks_the_overwritten_referent() {
     assert_eq!(o.get("mark_active"), 1, "{}", o.text());
     // B is only reachable through A.f0 and A has not been traced yet.
     assert_eq!(o.get("b_marked_at_start"), 0);
-    // The overwrite marks B (and counts it) before the store lands.
+    assert_eq!(o.get("b_marked_before_flush"), 0);
+    // Publishing the mutator's batch marks B once.
     assert_eq!(o.get("b_marked_after_store"), 1);
+    assert_eq!(
+        o.get("requests_after_store"),
+        o.get("requests_at_start") + 1
+    );
     assert_eq!(
         o.get("marked_after_store"),
         o.get("marked_at_start") + 1,
@@ -115,12 +1718,17 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
     // visit the roots (A and C) before the stores below.
     h.drain_marks();
     h.report_counter("marked_at_start", Counter::Marked);
+    h.report_counter("requests_at_start", Counter::WorkRequests);
     // Previous value null: nothing to mark.
     h.store(Src::Root(A), 0, Src::Null, true);
+    h.report_counter("tickets_before_null_store", Counter::MarkLockTickets);
     h.store(Src::Root(A), 0, Src::Root(C), true);
+    h.report_counter("tickets_after_null_store", Counter::MarkLockTickets);
+    h.report("a_f0_is_c", |h| h.field_is(Src::Root(A), 0, Src::Root(C)));
     // Previous value a scalar outside the heap: nothing to mark.
     h.store(Src::Root(A), 1, Src::Null, true);
     h.report_counter("marked_after_stores", Counter::Marked);
+    h.report_counter("requests_after_stores", Counter::WorkRequests);
     h.report("b_marked_after_stores", |h| h.marked(Src::Raw(B)));
 }
 
@@ -129,6 +1737,12 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
     let o = run(overwrites_that_do_not_mark, 0, false);
     assert_eq!(o.get("b_marked_without_cycle"), 0, "{}", o.text());
     assert_eq!(o.get("marked_without_cycle"), 0);
+    assert_eq!(o.get("requests_after_stores"), o.get("requests_at_start"));
+    assert_eq!(o.get("a_f0_is_c"), 1);
+    assert_eq!(
+        o.get("tickets_after_null_store"),
+        o.get("tickets_before_null_store")
+    );
     // Overwriting A.f0 (= C, already marked as a root) during the cycle is
     // the only SATB mark candidate, and it is already marked.
     assert_eq!(

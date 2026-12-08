@@ -7,10 +7,9 @@
 //! evacuated pages and their metadata for the next flip. Shared referents are
 //! copied once: the dead source header is turned into a forwarding record.
 use super::{
-    CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_ALLOC_SIZE,
-    RT_ALLOC_TAG, RT_COLLECTING, RT_COLLECTIONS, RT_CTX, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS,
-    RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SAVED_DESCRIPTOR, RT_SAVED_ELEMENTS, RT_SAVED_SIZE,
-    RT_SAVED_TAG, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
+    CELLS_PER_PAGE, HALF, L, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_COLLECTIONS,
+    RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE,
+    RT_SPACE_END, d, imm, lea_rt, root_step,
 };
 use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -29,13 +28,13 @@ pub(super) fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
     a.bind_text_label(first);
 }
 
-pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, stress: bool) {
     emit_phase(a, l);
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
-    let page_field = d(RT_REQUEST + offset_of!(AllocationRequest, page));
 
-    // zero: V7 = address, V1 = qwords. Clobbers V0, V1, V7 only.
+    // zero: V7 = exclusive range, V1 = qwords. The caller owns this range
+    // through the collector lock or a Young payload lease.
     let zero_loop = a.create_text_label();
     let zero_done = a.create_text_label();
     a.bind_text_label(l.zero);
@@ -43,7 +42,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(zero_loop);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, zero_done);
-    a.store_ptr_disp32(R::V7, 0, R::V0);
+    a.store_private_word(R::V7, 0, R::V0);
     a.add_reg_imm32(R::V7, 8);
     a.sub_reg_imm8(R::V1, 1);
     a.jmp_label(zero_loop);
@@ -53,41 +52,41 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // collect: V3 = runtime. Clobbers the caller-saved registers; the
     // interrupted allocation's size and element count are restored.
     a.bind_text_label(l.collect);
+    // The interrupted allocation's request is saved before anything copies:
+    // `forward` copies through alloc_raw, which overwrites the size, the
+    // shape tag and the request descriptor.
+    super::threads::ALLOC_SIZE.load(a, R::V0);
+    a.push_reg(R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, elements);
+    a.push_reg(R::V0);
+    super::threads::ALLOC_TAG.load(a, R::V0);
+    a.push_reg(R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, descriptor);
+    a.push_reg(R::V0);
+    // Work the previous cycle left is done before the pause, as a stall.
+    trim_for_promotion_reserve(a, l);
+    let stall = if stress {
+        super::stall::Cause::StressFlip
+    } else {
+        super::stall::Cause::YoungExhausted
+    };
+    super::stall::emit(a, l, stall);
+    trim_for_promotion_reserve(a, l);
     super::pause::begin(a, l);
+    super::threads::stop(a, l);
+    a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_SIZE));
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_SIZE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, elements);
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_ELEMENTS), R::V0);
-    // `forward` copies through alloc_raw, which overwrites the shape tag and
-    // the request descriptor; the interrupted allocation needs its own back.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_ALLOC_TAG));
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_TAG), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, descriptor);
-    a.store_ptr_disp32(R::V3, d(RT_SAVED_DESCRIPTOR), R::V0);
-    // A relocation phase still open from the previous collection must
-    // complete before its spaces can flip again.
+    a.call_label(l.flush_satb_locked);
+    // The stall completed the previous phase and its reclamation; the worker
+    // cannot have opened new work since. These are the fallback for a
+    // collection that reaches here some other way.
     a.call_label(l.finish);
-    // The space about to become to-space must be reclaimed by now; the
-    // mutator completes whatever the background job has not reached.
     a.call_label(l.reclaim_all);
-    // A mark cycle ends here: the mutator finishes what the worker left.
-    super::mark::drain(a, l);
     clear_scratch(a, l);
-    // Close the allocating page: it belongs to the space being evacuated.
-    let closed = a.create_text_label();
-    a.load_ptr_disp32(R::V6, R::V3, page_field);
-    a.test_reg_reg(R::V6, R::V6);
-    a.jcc_label(C::Equal, closed);
-    lea_rt(a, R::V7, RT_CTX);
-    a.mov_imm64(R::V2, 1);
-    a.call_label(l.tlab_page);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, page_field, R::V0);
-    a.bind_text_label(closed);
+    // The mutators' allocation pages belong to the space being evacuated.
+    super::threads::close_all_tlabs(a, l);
+    close_young_footprint(a, l);
 
     // Flip: remember from-space, allocate from the other half. Pages
     // [space_base, next_page) were bound by the TLAB, [copy_low,
@@ -96,7 +95,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_FROM_BASE), R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
     a.store_ptr_disp32(R::V3, d(RT_FROM_END), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_FROM_COPY_LOW), R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARKS + offset_of!(MarkArena, used)));
     a.store_ptr_disp32(R::V3, d(RT_FROM_MARKS), R::V1);
@@ -108,20 +107,25 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, records)), R::V2);
     a.add_reg_imm32(R::V1, imm(HALF));
     a.store_ptr_disp32(R::V3, d(RT_SPACE_END), R::V1);
-    a.store_ptr_disp32(R::V3, d(super::RT_COPY_LOW), R::V1);
+    // bounds = next_page | copy_low << 32.
+    a.shl_reg_imm8(R::V1, 32);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.or_reg_reg(R::V1, R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_BOUNDS), R::V1);
     if l.worker.is_some() {
-        // bounds = next_page | copy_low << 32; the worker takes a fresh page.
-        a.shl_reg_imm8(R::V1, 32);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
-        a.or_reg_reg(R::V1, R::V0);
-        a.store_ptr_disp32(R::V3, d(super::RT_BOUNDS), R::V1);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
+        a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
-    // Full collection when Old could not absorb a worst-case promotion:
-    // flip Old too and evacuate every live object into the new Old half.
+    super::mark_bits::reuse_young_half(a, l);
+    if l.worker.is_some() {
+        super::mark::adopt_cut(a);
+    }
+    // Flip Old too if it cannot absorb the footprint of every occupied
+    // source block in Young. Closing pages accounts their used bytes, so
+    // page-tail slack need not be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
     // A large allocation that did not fit Old asks for one outright.
@@ -134,9 +138,19 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::NotEqual, forced);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, imm(super::OLD_HALF - super::YOUNG_SEMI_BYTES));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
+    a.add_reg_reg(R::V2, R::V0);
+    a.cmp_reg_imm32(R::V2, imm(super::OLD_HALF));
     a.jcc_label(C::Below, young_only);
     a.bind_text_label(forced);
+    if l.worker.is_some() {
+        // A full flip can recycle Old addresses as well. Finish or
+        // abandon the marker before changing the Old mapping.
+        super::mark::drain(a, true);
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    }
+    super::reclaim::reset_old_candidate(a, true);
+    super::store_rt_imm(a, super::sparse_old::FREE, 0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
@@ -153,10 +167,13 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
-    // Everything is promoted, so no Young survivor needs a remembered field:
-    // both sets are discarded. Their slot bits all lie in the Old half
-    // being abandoned, which nothing stores to from here on; the
-    // reclamation job clears them before that half is used again.
+    super::mark_bits::reuse_old_half(a, l);
+    if l.worker.is_some() {
+        super::mark::reset_old_trigger(a);
+    }
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
+    // Old holders move, invalidating both remembered sets. Cheney
+    // registers surviving Old-to-Young edges at their new slot addresses.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_LEN), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);
@@ -165,11 +182,19 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(super::RT_FULL_COLLECTIONS), R::V0);
     a.jmp_label(decided);
     a.bind_text_label(young_only);
+    adjust_promotion_age(a);
+    if l.worker.is_some() {
+        super::mark::after_young_flip(a);
+    }
     // G07: the current remembered set becomes the previous one.
     super::remset::emit_flip(a);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(decided);
+    // Every mutator published its buffered slots before either set changed.
+    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::weak::begin_relocation(a);
+    super::fields::publish_field_color(a);
     // From-space ranges: exactly the objects this collection moves.
     let full_range = a.create_text_label();
     let ranges = a.create_text_label();
@@ -195,9 +220,81 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     // Objects promoted from here on are scanned by the Cheney pass.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
+    super::sparse_old::open(a, l, true);
+    start_relocation(a, l);
+    if l.worker.is_some() {
+        super::store_rt_imm(a, super::mark_help::PAUSED, 0);
+    }
 
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(RT_COLLECTIONS), R::V0);
+    a.pop_reg(R::V0);
+    a.store_ptr_disp32(R::V3, descriptor, R::V0);
+    a.pop_reg(R::V0);
+    super::threads::ALLOC_TAG.store(a, R::V0);
+    a.pop_reg(R::V0);
+    a.store_ptr_disp32(R::V3, elements, R::V0);
+    a.pop_reg(R::V0);
+    super::threads::ALLOC_SIZE.store(a, R::V0);
+    super::worker::unlock(a, l);
+    super::threads::start(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+    a.ret();
+    emit_old_only(a, l);
+}
+
+/// Open a selected Old page without changing Young's spaces or TLABs.
+/// The allocation slow path holds the registry gate.
+fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    a.bind_text_label(l.collect_old);
+    if l.worker.is_none() {
+        a.ret();
+        return;
+    }
+    let done = a.create_text_label();
+    super::pause::begin(a, l);
+    super::threads::stop(a, l);
+    super::worker::lock(a, l);
+    // Recheck the allocator's hints under the lock. The candidate belongs
+    // to the preceding validated mark and its finished reclamation job.
+    for flag in [
+        super::RT_PHASE_OPEN,
+        super::RT_RC_STAGE,
+        super::RT_MARK_ACTIVE,
+        super::RT_MARK_VALID,
+        super::RT_FORCE_FULL,
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::sparse_old::open(a, l, false);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    // The sparse page moves before Young can use this snapshot. Its saved
+    // starts govern the move, and reclamation will retire the old epoch.
+    super::store_rt_imm(a, super::mark::CUT, 0);
+    super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
+    a.call_label(l.flush_remembered);
+    // Old holders can move even though all their Young referents stay.
+    // Re-register kept slots and discover moved holders' new slot addresses.
+    super::remset::emit_flip(a);
+    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::weak::begin_relocation(a);
+    clear_scratch(a, l);
+    start_relocation(a, l);
+    a.bind_text_label(done);
+    super::worker::unlock(a, l);
+    super::threads::start(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+    a.ret();
+}
+
+fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
     // root load barrier covers a cell it has not reached (`roots.rs`).
@@ -208,40 +305,69 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         super::RT_ROOT_REC,
         super::RT_ROOT_SCAN,
     );
-    // Old fields that point into Young are roots of a Young collection:
-    // the relocation scan consumes the previous set from its start.
+    // The relocation scan consumes the previous remembered set from its start.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
-    // Collection-literal cells hold payload addresses in native data.
+    super::remset::open_scan(a);
+    // Legacy shadow-stack targets still have raw slots to repair here.
     a.call_label(l.literals);
     // The pause ends here: to-space and promoted objects are scanned by the
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.
-    super::scan::emit_cheney_init(a);
+    super::scan::emit_cheney_init(a, l);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
     super::worker::open_phase(a, l);
     clear_scratch(a, l);
-
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTIONS), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_SIZE));
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_SIZE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_ELEMENTS));
-    a.store_ptr_disp32(R::V3, elements, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_TAG));
-    a.store_ptr_disp32(R::V3, d(RT_ALLOC_TAG), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SAVED_DESCRIPTOR));
-    a.store_ptr_disp32(R::V3, descriptor, R::V0);
-    super::worker::unlock(a, l);
-    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
-    a.ret();
 }
 
-/// `finish`: complete an open relocation phase and recycle from-space;
+/// Make cleared tail bytes available to the promotion reserve before the
+/// stop. Check again after stalling, since a job may have prepared the tail.
+fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    super::stall::unless_full(a, done);
+    a.call_label(l.trim_old_tail);
+    a.bind_text_label(done);
+}
+
+fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.worker.is_some() {
+        for (page, closed_bytes) in [
+            (super::RT_W_PAGE, super::RT_YOUNG_WORKER_CLOSED_BYTES),
+            (super::copy::HELPER_PAGE, super::copy::HELPER_CLOSED_BYTES),
+        ] {
+            let unbound = a.create_text_label();
+            a.load_ptr_disp32(R::V6, R::V3, d(page));
+            a.test_reg_reg(R::V6, R::V6);
+            a.jcc_label(C::Equal, unbound);
+            super::alloc::account_closed_young_page(a, R::V6, closed_bytes);
+            a.bind_text_label(unbound);
+        }
+    }
+    let closed: &[usize] = if l.worker.is_some() {
+        &[
+            super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
+            super::RT_YOUNG_WORKER_CLOSED_BYTES,
+            super::copy::HELPER_CLOSED_BYTES,
+        ]
+    } else {
+        &[super::RT_YOUNG_MUTATOR_CLOSED_BYTES]
+    };
+    a.mov_imm64(R::V0, 0);
+    for &field in closed {
+        a.load_ptr_disp32(R::V1, R::V3, d(field));
+        a.add_reg_reg(R::V0, R::V1);
+    }
+    a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_FROM_BYTES), R::V0);
+    for &field in closed {
+        super::store_rt_imm(a, field, 0);
+    }
+}
+
+/// `finish`: close an open relocation phase with all mutators stopped;
 /// `quantum`: advance it by a bounded number of objects. V3 = runtime.
 fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let closed = a.create_text_label();
@@ -253,16 +379,14 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::worker::quantum_handoff(a, l);
     let more = a.create_text_label();
     super::pause::begin(a, l);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
     a.mov_imm64(R::V0, super::QUANTUM_OBJECTS);
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.cheney);
-    a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, more);
+    super::threads::stop(a, l);
     a.call_label(l.finish);
+    super::threads::start(a, l);
     a.bind_text_label(more);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
     a.ret();
@@ -284,17 +408,40 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     a.bind_text_label(l.finish);
+    let bounded = l.mutators.is_some();
+    let resume = (bounded || l.worker.is_some()).then(|| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_COLLECTING), R::V0);
-    a.mov_imm64(R::V0, u64::MAX);
+    if l.worker.is_some() {
+        // The helper may still hold encoded field words from Young
+        // from-space. It needs the lock to publish them into the mark
+        // queues. Keep the phase open and let the next pass remap them.
+        a.load_ptr_disp32(R::V0, R::V3, d(super::mark_help::INFLIGHT));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, closed);
+    }
+    a.call_label(l.flush_satb_locked);
+    // Other mutators may have published copies since the worker's last
+    // complete pass. Give the closing pass a budget and reopen concurrent
+    // scanning if it needs more work.
+    a.mov_imm64(R::V0, if bounded { 1024 } else { u64::MAX });
     a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    let scan = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CS_RESUME));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, scan);
+    super::scan::rewind_chain_a(a);
+    a.bind_text_label(scan);
     a.call_label(l.cheney);
+    if let Some(resume) = resume {
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, resume);
+    }
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
-    super::weak::relocated(a);
+    super::weak::relocated(a, resume.filter(|_| bounded));
+    super::sparse_old::retire(a, l);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);
@@ -303,6 +450,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // is not done here: it becomes a reclamation job that the worker, or
     // allocation quanta, complete before the next flip.
     super::reclaim::open_job(a, l);
+    let no_old_only = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, no_old_only);
+    super::copy::bump(a, super::sparse_old::OLD_ONLY_COLLECTIONS, R::V0);
+    super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 0);
+    a.bind_text_label(no_old_only);
     let no_full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
@@ -317,7 +471,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         super::RT_RY_HI,
         super::RT_RO_LO,
         super::RT_RO_HI,
-        RT_COLLECTING,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
@@ -327,7 +480,11 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         // Fold the worker's private counters (it is stopped).
         for (total, part) in [
             (super::RT_PROMOTED, super::RT_W_PROMOTED),
+            (super::RT_PROMOTED, super::copy::HELPER_PROMOTED),
             (super::RT_UNMARKED, super::RT_W_UNMARKED),
+            (super::RT_UNMARKED, super::copy::HELPER_UNMARKED),
+            (super::RT_REMSET_KEPT, super::remset::HELPER_KEPT),
+            (super::RT_REMSET_DROPPED, super::remset::HELPER_DROPPED),
         ] {
             a.load_ptr_disp32(R::V1, R::V3, d(total));
             a.load_ptr_disp32(R::V2, R::V3, d(part));
@@ -338,6 +495,30 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.bind_text_label(closed);
     a.ret();
+    if let Some(resume) = resume {
+        a.bind_text_label(resume);
+        a.mov_imm64(R::V0, 0);
+        a.store_ptr_disp32(R::V3, d(super::RT_WORKER_DONE), R::V0);
+        a.ret();
+    }
+}
+
+/// V0 is Old occupancy before Young relocation. Keep a survivor in Young
+/// for one more cycle when ordinary promotion approaches the full-collection
+/// trigger. To-space overflow still promotes regardless of age.
+fn adjust_promotion_age<E: PortableAsm>(a: &mut E) {
+    const LIMIT: u64 = super::OLD_HALF - super::YOUNG_SEMI_BYTES;
+    let raise = a.create_text_label();
+    let done = a.create_text_label();
+    a.cmp_reg_imm32(R::V0, imm(3 * LIMIT / 4));
+    a.jcc_label(C::AboveOrEqual, raise);
+    a.cmp_reg_imm32(R::V0, imm(LIMIT / 2));
+    a.jcc_label(C::Above, done);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
+    a.jmp_label(done);
+    a.bind_text_label(raise);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 2);
+    a.bind_text_label(done);
 }
 
 /// Publish the pending object, then empty the scratch root (cell 0).

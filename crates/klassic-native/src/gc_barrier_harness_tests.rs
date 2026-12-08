@@ -11,8 +11,9 @@
 //! the tests assert. By default no worker thread is started (`spawn` fails),
 //! so every interleaving is deterministic; the worker code is still emitted.
 use crate::gc_codegen::production::test_support::{
-    Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry, emit_is_old,
-    emit_marked, emit_unbounded_budget, harness_labels,
+    Counter, HarnessLabels, counter_offset, emit_cell_referent, emit_current_entry,
+    emit_field_address, emit_field_bits, emit_is_old, emit_marked, emit_scan_budget,
+    harness_labels,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use crate::{
@@ -122,6 +123,7 @@ impl<'a> H<'a> {
         if barrier {
             self.g.call_label(self.l.field_store);
         } else {
+            emit_field_bits(self.g);
             self.g.store_ptr_disp32(R::V7, 0, R::V6);
         }
     }
@@ -130,6 +132,12 @@ impl<'a> H<'a> {
     pub(super) fn load(&mut self, obj: Src, index: u32) {
         self.value(obj);
         self.g.load_ptr_disp32(R::V0, R::V0, (index * 8) as i32);
+    }
+
+    /// Decode an address without healing the field or forwarding the referent.
+    pub(super) fn load_address(&mut self, obj: Src, index: u32) {
+        self.load(obj, index);
+        emit_field_address(self.g);
     }
 
     /// V0 = `obj.field[index]` through the load barrier.
@@ -148,14 +156,20 @@ impl<'a> H<'a> {
     }
 
     pub(super) fn mark_start(&mut self) {
+        // Direct harness calls bypass the allocator's idle-job check.
+        self.g.call_label(self.l.reclaim_all);
         self.g.call_label(self.l.mark_start);
     }
 
-    /// Finish the mark, as the worker would before the next collection (a
-    /// mark still unfinished at the relocation pause is abandoned).
+    /// Publish this mutator's buffer and finish the current mark work.
     pub(super) fn drain_marks(&mut self) {
+        self.g.call_label(self.l.flush_satb);
+        self.mark_step(u64::MAX);
+    }
+
+    pub(super) fn mark_step(&mut self, budget: u64) {
         self.g.call_label(self.l.lock);
-        emit_unbounded_budget(self.g);
+        emit_scan_budget(self.g, budget);
         self.g.call_label(self.l.mark_loop);
         self.g.call_label(self.l.unlock);
     }
@@ -369,12 +383,56 @@ pub(super) fn run(
     arg: u64,
     worker_thread: bool,
 ) -> Observed {
+    observe(run_output(body, arg, worker_thread, false))
+}
+
+fn run_with_discard(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+    observe(run_configured(body, 0, false, false, true))
+}
+
+fn observe(output: std::process::Output) -> Observed {
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
+        eprintln!("--- harness output ---\n{text}");
+    }
+    assert!(
+        output.status.success(),
+        "harness failed ({:?})\nstdout:\n{text}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let values = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(name, value)| Some((name.to_string(), value.trim().parse().ok()?)))
+        .collect();
+    Observed { values, text }
+}
+
+fn run_output(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+) -> std::process::Output {
+    run_configured(body, arg, worker_thread, verify, false)
+}
+
+fn run_configured(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+    discard: bool,
+) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
         klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
+    generator.gc_verify = verify;
+    generator.gc_discard_retired = discard;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,
@@ -400,22 +458,42 @@ pub(super) fn run(
         })
         .expect("harness ran");
     let _ = std::fs::remove_file(&path);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
-        eprintln!("--- harness output ---\n{text}");
+    output
+}
+
+#[test]
+fn leased_young_payload_delays_page_retirement() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::gc_codegen::production::test_support::{emit_collection, emit_payload_lease_probe};
+
+    fn lease(h: &mut H<'_>, release: bool) {
+        let runtime = h.g.gc_gen.take().expect("generational runtime");
+        emit_payload_lease_probe(h.g, &runtime.labels, release);
+        h.g.gc_gen = Some(runtime);
     }
-    assert!(
-        output.status.success(),
-        "harness failed ({:?})\nstdout:\n{text}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let values = text
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .filter_map(|(name, value)| Some((name.to_string(), value.trim().parse().ok()?)))
-        .collect();
-    Observed { values, text }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        let bytes = HEAP_PAGE_BYTES * 3 / 4;
+        h.alloc(1, bytes, 0);
+        h.alloc(1, bytes, 1);
+        h.set_scalar(Src::Raw(0), 0, 41);
+        h.set_scalar(Src::Raw(1), 0, 42);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        lease(&mut h, false);
+        h.report("cleared_head", |h| h.load(Src::Raw(0), 0));
+        h.report("leased_tail", |h| h.load(Src::Raw(1), 0));
+        lease(&mut h, true);
+        h.report("released_tail", |h| h.load(Src::Raw(1), 0));
+    }
+
+    for discard in [false, true] {
+        let output = observe(run_configured(probe, 0, false, true, discard));
+        assert_eq!(output.get("cleared_head"), 0, "{}", output.text());
+        assert_eq!(output.get("leased_tail"), 42, "{}", output.text());
+        assert_eq!(output.get("released_tail"), 0, "{}", output.text());
+    }
 }
 
 mod remset;

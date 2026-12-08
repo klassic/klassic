@@ -351,11 +351,11 @@ callers add `ret`; relocations inside blobs are Rel32 to text labels only.
 | G08 concurrent root processing | **open** | all roots forwarded inside the pause |
 | G09 Old mark vs Young collection | **open** | full collections are stop-the-world flips |
 | G10 heap/TLAB/metadata | partial | fixed sizes; no hard/soft max, large objects (>128 KiB), uncommit, pre-touch |
-| G11 exhaustion/progress | partial | no relocation reserve, no allocation stall |
+| G11 exhaustion/progress | partial | allocation stall done (`production/stall.rs`); no relocation reserve, no time-based pacing |
 | G12 adaptive control | **open** | fixed quantum 64, fixed triggers, 1 worker |
 | G13 native boundary | **open** | only print copy-out; no attach/detach, handles, scoped pin |
 | G14 weak handles | **open** | none |
-| G15 backend parity/diagnostics | partial | C and LLVM unsupported; no real arm64; no measurements |
+| G15 backend parity/diagnostics | partial | C and LLVM unsupported; arm64 hardware runs in CI (correctness tests and `pause-report.sh`, first pause times 2026-12-07); Mach-O has no worker |
 
 Spec section 11 (latency measurement) and section 12 (final report mapping
 each G-row to implementation path + test + result) are **not started**.
@@ -380,7 +380,7 @@ each G-row to implementation path + test + result) are **not started**.
    worker count), native boundary (attach/detach, blocked state, handles,
    scoped pin), runtime weak handles.
 6. **G10/G11**: hard/soft max, large objects, uncommit, pre-touch,
-   relocation reserve, allocation stall.
+   relocation reserve (the allocation stall is done).
 7. **G15**: LLVM and C backends; a real arm64 run; workers + marking on
    Windows and Mach-O; the spec section 11 measurements; then section 12.
 
@@ -529,6 +529,10 @@ Sections 3.5-3.7 and 10 describe the code as of 2026-10-23. Since then
   (`emit_literal_cells_of_thread_images`). The same buffers make a
   *recursive* function wrong without any thread or this collector (a local
   interpolated string, record or list read after the recursive call holds
-  the innermost call's value): a default-backend bug, not fixed here.
+  the innermost call's value). Fixed later the same day: a call that can
+  re-enter the function being compiled saves those buffers and cells
+  (bytes as a heap string, cells in rooted frame slots) before its
+  arguments and restores them after (`compile_call_preserving_frame_statics`
+  in `lib.rs`); the Mach-O backend never had the bug.
 - Still not there: mutators in parallel (needs safepoint polls, per-thread
   TLABs and barrier buffers), threads on Windows/Mach-O, pins.

@@ -342,7 +342,7 @@ pub(crate) fn emit_llvm_generational_program(
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
 ) -> Result<String, Diagnostic> {
-    if config.flags & !7 != 0 {
+    if config.flags & !15 != 0 {
         return Err(unsupported(
             expr.span(),
             "unknown canonical GC configuration flags",

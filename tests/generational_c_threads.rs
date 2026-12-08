@@ -4,7 +4,10 @@ use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+static FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -25,12 +28,13 @@ impl Fixture {
             })
             .expect("actual public C launch tests require clang");
         let dir = std::env::temp_dir().join(format!(
-            "klassic-c-threads-{}-{}",
+            "klassic-c-threads-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            FIXTURE_ID.fetch_add(1, Ordering::Relaxed),
         ));
         std::fs::create_dir(&dir).unwrap();
         let mut command = Command::new(compiler);

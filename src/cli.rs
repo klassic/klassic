@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use klassic_native::{NativeTarget, PlannedTarget, TargetRecognition};
+use klassic_native::{
+    GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
@@ -15,27 +17,32 @@ pub struct ExecutionConfig {
     /// ending in `.ll` writes the IR instead of an executable.
     pub llvm_backend: bool,
     /// True when `--target` was given on the command line. Hosts with
-    /// no direct native backend (e.g. macOS) route a target-less
+    /// no direct native backend route a target-less
     /// `build` through the portable C backend instead of silently
     /// cross-building for the default Linux target.
     pub explicit_target: bool,
     /// `--gc-log`: emitted programs print GC statistics to stderr at
     /// exit.
     pub gc_log: bool,
+    pub gc_log_json: bool,
+    pub gc_verify: bool,
+    pub gc_pause_samples: bool,
     /// `--gc-stress`: emitted `gc_alloc` collects before every
     /// allocation (deterministic detector for pointers left unrooted
     /// across an allocation).
     pub gc_stress: bool,
+    /// Touch the direct generational heap before the program starts.
+    pub gc_pre_touch: bool,
+    pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored BAD, so any
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path runs on every load.
     pub gc_poison: bool,
-    /// `--gc=generational`: the direct x86-64 ELF backend routes heap
-    /// strings through the generational GC ABI (M-G1 integration
-    /// scaffold: offset references, RootCells, TLAB allocation, no
-    /// collection). `--gc=legacy` (the default) keeps the existing
-    /// collector.
+    /// Whether the selected build uses the generational collector.
     pub gc_generational: bool,
+    /// Whether the user requires the generational collector.
+    pub gc_generational_explicit: bool,
+    pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
 
 impl ExecutionConfig {
@@ -48,9 +55,16 @@ impl ExecutionConfig {
             llvm_backend: false,
             explicit_target: false,
             gc_log: false,
+            gc_log_json: false,
+            gc_verify: false,
+            gc_pause_samples: false,
             gc_stress: false,
+            gc_pre_touch: false,
+            gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             gc_generational: false,
+            gc_generational_explicit: false,
+            canonical_gc_options: None,
         }
     }
 }
@@ -97,6 +111,7 @@ pub enum CommandLineError {
     /// `--gc=<mode>` named something other than `legacy` or
     /// `generational`.
     UnknownGcMode(String),
+    InvalidGcOption(String),
 }
 
 pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineError> {
@@ -107,9 +122,15 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut native_target = NativeTarget::default();
     let mut explicit_target = false;
     let mut gc_log = false;
+    let mut gc_log_json = false;
+    let mut gc_verify = false;
+    let mut gc_pause_samples = false;
     let mut gc_stress = false;
+    let mut gc_pre_touch = false;
+    let mut gc_large_pages = GcLargePages::Off;
     let mut gc_poison = false;
-    let mut gc_generational = false;
+    let mut gc_mode = None;
+    let mut canonical_gc_options = None;
     let mut others = Vec::new();
     let mut script_args = Vec::new();
     let mut seen_separator = false;
@@ -138,8 +159,39 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 gc_log = true;
                 index += 1;
             }
+            "--gc-pause-samples" => {
+                gc_pause_samples = true;
+                gc_log = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-log-format=") => {
+                gc_log_json = match &flag["--gc-log-format=".len()..] {
+                    "text" => false,
+                    "json" => true,
+                    _ => return Err(CommandLineError::InvalidGcOption(flag.to_owned())),
+                };
+                gc_log = true;
+                index += 1;
+            }
             "--gc-stress" => {
                 gc_stress = true;
+                index += 1;
+            }
+            "--gc-verify" => {
+                gc_verify = true;
+                index += 1;
+            }
+            "--gc-pre-touch" => {
+                gc_pre_touch = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-large-pages=") => {
+                gc_large_pages = match &flag["--gc-large-pages=".len()..] {
+                    "off" => GcLargePages::Off,
+                    "try" => GcLargePages::Try,
+                    "required" => GcLargePages::Required,
+                    _ => return Err(CommandLineError::InvalidGcOption(flag.to_owned())),
+                };
                 index += 1;
             }
             "--gc-poison" => {
@@ -148,9 +200,31 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             mode if mode.starts_with("--gc=") => {
                 match &mode["--gc=".len()..] {
-                    "legacy" => gc_generational = false,
-                    "generational" => gc_generational = true,
+                    "legacy" => gc_mode = Some(false),
+                    "generational" => gc_mode = Some(true),
                     other => return Err(CommandLineError::UnknownGcMode(other.to_owned())),
+                }
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-hard-max=")
+                || flag.starts_with("--gc-soft-max=")
+                || flag.starts_with("--gc-min-heap=")
+                || flag.starts_with("--gc-uncommit-delay-ms=") =>
+            {
+                let (name, value) = flag.split_once('=').expect("GC option with value");
+                let invalid = || CommandLineError::InvalidGcOption(flag.to_owned());
+                let value = value.parse::<u64>().map_err(|_| invalid())?;
+                let config =
+                    canonical_gc_options.get_or_insert_with(GenerationalBackendConfig::default);
+                match name {
+                    "--gc-hard-max" => config.hard_max = value,
+                    "--gc-soft-max" => config.soft_max = value,
+                    "--gc-min-heap" => config.min_heap = value,
+                    "--gc-uncommit-delay-ms" => {
+                        config.uncommit_delay_ns =
+                            Some(value.checked_mul(1_000_000).ok_or_else(invalid)?);
+                    }
+                    _ => unreachable!("recognized GC option"),
                 }
                 index += 1;
             }
@@ -196,9 +270,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.llvm_backend = llvm_backend;
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
+    config.gc_log_json = gc_log_json;
+    config.gc_verify = gc_verify;
+    config.gc_pause_samples = gc_pause_samples;
     config.gc_stress = gc_stress;
+    config.gc_pre_touch = gc_pre_touch;
+    config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
-    config.gc_generational = gc_generational;
+    config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
@@ -219,6 +298,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         _ => return Err(CommandLineError::Usage),
     };
+    config.gc_generational = gc_mode.unwrap_or(
+        matches!(action, RunAction::BuildFile { .. })
+            && !c_backend
+            && !llvm_backend
+            && !gc_poison
+            && (explicit_target || NativeTarget::host().is_some()),
+    );
+    config.gc_generational_explicit = gc_mode == Some(true);
 
     Ok(ParsedCommand {
         action,
@@ -238,8 +325,15 @@ pub fn usage() -> String {
        --target <target>  : native build target (supported: {})\n\
        --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
        --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
-       --gc=<mode>        : `build` collector: legacy (default) or generational \
-(Linux x86-64 only; M-G1 scaffold that never collects)\n\
+       --gc=<mode>        : legacy or generational (default for direct native builds)\n\
+       --gc-pre-touch     : touch the direct generational heap at startup\n\
+       --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
+       --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
+       --gc-verify        : validate generational heap invariants\n\
+       --gc-pause-samples : record individual pauses in a direct generational build\n\
+       --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
+                          : heap bounds for generational C/LLVM builds\n\
+       --gc-uncommit-delay-ms=<ms> : free-page uncommit delay (direct Linux supports zero)\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\
@@ -284,6 +378,9 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
         CommandLineError::UnknownGcMode(argument) => format!(
             "error: unknown --gc mode '{argument}'\n  help: supported modes: legacy, generational\n"
         ),
+        CommandLineError::InvalidGcOption(argument) => {
+            format!("error: invalid GC option value in '{argument}'\n")
+        }
     }
 }
 
@@ -395,8 +492,10 @@ mod tests {
         };
         let parsed = parse_command_line(&build("--gc=generational")).expect("should parse");
         assert!(parsed.config.gc_generational);
+        assert!(parsed.config.gc_generational_explicit);
         let parsed = parse_command_line(&build("--gc=legacy")).expect("should parse");
         assert!(!parsed.config.gc_generational);
+        assert!(!parsed.config.gc_generational_explicit);
         match parse_command_line(&build("--gc=nope")) {
             Err(error @ CommandLineError::UnknownGcMode(_)) => {
                 assert!(render_command_line_error(&error).contains("unknown --gc mode 'nope'"));
@@ -406,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn gc_flags_default_off() {
+    fn gc_flags_default_to_the_host_collector_without_diagnostics() {
         let args = vec![
             "build".to_string(),
             "sample.kl".to_string(),
@@ -417,12 +516,21 @@ mod tests {
         assert!(!parsed.config.gc_log);
         assert!(!parsed.config.gc_stress);
         assert!(!parsed.config.gc_poison);
-        assert!(!parsed.config.gc_generational);
+        assert_eq!(
+            parsed.config.gc_generational,
+            NativeTarget::host().is_some()
+        );
+        assert!(!parsed.config.gc_generational_explicit);
     }
 
     #[test]
     fn parses_native_build_invocation_with_explicit_target() {
-        for target in ["linux-x86_64", "x86_64-unknown-linux-gnu"] {
+        for (target, expected) in [
+            ("linux-x86_64", NativeTarget::LinuxX86_64),
+            ("x86_64-unknown-linux-gnu", NativeTarget::LinuxX86_64),
+            ("x86_64-pc-windows-msvc", NativeTarget::WindowsX86_64),
+            ("aarch64-apple-darwin", NativeTarget::MacosAarch64),
+        ] {
             let args = vec![
                 "build".to_string(),
                 "--target".to_string(),
@@ -432,8 +540,9 @@ mod tests {
                 "sample".to_string(),
             ];
             let parsed = parse_command_line(&args).expect("build command should parse");
-            assert_eq!(parsed.config.native_target, NativeTarget::LinuxX86_64);
+            assert_eq!(parsed.config.native_target, expected);
             assert!(parsed.config.explicit_target);
+            assert!(parsed.config.gc_generational);
             match parsed.action {
                 RunAction::BuildFile { input, output } => {
                     assert_eq!(input.to_string_lossy(), "sample.kl");

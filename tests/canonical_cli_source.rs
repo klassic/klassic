@@ -80,7 +80,7 @@ fn canonical_cli_emits_compilable_source_and_preserves_outputs_on_rejection() {
         std::fs::write(&source, b"keep source").unwrap();
         for flags in [
             &["--gc-poison"][..],
-            &["--gc-log"][..],
+            &["--gc-pre-touch"][..],
             &["--target", "x86_64-pc-windows-msvc"][..],
         ] {
             let rejected = Command::new(env!("CARGO_BIN_EXE_klassic"))

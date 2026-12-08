@@ -112,6 +112,42 @@ fn execute(path: &Path) -> Output {
     }
 }
 #[test]
+fn canonical_gc_logs_json_startup_cycle_and_verification_events() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("json log.kl");
+    std::fs::write(
+        &input,
+        "def cat(s: String): String = s + \"!\"\nprintln(cat(\"ok\"))\n",
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args([
+            "--gc-stress",
+            "--gc-log-format=json",
+            "--gc-verify",
+        ]));
+        let output = execute(&binary);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(output.stdout, b"ok!\n");
+        let mut lines = stderr.lines();
+        const PREFIX: &str = r#"{"collector":"generational","event":"#;
+        let first = lines.next().expect("startup event");
+        assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
+        let mut cycled = false;
+        let mut verified = false;
+        for line in lines {
+            assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
+            cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
+            verified |= line.contains(r#""verify","roots":"#);
+        }
+        assert!(cycled, "{stderr}");
+        assert!(verified, "{stderr}");
+    }
+}
+
+#[test]
 fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
     let runtime = std::env::var_os("KLASSIC_GEN_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -128,10 +164,24 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
     let expected = checked(Command::new(env!("CARGO_BIN_EXE_klassic")).arg(&input));
     for backend in ["c", "llvm"] {
         let binary = scratch.0.join(format!("{backend} executable"));
-        checked(command(backend, &input, &binary).arg("--gc-stress"));
+        checked(command(backend, &input, &binary).args([
+            "--gc-stress",
+            "--gc-log",
+            "--gc-hard-max=16777216",
+            "--gc-soft-max=8388608",
+            "--gc-min-heap=1048576",
+            "--gc-uncommit-delay-ms=250",
+        ]));
         let actual = execute(&binary);
         assert!(actual.status.success(), "{actual:?}");
         assert_eq!(actual.stdout, expected.stdout);
+        let stderr = String::from_utf8_lossy(&actual.stderr);
+        assert!(
+            stderr.contains("heap=16777216 soft=8388608 minimum=1048576"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("uncommit_delay_ns=250000000"), "{stderr}");
+        assert!(stderr.contains("Young cycle="), "{stderr}");
         let previous = std::fs::read(&binary).unwrap();
         for (key, missing) in [
             ("KLASSIC_GEN_CC", scratch.0.join("missing compiler")),
@@ -159,7 +209,7 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 .success()
         );
         assert_eq!(std::fs::read(&binary).unwrap(), previous);
-        for flag in ["--gc-poison", "--gc-log"] {
+        for flag in ["--gc-poison", "--gc-pre-touch"] {
             let result = command(backend, &input, &binary)
                 .arg(flag)
                 .output()

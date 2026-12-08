@@ -125,6 +125,31 @@ pub trait PortableAsm {
     fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32);
     /// `[base + disp] = src` (64-bit store).
     fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg);
+    /// Write an exclusively owned qword. The caller publishes the completed
+    /// range through the collector lock or another release operation.
+    fn store_private_word(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.store_ptr_disp32(base, disp, src);
+    }
+    /// The direct Linux runtime uses FS to address the mutator's record.
+    fn mutator_uses_tls(&self) -> bool {
+        false
+    }
+    fn load_mutator_word(&mut self, dst: Reg, runtime: Reg, shared: i32, _local: i32) {
+        self.load_ptr_disp32(dst, runtime, shared);
+    }
+    fn store_mutator_word(&mut self, runtime: Reg, shared: i32, _local: i32, src: Reg) {
+        self.store_ptr_disp32(runtime, shared, src);
+    }
+    fn add_shared_word(&mut self, base: Reg, disp: i32, value: Reg, scratch: Reg) {
+        self.load_ptr_disp32(scratch, base, disp);
+        self.add_reg_reg(scratch, value);
+        self.store_ptr_disp32(base, disp, scratch);
+    }
+    fn increment_shared_word(&mut self, base: Reg, disp: i32, scratch: Reg) {
+        self.load_ptr_disp32(scratch, base, disp);
+        self.add_reg_imm32(scratch, 1);
+        self.store_ptr_disp32(base, disp, scratch);
+    }
     // Generational concurrency primitives. The u64 operations need 8-byte
     // alignment; the explicitly suffixed u32 operations need 4-byte alignment.
     // Use normal heap/metadata memory, never V4/V5 as general operands.
@@ -419,6 +444,41 @@ impl PortableAsm for crate::NativeCodeGenerator {
     }
     fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
         self.asm.store_ptr_disp32(base.into(), disp, src.into());
+    }
+    fn mutator_uses_tls(&self) -> bool {
+        self.gc_generational && (!self.is_windows || self.asm.windows_current_mutator.is_some())
+    }
+    fn load_mutator_word(&mut self, dst: Reg, runtime: Reg, shared: i32, local: i32) {
+        if self.mutator_uses_tls() {
+            self.asm.load_local_mutator_word(dst.into(), local);
+        } else {
+            self.load_ptr_disp32(dst, runtime, shared);
+        }
+    }
+    fn store_mutator_word(&mut self, runtime: Reg, shared: i32, local: i32, src: Reg) {
+        if self.mutator_uses_tls() {
+            self.asm.store_local_mutator_word(local, src.into());
+        } else {
+            self.store_ptr_disp32(runtime, shared, src);
+        }
+    }
+    fn add_shared_word(&mut self, base: Reg, disp: i32, value: Reg, scratch: Reg) {
+        if self.can_spawn_mutators {
+            self.asm.lock_add_disp32(base.into(), disp, value.into());
+        } else {
+            self.load_ptr_disp32(scratch, base, disp);
+            self.add_reg_reg(scratch, value);
+            self.store_ptr_disp32(base, disp, scratch);
+        }
+    }
+    fn increment_shared_word(&mut self, base: Reg, disp: i32, scratch: Reg) {
+        if self.can_spawn_mutators {
+            self.asm.lock_increment_disp32(base.into(), disp);
+        } else {
+            self.load_ptr_disp32(scratch, base, disp);
+            self.add_reg_imm32(scratch, 1);
+            self.store_ptr_disp32(base, disp, scratch);
+        }
     }
     fn atomic_load_acquire(&mut self, dst: Reg, address: Reg) {
         check_atomic_registers(&[dst, address]);

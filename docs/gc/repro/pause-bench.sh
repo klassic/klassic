@@ -38,7 +38,7 @@ for b in latency-churn latency-deep-stack latency-old-pressure latency-live-burs
   mean=$([ "$pauses" -gt 0 ] && echo $((total / pauses)) || echo 0)
   echo "$b: runs=$RUNS wrong=$bad collections=$coll full=$full pauses=$pauses min_ns=$min mean_ns=$mean max_ns=$max"
   echo "  <=1us:$b1 <=10us:$b2 <=100us:$b3 <=1ms:$b4 >1ms:$b5 total_pause_ns=$total wall_s=$wall"
-  "$K" --gc-log build "$f" -o "$T/$b.legacy" >/dev/null 2>&1 && {
+  "$K" --gc=legacy --gc-log build "$f" -o "$T/$b.legacy" >/dev/null 2>&1 && {
     s=$(date +%s.%N); "$T/$b.legacy" >/dev/null 2>"$T/$b.lerr"; e=$(date +%s.%N)
     echo "  legacy: $(grep -a '^gc: ' "$T/$b.lerr" | tr ' ' '\n' | grep -a 'collections=\|pause' | paste -sd' ') wall_s=$(echo "$e - $s" | bc)"
   }

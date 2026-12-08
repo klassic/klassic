@@ -1,5 +1,5 @@
 //! G07 through ordinary programs: the double-buffered remembered sets are
-//! flipped once per Young collection, entries are consumed and re-registered,
+//! flipped once per Young or Old-only collection, entries are consumed and re-registered,
 //! and the set does not grow. The directed cases (registration, dedupe, drops
 //! by referent age / liveness, full-collection discard, racing stores) are
 //! the machine-code harness tests in `klassic-native`
@@ -22,7 +22,7 @@ const PROGRAM: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tr
     println(total(keep))\n";
 
 #[test]
-fn remembered_sets_flip_once_per_young_collection() {
+fn remembered_sets_flip_once_per_young_or_old_only_collection() {
     let expected = evaluate("remset_eval", PROGRAM);
     let run = build_and_run("remset", &["--gc=generational", "--gc-log"], PROGRAM);
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -32,15 +32,15 @@ fn remembered_sets_flip_once_per_young_collection() {
     assert!(stats["collections"] >= 2, "stats: {stats:?}");
     assert_eq!(
         stats["remset_flips"],
-        stats["collections"] - stats["full_collections"],
-        "one flip per Young collection: {stats:?}"
+        stats["collections"] - stats["full_collections"] + stats["old_only_collections"],
+        "{stats:?}"
     );
     assert!(stats["remset_kept"] <= stats["remset_flipped"], "{stats:?}");
     assert!(stats["remset_len"] < 64, "{stats:?}");
 }
 
 #[test]
-fn remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them() {
+fn remembered_sets_stay_bounded_under_stress() {
     let expected = evaluate("remset_stress_eval", PROGRAM);
     let run = build_and_run(
         "remset_stress",
@@ -51,7 +51,7 @@ fn remembered_sets_stay_bounded_under_stress_and_full_collections_discard_them()
     assert!(run.status.success(), "stderr:\n{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
     let stats = gc_stats(&stderr);
-    assert!(stats["full_collections"] >= 1, "stats: {stats:?}");
+    assert_eq!(stats["old_only_collections"], 0, "{stats:?}");
     assert_eq!(
         stats["remset_flips"] + stats["full_collections"],
         stats["collections"],

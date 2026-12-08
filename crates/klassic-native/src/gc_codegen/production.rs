@@ -27,13 +27,21 @@ mod collect;
 mod copy;
 mod enums;
 mod fields;
+mod identity;
 mod mark;
+mod mark_bits;
+mod mark_help;
 mod offsets;
+mod old_inbound;
+mod old_reuse;
 mod pause;
 mod reclaim;
 mod remset;
 mod roots;
 mod scan;
+mod sparse_old;
+mod stall;
+mod starts;
 mod startup;
 mod stats;
 #[cfg(test)]
@@ -43,7 +51,7 @@ mod weak;
 mod worker;
 
 use offsets::*;
-pub(crate) use stats::stat_offsets;
+pub(crate) use stats::{log_delimiters, log_fields};
 pub(crate) use threads::{MAX_THREADS, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
@@ -63,8 +71,8 @@ const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 const ROOT_CELLS: u64 = 1 << 20;
 /// Root journal entries; M-G1 has no consumer and drains on FLUSH.
 const JOURNAL_ENTRIES: u64 = 4096;
-/// Largest payload one page can hold. A larger raw-bytes object (a heap
-/// string) is allocated in Old directly.
+/// Largest payload one page can hold. Larger raw-bytes objects and pointer
+/// records are allocated in Old directly.
 pub(crate) const MAX_PAYLOAD: u64 = HEAP_PAGE_BYTES - size_of::<ObjectHeader>() as u64;
 /// Largest payload of an object allocated in Old directly.
 pub(crate) const MAX_LARGE_PAYLOAD: u64 = OLD_HALF - 4096;
@@ -91,11 +99,15 @@ struct Runtime {
     ctx: MutatorContext,
     builtins: [u64; 25],
     heap_base: u64,
+    pretouched_bytes: u64,
+    hugetlb_bytes: u64,
+    discarded_payload_bytes: u64,
+    discarded_dead_old_bytes: u64,
     pages: u64,
     next_page: u64,
     segment: u64,
     journal: u64,
-    /// The frame-root stack: the top live cell (cell 0, the scratch root,
+    /// Bootstrap and single-mutator frame roots: the top live cell (cell 0, the scratch root,
     /// when no frame root is live), the end of the reserved cells, and the
     /// cell array itself.
     cell_top: u64,
@@ -110,16 +122,14 @@ struct Runtime {
     published: u64,
     objects: u64,
     verified: u64,
+    old_objects: u64,
+    old_verified: u64,
+    verify_fields: u64,
     pages_used: u64,
     space_base: u64,
     space_end: u64,
-    collecting: u64,
     collections: u64,
     scan_old: u64,
-    saved_size: u64,
-    saved_elements: u64,
-    saved_tag: u64,
-    saved_descriptor: u64,
     from_base: u64,
     from_end: u64,
     from_marks: u64,
@@ -128,15 +138,35 @@ struct Runtime {
     cs_off: u64,
     cs_field: u64,
     cs_count: u64,
+    cs_resume: u64,
     forward_cell: u64,
     scan_new: u64,
     old_top: u64,
+    young_mutator_closed_bytes: u64,
+    young_worker_closed_bytes: u64,
+    young_from_bytes: u64,
+    promote_locks: [u64; 64],
     old_base: u64,
     old_from: u64,
     old_from_end: u64,
     full: u64,
     full_collections: u64,
     phase_open: u64,
+    field_color: u64,
+    pause_depth: u64,
+    safepoint_started_ns: u64,
+    stopped_started_ns: u64,
+    global_stops: u64,
+    shadow_roots_visited: u64,
+    safepoint_total_ns: u64,
+    safepoint_max_ns: u64,
+    stopped_total_ns: u64,
+    stopped_max_ns: u64,
+    safepoint_last_ns: u64,
+    pause_sample_len: u64,
+    pause_samples_dropped: u64,
+    park_sample_len: u64,
+    park_samples_dropped: u64,
     budget: u64,
     ry_lo: u64,
     ry_hi: u64,
@@ -159,24 +189,76 @@ struct Runtime {
     mroot_rec: u64,
     mroot_scan: u64,
     mroots_pending: u64,
-    /// Mutator threads (`threads.rs`): the record of the running one, the
-    /// mutator lock's next ticket and the ticket being served (a futex
-    /// word), the number of live threads besides the main one (a futex
-    /// word) and how many of the first records have ever been used.
-    current: u64,
-    gil_next: u64,
-    gil_serving: u64,
+    /// Mutator registry gate (ticket counter and serving futex), pause
+    /// request depth, live-thread futex, and record high-water bound.
+    gate_next: u64,
+    gate_serving: u64,
+    pause_requested: u64,
     live_threads: u64,
     thread_high: u64,
-    /// Weak handles (`weak.rs`): entries in use and entries the collector
-    /// cleared (the table is at the end of the block).
+    /// Weak handle high-water mark, number cleared, and the one-based free
+    /// list head (`weak.rs`). The table is at the end of the block.
     weak_len: u64,
     weak_cleared: u64,
+    weak_free: u64,
+    weak_sweep_cursor: u64,
+    weak_mark_yields: u64,
+    weak_relocation_yields: u64,
+    weak_mark_epoch: u64,
+    weak_write_lock: u64,
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in
     /// the *previous* set (non-zero only inside a pause), and counters.
     remset_base: u64,
     remset_prev_len: u64,
+    remset_epoch: u64,
+    old_mark_start_pages: u64,
+    old_mark_covered_pages: u64,
+    old_mark_footprint_bytes: u64,
+    old_mark_limit: u64,
+    old_candidate_page: u64,
+    old_candidate_live_bytes: u64,
+    old_page_candidates: u64,
+    old_candidate_blocked: u64,
+    old_candidate_ready: u64,
+    old_candidate_starts: [u64; STARTS_WORDS as usize],
+    old_candidate_report_page: u64,
+    old_candidate_report_live_bytes: u64,
+    old_sparse_limit: u64,
+    old_only_phase: u64,
+    old_only_collections: u64,
+    old_sparse_retired: u64,
+    old_sparse_free: u64,
+    old_sparse_cycles: u64,
+    old_sparse_moved_objects: u64,
+    old_sparse_reuses: u64,
+    old_sparse_indexed_cycles: u64,
+    old_sparse_indexed_slots: u64,
+    old_inbound_row: u64,
+    old_inbound_cursor: u64,
+    old_inbound_end: u64,
+    old_inbound_slot: u64,
+    old_helper_inflight: u64,
+    copy_helper_source: u64,
+    copy_helper_target: u64,
+    copy_helper_descriptor: u64,
+    copy_helper_promoted: u64,
+    copy_helper_unmarked: u64,
+    copy_helper_lost: u64,
+    old_helper_copies: u64,
+    young_helper_copies: u64,
+    young_helper_survivors: u64,
+    young_helper_page: u64,
+    young_helper_top: u64,
+    young_helper_limit: u64,
+    young_helper_closed_bytes: u64,
+    remset_scan_end: u64,
+    remset_helper_slot: u64,
+    remset_helper_word: u64,
+    remset_helper_inflight: u64,
+    remset_helper_dirty: u64,
+    remset_helper_kept: u64,
+    remset_helper_dropped: u64,
     remset_flips: u64,
     remset_flipped: u64,
     remset_kept: u64,
@@ -195,12 +277,18 @@ struct Runtime {
     /// copy-page chain (top-down), the scan cursor over it, per-copier
     /// scratch and counters.
     bounds: u64,
-    copy_low: u64,
     from_copy_low: u64,
-    /// Background reclamation of the evacuated space (`reclaim.rs`): the
-    /// stage in progress (0 = none) and six (cursor, limit) pairs.
+    /// Background reclamation of the evacuated space (`reclaim.rs`).
+    /// Stage 0 means there is no pending job.
     rc_stage: u64,
-    rc: [u64; 12],
+    /// The helper owns the payload of each Young page at or above its
+    /// range's descending cursor. The in-flight lease is page index + 1.
+    rc_payload_cursors: [u64; 2],
+    rc_payload_inflight: u64,
+    reclaim_worker_alive: u64,
+    reclaim_worker_pages: u64,
+    /// Eleven (cursor, limit) pairs for the primary's reclamation work.
+    rc: [u64; 22],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.
@@ -208,8 +296,23 @@ struct Runtime {
     rc_done: u64,
     rc_budget: u64,
     rc_pace: u64,
-    /// A mark cycle set bits the next reclamation job must clear.
-    mbits_dirty: u64,
+    /// Bounds and live-span cursor for the Old page walk.
+    rc_old_cursor: u64,
+    rc_old_end: u64,
+    rc_old_live_end: u64,
+    old_reuse_cursor: u64,
+    old_reuse_end: u64,
+    old_reuse_zeroed: u64,
+    old_reuse_len: u64,
+    old_reuse_extents: [u64; old_reuse::CAPACITY],
+    old_reused_allocations: u64,
+    old_split_allocations: u64,
+    old_coalesced_extents: u64,
+    old_hole_promotions: u64,
+    old_trimmed_bytes: u64,
+    /// Liveness epochs of the two Young and two Old semispaces.
+    mark_epochs: [u64; 4],
+    retired_mark_cycle: u64,
     cb_page: u64,
     cb_off: u64,
     progress: u64,
@@ -225,18 +328,46 @@ struct Runtime {
     worker_lost: u64,
     mutator_copies: u64,
     mutator_lost: u64,
-    /// Set while the mutator copies into its TLAB: the newest chain-A
-    /// object may still be incomplete, so the worker must not scan past it.
-    m_copying: u64,
+    /// Delayed copy publication for single-mutator backends.
+    copy_top: u64,
     /// M-G6 concurrent marking state and counters.
     mark_active: u64,
     mark_done: u64,
+    mark_trigger_pages: u64,
+    mark_finished_pages: u64,
+    mark_reloc_cursor: u64,
     mark_valid: u64,
+    /// A validated standalone snapshot surviving outside relocation.
+    /// One while weak entries are pending, two once swept.
+    mark_cut: u64,
+    /// Young/Full collection count at the last mark start, plus one.
+    mark_start_collection: u64,
+    old_mark_trigger_bytes: u64,
+    old_mark_start_pending: u64,
+    mark_started_for_old_pressure: u64,
+    /// Young and Old pending offsets grow from opposite ends of the mark arena.
     mstack_len: u64,
+    old_mark_stack_len: u64,
     m_obj: u64,
     m_field: u64,
     m_count: u64,
+    /// The second worker's tracing cursor and its out-of-lock field batch.
+    mark_helper_obj: u64,
+    mark_helper_field: u64,
+    mark_helper_count: u64,
+    mark_helper_paused: u64,
+    mark_helper_inflight: u64,
+    mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
+    mark_helper_fields: u64,
+    mark_helper_marked: u64,
+    mark_helper_remaps: u64,
+    old_fields_traced_during_young: u64,
     mark_cycles: u64,
+    old_pressure_mark_starts: u64,
+    old_marks_finished_independently: u64,
+    mark_young_overlaps: u64,
+    mark_max_young_overlaps: u64,
+    mark_flip_assists: u64,
     marked: u64,
     mark_drains: u64,
     unmarked: u64,
@@ -245,6 +376,7 @@ struct Runtime {
     /// `--gc-log` pause accounting (`pause.rs`): the open pause's start,
     /// totals, a decade histogram and the longest pause of each kind.
     pause_start: u64,
+    pause_max_mark_finish: u64,
     pause_count: u64,
     pause_total: u64,
     pause_max: u64,
@@ -259,12 +391,24 @@ struct Runtime {
     pause_max_relocate: u64,
     pause_max_finish: u64,
     pause_max_quantum: u64,
-    /// Shared MarkRecord (age 1) of every Young copy.
+    /// Allocation stalls (`stall.rs`): count, open start, total, longest.
+    stall_count: u64,
+    stall_start: u64,
+    stall_total: u64,
+    stall_max: u64,
+    /// Shared, read-only age records for Young copies.
     survivor: MarkRecord,
+    survivor_twice: MarkRecord,
+    /// Minimum source age for normal promotion, fixed for each cycle.
+    promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
     nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
     last_ref: u64,
+    /// The next unreserved identity, and the single-mutator batch cursor.
+    identity_high: u64,
+    identity_next: u64,
+    identity_end: u64,
     /// The next collection must be a full one (a large allocation did not
     /// fit Old), and whether that allocation already forced one.
     force_full: u64,
@@ -272,6 +416,9 @@ struct Runtime {
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
+    /// Relocation scan frontier of each mutator allocation page.
+    young_scan_top: [u64; PAGES as usize],
+    young_scan_epoch: u64,
     marks: MarkArena,
     request: AllocationRequest,
     into: AllocationInto,
@@ -313,6 +460,17 @@ struct Layout {
     rbits: u64,
     mbits: u64,
     mstack: u64,
+    old_mark_pages: u64,
+    old_mark_span_ends: u64,
+    old_discards: u64,
+    old_headers: u64,
+    old_large_extents: u64,
+    old_inbound_rows: u64,
+    old_inbound_epochs: u64,
+    object_starts: u64,
+    verify_starts: u64,
+    pause_samples: u64,
+    park_samples: u64,
     total: u64,
 }
 
@@ -333,8 +491,22 @@ const fn layout() -> Layout {
     let remset2 = round_up(remset + REMSET_ENTRIES * 8, 64);
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
-    let mstack = round_up(mbits + MBITS_WORDS * 8, 64);
-    let total = round_up(mstack + MSTACK_ENTRIES * 8, 4096);
+    let mstack = round_up(mbits + mark_bits::WORDS * 8, 64);
+    let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
+    let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
+    let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
+    let old_large_extents = old_headers + OLD_MARK_PAGE_COUNT * 8;
+    let old_inbound_rows = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
+    let old_inbound_epochs = old_inbound_rows + OLD_MARK_PAGE_COUNT * old_inbound::ROW_BYTES;
+    let object_starts = round_up(old_inbound_epochs + OLD_MARK_PAGE_COUNT * 8, 64);
+    let verify_starts = object_starts + OBJECT_START_WORDS * 8;
+    let pause_samples = round_up(verify_starts + OBJECT_START_WORDS * 8, 64);
+    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
+    let total = round_up(
+        park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
+        4096,
+    );
     Layout {
         pages,
         starts,
@@ -348,29 +520,70 @@ const fn layout() -> Layout {
         rbits,
         mbits,
         mstack,
+        old_mark_pages,
+        old_mark_span_ends,
+        old_discards,
+        old_headers,
+        old_large_extents,
+        old_inbound_rows,
+        old_inbound_epochs,
+        object_starts,
+        verify_starts,
+        pause_samples,
+        park_samples,
         total,
     }
 }
 
 const L: Layout = layout();
+const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
+const PARK_SAMPLE_CAPACITY: u64 = 262_144;
+pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
+
+pub(crate) fn shadow_roots_visited_offset() -> u32 {
+    offset_of!(Runtime, shadow_roots_visited) as u32
+}
+
+pub(crate) fn pause_sample_offsets() -> (i32, i32) {
+    (
+        d(L.pause_samples as usize),
+        d(offset_of!(Runtime, pause_sample_len)),
+    )
+}
+
+pub(crate) fn park_sample_offsets() -> (i32, i32) {
+    (
+        d(L.park_samples as usize),
+        d(offset_of!(Runtime, park_sample_len)),
+    )
+}
+
+pub(crate) const PAUSE_SAMPLE_START: &[u8] =
+    br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
+pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
+pub(crate) const PARK_SAMPLE_START: &[u8] =
+    br#"{"collector":"generational","event":"park","mutator_slot":"#;
+pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
+pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// End of the Young pages (heap offset); the Old region follows.
 pub(super) const YOUNG_END: u64 = (PAGES + 1) * HEAP_PAGE_BYTES;
 /// Old generation: two semispaces of `OLD_HALF`. Promotion bump-allocates
 /// into the current half; a full collection copies every live object into
 /// the other half.
 pub(super) const OLD_HALF: u64 = 64 << 20;
+const OLD_MARK_PAGE_COUNT: u64 = OLD_BYTES / HEAP_PAGE_BYTES;
 pub(super) const OLD_BYTES: u64 = 2 * OLD_HALF;
 /// A Young collection may promote at most one Young semispace.
 pub(super) const YOUNG_SEMI_BYTES: u64 = (PAGES / 2) * HEAP_PAGE_BYTES;
-pub(super) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
+pub(crate) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
 /// Capacity of each of the two remembered sets (current/previous): Old
 /// fields that hold Young payload addresses.
 pub(super) const REMSET_ENTRIES: u64 = 1 << 20;
 /// Remembered-slot bitmap: one bit per 8-byte heap word.
 pub(super) const RBITS_WORDS: u64 = HEAP_BYTES / 8 / 64;
-/// Mark bitmap: one bit per 16-byte heap granule.
-pub(super) const MBITS_WORDS: u64 = HEAP_BYTES / 16 / 64;
-/// Mark stack capacity (each object is pushed at most once per cycle).
+/// Object-start bitmap: one bit per 16-byte heap granule.
+pub(super) const OBJECT_START_WORDS: u64 = HEAP_BYTES / 16 / 64;
+/// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
 /// Concurrent marking starts once this many Young pages are in use.
 pub(super) const MARK_TRIGGER_PAGES: u64 = HALF / 4;
@@ -414,6 +627,10 @@ pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
 }
 
+pub(crate) fn hugetlb_bytes_offset() -> i32 {
+    d(offset_of!(Runtime, hugetlb_bytes))
+}
+
 /// Entry points and leaf subroutines, all created by the backend.
 pub(crate) struct Labels<T> {
     /// `() -> ()`: map and prepare the runtime; preserves rbx.
@@ -439,8 +656,14 @@ pub(crate) struct Labels<T> {
     pub verify: T,
     /// `(V7 = bytes) -> V0 = zeroed mapping or 0` (backend supplied).
     pub map: T,
+    /// Optional alternative for the payload heap only, with V3 = runtime.
+    pub heap_map: Option<T>,
+    /// V7 = address, V1 = qwords, V0 = bytes the OS discarded.
+    /// The backend leaf preserves the arguments and the other registers.
+    pub discard_payload: Option<T>,
     step: T,
     tlab_page: T,
+    pub(crate) close_tlab: T,
     alloc_into: T,
     source_access: T,
     publish: T,
@@ -448,7 +671,13 @@ pub(crate) struct Labels<T> {
     root_storage_prepare: T,
     publish_pending: T,
     alloc_raw: T,
+    alloc_copy: T,
+    fresh_identity: T,
+    trim_old_tail: T,
+    record_old_edge: T,
+    check_old_edge: T,
     collect: T,
+    collect_old: T,
     forward: T,
     cheney: T,
     finish: T,
@@ -459,6 +688,9 @@ pub(crate) struct Labels<T> {
     /// Heap-field store (legacy `gc_store_pointer` ABI): V7 = field
     /// address, V6 = payload address or null.
     pub field_store: T,
+    pub flush_remembered: T,
+    pub flush_satb: T,
+    flush_satb_locked: T,
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
     /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
@@ -491,6 +723,24 @@ pub(crate) struct Labels<T> {
     worker: Option<worker::WorkerLabels<T>>,
     /// `--gc-log`: time every pause (`pause.rs`).
     timing: bool,
+    timed_stop: T,
+    timed_start: T,
+    pub(crate) park_clock: T,
+    pub(crate) park_end: T,
+    pub(crate) summarize_old_mark: T,
+    pub(crate) verify_heap: bool,
+    pub(crate) pause_samples: bool,
+    pub(crate) mutators: Option<MutatorHooks<T>>,
+}
+
+/// The Linux backend supplies rendezvous and registry leaves.
+#[derive(Clone, Copy)]
+pub(crate) struct MutatorHooks<T> {
+    pub(crate) enter_gate: T,
+    pub(crate) leave_gate: T,
+    pub(crate) stop: T,
+    pub(crate) start: T,
+    pub(crate) poll: T,
 }
 
 /// Labels the backend already calls, bound to M-G routines under the flag.
@@ -518,8 +768,11 @@ impl<T: Copy> Labels<T> {
             root_load: create(),
             verify: create(),
             map,
+            heap_map: None,
+            discard_payload: None,
             step: create(),
             tlab_page: create(),
+            close_tlab: create(),
             alloc_into: create(),
             source_access: create(),
             publish: create(),
@@ -527,13 +780,22 @@ impl<T: Copy> Labels<T> {
             root_storage_prepare: create(),
             publish_pending: create(),
             alloc_raw: create(),
+            alloc_copy: create(),
+            fresh_identity: create(),
+            trim_old_tail: create(),
+            record_old_edge: create(),
+            check_old_edge: create(),
             collect: create(),
+            collect_old: create(),
             forward: create(),
             cheney: create(),
             finish: create(),
             quantum: create(),
             field_load: create(),
             field_store: backend.field_store,
+            flush_remembered: create(),
+            flush_satb: create(),
+            flush_satb_locked: create(),
             deep_equal: backend.deep_equal,
             weak_new: create(),
             weak_get: create(),
@@ -551,6 +813,14 @@ impl<T: Copy> Labels<T> {
             reclaim_all: create(),
             worker: None,
             timing: false,
+            timed_stop: create(),
+            timed_start: create(),
+            park_clock: create(),
+            park_end: create(),
+            summarize_old_mark: create(),
+            verify_heap: false,
+            pause_samples: false,
+            mutators: None,
         }
     }
 
@@ -558,6 +828,10 @@ impl<T: Copy> Labels<T> {
     pub(crate) fn with_timing(mut self, timing: bool) -> Self {
         self.timing = timing;
         self
+    }
+
+    pub(crate) fn timing_enabled(&self) -> bool {
+        self.timing
     }
 
     /// Run relocation on a GC worker thread spawned through `hooks`.
@@ -576,6 +850,10 @@ impl<T: Copy> Labels<T> {
         self.worker.as_ref().map(|w| w.entry)
     }
 
+    pub(crate) fn reclaim_worker_entry(&self) -> Option<T> {
+        self.worker.as_ref().map(|w| w.reclaim_entry)
+    }
+
     /// The backend hooks the worker was configured with.
     pub(crate) fn worker_hooks(&self) -> Option<&WorkerHooks<T>> {
         self.worker.as_ref().map(|w| &w.hooks)
@@ -588,7 +866,7 @@ pub(crate) const OOM_TEXT: &[u8] =
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
-    b"klassic gc: object too large for --gc=generational (reference-bearing objects are limited to one page, raw bytes to the Old generation)\n";
+    b"klassic gc: object too large for --gc=generational (raw bytes and pointer records must fit in one Old half, other objects in one page)\n";
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.
@@ -695,20 +973,28 @@ pub(crate) fn emit<E: PortableAsm>(
     data: &Data<E::DataLabel>,
     stderr_fd: u64,
     stress: bool,
+    pre_touch: bool,
 ) {
     emit_leaves(a, l);
     worker::emit_worker(a, l, data.runtime);
-    startup::emit_startup(a, l, data.runtime);
+    startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
-    collect::emit_collect(a, l);
+    old_reuse::emit_trim_tail(a, l);
+    collect::emit_collect(a, l, stress);
     reclaim::emit_reclaim(a, l);
+    old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);
+    remset::emit_flush_remembered(a, l, data.runtime);
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);
     mark::emit_mark(a, l);
+    mark::emit_summary(a, l, data.runtime);
+    mark::emit_satb_flush(a, l, data.runtime);
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
+    pause::emit_rendezvous(a, l);
+    pause::emit_mutator_park(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);

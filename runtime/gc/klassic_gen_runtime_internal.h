@@ -63,6 +63,9 @@ typedef struct KgMutator {
     RootCell *store_observed;
     uint64_t state,pins,initializing,bootstrap,root_revision_seen,publications;
 } KgMutator;
+#define KG_LOG_TEXT UINT64_C(2)
+#define KG_LOG_JSON UINT64_C(8)
+
 typedef struct KgRuntime {
     NativeRuntimeOwner native;
     NativeHeapOps os;
