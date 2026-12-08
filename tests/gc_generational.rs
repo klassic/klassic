@@ -688,67 +688,100 @@ println(keep == dbl("kept", 20))
         );
         (run.stdout, gc_stats(&stderr))
     };
-    for replacement in [
-        None,
-        Some(("r", 23, 8_388_608, false)),
-        Some(("rrr", 21, 6_291_456, true)),
-    ] {
-        let program = if let Some((seed, exponent, _, _)) = replacement {
-            format!(
-                r#"{source}
-val pad1 = dbl("p", 25)
-val pad2 = dbl("ppp", 22)
-val replacement = dbl("{seed}", {exponent})
-println(length(replacement))
-println(substring(replacement, 0, 4) == "rrrr")
-println(length(pad1) + length(pad2))
-"#
+    let (stdout, stats) = run_fixture(&source);
+    assert_eq!(stdout, b"150732800\nfalse\ntrue\n");
+    assert_eq!(stats["full_collections"], 0, "{stats:?}");
+    if cfg!(target_os = "linux") {
+        let discarded = stats["discarded_dead_old_bytes"];
+        let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
+        assert!(
+            discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
+            "{stats:?}"
+        );
+    }
+
+    // Promote the two small strings before building the Old backing
+    // strings. Keep every large operand live so no intermediate extent
+    // can change where the later holes land.
+    let backing_strings = r#"
+val seed = dbl("s", 15)
+val p0 = dbl("ppppppp", 14)
+println(churn(seed))
+val p1 = p0 + p0
+val p2 = p1 + p1
+val p3 = p2 + p2
+val p4 = p3 + p3
+val p5 = p4 + p4
+val p6 = p5 + p5
+val keep = p6 + p6
+"#;
+    let check_backing_strings = r#"
+assert(length(p0) + length(p1) + length(p2) + length(p3) + length(p4) + length(p5) + length(p6) + length(keep) == 29245440)
+"#;
+    for split in [false, true] {
+        let (abandon, operands, replacement, expected_bytes) = if split {
+            // Two adjacent holes must be coalesced to fit this request.
+            (
+                r#"val first = left + right
+  val second = left + right
+  assert(length(first) == length(second))
+  weakRef(Text(first))"#,
+                "p5, p3",
+                "p5 + p4",
+                5_505_024,
             )
         } else {
-            source.to_owned()
+            (
+                "weakRef(Text(left + right))",
+                "p6, p4",
+                "p6 + p4",
+                9_175_040,
+            )
         };
+        let program = format!(
+            r#"{definitions}{backing_strings}
+def abandonHole(left: String, right: String): Weak<Holder> = {{
+  {abandon}
+}}
+val hole = abandonHole({operands})
+val guard = p0 + p0
+println(churn(seed))
+println(weakAlive(hole))
+val replacement = {replacement}
+println(length(replacement))
+println(substring(replacement, 0, 4) == "pppp")
+assert(length(guard) == 229376)
+{check_backing_strings}
+"#
+        );
         let (stdout, stats) = run_fixture(&program);
-        if cfg!(target_os = "linux") {
-            let discarded = stats["discarded_dead_old_bytes"];
-            let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
-            assert!(
-                discarded >= 7 * 1024 * 1024 && discarded.is_multiple_of(page),
-                "{stats:?}"
-            );
-        }
-        if let Some((_, _, expected_bytes, split)) = replacement {
-            assert_eq!(
-                stdout,
-                format!("150732800\nfalse\ntrue\n{expected_bytes}\ntrue\n46137344\n").as_bytes()
-            );
-            assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
-            if split {
-                assert!(stats["old_split_allocations"] > 0, "{stats:?}");
-                assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");
-            }
-        } else {
-            assert_eq!(stdout, b"150732800\nfalse\ntrue\n");
-            assert_eq!(stats["full_collections"], 0, "{stats:?}");
+        assert_eq!(
+            stdout,
+            format!("150732800\n150732800\nfalse\n{expected_bytes}\ntrue\n").as_bytes()
+        );
+        assert_eq!(stats["full_collections"], 0, "{stats:?}");
+        assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
+        if split {
+            assert!(stats["old_split_allocations"] > 0, "{stats:?}");
+            assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");
         }
     }
 
-    // Age the seed before creating the Old tail so a later promotion
-    // cannot append it after the dead extent. Leave enough dead tail that
-    // early reuse of intermediate strings still leaves the join short.
+    // The join is larger than the dead tail and fits at the frontier
+    // once that tail has been trimmed.
     let tail = format!(
-        r#"{definitions}
-def abandonTail(): Weak<Holder> = weakRef(Text(dbl("ddddddd", 20)))
-val seed = dbl("s", 15)
+        r#"{definitions}{backing_strings}
+def abandonTail(left: String, right: String): Weak<Holder> = weakRef(Text(left + right))
+val pad = p5 + p4
+val released = abandonTail(p6, p4)
 println(churn(seed))
-val keep = dbl("ppppppp", 21)
-val released = abandonTail()
-println(churn(seed))
-sleep(30)
 println(weakAlive(released))
 val joined = keep + keep
 println(length(keep))
 println(length(joined))
 println(substring(joined, 0, 4) == "pppp")
+assert(length(pad) == 5505024)
+{check_backing_strings}
 "#
     );
     let (stdout, stats) = run_fixture(&tail);
