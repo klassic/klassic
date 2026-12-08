@@ -357,15 +357,16 @@ pub(super) fn account_closed_young_page<E: PortableAsm>(a: &mut E, page: R, tota
     a.add_shared_word(R::V3, d(total), R::V0, R::V7);
 }
 
-/// A raw-bytes object or pointer record larger than a page (V0 = payload
-/// bytes, V3 = runtime) allocates in the current Old half. RawBytes can use
-/// a cleared extent. Otherwise a CAS on `old_top` reserves space (the worker
-/// promotes there too). In both cases, the
+/// An object larger than a page (V0 = payload bytes, V3 = runtime)
+/// allocates in the current Old half. Any kind can use a cleared extent,
+/// whose payload is zero. Otherwise a CAS on `old_top` reserves space (the
+/// worker promotes there too). In both cases, the
 /// descriptor is written last, as for a promotion, so the relocation scan of
 /// the promoted range parses it or waits. If Old cannot hold it, one full
 /// collection is forced and the allocation retried in the new half.
-/// Pointer record construction and updates use the field-store barrier, so
-/// references to Young are registered even before the record's first GC.
+/// Pointer record and list construction and updates use the field-store
+/// barrier, so references to Young are registered even before the object's
+/// first GC, wherever it was placed.
 fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
     let g = &l.geo;
     let supported = a.create_text_label();
@@ -380,9 +381,11 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Above, l.too_large);
     super::threads::ALLOC_TAG.load(a, R::V1);
-    a.cmp_reg_imm8(R::V1, 1);
-    a.jcc_label(C::Equal, supported);
-    a.cmp_reg_imm8(R::V1, 2);
+    for tag in [1, 2] {
+        a.cmp_reg_imm8(R::V1, tag);
+        a.jcc_label(C::Equal, supported);
+    }
+    a.cmp_reg_imm8(R::V1, 4);
     a.jcc_label(C::NotEqual, l.too_large);
     a.bind_text_label(supported);
     threads::COPY_TOP.load(a, R::V1);

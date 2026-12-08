@@ -2390,3 +2390,13 @@ mod heap_geometry;
 ))]
 #[path = "gc_generational/heap_bounds.rs"]
 mod heap_bounds;
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[path = "gc_generational/free_runs.rs"]
+mod free_runs;

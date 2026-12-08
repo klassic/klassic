@@ -557,9 +557,13 @@ fn promote_copy<E: PortableAsm>(
     if c.kind == CopierKind::Worker {
         let bump_allocate = a.create_text_label();
         let reused = a.create_text_label();
+        let listed = a.create_text_label();
         c.desc.load(a, R::V0);
         a.cmp_reg_imm8(R::V0, super::old_reuse::RAW_BYTES);
-        a.jcc_label(C::NotEqual, bump_allocate);
+        a.jcc_label(C::Equal, listed);
+        // A pointer object below the Cheney cursor needs a scan entry.
+        super::old_holes::unless_room(a, bump_allocate);
+        a.bind_text_label(listed);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
         a.test_reg_reg(R::V0, R::V0);
         // A Full flip changes the Old half. Its old pool still names the
@@ -572,6 +576,8 @@ fn promote_copy<E: PortableAsm>(
         a.bind_text_label(reused);
         a.pop_reg(R::V1);
         bump(a, offset_of!(super::Runtime, old_hole_promotions), R::V0);
+        c.desc.load(a, R::V7);
+        super::old_holes::count_pointer(a, R::V7, R::V0);
         a.jmp_label(reserved);
         a.bind_text_label(bump_allocate);
     }
@@ -628,6 +634,11 @@ fn promote_copy<E: PortableAsm>(
     super::old_reuse::record(a, g);
     if l.discard_payload.is_some() {
         super::starts::protect_old_header(a, g);
+    }
+    if c.kind == CopierKind::Worker {
+        c.desc.load(a, R::V2);
+        c.new.load(a, R::V0);
+        super::old_holes::enqueue(a, R::V2);
     }
 }
 

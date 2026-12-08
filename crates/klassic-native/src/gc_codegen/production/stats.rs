@@ -56,6 +56,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             "old_hole_promotions",
             offset_of!(Runtime, old_hole_promotions),
         ),
+        ("old_reuse_pointer_objects", old_holes::POINTER_OBJECTS),
         ("worker_scanned", RT_WORKER_SCANNED),
         ("worker_copies", RT_WORKER_COPIES),
         ("worker_lost", RT_WORKER_LOST),
