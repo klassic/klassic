@@ -57,7 +57,7 @@ mod worker;
 use offsets::*;
 use runtime::Runtime;
 pub(crate) use stats::{log_delimiters, log_fields};
-pub(crate) use threads::{MAX_THREADS, thread_offsets};
+pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
 /// Young pages prepared at startup (64 MiB of payload), split into two

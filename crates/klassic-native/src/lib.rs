@@ -40437,6 +40437,8 @@ impl NativeCodeGenerator {
                     park
                 },
                 relax: self.asm.create_text_label(),
+                lock_wait: self.asm.create_text_label(),
+                lock_wake: self.asm.create_text_label(),
             };
             labels = labels.with_worker(hooks, || self.asm.create_text_label());
             // On Linux a second thread outlives `exit`; every exit must end
@@ -40518,12 +40520,17 @@ impl NativeCodeGenerator {
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
+                // Lock waiters yield on Windows (no address wait yet).
+                self.asm.bind_text_label(hooks.lock_wait);
                 self.emit_generational_windows_worker_relax(hooks.relax);
+                self.asm.bind_text_label(hooks.lock_wake);
+                self.asm.ret();
             } else {
                 for (spawn, entry) in entries {
                     self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
                 }
                 self.emit_generational_linux_worker_park(hooks.park);
+                self.emit_generational_linux_lock_wait(hooks.lock_wait, hooks.lock_wake);
                 // relax: sched_yield, keeping every register.
                 self.asm.bind_text_label(hooks.relax);
                 for reg in [Reg::Rax, Reg::Rcx, Reg::R11] {
@@ -40771,34 +40778,72 @@ impl NativeCodeGenerator {
             asm.lock_cmpxchg(Reg::Rcx, Reg::Rdx);
             asm.jcc_label(Condition::NotEqual, retry);
         }
-        // Wait until the ticket in `ticket` is served.
+        // rdi = the wake slot of the ticket in rax (clobbers rax).
+        fn gate_slot(asm: &mut Assembler, slots: i32) {
+            asm.and_reg_imm32(Reg::Rax, (gc_codegen::production::GATE_SLOTS - 1) as i32);
+            asm.shl_reg_imm8(Reg::Rax, 3);
+            asm.mov_reg_reg(Reg::Rdi, Reg::Rbx);
+            asm.add_reg_imm32(Reg::Rdi, slots);
+            asm.add_reg_reg(Reg::Rdi, Reg::Rax);
+        }
+        // Wait until the ticket in `ticket` is served. On Linux the waiter
+        // sleeps on its own ticket's slot, read before `serving`, so a
+        // release wakes only the next holder instead of every waiter.
         fn wait_turn(
             asm: &mut Assembler,
             windows_sleep: Option<TextLabel>,
-            serving: i32,
+            o: &gc_codegen::production::ThreadOffsets,
             ticket: Reg,
         ) {
             let wait = asm.create_text_label();
             let turn = asm.create_text_label();
+            if windows_sleep.is_none() {
+                asm.mov_reg_reg(Reg::Rax, ticket);
+                gate_slot(asm, o.gate_slots);
+            }
             asm.bind_text_label(wait);
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, serving);
+            if windows_sleep.is_none() {
+                asm.load_u32_ptr_disp32(Reg::Rdx, Reg::Rdi, 0);
+            }
+            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.gate_serving);
             asm.cmp_reg_reg(Reg::Rax, ticket);
             asm.jcc_label(Condition::Equal, turn);
-            asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
-            park_word(asm, windows_sleep, serving, WAIT);
+            if let Some(sleep) = windows_sleep {
+                asm.mov_imm64(Reg::Rdi, 0);
+                asm.call_label(sleep);
+            } else {
+                asm.push_reg(Reg::Rdi);
+                asm.mov_imm64(Reg::Rsi, WAIT);
+                asm.mov_imm64(Reg::R10, 0);
+                asm.mov_imm64(Reg::Rax, FUTEX);
+                asm.syscall();
+                asm.pop_reg(Reg::Rdi);
+            }
             asm.jmp_label(wait);
             asm.bind_text_label(turn);
         }
-        // Serve the next ticket and wake whoever holds it.
-        fn release(asm: &mut Assembler, windows_sleep: Option<TextLabel>, serving: i32, next: i32) {
+        // Serve the next ticket and wake whoever holds it: the serving
+        // increment is ordered before the slot bump by the locked RMWs.
+        fn release(
+            asm: &mut Assembler,
+            windows_sleep: Option<TextLabel>,
+            o: &gc_codegen::production::ThreadOffsets,
+        ) {
             let done = asm.create_text_label();
-            asm.lock_increment_disp32(Reg::Rbx, serving);
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, serving);
-            asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, next);
+            asm.lock_increment_disp32(Reg::Rbx, o.gate_serving);
+            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.gate_serving);
+            asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.gate_next);
             asm.cmp_reg_reg(Reg::Rax, Reg::Rdx);
             asm.jcc_label(Condition::Equal, done);
-            asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
-            park_word(asm, windows_sleep, serving, WAKE);
+            if windows_sleep.is_none() {
+                gate_slot(asm, o.gate_slots);
+                asm.lock_increment_disp32(Reg::Rdi, 0);
+                asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
+                asm.mov_imm64(Reg::Rsi, WAKE);
+                asm.mov_imm64(Reg::R10, 0);
+                asm.mov_imm64(Reg::Rax, FUTEX);
+                asm.syscall();
+            }
             asm.bind_text_label(done);
         }
         let windows_sleep = windows_tls.map(|_| self.windows_runtime().win_sleep);
@@ -40934,7 +40979,7 @@ impl NativeCodeGenerator {
             load_runtime(&mut self.asm, runtime);
             take_ticket(&mut self.asm, o.gate_next);
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
-            wait_turn(&mut self.asm, windows_sleep, o.gate_serving, Reg::R12);
+            wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
             self.asm.call_label(t.unblock);
             for reg in gate_scratch.into_iter().rev() {
                 self.asm.pop_reg(reg);
@@ -40946,7 +40991,7 @@ impl NativeCodeGenerator {
                 self.asm.push_reg(reg);
             }
             load_runtime(&mut self.asm, runtime);
-            release(&mut self.asm, windows_sleep, o.gate_serving, o.gate_next);
+            release(&mut self.asm, windows_sleep, &o);
             for reg in gate_scratch.into_iter().rev() {
                 self.asm.pop_reg(reg);
             }
@@ -41260,7 +41305,7 @@ impl NativeCodeGenerator {
         self.asm.sub_reg_imm8(Reg::Rax, 1);
         self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
         if hooks.is_some() {
-            release(&mut self.asm, windows_sleep, o.gate_serving, o.gate_next);
+            release(&mut self.asm, windows_sleep, &o);
         }
         self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
         park_word(&mut self.asm, windows_sleep, o.live, WAKE);
@@ -41397,6 +41442,51 @@ impl NativeCodeGenerator {
         // registers; it never returns.
         self.asm.bind_text_label(child);
         self.asm.jmp_label(entry);
+    }
+
+    /// The collector lock's sleep and wake-up on its `serving` word
+    /// (rcx = address, r9 = observed value), keeping every register. The
+    /// wait is bounded by a timeout as well as woken by `lock_wake`.
+    fn emit_generational_linux_lock_wait(&mut self, wait: TextLabel, wake: TextLabel) {
+        const WAIT_NANOSECONDS: u64 = 1_000_000;
+        const SAVED: [Reg; 8] = [
+            Reg::Rax,
+            Reg::Rcx,
+            Reg::Rdx,
+            Reg::Rsi,
+            Reg::Rdi,
+            Reg::R8,
+            Reg::R10,
+            Reg::R11,
+        ];
+        for (entry, op) in [(wait, 128u64), (wake, 129u64)] {
+            self.asm.bind_text_label(entry);
+            for reg in SAVED {
+                self.asm.push_reg(reg);
+            }
+            self.asm.mov_reg_reg(Reg::Rdi, Reg::Rcx);
+            self.asm.mov_imm64(Reg::Rsi, op);
+            if op == 128 {
+                self.asm.mov_imm64(Reg::Rax, WAIT_NANOSECONDS);
+                self.asm.push_reg(Reg::Rax); // tv_nsec
+                self.asm.mov_imm64(Reg::Rax, 0);
+                self.asm.push_reg(Reg::Rax); // tv_sec
+                self.asm.mov_reg_reg(Reg::R10, Reg::Rsp);
+                self.asm.mov_reg_reg(Reg::Rdx, Reg::R9);
+            } else {
+                self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
+            }
+            self.asm.mov_imm64(Reg::Rax, 202); // futex
+            self.asm.syscall();
+            if op == 128 {
+                self.asm.pop_reg(Reg::Rax);
+                self.asm.pop_reg(Reg::Rax);
+            }
+            for reg in SAVED.into_iter().rev() {
+                self.asm.pop_reg(reg);
+            }
+            self.asm.ret();
+        }
     }
 
     /// `futex(FUTEX_WAIT_PRIVATE)` on (rdi = u32 address, rsi = expected),

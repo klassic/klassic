@@ -35,6 +35,10 @@ use std::mem::{offset_of, size_of};
 
 /// Thread records (the main thread is record 0).
 pub(crate) const MAX_THREADS: u64 = 64;
+/// Registry gate wake slots: more than the threads that can hold tickets
+/// at once (every mutator and both GC workers), and a power of two.
+pub(crate) const GATE_SLOTS: u64 = 128;
+const _: () = assert!(GATE_SLOTS > MAX_THREADS + 2 && GATE_SLOTS.is_power_of_two());
 /// Words per record.
 pub(super) const RECORD_SHIFT: u8 = 10;
 pub(super) const RECORD_WORDS: usize = (1 << RECORD_SHIFT) / size_of::<u64>();
@@ -247,6 +251,7 @@ pub(crate) struct ThreadOffsets {
     pub context_id: i32,
     pub gate_next: i32,
     pub gate_serving: i32,
+    pub gate_slots: i32,
     pub live: i32,
     /// Records `[0, high)` are the only ones ever used.
     pub high: i32,
@@ -282,6 +287,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         context_id: d(TH_CONTEXT + offset_of!(MutatorContext, thread_id)),
         gate_next: d(RT_GATE_NEXT),
         gate_serving: d(RT_GATE_SERVING),
+        gate_slots: d(std::mem::offset_of!(super::Runtime, gate_slots)),
         live: d(RT_LIVE_THREADS),
         high: d(RT_THREAD_HIGH),
         cell_bytes: size_of::<RootCell>() as i32,
