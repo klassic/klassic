@@ -7,6 +7,7 @@ def nodes(tree: Tree): Int = tree match {
 }
 def doubles(input: String, steps: Int): String =
   if (steps == 0) input else doubles(input + input, steps - 1)
+def oldTailBytes(): Int = length(doubles("t", 18))
 def churn(input: String, count: Int): Int = {
   mutable i = 0
   mutable bytes = 0
@@ -26,6 +27,9 @@ def prime(input: String): Tree = {
 }
 val input = doubles("s", 13)
 val keep = prime(input)
+// Put a dead extent after the promoted survivors so a sparse live page
+// is fully below the Old frontier regardless of promotion order.
+assert(oldTailBytes() == 262144)
 println(churn(input, 21000))
 // Let the worker finish its trace and let allocating code advance the
 // mark-finish rendezvous and any Old-only evacuation it schedules.

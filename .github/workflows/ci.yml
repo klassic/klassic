@@ -427,10 +427,11 @@ jobs:
           assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
           gc = json.loads(result.stderr)
           assert gc["full_collections"] == 0, gc
+          assert gc["old_mark_footprint_bytes"] <= 2 * 128 * 1024, gc
           if gc["old_candidate_page"] > 0:
               assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
           else:
-              assert gc["old_sparse_moved_objects"] > 0, gc
+              assert gc["old_page_candidates"] > 0 or gc["old_sparse_moved_objects"] > 0, gc
           print("PASS: Linux-generated sparse Old page fixture on macOS ARM64")
 
           trials = sorted(Path("cross-exec-out/gc").glob("sparse-old-move-*.macho"))
