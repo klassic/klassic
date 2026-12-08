@@ -13,8 +13,8 @@
 //! the root storage. The heap payload is a second mapping. Internal routines
 //! expect the runtime pointer in `V3` (rbx), which no component touches.
 use crate::gc_abi::{
-    ABI_VERSION, AllocationInto, AllocationPage, AllocationRequest, AllocationResult, ForwardCell,
-    ForwardTable, GuardedMarkPrepare, HEAP_PAGE_BYTES, MarkArena, MarkRecord, MetadataLeaseRequest,
+    ABI_VERSION, AllocationInto, AllocationPage, AllocationRequest, ForwardCell, ForwardTable,
+    GuardedMarkPrepare, HEAP_PAGE_BYTES, MarkArena, MarkRecord, MetadataLeaseRequest,
     MutatorContext, ObjectHeader, PAGE_READY, PhaseSnapshot, ROOT_SEGMENT_ACTIVE, RootCell,
     RootChange, RootHandle, RootRequest, RootSegment, RootStorage, RootStorageSpec,
     SourceAccessRequest,
@@ -31,13 +31,17 @@ mod identity;
 mod mark;
 mod mark_bits;
 mod mark_help;
+mod mark_satb;
+mod mark_trace;
 mod offsets;
 mod old_inbound;
 mod old_reuse;
 mod pause;
 mod reclaim;
+mod reclaim_old;
 mod remset;
 mod roots;
+mod runtime;
 mod scan;
 mod sparse_old;
 mod stall;
@@ -51,6 +55,7 @@ mod weak;
 mod worker;
 
 use offsets::*;
+use runtime::Runtime;
 pub(crate) use stats::{log_delimiters, log_fields};
 pub(crate) use threads::{MAX_THREADS, thread_offsets};
 pub(crate) use worker::WorkerHooks;
@@ -91,349 +96,6 @@ const SOURCE_EXIT: u64 = 1;
 /// Color bits of every reference while the adopted phase stays initial.
 pub(super) fn color() -> u64 {
     u64::from(PhaseSnapshot::initial().color())
-}
-
-/// The M-G1 runtime block, at offset 0 of the metadata mapping.
-#[repr(C)]
-struct Runtime {
-    ctx: MutatorContext,
-    builtins: [u64; 25],
-    heap_base: u64,
-    pretouched_bytes: u64,
-    hugetlb_bytes: u64,
-    discarded_payload_bytes: u64,
-    discarded_dead_old_bytes: u64,
-    pages: u64,
-    next_page: u64,
-    segment: u64,
-    journal: u64,
-    /// Bootstrap and single-mutator frame roots: the top live cell (cell 0, the scratch root,
-    /// when no frame root is live), the end of the reserved cells, and the
-    /// cell array itself.
-    cell_top: u64,
-    cell_limit: u64,
-    cells: u64,
-    alloc_size: u64,
-    adopt_slot: u64,
-    bind_page: u64,
-    pending_ref: u64,
-    pending_page: u64,
-    pending_cell: u64,
-    published: u64,
-    objects: u64,
-    verified: u64,
-    old_objects: u64,
-    old_verified: u64,
-    verify_fields: u64,
-    pages_used: u64,
-    space_base: u64,
-    space_end: u64,
-    collections: u64,
-    scan_old: u64,
-    from_base: u64,
-    from_end: u64,
-    from_marks: u64,
-    alloc_tag: u64,
-    cs_page: u64,
-    cs_off: u64,
-    cs_field: u64,
-    cs_count: u64,
-    cs_resume: u64,
-    forward_cell: u64,
-    scan_new: u64,
-    old_top: u64,
-    young_mutator_closed_bytes: u64,
-    young_worker_closed_bytes: u64,
-    young_from_bytes: u64,
-    promote_locks: [u64; 64],
-    old_base: u64,
-    old_from: u64,
-    old_from_end: u64,
-    full: u64,
-    full_collections: u64,
-    phase_open: u64,
-    field_color: u64,
-    pause_depth: u64,
-    safepoint_started_ns: u64,
-    stopped_started_ns: u64,
-    global_stops: u64,
-    shadow_roots_visited: u64,
-    safepoint_total_ns: u64,
-    safepoint_max_ns: u64,
-    stopped_total_ns: u64,
-    stopped_max_ns: u64,
-    safepoint_last_ns: u64,
-    pause_sample_len: u64,
-    pause_samples_dropped: u64,
-    park_sample_len: u64,
-    park_samples_dropped: u64,
-    budget: u64,
-    ry_lo: u64,
-    ry_hi: u64,
-    ro_lo: u64,
-    ro_hi: u64,
-    healed: u64,
-    old_scan: u64,
-    promoted: u64,
-    remset_len: u64,
-    rs_index: u64,
-    /// The slot of the remembered entry the scan is processing.
-    rs_slot: u64,
-    /// Lazy frame roots (`roots.rs`): the relocation scan's cursor over
-    /// the cells live at the pause and the cell it is healing; the mark
-    /// cycle's cursor over the cells live at mark start, and whether that
-    /// snapshot is still being taken.
-    root_rec: u64,
-    root_scan: u64,
-    root_cell: u64,
-    mroot_rec: u64,
-    mroot_scan: u64,
-    mroots_pending: u64,
-    /// Mutator registry gate (ticket counter and serving futex), pause
-    /// request depth, live-thread futex, and record high-water bound.
-    gate_next: u64,
-    gate_serving: u64,
-    pause_requested: u64,
-    live_threads: u64,
-    thread_high: u64,
-    /// Weak handle high-water mark, number cleared, and the one-based free
-    /// list head (`weak.rs`). The table is at the end of the block.
-    weak_len: u64,
-    weak_cleared: u64,
-    weak_free: u64,
-    weak_sweep_cursor: u64,
-    weak_mark_yields: u64,
-    weak_relocation_yields: u64,
-    weak_mark_epoch: u64,
-    weak_write_lock: u64,
-    /// Double-buffered remembered sets (G07): byte offset (from the
-    /// runtime block) of the *current* set, entries still unconsumed in
-    /// the *previous* set (non-zero only inside a pause), and counters.
-    remset_base: u64,
-    remset_prev_len: u64,
-    remset_epoch: u64,
-    old_mark_start_pages: u64,
-    old_mark_covered_pages: u64,
-    old_mark_footprint_bytes: u64,
-    old_mark_limit: u64,
-    old_candidate_page: u64,
-    old_candidate_live_bytes: u64,
-    old_page_candidates: u64,
-    old_candidate_blocked: u64,
-    old_candidate_ready: u64,
-    old_candidate_starts: [u64; STARTS_WORDS as usize],
-    old_candidate_report_page: u64,
-    old_candidate_report_live_bytes: u64,
-    old_sparse_limit: u64,
-    old_only_phase: u64,
-    old_only_collections: u64,
-    old_sparse_retired: u64,
-    old_sparse_free: u64,
-    old_sparse_cycles: u64,
-    old_sparse_moved_objects: u64,
-    old_sparse_reuses: u64,
-    old_sparse_indexed_cycles: u64,
-    old_sparse_indexed_slots: u64,
-    old_inbound_row: u64,
-    old_inbound_cursor: u64,
-    old_inbound_end: u64,
-    old_inbound_slot: u64,
-    old_helper_inflight: u64,
-    copy_helper_source: u64,
-    copy_helper_target: u64,
-    copy_helper_descriptor: u64,
-    copy_helper_promoted: u64,
-    copy_helper_unmarked: u64,
-    copy_helper_lost: u64,
-    old_helper_copies: u64,
-    young_helper_copies: u64,
-    young_helper_survivors: u64,
-    young_helper_page: u64,
-    young_helper_top: u64,
-    young_helper_limit: u64,
-    young_helper_closed_bytes: u64,
-    remset_scan_end: u64,
-    remset_helper_slot: u64,
-    remset_helper_word: u64,
-    remset_helper_inflight: u64,
-    remset_helper_dirty: u64,
-    remset_helper_kept: u64,
-    remset_helper_dropped: u64,
-    remset_flips: u64,
-    remset_flipped: u64,
-    remset_kept: u64,
-    /// M-G6 worker: ticket lock, wake sequence (futex word), liveness,
-    /// phase-scanned flag, objects scanned by the worker, pending wake,
-    /// and the field word a Cheney heal expects (CAS).
-    lock_next: u64,
-    lock_serving: u64,
-    work_seq: u64,
-    worker_alive: u64,
-    worker_done: u64,
-    worker_scanned: u64,
-    cs_old: u64,
-    /// M-G6 lock-free copying: packed to-space page bounds (next_page in
-    /// the low half, the worker's copy_low in the high half), the worker
-    /// copy-page chain (top-down), the scan cursor over it, per-copier
-    /// scratch and counters.
-    bounds: u64,
-    from_copy_low: u64,
-    /// Background reclamation of the evacuated space (`reclaim.rs`).
-    /// Stage 0 means there is no pending job.
-    rc_stage: u64,
-    /// The helper owns the payload of each Young page at or above its
-    /// range's descending cursor. The in-flight lease is page index + 1.
-    rc_payload_cursors: [u64; 2],
-    rc_payload_inflight: u64,
-    reclaim_worker_alive: u64,
-    reclaim_worker_pages: u64,
-    /// Eleven (cursor, limit) pairs for the primary's reclamation work.
-    rc: [u64; 22],
-    /// Progress inside the page being recycled (which part, qwords done),
-    /// the qwords a step may still zero, and the size of the allocation
-    /// that paces a mutator-side step.
-    rc_part: u64,
-    rc_done: u64,
-    rc_budget: u64,
-    rc_pace: u64,
-    /// Bounds and live-span cursor for the Old page walk.
-    rc_old_cursor: u64,
-    rc_old_end: u64,
-    rc_old_live_end: u64,
-    old_reuse_cursor: u64,
-    old_reuse_end: u64,
-    old_reuse_zeroed: u64,
-    old_reuse_len: u64,
-    old_reuse_extents: [u64; old_reuse::CAPACITY],
-    old_reused_allocations: u64,
-    old_split_allocations: u64,
-    old_coalesced_extents: u64,
-    old_hole_promotions: u64,
-    old_trimmed_bytes: u64,
-    /// Liveness epochs of the two Young and two Old semispaces.
-    mark_epochs: [u64; 4],
-    retired_mark_cycle: u64,
-    cb_page: u64,
-    cb_off: u64,
-    progress: u64,
-    w_page: u64,
-    w_top: u64,
-    w_limit: u64,
-    w_src: u64,
-    w_new: u64,
-    w_desc: u64,
-    w_promoted: u64,
-    w_unmarked: u64,
-    worker_copies: u64,
-    worker_lost: u64,
-    mutator_copies: u64,
-    mutator_lost: u64,
-    /// Delayed copy publication for single-mutator backends.
-    copy_top: u64,
-    /// M-G6 concurrent marking state and counters.
-    mark_active: u64,
-    mark_done: u64,
-    mark_trigger_pages: u64,
-    mark_finished_pages: u64,
-    mark_reloc_cursor: u64,
-    mark_valid: u64,
-    /// A validated standalone snapshot surviving outside relocation.
-    /// One while weak entries are pending, two once swept.
-    mark_cut: u64,
-    /// Young/Full collection count at the last mark start, plus one.
-    mark_start_collection: u64,
-    old_mark_trigger_bytes: u64,
-    old_mark_start_pending: u64,
-    mark_started_for_old_pressure: u64,
-    /// Young and Old pending offsets grow from opposite ends of the mark arena.
-    mstack_len: u64,
-    old_mark_stack_len: u64,
-    m_obj: u64,
-    m_field: u64,
-    m_count: u64,
-    /// The second worker's tracing cursor and its out-of-lock field batch.
-    mark_helper_obj: u64,
-    mark_helper_field: u64,
-    mark_helper_count: u64,
-    mark_helper_paused: u64,
-    mark_helper_inflight: u64,
-    mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
-    mark_helper_fields: u64,
-    mark_helper_marked: u64,
-    mark_helper_remaps: u64,
-    old_fields_traced_during_young: u64,
-    mark_cycles: u64,
-    old_pressure_mark_starts: u64,
-    old_marks_finished_independently: u64,
-    mark_young_overlaps: u64,
-    mark_max_young_overlaps: u64,
-    mark_flip_assists: u64,
-    marked: u64,
-    mark_drains: u64,
-    unmarked: u64,
-    remset_dropped: u64,
-    lit_mark: u64,
-    /// `--gc-log` pause accounting (`pause.rs`): the open pause's start,
-    /// totals, a decade histogram and the longest pause of each kind.
-    pause_start: u64,
-    pause_max_mark_finish: u64,
-    pause_count: u64,
-    pause_total: u64,
-    pause_max: u64,
-    /// Shortest pause, stored as `u64::MAX - ns` so that zero means none.
-    pause_min_inverse: u64,
-    pause_le_1us: u64,
-    pause_le_10us: u64,
-    pause_le_100us: u64,
-    pause_le_1ms: u64,
-    pause_over_1ms: u64,
-    pause_max_mark_start: u64,
-    pause_max_relocate: u64,
-    pause_max_finish: u64,
-    pause_max_quantum: u64,
-    /// Allocation stalls (`stall.rs`): count, open start, total, longest.
-    stall_count: u64,
-    stall_start: u64,
-    stall_total: u64,
-    stall_max: u64,
-    /// Shared, read-only age records for Young copies.
-    survivor: MarkRecord,
-    survivor_twice: MarkRecord,
-    /// Minimum source age for normal promotion, fixed for each cycle.
-    promotion_age: u64,
-    /// Shared MarkRecord (age 0) of every freshly allocated object.
-    nursery: MarkRecord,
-    /// Reference bits of the object `alloc_raw` returned last.
-    last_ref: u64,
-    /// The next unreserved identity, and the single-mutator batch cursor.
-    identity_high: u64,
-    identity_next: u64,
-    identity_end: u64,
-    /// The next collection must be a full one (a large allocation did not
-    /// fit Old), and whether that allocation already forced one.
-    force_full: u64,
-    large_retry: u64,
-    /// The thread records, after every scalar a pause reads so that they
-    /// keep the offsets (and pages) they had before threads existed.
-    threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
-    /// Relocation scan frontier of each mutator allocation page.
-    young_scan_top: [u64; PAGES as usize],
-    young_scan_epoch: u64,
-    marks: MarkArena,
-    request: AllocationRequest,
-    into: AllocationInto,
-    result: AllocationResult,
-    alloc_root: RootRequest,
-    frame_root: RootRequest,
-    spec: RootStorageSpec,
-    access: SourceAccessRequest,
-    publish: GuardedMarkPrepare,
-    /// Native bounce buffer: heap-string bytes are copied here before a
-    /// blocking `write`, so no managed address reaches the kernel.
-    copy_out: [u8; COPY_OUT_BYTES as usize],
-    /// The weak table, last: it is large and a program without weak
-    /// handles never touches it.
-    weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
 }
 
 const _: () = assert!(size_of::<u64>() * 25 == 200); // BuiltinDescriptors
