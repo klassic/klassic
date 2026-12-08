@@ -25,8 +25,6 @@ val workers = size(CommandLine#args())
 assert(workers == 1 || workers == 2 || workers == 8)
 
 mutable held = build(17, 0)
-val weak = weakRef(held)
-val dead = weakRef(Leaf(-1))
 mutable seed = "x"
 mutable exponent = 0
 while (exponent < 15) { seed = seed + seed; exponent += 1 }
@@ -83,5 +81,3 @@ val large = bigger + bigger
 val old = large + large
 println(churn(old, 160))
 println(total(held))
-println(weakAlive(weak))
-println(weakAlive(dead))

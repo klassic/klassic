@@ -207,15 +207,10 @@ fn aarch64_inline_arguments_stay_live_during_later_argument_evaluation() {
     let source = r#"
 enum Wrapped { case Text(bytes: String) }
 def sizeOf(w: Wrapped): Int = w match { case Text(bytes) => length(bytes) }
-mutable observed = weakRef(Text("unused"))
-val remember = (s: String) => {
-  val item = Text(s)
-  observed = weakRef(item)
-  item
-}
+val remember = (s: String) => Text(s)
 val churn = () => {
   val discarded = Text("overwritten")
-  weakAlive(observed)
+  sizeOf(discarded) > 0
 }
 val combine = (first: Wrapped, alive: Bool) => if (alive) sizeOf(first) else 0
 println(combine(remember("abc"), churn()))
@@ -461,35 +456,6 @@ fn aarch64_safepoints_use_native_park_and_broadcast() {
             String::from_utf8_lossy(name)
         );
     }
-}
-
-#[test]
-fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
-    let source = "record Sample { value: Int }\n\
-                  def value(s: Sample): Int = s.value\n\
-                  def make(n: Int): Weak<Sample> = weakRef(#Sample(n))\n\
-                  val kept = #Sample(23)\n\
-                  val live = weakRef(kept)\n\
-                  val dead = make(17)\n\
-                  mutable i = 0\n\
-                  while (i < 80) { i = value(#Sample(i)) + 1 }\n\
-                  println(weakAlive(live))\n\
-                  println(value(weakGet(live, #Sample(-1))))\n\
-                  println(weakAlive(dead))\n\
-                  println(value(weakGet(dead, #Sample(-2))))\n\
-                  println(value(kept))\n";
-    let flags = ["--gc=generational", "--gc-log", "--gc-stress"];
-    let Some(run) = build_and_emulate("a64_weak", &flags, source) else {
-        return;
-    };
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "stderr:\n{stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "true\n23\nfalse\n-2\n23\n",
-        "stderr:\n{stderr}",
-    );
-    assert_eq!(gc_stats(&stderr)["weak_cleared"], 1);
 }
 
 #[test]

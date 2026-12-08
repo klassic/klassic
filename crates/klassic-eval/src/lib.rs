@@ -199,20 +199,6 @@ impl Drop for CallNameGuard {
     }
 }
 
-/// The referent a weak handle made by `weakRef` carries.
-fn weak_referent<'a>(handle: &'a Value, name: &str, span: Span) -> Result<&'a Value, Diagnostic> {
-    match handle {
-        Value::Record {
-            name: record,
-            fields,
-        } if record == "Weak" && fields.len() == 1 => Ok(&fields[0].1),
-        _ => Err(Diagnostic::runtime(
-            span,
-            format!("{name} expects a weak handle"),
-        )),
-    }
-}
-
 fn clear_function_restore_cache() {
     FUNCTION_RESTORE_CACHE.with(|cache| cache.borrow_mut().clear());
     FUNCTION_RESTORE_BY_ID.with(|by_id| by_id.borrow_mut().clear());
@@ -2379,26 +2365,6 @@ fn eval_builtin(name: &str, arguments: &[Value], span: Span) -> Result<Value, Di
             let millis = expect_non_negative_int(&arguments[0], "sleep", span)? as u64;
             thread::sleep(Duration::from_millis(millis));
             Ok(Value::Unit)
-        }
-        // Weak handles. The evaluator has no collector to clear one, so a
-        // handle simply carries its referent: it is alive for as long as
-        // the handle is, which is one of the behaviours a collector may
-        // show (a referent is never *required* to be collected).
-        "weakRef" => {
-            ensure_arity(name, arguments, 1, span)?;
-            Ok(Value::Record {
-                name: "Weak".to_string(),
-                fields: vec![("referent".to_string(), arguments[0].clone())],
-            })
-        }
-        "weakGet" => {
-            ensure_arity(name, arguments, 2, span)?;
-            Ok(weak_referent(&arguments[0], name, span)?.clone())
-        }
-        "weakAlive" => {
-            ensure_arity(name, arguments, 1, span)?;
-            weak_referent(&arguments[0], name, span)?;
-            Ok(Value::Bool(true))
         }
         "thread" => {
             ensure_arity(name, arguments, 1, span)?;
