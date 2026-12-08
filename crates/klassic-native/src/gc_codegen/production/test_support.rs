@@ -469,3 +469,14 @@ pub(crate) fn emit_field_bits<E: PortableAsm>(a: &mut E) {
 pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {
     super::fields::decode_field(a, R::V0, R::V1);
 }
+
+/// Stand in for the mark helper holding a claimed batch: `count` fields
+/// of `V0`'s object remain on the helper cursor and `inflight` says
+/// whether the batch is still outside the lock (clobbers V0).
+pub(crate) fn emit_helper_batch<E: PortableAsm>(a: &mut E, inflight: u64, count: u64) {
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_object), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_field), R::V0);
+    super::store_rt_imm(a, super::lane::OLD.helper_count, count);
+    super::store_rt_imm(a, super::lane::OLD.helper_inflight, inflight);
+}
