@@ -981,6 +981,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.report("barriered", |h| h.load_barriered(Src::Root(HOLDER), 1));
         h.report("during", |h| h.value(Src::Root(SOURCE)));
         h.settle();
+        if mode == 4 {
+            super::masks::report_masks(&mut h, "old_only_closed");
+        }
         h.g.call_label(h.l.reclaim_all);
         h.report("after", |h| h.value(Src::Root(SOURCE)));
         h.report("identity_after", |h| {
@@ -1123,10 +1126,16 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 assert_eq!(output.get("dead_young_edge"), 0);
                 assert_eq!(output.get("old_only"), 1);
                 // An Old-only relocation keeps the remap color and advances
-                // the remembered-set epoch.
+                // the remembered-set epoch. While the page moves every
+                // remap color is bad for loads (step 2.3); the close
+                // restores the load mask.
                 let before = super::masks::assert_masks(&output, "pre_old_only");
                 let after = super::masks::assert_masks(&output, "old_only");
-                assert_eq!(before.0, after.0, "{}", output.text());
+                let closed = super::masks::assert_masks(&output, "old_only_closed");
+                let every_remap = u64::from(crate::gc_abi::REMAP_MASK) | 1;
+                assert_ne!(before.0, every_remap, "{}", output.text());
+                assert_eq!(after.0, every_remap, "{}", output.text());
+                assert_eq!(closed.0, before.0, "{}", output.text());
                 assert_ne!(before.1, after.1, "{}", output.text());
                 assert_eq!(output.get("child_after_young"), 83);
             }

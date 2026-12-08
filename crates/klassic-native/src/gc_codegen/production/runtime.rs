@@ -87,6 +87,10 @@ pub(super) struct Runtime {
     pub(super) ro_lo: u64,
     pub(super) ro_hi: u64,
     pub(super) healed: u64,
+    /// Settled loads that installed the good remap color (`fields.rs`).
+    pub(super) load_recolored: u64,
+    /// Loads that missed the inline fast path (`--gc-log` builds only).
+    pub(super) slow_loads: u64,
     pub(super) old_scan: u64,
     pub(super) promoted: u64,
     pub(super) remset_len: u64,

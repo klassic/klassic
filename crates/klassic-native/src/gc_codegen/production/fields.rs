@@ -14,7 +14,7 @@ use super::{
     HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_OLD_BASE, RT_REMSET_EPOCH, RT_SPACE_BASE,
     YOUNG_END, copy::HEADER, d, load_runtime,
 };
-use crate::gc_abi::{OLD_MARK_MASK, PhaseSnapshot, REMEMBERED_MASK, YOUNG_MARK_MASK};
+use crate::gc_abi::{OLD_MARK_MASK, PhaseSnapshot, REMAP_MASK, REMEMBERED_MASK, YOUNG_MARK_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
@@ -190,10 +190,66 @@ pub(super) fn decode_field<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
     a.bind_text_label(done);
 }
 
-/// field_load: the load barrier. V0 = loaded word, V10 = field address.
-/// While a relocation phase is open, a word that addresses from-space is
-/// relocated (copied once, or the winner's copy taken) and the field
-/// healed by a CAS against the stale word; preserves the rest.
+pub(super) const RECOLORED: usize = std::mem::offset_of!(super::Runtime, load_recolored);
+pub(super) const SLOW_LOADS: usize = std::mem::offset_of!(super::Runtime, slow_loads);
+
+/// field_load: the load barrier's slow path. V0 = loaded word, V10 =
+/// field address. While a relocation phase is open, a word that addresses
+/// from-space is relocated (copied once, or the winner's copy taken) and
+/// the field healed by a CAS against the stale word; with no phase open a
+/// stale remap color alone is healed. Preserves the rest.
+///
+/// # Inline fast path (completion plan step 2.3)
+///
+/// Every backend load site first tests the loaded word against its own
+/// thread's `TH_LOAD_BAD` (`masks.rs`) and calls this routine only when
+/// the test fails:
+///
+/// ```text
+///   word & TH_LOAD_BAD != 0  -> call field_load (this routine)
+///   otherwise                -> word >> 16 == 0 ? null : (word >> 16) + TH_HEAP_BASE
+/// ```
+///
+/// (`lib.rs` `Assembler::emit_field_load_fast`, `aarch64.rs`
+/// `emit_generational_field_load`.) A zero test means: the word is null
+/// (zero, decoded to null by the zero shift), or a managed word with the
+/// current remap color. External tagged words (bit 0) always miss.
+///
+/// Why skipping this routine is sound for a hit, given that this routine
+/// would only forward from-space referents and check ranges:
+///
+/// 1. The remap color is a function of the half layout (`publish_field_color`):
+///    which Young semispace and which Old half are active. A word carries
+///    the color current when it was encoded, and it then addressed an
+///    object in the halves that layout made active. A word with the
+///    current color therefore addresses the currently active halves,
+///    unless the object moved without a layout change. The only such move
+///    is the sparse Old page (`sparse_old.rs`), and while it is open the
+///    load mask makes every remap color bad (`masks.rs`).
+/// 2. Colors repeat (four values, two per Young flip cycle), so a slot
+///    never rewritten since an earlier cycle with the same layout also
+///    passes. It is still correct by the relocation invariant: a phase
+///    does not close (`collect.rs` `finish`, in a rendezvous) until every
+///    reachable reference into its from-space has been healed: frame roots
+///    by the relocation scan, Old->Young slots through the remembered set,
+///    Old->Old slots into a sparse page through its inbound index, every
+///    copied or promoted object by the Cheney scan, weak handles and
+///    collection literal cells separately. From-space is reused only
+///    after the close. So a reachable word with an equal-but-old color
+///    addresses an object that did not move since it was written. This
+///    routine's settled range check enforces the same invariant today
+///    (`l.fail` on a word outside the active halves).
+/// 3. Words a mutator stores carry the color current at encoding
+///    (`encode_field`). One encoded before a rendezvous and stored after
+///    it (a field store waiting for the worker lock) carries the previous
+///    color, which is stale and takes this routine.
+///
+/// Only field words go through this path. Root cells, weak handles and
+/// literal cells have their own barriers.
+///
+/// Under `--gc-verify` a hit also calls `field_load_check` with the inline
+/// result, which runs this routine on the same word and fails unless both
+/// agree.
 pub(super) fn emit_field_load<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -203,11 +259,16 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     let done = a.create_text_label();
     let settled = a.create_text_label();
     let old = a.create_text_label();
+    let recolor = a.create_text_label();
+    emit_field_load_check(a, l);
     a.bind_text_label(l.field_load);
     a.push_reg(R::V3);
     a.push_reg(R::V1);
     a.push_reg(R::V2);
     load_runtime(a, runtime);
+    if l.timing {
+        a.increment_shared_word(R::V3, d(SLOW_LOADS), R::V1);
+    }
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.bt_reg_imm8(R::V0, 0);
@@ -264,18 +325,53 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, super::HALF as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    a.jmp_label(decode);
+    a.jmp_label(recolor);
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, super::OLD_HALF as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
+    // No phase is open and the referent lies in an active half: only the
+    // remap color can be stale (a slot to an unmoved object is never
+    // rewritten by a flip). Install the good one so later loads of this
+    // slot take the inline fast path; the offset, mark and remembered
+    // bits stay. A concurrent store wins the CAS. The load returns the
+    // referent it observed either way.
+    a.bind_text_label(recolor);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.xor_reg_reg(R::V1, R::V0);
+    a.and_reg_imm32(R::V1, i32::from(REMAP_MASK));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, decode);
+    // Both remap fields are one-hot: flipping the differing bits moves
+    // the word to the good color.
+    a.xor_reg_reg(R::V1, R::V0);
+    if l.worker.is_some() {
+        a.push_reg(R::V0);
+        a.atomic_compare_exchange(R::V10, R::V1);
+        a.pop_reg(R::V0);
+    } else {
+        a.store_ptr_disp32(R::V10, 0, R::V1);
+    }
+    a.increment_shared_word(R::V3, d(RECOLORED), R::V1);
     a.bind_text_label(decode);
     decode_field(a, R::V0, R::V1);
     a.bind_text_label(done);
     a.pop_reg(R::V2);
     a.pop_reg(R::V1);
     a.pop_reg(R::V3);
+    a.ret();
+}
+
+/// `field_load_check` (`--gc-verify`): V0 = a word that passed the inline
+/// fast path, V1 = the fast path's result, V10 = field address. Run the
+/// slow path on the same word and fail unless it returns V1: a hit must
+/// never have needed forwarding or a range check. V0 = result.
+fn emit_field_load_check<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    a.bind_text_label(l.field_load_check);
+    a.call_label(l.field_load);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, l.fail);
     a.ret();
 }
 

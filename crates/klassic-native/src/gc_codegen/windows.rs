@@ -221,9 +221,14 @@ impl NativeCodeGenerator {
         self.emit_win_shim_align_stack(32);
         self.asm.call_import(I::TlsAlloc);
         self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
-        self.asm.mov_imm64(Reg::Rcx, u64::from(u32::MAX));
+        // The load fast path reads the slot from the TEB's TlsSlots
+        // (`LoadRecord::WindowsTeb`), which hold the first 64 indexes. A
+        // fresh process has them free; TLS_OUT_OF_INDEXES (u32::MAX) or a
+        // higher index fails the start.
+        self.asm
+            .mov_imm64(Reg::Rcx, crate::WINDOWS_TEB_TLS_SLOT_COUNT);
         self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
-        self.asm.jcc_label(Condition::NotEqual, allocated);
+        self.asm.jcc_label(Condition::Below, allocated);
         self.emit_exit_code(1);
         self.asm.bind_text_label(allocated);
         self.asm.mov_data_addr(Reg::Rcx, tls.index);
