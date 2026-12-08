@@ -422,7 +422,7 @@ fn collections_see_the_roots_of_every_thread() {
 
 #[test]
 fn a_live_old_tree_is_traced_during_parallel_young_relocation() {
-    let source = include_str!("../../docs/gc/repro/mark-young-overlap.kl");
+    let source = include_str!("old_mark_with_live_young.kl");
     // A busy runner can schedule the helper after the primary has already
     // completed a phase. Give it several runs to show actual overlap.
     for attempt in 1..=4 {

@@ -1,0 +1,48 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+enum Batch { case Empty; case Piece(value: String, next: Batch) }
+
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed) else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+
+def firstSize(batch: Batch): Int = batch match {
+  case Empty => 0
+  case Piece(value, _) => length(value)
+}
+
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  mutable recent = Empty
+  mutable previous = Empty
+  while (i < count) {
+    val chunk = input + input
+    recent = Piece(chunk, recent)
+    // Retain some Young payload through each allocation burst. A phase
+    // with live copies gives the Old marker time to run beside it.
+    if (i - (i / 16) * 16 == 15) { previous = recent; recent = Empty } else ()
+    bytes += length(chunk)
+    i += 1
+  }
+  assert(firstSize(previous) == length(input) * 2)
+  bytes
+}
+
+val held = build(17, 0)
+mutable seed = "x"
+mutable n = 0
+while (n < 15) { seed = seed + seed; n += 1 }
+val input = seed
+mutable a = 0
+mutable b = 0
+mutable c = 0
+thread(() => { a = churn(input, 3000) })
+thread(() => { b = churn(input, 3000) })
+thread(() => { c = churn(input, 3000) })
+val d = churn(input, 3000)
+while (a == 0 || b == 0 || c == 0) { sleep(1) }
+println(a + b + c + d)
+println(total(held))
