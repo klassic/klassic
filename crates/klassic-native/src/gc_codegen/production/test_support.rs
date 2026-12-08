@@ -24,6 +24,7 @@ pub(crate) enum Counter {
     MarkYoungOverlaps,
     MarkHelperFields,
     MarkHelperRemaps,
+    OldFieldsMarkedDuringYoung,
     MarkActive,
     MarkDrains,
     MarkValid,
@@ -62,6 +63,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::MarkYoungOverlaps => super::RT_MARK_YOUNG_OVERLAPS,
         Counter::MarkHelperFields => super::mark_help::FIELDS,
         Counter::MarkHelperRemaps => super::mark_help::REMAPS,
+        Counter::OldFieldsMarkedDuringYoung => super::mark_help::OLD_FIELDS_DURING_YOUNG,
         Counter::MarkActive => RT_MARK_ACTIVE,
         Counter::MarkDrains => super::RT_MARK_DRAINS,
         Counter::MarkValid => super::RT_MARK_VALID,
@@ -95,6 +97,16 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
         Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
     })
+}
+
+/// Try to retire Young space before the mark helper has published its batch.
+pub(crate) fn emit_finish_with_mark_lease<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+) {
+    super::store_rt_imm(a, super::mark_help::INFLIGHT, 1);
+    a.call_label(l.finish);
+    super::store_rt_imm(a, super::mark_help::INFLIGHT, 0);
 }
 
 /// The labels a harness program calls.

@@ -406,6 +406,14 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);
+    if l.worker.is_some() {
+        // The helper may still hold encoded field words from Young
+        // from-space. It needs the lock to publish them into the mark
+        // queues. Keep the phase open and let the next pass remap them.
+        a.load_ptr_disp32(R::V0, R::V3, d(super::mark_help::INFLIGHT));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, closed);
+    }
     a.call_label(l.flush_satb_locked);
     // Other mutators may have published copies since the worker's last
     // complete pass. Give the closing pass a budget and reopen concurrent

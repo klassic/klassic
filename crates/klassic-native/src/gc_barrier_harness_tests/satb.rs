@@ -4,9 +4,9 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_corrupt_old_candidate_start, emit_full_collection,
-    emit_mark_finish_sample, emit_mark_validation, emit_marked, emit_old_candidate_start,
-    emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+    Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
+    emit_full_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
+    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -1220,6 +1220,83 @@ fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
     assert_ne!(
         output.get("weak_after_relocation"),
         output.get("source_address")
+    );
+}
+
+#[test]
+fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
+    const OTHER_YOUNG: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 1, Src::Raw(C), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.load_address(Src::Root(A), 1);
+        h.keep(C);
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+        h.report("old_target", |h| h.is_old(Src::Raw(C)));
+        h.alloc(2, 16, B);
+        h.value(Src::Raw(B));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B_AGAIN);
+        h.store(Src::Root(A), 0, Src::Raw(B), true);
+        h.alloc(1, 16, OTHER_YOUNG);
+        h.root(OTHER_YOUNG);
+
+        h.mark_start();
+        h.mark_step(2); // Queue both roots and leave the Old holder's fields untraced.
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, 3); // Two frame roots and the queued Young root.
+        h.g.call_label(h.l.cheney);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("young_phase_open", Counter::PhaseOpen);
+        h.report("young_word_at_source", |h| h.load_address(Src::Root(A), 0));
+        h.report("young_source", |h| h.value(Src::Raw(B)));
+        h.g.call_label(h.l.mark_help);
+        h.report("old_mark_during_young", |h| h.marked(Src::Raw(C)));
+        h.report("young_mark_at_source", |h| h.marked(Src::Raw(B)));
+        h.report_counter("young_phase_after_mark", Counter::PhaseOpen);
+        h.report_counter(
+            "old_fields_during_young",
+            Counter::OldFieldsMarkedDuringYoung,
+        );
+
+        // Drop the remembered edge before the collector scans it.
+        h.store(Src::Root(A), 0, Src::Null, true);
+        h.g.call_label(h.l.lock);
+        emit_finish_with_mark_lease(h.g, &h.l);
+        h.g.call_label(h.l.unlock);
+        h.report_counter("young_phase_while_batch_leased", Counter::PhaseOpen);
+        h.settle();
+        h.report_counter("young_phase_after_publication", Counter::PhaseOpen);
+        h.drain_marks();
+        h.report("young_target_after_relocation", |h| {
+            h.value(Src::Raw(B_AGAIN));
+            h.g.call_label(h.l.weak_get);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("old_holder"), 1);
+    assert_eq!(output.get("old_target"), 1);
+    assert_eq!(output.get("young_phase_open"), 1);
+    assert_eq!(
+        output.get("young_word_at_source"),
+        output.get("young_source")
+    );
+    assert_eq!(output.get("old_mark_during_young"), 1);
+    assert_eq!(output.get("young_mark_at_source"), 1);
+    assert_eq!(output.get("young_phase_after_mark"), 1);
+    assert_eq!(output.get("old_fields_during_young"), 2);
+    assert_eq!(output.get("young_phase_while_batch_leased"), 1);
+    assert_eq!(output.get("young_phase_after_publication"), 0);
+    assert_ne!(output.get("young_target_after_relocation"), 0);
+    assert_ne!(
+        output.get("young_target_after_relocation"),
+        output.get("young_source")
     );
 }
 

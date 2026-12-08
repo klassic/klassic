@@ -57,6 +57,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("mark_cycles", RT_MARK_CYCLES),
         ("mark_helper_fields", mark_help::FIELDS),
         ("mark_helper_marked", mark_help::MARKED),
+        (
+            "old_fields_traced_during_young",
+            mark_help::OLD_FIELDS_DURING_YOUNG,
+        ),
         ("mark_helper_remaps", mark_help::REMAPS),
         ("old_pressure_mark_starts", mark::OLD_PRESSURE_STARTS),
         (

@@ -421,20 +421,37 @@ fn collections_see_the_roots_of_every_thread() {
 }
 
 #[test]
-fn a_live_old_tree_survives_parallel_young_allocation_bursts() {
+fn a_live_old_tree_is_traced_during_parallel_young_relocation() {
     let source = include_str!("../../docs/gc/repro/mark-young-overlap.kl");
-    let run = super::linux_x86_64::build_and_run_with_timeout(
-        "thr_old_mark",
-        &["--gc=generational", "--gc-log"],
-        source,
-        Some(std::time::Duration::from_secs(45)),
-    );
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"786432000\n3342336\n");
-    let stats = gc_stats(&stderr);
-    assert!(stats["mark_cycles"] > 0, "{stats:?}");
-    assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+    // A busy runner can schedule the helper after the primary has already
+    // completed a phase. Give it several runs to show actual overlap.
+    for attempt in 1..=4 {
+        let run = super::linux_x86_64::build_and_run_with_timeout(
+            "thr_old_mark",
+            &["--gc=generational", "--gc-log-format=json", "--gc-verify"],
+            source,
+            Some(std::time::Duration::from_secs(45)),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"786432000\n3342336\n");
+        let stats = json_gc_summary(&stderr);
+        assert!(stats["mark_cycles"] > 0, "{stats:?}");
+        assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+        if stats["old_fields_traced_during_young"] > 0 {
+            if let Some(dir) = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from)
+            {
+                fs::create_dir_all(&dir).expect("create GC acceptance artifact directory");
+                fs::write(dir.join("old-trace-during-young.jsonl"), stderr.as_bytes())
+                    .expect("write Old marking overlap summary");
+            }
+            return;
+        }
+        assert!(
+            attempt < 4,
+            "the helper never traced Old during Young: {stats:?}"
+        );
+    }
 }
 
 #[test]

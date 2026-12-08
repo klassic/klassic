@@ -74,6 +74,7 @@ def measure_run(binary, log, position):
         "young_helper_survivors": summary.get("young_helper_survivors", 0),
         "old_marks_finished_independently": summary["old_marks_finished_independently"],
         "mark_young_overlaps": summary["mark_young_overlaps"],
+        "old_fields_traced_during_young": summary.get("old_fields_traced_during_young", 0),
         "reclaim_worker_started": summary["reclaim_worker_started"],
         "reclaim_worker_pages": summary["reclaim_worker_pages"],
         "allocation_stalls": summary["stalls"],

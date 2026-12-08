@@ -176,7 +176,7 @@ fn open_mark_bitmap_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, whole);
-        // Preserve Old and to-space marks for the suspended cycle.
+        // Preserve Old and to-space marks for the overlapping cycle.
         a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
         a.add_reg_imm32(R::V0, 1);
         a.shl_reg_imm8(R::V0, (MARK_WORDS_PER_PAGE * 8).trailing_zeros() as u8);
@@ -721,9 +721,12 @@ pub(super) fn emit_worker<E: PortableAsm>(
     let tried = a.create_text_label();
     a.jcc_label(C::NotEqual, tried);
     a.call_label(w.young_help);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, tried);
+    // Give marking a batch even while remembered slots keep supplying
+    // Young copies. Either operation counts as progress.
+    a.push_reg(R::V0);
     a.call_label(w.mark_help);
+    a.pop_reg(R::V1);
+    a.or_reg_reg(R::V0, R::V1);
     a.bind_text_label(tried);
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);

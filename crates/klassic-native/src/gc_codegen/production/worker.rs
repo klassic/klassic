@@ -469,7 +469,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     load_runtime(a, runtime);
     a.bind_text_label(top);
     a.call_label(w.lock);
-    // Relocation has priority while it repairs the suspended mark's work.
+    // The primary scans relocation while the helper can trace the Old queue.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, relocate);

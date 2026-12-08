@@ -9,8 +9,9 @@
 //! before the mark-finish rendezvous validates a drained trace. The
 //! relocation rendezvous can also validate it. A validated mark lets the collector
 //! drop dead remembered-set entries and count copies of unmarked objects.
-//! Young relocation suspends unfinished marking and repairs its pending
-//! references before the marker resumes. A full flip ends the mark.
+//! Young relocation repairs pending Young references. The second worker
+//! can keep tracing the Old queue while those objects move. A full flip
+//! ends the mark.
 use super::{
     HALF, L, Labels, MSTACK_ENTRIES, RT_COLLECTIONS, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT,
     RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
@@ -31,6 +32,7 @@ const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection
 const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
+pub(super) const OLD_STACK_LEN: usize = offset_of!(super::Runtime, old_mark_stack_len);
 const FIRST_OLD_TRIGGER: u64 = super::OLD_HALF / 4;
 const OLD_GROWTH: u64 = super::OLD_HALF / 8;
 pub(super) const OLD_PRESSURE_STARTS: usize = offset_of!(super::Runtime, old_pressure_mark_starts);
@@ -78,9 +80,10 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
-/// Pending mark objects are relocation roots while marking is suspended.
+/// Pending Young objects are relocation roots. The separate Old stack
+/// holds stable objects and can be consumed during Young relocation.
 /// Cursors zero and one point to the primary and helper's partial objects.
-/// Subsequent cursor values index the pending stack.
+/// Subsequent cursor values index the Young stack.
 pub(super) fn remap_pending<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -620,6 +623,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, full: bool) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, work);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_STACK_LEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, work);
     if full {
         a.jmp_label(drained);
         a.bind_text_label(work);
@@ -630,6 +636,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, full: bool) {
             RT_MARK_DONE,
             RT_MARK_VALID,
             RT_MSTACK_LEN,
+            OLD_STACK_LEN,
             RT_M_COUNT,
             super::mark_help::COUNT,
             super::RT_MROOTS_PENDING,
@@ -670,15 +677,19 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);
     bump(a, RT_MARKED, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
+    a.load_ptr_disp32(R::V6, R::V3, d(RT_MSTACK_LEN));
+    a.load_ptr_disp32(R::V7, R::V3, d(OLD_STACK_LEN));
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_reg(R::V0, R::V7);
     a.cmp_reg_imm32(R::V0, MSTACK_ENTRIES as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shl_reg_imm8(R::V1, 3);
-    a.add_reg_reg(R::V1, R::V3);
-    a.store_ptr_disp32(R::V1, L.mstack as i32, R::V2);
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_MSTACK_LEN), R::V0);
+    let young = a.create_text_label();
+    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.jcc_label(C::Below, young);
+    push_object(a, R::V7, OLD_STACK_LEN);
+    a.ret();
+    a.bind_text_label(young);
+    push_object(a, R::V6, RT_MSTACK_LEN);
     a.ret();
     a.bind_text_label(known);
     a.mov_imm64(R::V0, 0);
@@ -842,6 +853,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     let empty = a.create_text_label();
     let paused = a.create_text_label();
     let stack = a.create_text_label();
+    let take_object = a.create_text_label();
     let snapshot_done = a.create_text_label();
     a.bind_text_label(entry);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COUNT));
@@ -871,10 +883,14 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.store_ptr_disp32(R::V3, d(super::RT_MROOTS_PENDING), R::V0);
     a.bind_text_label(stack);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
+    a.load_ptr_disp32(R::V1, R::V3, d(OLD_STACK_LEN));
+    a.or_reg_reg(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     super::scan::spend(a, paused);
-    pop_object(a);
+    pop_young(a, take_object);
+    pop_old(a, empty);
+    a.bind_text_label(take_object);
     a.store_ptr_disp32(R::V3, d(RT_M_OBJ), R::V2);
     object_fields(a, top);
     a.store_ptr_disp32(R::V3, d(RT_M_COUNT), R::V6);
@@ -929,13 +945,48 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.ret();
 }
 
-/// Nonempty stack length in V0. Pop its top into V2 under the worker lock.
-pub(super) fn pop_object<E: PortableAsm>(a: &mut E) {
-    a.sub_reg_imm8(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_MSTACK_LEN), R::V0);
+/// Index in V0, slot address in V1.
+fn stack_slot<E: PortableAsm>(a: &mut E, len: usize) {
     a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V2, R::V0, L.mstack as i32);
+    if len == OLD_STACK_LEN {
+        super::lea_rt(a, R::V1, (L.mstack + (MSTACK_ENTRIES - 1) * 8) as usize);
+        a.sub_reg_reg(R::V1, R::V0);
+    } else {
+        super::lea_rt(a, R::V1, L.mstack as usize);
+        a.add_reg_reg(R::V1, R::V0);
+    }
+}
+
+fn push_object<E: PortableAsm>(a: &mut E, index: R, len: usize) {
+    a.mov_reg_reg(R::V0, index);
+    stack_slot(a, len);
+    a.store_ptr_disp32(R::V1, 0, R::V2);
+    a.mov_reg_reg(R::V0, index);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(len), R::V0);
+}
+
+/// Pop Young work into V2 when available, or fall through.
+pub(super) fn pop_young<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
+    let empty = a.create_text_label();
+    pop_object(a, RT_MSTACK_LEN, empty);
+    a.jmp_label(found);
+    a.bind_text_label(empty);
+}
+
+/// Pop stable Old work into V2, or jump when the stack is empty.
+pub(super) fn pop_old<E: PortableAsm>(a: &mut E, empty: E::TextLabel) {
+    pop_object(a, OLD_STACK_LEN, empty);
+}
+
+fn pop_object<E: PortableAsm>(a: &mut E, len: usize, empty: E::TextLabel) {
+    a.load_ptr_disp32(R::V0, R::V3, d(len));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, empty);
+    a.sub_reg_imm8(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(len), R::V0);
+    stack_slot(a, len);
+    a.load_ptr_disp32(R::V2, R::V1, 0);
 }
 
 /// Payload offset in V2. Return first and end field indices in V7 and V6,
@@ -986,6 +1037,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.mov_imm64(R::V0, 0);
     for field in [
         RT_MSTACK_LEN,
+        OLD_STACK_LEN,
         RT_M_COUNT,
         super::mark_help::COUNT,
         RT_MARK_DONE,

@@ -343,7 +343,9 @@ struct Runtime {
     old_mark_trigger_bytes: u64,
     old_mark_start_pending: u64,
     mark_started_for_old_pressure: u64,
+    /// Young and Old pending offsets grow from opposite ends of the mark arena.
     mstack_len: u64,
+    old_mark_stack_len: u64,
     m_obj: u64,
     m_field: u64,
     m_count: u64,
@@ -357,6 +359,7 @@ struct Runtime {
     mark_helper_fields: u64,
     mark_helper_marked: u64,
     mark_helper_remaps: u64,
+    old_fields_traced_during_young: u64,
     mark_cycles: u64,
     old_pressure_mark_starts: u64,
     old_marks_finished_independently: u64,

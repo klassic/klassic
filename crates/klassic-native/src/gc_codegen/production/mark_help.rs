@@ -19,6 +19,8 @@ const BATCH: usize = offset_of!(Runtime, mark_helper_batch);
 pub(super) const FIELDS: usize = offset_of!(Runtime, mark_helper_fields);
 pub(super) const MARKED: usize = offset_of!(Runtime, mark_helper_marked);
 pub(super) const REMAPS: usize = offset_of!(Runtime, mark_helper_remaps);
+pub(super) const OLD_FIELDS_DURING_YOUNG: usize =
+    offset_of!(Runtime, old_fields_traced_during_young);
 
 /// With the registry gate held, prevent new batches before a flip.
 pub(super) fn pause_claims<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
@@ -61,6 +63,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     let idle = a.create_text_label();
     let unlock_idle = a.create_text_label();
     let unlock_progress = a.create_text_label();
+    let take_old = a.create_text_label();
+    let take_object = a.create_text_label();
     let claim = a.create_text_label();
     let close_cursor = a.create_text_label();
     let bounded = a.create_text_label();
@@ -70,14 +74,22 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     let publish = a.create_text_label();
     let publish_next = a.create_text_label();
     let release = a.create_text_label();
+    let count_fields = a.create_text_label();
 
     a.bind_text_label(w.mark_help);
     check_trace(a, idle);
     // The unlocked check is only a hint, so the reclaimer can park
     // without competing for the lock on every idle poll.
     a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr_disp32(R::V1, R::V3, d(mark::OLD_STACK_LEN));
+    a.or_reg_reg(R::V0, R::V1);
+    let ready = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, ready);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MSTACK_LEN));
     a.or_reg_reg(R::V0, R::V1);
+    a.bind_text_label(ready);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
     a.call_label(w.lock);
@@ -88,10 +100,13 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, claim);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MSTACK_LEN));
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, unlock_idle);
-    mark::pop_object(a);
+    a.jcc_label(C::NotEqual, take_old);
+    mark::pop_young(a, take_object);
+    a.bind_text_label(take_old);
+    mark::pop_old(a, unlock_idle);
+    a.bind_text_label(take_object);
     mark::object_fields(a, unlock_progress);
     a.store_ptr_disp32(R::V3, d(OBJECT), R::V2);
     a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
@@ -138,13 +153,21 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.cmp_reg_reg(R::V9, R::V11);
     a.jcc_label(C::Below, scan);
 
-    // The pause path waits before moving objects so all buffered offsets
-    // can still be published against the same heap and mark.
+    // A flip waits before moving the holder. If Young relocation is
+    // already open, phase close waits before retiring buffered referents.
     a.call_label(w.lock);
     a.mov_reg_reg(R::V0, R::V11);
     a.sub_reg_reg(R::V0, R::V10);
     a.shr_reg_imm8(R::V0, 3);
     a.add_shared_word(R::V3, d(FIELDS), R::V0, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, count_fields);
+    a.load_ptr_disp32(R::V1, R::V3, d(OBJECT));
+    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.jcc_label(C::Below, count_fields);
+    a.add_shared_word(R::V3, d(OLD_FIELDS_DURING_YOUNG), R::V0, R::V1);
+    a.bind_text_label(count_fields);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));
     a.push_reg(R::V0);
     a.bind_text_label(publish);
@@ -185,12 +208,26 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
 }
 
 fn check_trace<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
+    let ready = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
-    for flag in [RT_PHASE_OPEN, PAUSED] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, idle);
-    }
+    a.load_ptr_disp32(R::V0, R::V3, d(PAUSED));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, idle);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, ready);
+    // A phase can overlap marking only when it moves Young. Wait until
+    // Cheney has repaired the two partial holders. The helper can resume
+    // that repaired cursor or take new work from the independent Old stack.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
+    a.cmp_reg_imm8(R::V0, 2);
+    a.jcc_label(C::Below, idle);
+    // Once Cheney reports completion, let the closing pass retire
+    // Young space without a new batch immediately claiming it again.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, idle);
+    a.bind_text_label(ready);
 }
