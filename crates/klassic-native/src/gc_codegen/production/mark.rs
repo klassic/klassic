@@ -722,7 +722,7 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 0);
     a.ret();
 
-    emit_mark_loop(a, w.mark_loop, w.mark_ref);
+    emit_mark_loop(a, w);
     super::mark_help::emit(a, w);
     emit_mark_start(a, l, w.mark_start);
     emit_mark_finish(a, l, w.mark_finish);
@@ -871,8 +871,11 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
 }
 
 /// mark_loop: pop and trace objects until the stack is empty (V0 = 1) or
-/// the budget runs out (V0 = 0). Caller holds the lock.
-fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::TextLabel) {
+/// the budget runs out (V0 = 0). The overdue assist entry prefers Old
+/// after finishing the same root snapshot and partial cursor. Caller holds
+/// the lock. V10 preserves the queue preference across calls to mark_ref.
+fn emit_mark_loop<E: PortableAsm>(a: &mut E, w: &super::worker::WorkerLabels<E::TextLabel>) {
+    let resume = a.create_text_label();
     let top = a.create_text_label();
     let field_loop = a.create_text_label();
     let object_done = a.create_text_label();
@@ -880,10 +883,19 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     let empty = a.create_text_label();
     let paused = a.create_text_label();
     let stack = a.create_text_label();
+    let young_first = a.create_text_label();
     let take_young = a.create_text_label();
+    let take_old = a.create_text_label();
     let take_object = a.create_text_label();
     let snapshot_done = a.create_text_label();
-    a.bind_text_label(entry);
+    a.bind_text_label(w.mark_assist_loop);
+    a.push_reg(R::V10);
+    a.mov_imm64(R::V10, 1);
+    a.jmp_label(resume);
+    a.bind_text_label(w.mark_loop);
+    a.push_reg(R::V10);
+    a.mov_imm64(R::V10, 0);
+    a.bind_text_label(resume);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_M_COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, field_loop);
@@ -904,7 +916,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.atomic_load_acquire(R::V0, R::V2);
     // A cell holds a raw word: a reference iff it addresses the heap.
     super::enums::heap_offset(a, R::V0, R::V2, top);
-    a.call_label(mark_ref);
+    a.call_label(w.mark_ref);
     a.jmp_label(top);
     a.bind_text_label(snapshot_done);
     a.mov_imm64(R::V0, 0);
@@ -916,12 +928,20 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     super::scan::spend(a, paused);
-    // The helper normally takes Young work first. Direct the primary
-    // and allocation-side assists to Old after the root snapshot.
+    // Leave Old work for the helper during relocation. The overdue
+    // allocation-side quantum reserves progress for Old.
+    a.test_reg_reg(R::V10, R::V10);
+    a.jcc_label(C::Equal, young_first);
     pop_old(a, take_young);
     a.jmp_label(take_object);
     a.bind_text_label(take_young);
     pop_young(a, empty);
+    a.jmp_label(take_object);
+    a.bind_text_label(young_first);
+    pop_young(a, take_old);
+    a.jmp_label(take_object);
+    a.bind_text_label(take_old);
+    pop_old(a, empty);
     a.bind_text_label(take_object);
     a.store_ptr_disp32(R::V3, d(RT_M_OBJ), R::V2);
     object_fields(a, top);
@@ -940,7 +960,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V0, R::V7, 0);
     super::fields::field_offset(a, R::V0, R::V2, next_field);
-    a.call_label(mark_ref);
+    a.call_label(w.mark_ref);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_M_FIELD));
     a.add_reg_imm32(R::V7, 1);
@@ -971,9 +991,11 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.jmp_label(field_loop);
     a.bind_text_label(finished);
     a.mov_imm64(R::V0, 1);
+    a.pop_reg(R::V10);
     a.ret();
     a.bind_text_label(paused);
     a.mov_imm64(R::V0, 0);
+    a.pop_reg(R::V10);
     a.ret();
 }
 

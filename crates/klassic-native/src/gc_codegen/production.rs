@@ -978,7 +978,7 @@ pub(crate) fn emit<E: PortableAsm>(
     startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
     old_reuse::emit_trim_tail(a, l);
-    collect::emit_collect(a, l);
+    collect::emit_collect(a, l, stress);
     reclaim::emit_reclaim(a, l);
     old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);

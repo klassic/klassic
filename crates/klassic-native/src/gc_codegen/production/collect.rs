@@ -28,7 +28,7 @@ pub(super) fn arena<E: PortableAsm>(a: &mut E, dst: R, base: R) {
     a.bind_text_label(first);
 }
 
-pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, stress: bool) {
     emit_phase(a, l);
     let elements = d(RT_REQUEST + offset_of!(AllocationRequest, elements));
     let descriptor = d(RT_REQUEST + offset_of!(AllocationRequest, descriptor));
@@ -65,7 +65,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.push_reg(R::V0);
     // Work the previous cycle left is done before the pause, as a stall.
     trim_for_promotion_reserve(a, l);
-    super::stall::emit(a, l, true);
+    let stall = if stress {
+        super::stall::Cause::StressFlip
+    } else {
+        super::stall::Cause::YoungExhausted
+    };
+    super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);

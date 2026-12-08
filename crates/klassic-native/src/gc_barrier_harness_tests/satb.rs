@@ -1188,9 +1188,9 @@ fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
 }
 
 #[test]
-fn the_primary_marker_prefers_old_work_when_both_queues_are_ready() {
+fn the_overdue_assist_prefers_old_work_when_both_queues_are_ready() {
     const YOUNG_HOLDER: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut NativeCodeGenerator, assist: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, A);
         h.alloc(1, 16, B);
@@ -1206,7 +1206,15 @@ fn the_primary_marker_prefers_old_work_when_both_queues_are_ready() {
 
         h.mark_start();
         h.mark_step(2); // Both roots are queued.
-        h.mark_step(1); // Only one of their holders can be traced.
+        // Only one of the holders can be traced in this slice.
+        if assist != 0 {
+            h.g.call_label(h.l.lock);
+            emit_scan_budget(h.g, 1);
+            h.g.call_label(h.l.mark_assist_loop);
+            h.g.call_label(h.l.unlock);
+        } else {
+            h.mark_step(1);
+        }
         h.report("old_child_marked", |h| {
             h.load_address(Src::Root(A), 0);
             emit_marked(h.g);
@@ -1215,11 +1223,13 @@ fn the_primary_marker_prefers_old_work_when_both_queues_are_ready() {
         h.drain_marks();
         h.report("young_child_after_drain", |h| h.marked(Src::Raw(C)));
     }
-    let output = run(probe, 0, false);
-    assert_eq!(output.get("old_holder"), 1);
-    assert_eq!(output.get("old_child_marked"), 1);
-    assert_eq!(output.get("young_child_marked"), 0);
-    assert_eq!(output.get("young_child_after_drain"), 1);
+    for assist in [0, 1] {
+        let output = run(probe, assist, false);
+        assert_eq!(output.get("old_holder"), 1);
+        assert_eq!(output.get("old_child_marked"), assist as i64);
+        assert_eq!(output.get("young_child_marked"), 1 - assist as i64);
+        assert_eq!(output.get("young_child_after_drain"), 1);
+    }
 }
 
 #[test]

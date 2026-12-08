@@ -189,6 +189,7 @@ fn work_left_from_the_previous_cycle_is_a_stall_not_a_pause() {
         "{stats:?}"
     );
     assert_eq!(stats["mark_drains"], 0, "stats: {stats:?}");
+    assert_eq!(stats["mark_flip_assists"], 0, "stats: {stats:?}");
     assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
 }

@@ -393,7 +393,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.push_reg(R::V0);
     threads::ALLOC_TAG.load(a, R::V0);
     a.push_reg(R::V0);
-    super::stall::emit(a, l, false);
+    super::stall::emit(a, l, super::stall::Cause::LargeAllocation);
     a.pop_reg(R::V0);
     threads::ALLOC_TAG.store(a, R::V0);
     a.pop_reg(R::V0);
