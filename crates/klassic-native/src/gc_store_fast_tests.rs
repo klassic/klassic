@@ -4,7 +4,7 @@
 //! no call (except the `--gc-verify` check), no locked or exclusive
 //! access and no branch out of the sequence; a miss is the only way to
 //! `field_store`. The hit path writes memory exactly once: the slot.
-use crate::gc_codegen::production::{YOUNG_PAYLOADS, thread_offsets};
+use crate::gc_codegen::production::{HeapGeometry, thread_offsets};
 use crate::gc_load_fast_tests::{X86, check_arm_hit, check_x86_hit};
 use crate::{Assembler, DataLabel, LoadRecord, StoreFast};
 
@@ -19,7 +19,7 @@ fn check_x86(record: LoadRecord, verify: bool) {
         store_bad: o.store_bad,
         heap_base: o.heap_base,
         threads: o.threads,
-        young: YOUNG_PAYLOADS,
+        young: HeapGeometry::default().young_payloads(),
         field_store,
         check: verify.then_some(check),
     };
@@ -75,7 +75,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         store_bad: o.store_bad,
         heap_base: o.heap_base,
         threads: o.threads,
-        young: YOUNG_PAYLOADS,
+        young: HeapGeometry::default().young_payloads(),
         field_store,
         check: None,
     });
@@ -86,8 +86,10 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
     assert_eq!(asm.text[..expected.len()], expected[..]);
 
     let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
-    let pages = (YOUNG_PAYLOADS.start >> shift) as u32..(YOUNG_PAYLOADS.end >> shift) as u32;
-    assert_eq!(pages, 1..crate::gc_codegen::production::PAGES as u32 + 1);
+    let geometry = HeapGeometry::default();
+    let young = geometry.young_payloads();
+    let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
+    assert_eq!(pages, 1..geometry.pages as u32 + 1);
     for verify in [false, true] {
         let (code, hit, slow_at, check_at) = crate::aarch64::gc_store_fast_test_code(
             o.store_bad as u32,

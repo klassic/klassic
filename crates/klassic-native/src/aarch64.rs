@@ -2675,6 +2675,8 @@ struct Emitter {
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_epoch_stress: bool,
+    /// The direct generational heap layout (`--gc-hard-max`).
+    pub(crate) gc_geometry: crate::gc_codegen::production::HeapGeometry,
     gc_poison: bool,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
@@ -5436,7 +5438,7 @@ impl Emitter {
             return;
         }
         let o = crate::gc_codegen::production::thread_offsets();
-        let young = crate::gc_codegen::production::YOUNG_PAYLOADS;
+        let young = self.gc_geometry.young_payloads();
         let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
         let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
         debug_assert_eq!(young.end & ((1 << shift) - 1), 0);
@@ -14713,6 +14715,8 @@ pub(crate) fn emit_macho_program(
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
         gc_epoch_stress: config.gc_epoch_stress,
+        gc_geometry: crate::gc_codegen::production::HeapGeometry::new(config.gc_hard_max)
+            .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),

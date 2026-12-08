@@ -5,18 +5,15 @@
 //! Epoch changes hold the collector lock and either stop mutators or
 //! retire a snapshot that no reader or writer can still use.
 use super::{
-    HALF, HEAP_BYTES, HEAP_PAGE_BYTES, L, OLD_HALF, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID,
-    RT_OLD_BASE, RT_SPACE_BASE, Runtime, STARTS_WORDS, YOUNG_END, YOUNG_SEMI_BYTES, d, lea_rt,
-    store_rt_imm,
+    HEAP_PAGE_BYTES, HeapGeometry, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID, RT_OLD_BASE,
+    RT_SPACE_BASE, Runtime, STARTS_WORDS, d, lea_rt, store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 const EPOCHS: usize = offset_of!(Runtime, mark_epochs);
 const RETIRED_CYCLE: i32 = offset_of!(Runtime, retired_mark_cycle) as i32;
-const WORD_SHIFT: u8 = 9; // 32 marks at 16-byte granularity.
-pub(super) const WORDS: u64 = HEAP_BYTES >> WORD_SHIFT;
-const _: () = assert!(HALF.is_power_of_two() && YOUNG_SEMI_BYTES.is_power_of_two());
+pub(super) const WORD_SHIFT: u8 = 9; // 32 marks at 16-byte granularity.
 
 pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
     for space in 0..4 {
@@ -27,18 +24,22 @@ pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
 /// Start a lane's trace with fresh marks in its own generation: spaces 0
 /// and 1 are the Young semispaces, 2 and 3 the Old halves. The other lane's
 /// marks are untouched.
-pub(super) fn advance_trace_epochs<E: PortableAsm>(a: &mut E, lane: &super::lane::Lane) {
+pub(super) fn advance_trace_epochs<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    lane: &super::lane::Lane,
+) {
     let spaces = if lane.ignores_old { 0..2 } else { 2..4 };
     for space in spaces {
         lea_rt(a, R::V2, EPOCHS + space * 8);
-        advance(a);
+        advance(a, g);
     }
 }
 
 /// Reclamation has consumed the Old mark and weak sweep has finished. A
 /// standalone cut or a continuing trace still has readers and writers.
 /// Only the Old epochs advance: the Young lane may be tracing.
-pub(super) fn retire_trace<E: PortableAsm>(a: &mut E) {
+pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::lane::OLD.cut] {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
@@ -50,34 +51,48 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E) {
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, done);
     a.store_ptr_disp32(R::V3, RETIRED_CYCLE, R::V0);
-    advance_trace_epochs(a, &super::lane::OLD);
+    advance_trace_epochs(a, g, &super::lane::OLD);
     a.bind_text_label(done);
 }
 
-pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E) {
+pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.shr_reg_imm8(R::V2, HALF.trailing_zeros() as u8);
+    a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
     epoch_address(a, R::V2);
-    advance(a);
+    advance(a, g);
 }
 
-pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E) {
+pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
-    old_space_index(a, R::V2);
+    old_space_index(a, g, R::V2);
     epoch_address(a, R::V2);
-    advance(a);
+    advance(a, g);
 }
 
 /// The epoch at V2 moves on; at its 32-bit wrap the space's words are
 /// cleared first (`epoch_wrap.rs`). Clobbers V0, V1.
-fn advance<E: PortableAsm>(a: &mut E) {
-    super::epoch_wrap::advance_mark_epoch(a);
+fn advance<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    super::epoch_wrap::advance_mark_epoch(a, g);
 }
 
-fn old_space_index<E: PortableAsm>(a: &mut E, dst: R) {
-    a.sub_reg_imm32(dst, d(YOUNG_END as usize));
-    a.shr_reg_imm8(dst, OLD_HALF.trailing_zeros() as u8);
-    a.add_reg_imm32(dst, 2);
+/// dst = an Old heap offset -> its space index, 2 or 3. An Old half that
+/// is not a power of two (`HeapGeometry`) compares instead of shifting.
+fn old_space_index<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R) {
+    a.sub_reg_imm32(dst, d(g.young_end as usize));
+    if g.old_half.is_power_of_two() {
+        a.shr_reg_imm8(dst, g.old_half.trailing_zeros() as u8);
+        a.add_reg_imm32(dst, 2);
+        return;
+    }
+    let low = a.create_text_label();
+    let done = a.create_text_label();
+    a.cmp_reg_imm32(dst, d(g.old_half as usize));
+    a.jcc_label(C::Below, low);
+    a.mov_imm64(dst, 3);
+    a.jmp_label(done);
+    a.bind_text_label(low);
+    a.mov_imm64(dst, 2);
+    a.bind_text_label(done);
 }
 
 fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {
@@ -87,29 +102,29 @@ fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {
 }
 
 /// The shifted tag for an offset in the heap.
-fn tag<E: PortableAsm>(a: &mut E, off: R, dst: R) {
+fn tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     let old = a.create_text_label();
     let lookup = a.create_text_label();
     a.mov_reg_reg(dst, off);
-    a.cmp_reg_imm32(dst, d(YOUNG_END as usize));
+    a.cmp_reg_imm32(dst, d(g.young_end as usize));
     a.jcc_label(C::AboveOrEqual, old);
     a.sub_reg_imm32(dst, d(HEAP_PAGE_BYTES as usize));
-    a.shr_reg_imm8(dst, YOUNG_SEMI_BYTES.trailing_zeros() as u8);
+    a.shr_reg_imm8(dst, g.young_semi_bytes.trailing_zeros() as u8);
     a.jmp_label(lookup);
     a.bind_text_label(old);
-    old_space_index(a, dst);
+    old_space_index(a, g, dst);
     a.bind_text_label(lookup);
     epoch_address(a, dst);
     a.load_ptr_disp32(dst, dst, 0);
     a.shl_reg_imm8(dst, 32);
 }
 
-fn word_address<E: PortableAsm>(a: &mut E, off: R, dst: R) {
+fn word_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     a.mov_reg_reg(dst, off);
     a.shr_reg_imm8(dst, WORD_SHIFT);
     a.shl_reg_imm8(dst, 3);
     a.add_reg_reg(dst, R::V3);
-    a.add_reg_imm32(dst, d(L.mbits as usize));
+    a.add_reg_imm32(dst, d(g.layout.mbits as usize));
 }
 
 fn bit_mask<E: PortableAsm>(a: &mut E, off: R, bit: R) {
@@ -122,13 +137,13 @@ fn bit_mask<E: PortableAsm>(a: &mut E, off: R, bit: R) {
 
 /// Test the mark at a payload offset. NotEqual means marked.
 /// Clobbers V1 and the two scratch registers.
-pub(super) fn test<E: PortableAsm>(a: &mut E, off: R, bit: R, word: R) {
+pub(super) fn test<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, bit: R, word: R) {
     let stale = a.create_text_label();
     let done = a.create_text_label();
     bit_mask(a, off, bit);
-    word_address(a, off, word);
+    word_address(a, g, off, word);
     a.atomic_load_acquire(word, word);
-    tag(a, off, R::V1);
+    tag(a, g, off, R::V1);
     a.xor_reg_reg(R::V1, word);
     a.shr_reg_imm8(R::V1, 32);
     a.test_reg_reg(R::V1, R::V1);
@@ -143,14 +158,14 @@ pub(super) fn test<E: PortableAsm>(a: &mut E, off: R, bit: R, word: R) {
 
 /// Mark an offset. Return its previous current-epoch bits in V0 and mask
 /// in `bit`. A writer into a stale word replaces its tag and bits by CAS.
-pub(super) fn set<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
+pub(super) fn set<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, addr: R, bit: R) {
     let retry = a.create_text_label();
     let stale = a.create_text_label();
     let publish = a.create_text_label();
     let done = a.create_text_label();
     bit_mask(a, off, bit);
-    word_address(a, off, addr);
-    tag(a, off, R::V8);
+    word_address(a, g, off, addr);
+    tag(a, g, off, R::V8);
     a.atomic_load_acquire(R::V0, addr);
     a.bind_text_label(retry);
     a.mov_reg_reg(R::V1, R::V0);
@@ -179,12 +194,12 @@ pub(super) fn set<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
 /// Copy one Old page's marks into an ordinary bitmap for relocation.
 /// Offsets in the saved bitmap do not depend on further epoch changes.
 /// V0 is the page offset. Clobbers V0, V1, V2, V6..V9.
-pub(super) fn snapshot_old_page<E: PortableAsm>(a: &mut E, destination: usize) {
+pub(super) fn snapshot_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, destination: usize) {
     let next_pair = a.create_text_label();
     let low_stale = a.create_text_label();
     let high_stale = a.create_text_label();
-    word_address(a, R::V0, R::V6);
-    tag(a, R::V0, R::V7);
+    word_address(a, g, R::V0, R::V6);
+    tag(a, g, R::V0, R::V7);
     lea_rt(a, R::V8, destination);
     lea_rt(a, R::V9, destination + STARTS_WORDS as usize * 8);
     a.bind_text_label(next_pair);

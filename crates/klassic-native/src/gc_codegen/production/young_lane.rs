@@ -99,6 +99,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     w: &WorkerLabels<E::TextLabel>,
 ) {
+    let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
     a.bind_text_label(w.young_mark_start);
@@ -116,7 +117,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
-    super::mark_bits::advance_trace_epochs(a, &YOUNG);
+    super::mark_bits::advance_trace_epochs(a, g, &YOUNG);
     super::fields::flip_mark_color(a, &YOUNG);
     a.mov_imm64(R::V0, 0);
     let (cursor, end) = YOUNG
@@ -169,6 +170,7 @@ pub(super) fn remset_roots<E: PortableAsm>(
     (cursor, end): (usize, usize),
     paused: E::TextLabel,
 ) {
+    let g = &l.geo;
     let next = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(next);
@@ -188,7 +190,7 @@ pub(super) fn remset_roots<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V0, 0);
     super::remset::checked_entry(a, l, false);
     a.atomic_load_acquire(R::V0, R::V0);
-    super::fields::young_field_offset(a, R::V0, R::V2, next);
+    super::fields::young_field_offset(a, g, R::V0, R::V2, next);
     a.call_label(mark_ref);
     a.jmp_label(next);
     a.bind_text_label(done);

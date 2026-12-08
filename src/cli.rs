@@ -341,7 +341,9 @@ pub fn usage() -> String {
        --gc-verify        : validate generational heap invariants\n\
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
        --gc-pause-samples : record individual pauses in a direct generational build\n\
-       --gc-hard-max=<bytes>, --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
+       --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
+                          to 2147483648 (2 GiB) and default to 192 MiB\n\
+       --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
                           : heap bounds for generational C/LLVM builds\n\
        --gc-uncommit-delay-ms=<ms> : free-page uncommit delay (direct Linux supports zero)\n\
        <fileName>         : read a program from <fileName> and execute it\n\

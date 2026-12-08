@@ -10,9 +10,9 @@
 //! The two generations have separate bitmap epochs (`mark_bits.rs`), so the
 //! lanes start, validate and retire their marks independently.
 use super::{
-    L, MSTACK_ENTRIES, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_DONE,
-    RT_MARK_VALID, RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime,
-    YSTACK_ENTRIES, d, worker::WorkerLabels,
+    HeapGeometry, MSTACK_ENTRIES, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_DONE,
+    RT_MARK_VALID, RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime, d,
+    worker::WorkerLabels,
 };
 use crate::gc_abi::{OLD_MARK_MASK, YOUNG_MARK_MASK};
 use crate::portable_asm::{PortableAsm, Reg as R};
@@ -30,9 +30,6 @@ pub(super) struct Lane {
     pub(super) valid: usize,
     /// The standalone snapshot state between validation and relocation.
     pub(super) cut: usize,
-    /// The work stack arena and its capacity in entries.
-    pub(super) stack: usize,
-    pub(super) stack_entries: u64,
     /// Entries on the Young (bottom-up) and Old (top-down) work stacks.
     pub(super) young_stack_len: usize,
     pub(super) old_stack_len: usize,
@@ -74,6 +71,24 @@ pub(super) struct LaneLabels<T> {
 }
 
 impl Lane {
+    /// The work stack arena (an offset into the runtime mapping) and its
+    /// capacity in entries, both sized by the heap geometry.
+    pub(super) fn stack(&self, g: &HeapGeometry) -> usize {
+        if self.ignores_old {
+            g.layout.ystack as usize
+        } else {
+            g.layout.mstack as usize
+        }
+    }
+
+    pub(super) fn stack_entries(&self, g: &HeapGeometry) -> u64 {
+        if self.ignores_old {
+            g.ystack_entries
+        } else {
+            MSTACK_ENTRIES
+        }
+    }
+
     pub(super) fn labels<T: Copy>(&self, w: &WorkerLabels<T>) -> LaneLabels<T> {
         if self.ignores_old {
             LaneLabels {
@@ -99,8 +114,6 @@ pub(super) const OLD: Lane = Lane {
     done: RT_MARK_DONE,
     valid: RT_MARK_VALID,
     cut: offset_of!(Runtime, mark_cut),
-    stack: L.mstack as usize,
-    stack_entries: MSTACK_ENTRIES,
     young_stack_len: RT_MSTACK_LEN,
     old_stack_len: offset_of!(Runtime, old_mark_stack_len),
     obj: RT_M_OBJ,
@@ -130,8 +143,6 @@ pub(super) const YOUNG: Lane = Lane {
     done: offset_of!(Runtime, young_mark_done),
     valid: offset_of!(Runtime, young_mark_valid),
     cut: offset_of!(Runtime, young_mark_cut),
-    stack: L.ystack as usize,
-    stack_entries: YSTACK_ENTRIES,
     young_stack_len: offset_of!(Runtime, young_mstack_len),
     old_stack_len: offset_of!(Runtime, young_old_stack_len),
     obj: offset_of!(Runtime, young_m_obj),

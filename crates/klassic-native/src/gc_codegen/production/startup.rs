@@ -8,15 +8,16 @@ pub(super) fn emit_startup<E: PortableAsm>(
     runtime: E::DataLabel,
     pre_touch: bool,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.startup);
     a.push_reg(R::V3);
     // Metadata mapping; the runtime block sits at its start.
     a.mov_imm64(
         R::V7,
         if l.pause_samples {
-            L.total
+            g.layout.total
         } else {
-            super::round_up(L.pause_samples, 4096)
+            super::round_up(g.layout.pause_samples, 4096)
         },
     );
     a.call_label(l.map);
@@ -26,13 +27,13 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.mov_data_addr(R::V1, runtime);
     a.store_ptr_disp32(R::V1, 0, R::V3);
     // Heap mapping: offset 0 is never a page, so page i starts at (i+1) pages.
-    a.mov_imm64(R::V7, HEAP_BYTES);
+    a.mov_imm64(R::V7, g.heap_bytes);
     a.call_label(l.heap_map.unwrap_or(l.map));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);
     if pre_touch {
-        emit_pre_touch(a);
+        emit_pre_touch(a, g);
     }
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
@@ -41,10 +42,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Page table: every page READY, owning its start bitmap and forward table.
     let page = |field: usize| d(field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
-    lea_rt(a, R::V8, L.pages as usize);
-    lea_rt(a, R::V10, L.starts as usize);
-    lea_rt(a, R::V11, L.tables as usize);
-    lea_rt(a, R::V2, L.cells as usize);
+    lea_rt(a, R::V8, g.layout.pages as usize);
+    lea_rt(a, R::V10, g.layout.starts as usize);
+    lea_rt(a, R::V11, g.layout.tables as usize);
+    lea_rt(a, R::V2, g.layout.cells as usize);
     a.mov_imm64(R::V6, HEAP_PAGE_BYTES);
     a.mov_imm64(R::V7, 1);
     a.mov_imm64(R::V9, 0);
@@ -89,34 +90,34 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.add_reg_imm32(R::V6, imm(HEAP_PAGE_BYTES));
     a.add_reg_imm32(R::V7, imm(IDENTITY_STRIDE));
     a.add_reg_imm32(R::V9, 1);
-    a.cmp_reg_imm32(R::V9, imm(PAGES));
+    a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::Below, fill);
-    store_rt_addr(a, RT_PAGES, L.pages as usize);
+    store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
     // Mark-record arena covering every possible object.
     store_rt_addr(
         a,
         RT_MARKS + offset_of!(MarkArena, records),
-        L.marks as usize,
+        g.layout.marks as usize,
     );
     store_rt_imm(
         a,
         RT_MARKS + offset_of!(MarkArena, capacity),
-        HALF * CELLS_PER_PAGE,
+        g.half * CELLS_PER_PAGE,
     );
-    store_rt_imm(a, RT_SPACE_END, HALF);
-    store_rt_imm(a, RT_BOUNDS, HALF << 32);
-    store_rt_imm(a, RT_OLD_TOP, YOUNG_END);
-    store_rt_imm(a, RT_OLD_BASE, YOUNG_END);
-    store_rt_imm(a, RT_REMSET_BASE, L.remset);
+    store_rt_imm(a, RT_SPACE_END, g.half);
+    store_rt_imm(a, RT_BOUNDS, g.half << 32);
+    store_rt_imm(a, RT_OLD_TOP, g.young_end);
+    store_rt_imm(a, RT_OLD_BASE, g.young_end);
+    store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);
     store_rt_imm(a, RT_SURVIVOR + offset_of!(MarkRecord, age), 1);
     store_rt_imm(a, RT_SURVIVOR_TWICE + offset_of!(MarkRecord, age), 2);
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
-    store_rt_imm(a, RT_MARK_TRIGGER_PAGES, MARK_TRIGGER_PAGES);
+    store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
     super::mark_bits::initialize(a);
-    super::mark::reset_old_trigger(a);
+    super::mark::reset_old_trigger(a, g);
     store_rt_imm(a, RT_FIELD_COLOR, super::fields::initial_field_color());
     if l.epoch_stress {
-        super::epoch_wrap::stress(a);
+        super::epoch_wrap::stress(a, g);
     }
     // Builtin descriptors; raw bytes (id 1) is the only one M-G1 allocates.
     lea_rt(a, R::V7, RT_BUILTINS);
@@ -132,9 +133,9 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(
         a,
         RT_SPEC + offset_of!(RootStorageSpec, bytes),
-        L.roots_bytes,
+        g.layout.roots_bytes,
     );
-    lea_rt(a, R::V7, L.roots as usize);
+    lea_rt(a, R::V7, g.layout.roots as usize);
     lea_rt(a, R::V6, RT_SPEC);
     a.call_label(l.root_storage_prepare);
     a.test_reg_reg(R::V0, R::V0);
@@ -142,7 +143,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     lea_rt(
         a,
         R::V1,
-        L.roots as usize + offset_of!(RootStorage, segment),
+        g.layout.roots as usize + offset_of!(RootStorage, segment),
     );
     a.store_ptr_disp32(R::V3, d(RT_SEGMENT), R::V1);
     a.mov_imm64(R::V0, SEGMENT_SCOPE);
@@ -162,7 +163,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_addr(
         a,
         RT_JOURNAL,
-        L.roots as usize + offset_of!(RootStorage, journal),
+        g.layout.roots as usize + offset_of!(RootStorage, journal),
     );
     // Allocation requests: raw-bytes descriptor, result, mark arena.
     store_rt_addr(
@@ -203,11 +204,11 @@ pub(super) fn emit_startup<E: PortableAsm>(
 
 /// Touch the heap mapping before workers start. A 4 KiB stride also
 /// covers native pages larger than 4 KiB. Offset zero stays reserved.
-fn emit_pre_touch<E: PortableAsm>(a: &mut E) {
+fn emit_pre_touch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     const STRIDE: i32 = 4096;
     let touch = a.create_text_label();
     a.mov_reg_reg(R::V1, R::V0);
-    a.add_reg_imm32(R::V1, imm(HEAP_BYTES));
+    a.add_reg_imm32(R::V1, imm(g.heap_bytes));
     a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
     a.mov_imm64(R::V2, 0);
     a.bind_text_label(touch);
@@ -215,5 +216,5 @@ fn emit_pre_touch<E: PortableAsm>(a: &mut E) {
     a.add_reg_imm32(R::V0, STRIDE);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, touch);
-    store_rt_imm(a, RT_PRETOUCHED_BYTES, HEAP_BYTES - HEAP_PAGE_BYTES);
+    store_rt_imm(a, RT_PRETOUCHED_BYTES, g.heap_bytes - HEAP_PAGE_BYTES);
 }

@@ -1,0 +1,433 @@
+//! Heap geometry from configuration (completion plan step 3.1).
+//!
+//! Every size the direct generational collector derives from its heap --
+//! the Young and Old semispaces, the page table, the per-page metadata, the
+//! heap-wide bitmaps, the remembered sets and the metadata layout -- is
+//! computed here once, at build time, from `--gc-hard-max`, and carried to
+//! the emitters in `Labels::geo`. The values are emitted as immediates, so a
+//! build at the default hard max (192 MiB) is byte-for-byte the build the
+//! former constants produced.
+//!
+//! Supported range and rounding (`HeapGeometry::new`):
+//! - the hard max is between `MIN_HARD_MAX` (32 MiB) and `MAX_HARD_MAX`
+//!   (2 GiB) inclusive; other values are a build error;
+//! - a Young semispace is the largest power of two not above a sixth of the
+//!   hard max, capped at `MAX_YOUNG_SEMI` (128 MiB): the per-page forward
+//!   cells and mark records then keep the metadata mapping inside a
+//!   positive disp32, and the semispace index stays a shift;
+//! - an Old half takes the rest, rounded down to `OLD_GRANULE` (2 MiB), and
+//!   is never smaller than two Young semispaces, so a Young collection can
+//!   always promote one;
+//! - the whole heap, with the reserved page 0, stays below 2^31 bytes, so
+//!   every heap offset is a positive imm32 and fits the 32-bit offset of a
+//!   remembered-set entry. At 2 GiB the Old halves are trimmed to fit.
+//!
+//! The used heap (two Young semispaces plus two Old halves) is therefore at
+//! most the hard max, and equal to it whenever the hard max is 6 x 2^k MiB
+//! or a power of two from 32 MiB to 1 GiB.
+use super::*;
+
+/// The heap a build uses without `--gc-hard-max`: 64 MiB of Young and two
+/// 64 MiB Old halves.
+pub(crate) const DEFAULT_HARD_MAX: u64 = 192 << 20;
+pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
+pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
+const MAX_YOUNG_SEMI: u64 = 128 << 20;
+const OLD_GRANULE: u64 = 2 << 20;
+/// Young pages whose relocation scan tops fit `Runtime::young_scan_top`,
+/// and Old pages whose epochs fit `Runtime::remset_page_moved` (the
+/// default geometry). A larger heap places those arrays in the metadata
+/// mapping instead (`Layout::spill`).
+pub(super) const RUNTIME_YOUNG_PAGES: u64 = 512;
+pub(super) const RUNTIME_OLD_PAGES: u64 = 1024;
+/// The remembered sets hold at least this many entries each, and one per
+/// 128 bytes of Old beyond that (the default heap's ratio).
+const MIN_REMSET_ENTRIES: u64 = 1 << 20;
+
+/// The heap layout of one build. Offsets are heap offsets (page 0 is never
+/// a page) unless they say otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeapGeometry {
+    /// Young pages, both semispaces.
+    pub(crate) pages: u64,
+    /// Pages per Young semispace.
+    pub(super) half: u64,
+    pub(super) young_semi_bytes: u64,
+    /// End of the Young pages; the Old region follows.
+    pub(crate) young_end: u64,
+    /// Old generation: two halves of `old_half`. Promotion bump-allocates
+    /// into the current half; a full collection copies every live object
+    /// into the other half.
+    pub(super) old_half: u64,
+    pub(super) old_bytes: u64,
+    /// Old pages, both halves (one mark summary per page).
+    pub(super) old_pages: u64,
+    pub(crate) heap_bytes: u64,
+    /// Capacity of each of the two remembered sets (current/previous).
+    pub(super) remset_entries: u64,
+    /// Remembered-slot bitmap: one bit per 8-byte heap word.
+    pub(super) rbits_words: u64,
+    /// Object-start bitmap: one bit per 16-byte heap granule.
+    pub(super) object_start_words: u64,
+    /// Tracing bitmap words (`mark_bits.rs`).
+    pub(super) mark_words: u64,
+    /// The Young lane's work stack (`young_lane.rs`): a mark bit admits
+    /// each Young object once per trace, and the smallest object (header
+    /// plus the minimum payload) takes 32 bytes of a Young semispace.
+    pub(super) ystack_entries: u64,
+    /// Concurrent marking starts once this many Young pages are in use.
+    pub(super) mark_trigger_pages: u64,
+    /// Largest payload of an object allocated in Old directly.
+    pub(crate) max_large_payload: u64,
+    /// Byte offsets inside the metadata mapping.
+    pub(super) layout: Layout,
+}
+
+/// Byte offsets inside the metadata mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub(super) pages: u64,
+    pub(super) starts: u64,
+    pub(super) tables: u64,
+    pub(super) cells: u64,
+    pub(super) marks: u64,
+    pub(super) roots: u64,
+    pub(super) roots_bytes: u64,
+    pub(super) remset: u64,
+    pub(super) remset2: u64,
+    pub(super) rbits: u64,
+    pub(super) mbits: u64,
+    pub(super) mstack: u64,
+    pub(super) ystack: u64,
+    pub(super) old_mark_pages: u64,
+    pub(super) old_mark_span_ends: u64,
+    pub(super) old_discards: u64,
+    pub(super) old_headers: u64,
+    pub(super) old_large_extents: u64,
+    pub(super) old_inbound_rows: u64,
+    pub(super) old_inbound_epochs: u64,
+    pub(super) object_starts: u64,
+    pub(super) verify_starts: u64,
+    /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
+    /// spilled array), from the runtime block.
+    pub(super) young_scan_top: usize,
+    /// Per Old page remembered epochs (`Runtime::remset_page_moved` or a
+    /// spilled array), from the runtime block.
+    pub(super) remset_page_moved: usize,
+    pub(super) pause_samples: u64,
+    pub(super) park_samples: u64,
+    pub(super) total: u64,
+}
+
+impl Default for HeapGeometry {
+    fn default() -> Self {
+        Self::new(DEFAULT_HARD_MAX).expect("the default heap geometry is valid")
+    }
+}
+
+impl HeapGeometry {
+    /// The geometry for `hard_max` bytes (0: the default), or a message
+    /// naming the supported range.
+    pub(crate) fn new(hard_max: u64) -> Result<Self, String> {
+        let requested = if hard_max == 0 {
+            DEFAULT_HARD_MAX
+        } else {
+            hard_max
+        };
+        if !(MIN_HARD_MAX..=MAX_HARD_MAX).contains(&requested) {
+            return Err(format!(
+                "--gc-hard-max={hard_max} is outside the range a direct generational heap supports: \
+                 {MIN_HARD_MAX} (32 MiB) to {MAX_HARD_MAX} (2 GiB) bytes"
+            ));
+        }
+        let budget = requested.min((1 << 31) - HEAP_PAGE_BYTES - 1);
+        let young_semi_bytes = prev_power_of_two(requested / 6).min(MAX_YOUNG_SEMI);
+        let old_half = ((budget - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
+        let geometry = Self::from_halves(young_semi_bytes, old_half);
+        geometry.check()?;
+        Ok(geometry)
+    }
+
+    fn from_halves(young_semi_bytes: u64, old_half: u64) -> Self {
+        let half = young_semi_bytes / HEAP_PAGE_BYTES;
+        let pages = 2 * half;
+        let young_end = (pages + 1) * HEAP_PAGE_BYTES;
+        let old_bytes = 2 * old_half;
+        let heap_bytes = young_end + old_bytes;
+        let old_pages = old_bytes / HEAP_PAGE_BYTES;
+        let mut geometry = Self {
+            pages,
+            half,
+            young_semi_bytes,
+            young_end,
+            old_half,
+            old_bytes,
+            old_pages,
+            heap_bytes,
+            remset_entries: (old_bytes / 128).max(MIN_REMSET_ENTRIES),
+            rbits_words: heap_bytes / 8 / 64,
+            object_start_words: heap_bytes / 16 / 64,
+            mark_words: heap_bytes >> mark_bits::WORD_SHIFT,
+            ystack_entries: young_semi_bytes / 32,
+            mark_trigger_pages: half / 4,
+            max_large_payload: old_half - 4096,
+            layout: Layout::EMPTY,
+        };
+        geometry.layout = layout(&geometry);
+        geometry
+    }
+
+    /// The invariants the emitted code relies on (formerly `const` asserts).
+    fn check(&self) -> Result<(), String> {
+        let l = &self.layout;
+        let invariants = [
+            (
+                self.half.is_power_of_two(),
+                "a Young semispace is a power of two",
+            ),
+            (self.half >= 16, "a Young semispace holds at least 16 pages"),
+            (
+                self.old_half >= 2 * self.young_semi_bytes,
+                "an Old half holds two Young semispaces",
+            ),
+            (
+                self.old_half.is_multiple_of(OLD_GRANULE),
+                "an Old half is a whole number of 2 MiB granules",
+            ),
+            (
+                self.heap_bytes < 1 << 31,
+                "heap offsets fit a positive imm32",
+            ),
+            (
+                self.heap_bytes <= u32::MAX as u64,
+                "a remembered entry holds a 32-bit heap offset",
+            ),
+            (
+                self.heap_bytes.is_multiple_of(4096),
+                "the heap is page aligned",
+            ),
+            (l.total < i32::MAX as u64, "metadata offsets fit disp32"),
+            (
+                l.pages >= size_of::<Runtime>() as u64,
+                "the runtime block fits",
+            ),
+            (
+                l.pages < l.starts && l.starts < l.tables && l.tables < l.cells,
+                "metadata regions are ordered",
+            ),
+            (
+                l.cells < l.marks && l.marks < l.roots && l.roots < l.total,
+                "metadata regions are ordered",
+            ),
+            (
+                [l.starts, l.tables, l.cells, l.marks, l.roots]
+                    .iter()
+                    .all(|offset| offset.is_multiple_of(8)),
+                "metadata regions are word aligned",
+            ),
+            (l.total.is_multiple_of(4096), "metadata is page aligned"),
+        ];
+        match invariants.iter().find(|(holds, _)| !holds) {
+            Some((_, invariant)) => Err(format!(
+                "--gc-hard-max: unsupported heap geometry ({invariant})"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Heap offsets of Young payloads: from the first page's first payload
+    /// to the end of the Young pages. The backends' inline store fast path
+    /// tests a value against this range.
+    pub(crate) fn young_payloads(&self) -> std::ops::Range<i32> {
+        fields::YOUNG_LOW..self.young_end as i32
+    }
+}
+
+const fn prev_power_of_two(value: u64) -> u64 {
+    1 << (63 - value.leading_zeros())
+}
+
+impl Layout {
+    const EMPTY: Self = Self {
+        pages: 0,
+        starts: 0,
+        tables: 0,
+        cells: 0,
+        marks: 0,
+        roots: 0,
+        roots_bytes: 0,
+        remset: 0,
+        remset2: 0,
+        rbits: 0,
+        mbits: 0,
+        mstack: 0,
+        ystack: 0,
+        old_mark_pages: 0,
+        old_mark_span_ends: 0,
+        old_discards: 0,
+        old_headers: 0,
+        old_large_extents: 0,
+        old_inbound_rows: 0,
+        old_inbound_epochs: 0,
+        object_starts: 0,
+        verify_starts: 0,
+        young_scan_top: 0,
+        remset_page_moved: 0,
+        pause_samples: 0,
+        park_samples: 0,
+        total: 0,
+    };
+}
+
+fn layout(g: &HeapGeometry) -> Layout {
+    let pages = round_up(size_of::<Runtime>() as u64, 4096);
+    let starts = pages + g.pages * size_of::<AllocationPage>() as u64;
+    let tables = starts + g.pages * STARTS_WORDS * 8;
+    let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
+    let marks = cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64;
+    let roots = round_up(
+        marks + g.pages * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64,
+        64,
+    );
+    let roots_bytes = size_of::<RootStorage>() as u64
+        + ROOT_CELLS * size_of::<RootCell>() as u64
+        + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
+    let remset = round_up(roots + roots_bytes, 64);
+    let remset2 = round_up(remset + g.remset_entries * 8, 64);
+    let rbits = round_up(remset2 + g.remset_entries * 8, 64);
+    let mbits = round_up(rbits + g.rbits_words * 8, 64);
+    let mstack = round_up(mbits + g.mark_words * 8, 64);
+    let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
+    let old_mark_span_ends = old_mark_pages + g.old_pages * 8;
+    let old_discards = old_mark_span_ends + g.old_pages * 8;
+    let old_headers = old_discards + g.old_pages * 8;
+    let old_large_extents = old_headers + g.old_pages * 8;
+    let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
+    let old_inbound_epochs = old_inbound_rows + g.old_pages * old_inbound::ROW_BYTES;
+    let object_starts = round_up(old_inbound_epochs + g.old_pages * 8, 64);
+    let verify_starts = object_starts + g.object_start_words * 8;
+    // The per-page arrays a larger heap no longer fits in the runtime block
+    // follow the bitmaps (zero bytes at the default geometry).
+    let mut spill = verify_starts + g.object_start_words * 8;
+    let mut place = |count: u64, runtime: u64, field: usize| {
+        if count <= runtime {
+            field
+        } else {
+            let at = round_up(spill, 64);
+            spill = at + count * 8;
+            at as usize
+        }
+    };
+    let young_scan_top = place(
+        g.pages,
+        RUNTIME_YOUNG_PAGES,
+        offset_of!(Runtime, young_scan_top),
+    );
+    let remset_page_moved = place(
+        g.old_pages,
+        RUNTIME_OLD_PAGES,
+        offset_of!(Runtime, remset_page_moved),
+    );
+    let pause_samples = round_up(spill, 64);
+    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
+    let total = round_up(
+        park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
+        4096,
+    );
+    Layout {
+        pages,
+        starts,
+        tables,
+        cells,
+        marks,
+        roots,
+        roots_bytes,
+        remset,
+        remset2,
+        rbits,
+        mbits,
+        mstack,
+        ystack,
+        old_mark_pages,
+        old_mark_span_ends,
+        old_discards,
+        old_headers,
+        old_large_extents,
+        old_inbound_rows,
+        old_inbound_epochs,
+        object_starts,
+        verify_starts,
+        young_scan_top,
+        remset_page_moved,
+        pause_samples,
+        park_samples,
+        total,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn the_default_is_the_former_fixed_heap() {
+        let g = HeapGeometry::default();
+        assert_eq!(g, HeapGeometry::new(DEFAULT_HARD_MAX).unwrap());
+        assert_eq!((g.pages, g.half), (512, 256));
+        assert_eq!(g.young_semi_bytes, 32 * MIB);
+        assert_eq!(g.old_half, 64 * MIB);
+        assert_eq!(g.heap_bytes, 192 * MIB + HEAP_PAGE_BYTES);
+        assert_eq!(g.remset_entries, 1 << 20);
+        assert_eq!(g.mark_trigger_pages, 64);
+        // The per-page arrays stay in the runtime block.
+        assert_eq!(g.layout.young_scan_top, offset_of!(Runtime, young_scan_top));
+        assert_eq!(
+            g.layout.remset_page_moved,
+            offset_of!(Runtime, remset_page_moved)
+        );
+        assert_eq!(
+            g.layout.pause_samples,
+            round_up(g.layout.verify_starts + g.object_start_words * 8, 64)
+        );
+    }
+
+    #[test]
+    fn sizes_round_down_within_the_hard_max() {
+        for (hard_max, young_semi, old_half) in [
+            (32 * MIB, 4 * MIB, 12 * MIB),
+            (256 * MIB, 32 * MIB, 96 * MIB),
+            (1 << 30, 128 * MIB, 384 * MIB),
+            (100 * MIB, 16 * MIB, 34 * MIB),
+            (2 << 30, 128 * MIB, 894 * MIB),
+        ] {
+            let g = HeapGeometry::new(hard_max).unwrap();
+            assert_eq!((g.young_semi_bytes, g.old_half), (young_semi, old_half));
+            assert!(g.heap_bytes - HEAP_PAGE_BYTES <= hard_max, "{hard_max}");
+            assert!(g.heap_bytes < 1 << 31);
+        }
+    }
+
+    #[test]
+    fn every_supported_size_satisfies_the_invariants() {
+        let mut hard_max = MIN_HARD_MAX;
+        while hard_max <= MAX_HARD_MAX {
+            let g = HeapGeometry::new(hard_max).unwrap();
+            assert!(g.layout.total < i32::MAX as u64, "{hard_max}");
+            hard_max += 7 * MIB;
+        }
+        let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
+        assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
+        assert!(g.layout.remset_page_moved > g.layout.young_scan_top);
+    }
+
+    #[test]
+    fn sizes_outside_the_range_are_rejected() {
+        for hard_max in [1, MIN_HARD_MAX - 1, MAX_HARD_MAX + 1, u64::MAX] {
+            let error = HeapGeometry::new(hard_max).unwrap_err();
+            assert!(error.contains("32 MiB"), "{error}");
+        }
+    }
+}

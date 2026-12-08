@@ -11,8 +11,8 @@
 //! lane starts. Field words keep the color they were written with, so
 //! readers accept either parity of each mark field.
 use super::{
-    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_OLD_BASE, RT_REMSET_EPOCH, RT_SPACE_BASE,
-    YOUNG_END, copy::HEADER, d, load_runtime,
+    HeapGeometry, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_OLD_BASE, RT_REMSET_EPOCH,
+    RT_SPACE_BASE, copy::HEADER, d, load_runtime,
 };
 use crate::gc_abi::{OLD_MARK_MASK, PhaseSnapshot, REMAP_MASK, REMEMBERED_MASK, YOUNG_MARK_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -34,7 +34,7 @@ pub(super) fn initial_field_color() -> u64 {
 /// one-hot remap color, keeping both current mark parities. Collect calls
 /// this with all mutators stopped and the worker lock held. Clobbers V0,
 /// V1, V2.
-pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E) {
+pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let young_first = a.create_text_label();
     let old_first = a.create_text_label();
     a.mov_imm64(R::V1, 0);
@@ -44,7 +44,7 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E) {
     a.add_reg_imm32(R::V1, 1);
     a.bind_text_label(young_first);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
-    a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V0, g.young_end as i32);
     a.jcc_label(C::Equal, old_first);
     a.add_reg_imm32(R::V1, 2);
     a.bind_text_label(old_first);
@@ -74,19 +74,31 @@ pub(super) fn flip_mark_color<E: PortableAsm>(a: &mut E, lane: &super::lane::Lan
 }
 
 /// Convert a raw address to a heap payload offset, or jump to `outside`.
-pub(super) fn heap_offset<E: PortableAsm>(a: &mut E, value: R, scratch: R, outside: E::TextLabel) {
+pub(super) fn heap_offset<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    value: R,
+    scratch: R,
+    outside: E::TextLabel,
+) {
     a.mov_reg_reg(scratch, value);
     a.load_ptr_disp32(value, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(scratch, value);
     a.cmp_reg_imm32(scratch, YOUNG_LOW);
     a.jcc_label(C::Below, outside);
-    a.mov_imm64(value, HEAP_BYTES);
+    a.mov_imm64(value, g.heap_bytes);
     a.cmp_reg_reg(scratch, value);
     a.jcc_label(C::AboveOrEqual, outside);
 }
 
 /// `value` is a field word. Keep it and leave its managed offset in `out`.
-pub(super) fn field_offset<E: PortableAsm>(a: &mut E, value: R, out: R, outside: E::TextLabel) {
+pub(super) fn field_offset<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    value: R,
+    out: R,
+    outside: E::TextLabel,
+) {
     let valid = a.create_text_label();
     a.mov_reg_reg(out, value);
     a.and_reg_imm32(out, i32::from(REMEMBERED_MASK));
@@ -120,23 +132,30 @@ pub(super) fn field_offset<E: PortableAsm>(a: &mut E, value: R, out: R, outside:
     a.shr_reg_imm8(out, 16);
     a.cmp_reg_imm32(out, YOUNG_LOW);
     a.jcc_label(C::Below, outside);
-    a.cmp_reg_imm32(out, HEAP_BYTES as i32);
+    a.cmp_reg_imm32(out, g.heap_bytes as i32);
     a.jcc_label(C::AboveOrEqual, outside);
 }
 
 pub(super) fn young_field_offset<E: PortableAsm>(
     a: &mut E,
+    g: &HeapGeometry,
     value: R,
     out: R,
     outside: E::TextLabel,
 ) {
-    field_offset(a, value, out, outside);
-    a.cmp_reg_imm32(out, YOUNG_END as i32);
+    field_offset(a, g, value, out, outside);
+    a.cmp_reg_imm32(out, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, outside);
 }
 
 /// Encode a typed pointer for a heap slot. The caller owns the slot.
-pub(super) fn encode_field<E: PortableAsm>(a: &mut E, value: R, offset: R, scratch: R) {
+pub(super) fn encode_field<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    value: R,
+    offset: R,
+    scratch: R,
+) {
     let done = a.create_text_label();
     let external = a.create_text_label();
     a.test_reg_reg(value, value);
@@ -146,7 +165,7 @@ pub(super) fn encode_field<E: PortableAsm>(a: &mut E, value: R, offset: R, scrat
     a.sub_reg_reg(offset, scratch);
     a.cmp_reg_imm32(offset, YOUNG_LOW);
     a.jcc_label(C::Below, external);
-    a.cmp_reg_imm32(offset, HEAP_BYTES as i32);
+    a.cmp_reg_imm32(offset, g.heap_bytes as i32);
     a.jcc_label(C::AboveOrEqual, external);
     a.mov_reg_reg(value, offset);
     a.shl_reg_imm8(value, 16);
@@ -255,6 +274,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     let decode = a.create_text_label();
     let done = a.create_text_label();
     let settled = a.create_text_label();
@@ -273,9 +293,9 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.jcc_label(C::Equal, done);
     a.bt_reg_imm8(R::V0, 0);
     a.jcc_label(C::Below, decode);
-    field_offset(a, R::V0, R::V1, l.fail);
+    field_offset(a, g, R::V0, R::V1, l.fail);
     a.push_reg(R::V7);
-    super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
+    super::starts::require(a, g, R::V1, R::V2, R::V7, l.fail);
     a.pop_reg(R::V7);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
@@ -319,19 +339,19 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.bind_text_label(settled);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, old);
     a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.sub_reg_imm8(R::V1, 1); // guard page
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, super::HALF as i32);
+    a.cmp_reg_imm32(R::V1, g.half as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
     a.jmp_label(recolor);
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, super::OLD_HALF as i32);
+    a.cmp_reg_imm32(R::V1, g.old_half as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
     // No phase is open and the referent lies in an active half: only the
     // remap color can be stale (a slot to an unmoved object is never
@@ -380,12 +400,13 @@ fn emit_field_load_check<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// A store must never append a new edge to the frozen sparse source row.
 /// Resolve a stale Old target before encoding it in the slot.
 fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.mov_reg_reg(R::V0, R::V6);
-    heap_offset(a, R::V0, R::V1, done);
+    heap_offset(a, g, R::V0, R::V1, done);
     a.mov_reg_reg(R::V2, R::V1);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RO_LO));
     a.sub_reg_reg(R::V2, R::V0);
@@ -419,6 +440,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     let done = a.create_text_label();
     a.bind_text_label(l.field_store);
     a.push_reg(R::V0);
@@ -430,7 +452,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.increment_shared_word(R::V3, d(super::store_fast::SLOW_STORES), R::V1);
     }
     resolve_sparse_store(a, l);
-    encode_field(a, R::V6, R::V0, R::V1);
+    encode_field(a, g, R::V6, R::V0, R::V1);
     if let Some(w) = &l.worker {
         let direct = a.create_text_label();
         let slow = a.create_text_label();
@@ -472,7 +494,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.jmp_label(restore);
         a.bind_text_label(store);
         let replace = a.create_text_label();
-        field_offset(a, R::V0, R::V2, replace);
+        field_offset(a, g, R::V0, R::V2, replace);
         super::mark::record_previous(a, l);
         a.bind_text_label(replace);
         a.mov_imm64(R::V0, 1);
@@ -496,14 +518,14 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V0, g.young_end as i32);
     a.jcc_label(C::Below, done);
-    a.mov_imm64(R::V1, HEAP_BYTES);
+    a.mov_imm64(R::V1, g.heap_bytes);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
-    field_offset(a, R::V6, R::V0, done);
+    field_offset(a, g, R::V6, R::V0, done);
     let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V0, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V0, g.young_end as i32);
     a.jcc_label(C::Below, young);
     a.mov_reg_reg(R::V1, R::V0);
     a.mov_reg_reg(R::V2, R::V7);

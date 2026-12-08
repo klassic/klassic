@@ -54,6 +54,10 @@ pub struct NativeCompilerConfig {
     /// `--gc-epoch-stress`: start the generational collector's 32-bit
     /// epochs just below their wrap points (`production/epoch_wrap.rs`).
     pub gc_epoch_stress: bool,
+    /// `--gc-hard-max`: the direct generational heap's size in bytes (0:
+    /// the default 192 MiB). Validated against the supported range
+    /// (`gc_codegen::production::HeapGeometry`).
+    pub gc_hard_max: u64,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
@@ -757,6 +761,14 @@ fn compile_internal(
             ),
         ));
     }
+    let geometry =
+        gc_codegen::production::HeapGeometry::new(config.gc_hard_max).map_err(|message| {
+            NativeCompileError::with_view(
+                source.clone(),
+                user_view.clone(),
+                Diagnostic::compile(Span::new(0, 0), message),
+            )
+        })?;
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -831,6 +843,7 @@ fn compile_internal(
             generator.gc_stress = config.gc_stress;
             generator.gc_pre_touch = config.gc_pre_touch;
             generator.gc_epoch_stress = config.gc_epoch_stress;
+            generator.gc_geometry = geometry;
             generator.gc_large_pages = config.gc_large_pages;
             generator.gc_poison = config.gc_poison;
             generator.gc_generational = config.gc_generational;
@@ -4691,6 +4704,8 @@ struct NativeCodeGenerator {
     gc_stress: bool,
     gc_pre_touch: bool,
     gc_epoch_stress: bool,
+    /// The direct generational heap layout (`--gc-hard-max`).
+    gc_geometry: gc_codegen::production::HeapGeometry,
     gc_large_pages: GcLargePages,
     /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
     /// unbarriered dereference faults on a non-canonical address and the
@@ -5165,6 +5180,7 @@ impl NativeCodeGenerator {
             gc_stress: false,
             gc_pre_touch: false,
             gc_epoch_stress: false,
+            gc_geometry: gc_codegen::production::HeapGeometry::default(),
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             // Evacuation is ON: the collector moves live objects out of
@@ -40289,6 +40305,7 @@ impl NativeCodeGenerator {
         labels.verify_heap = self.gc_verify;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
+        labels.geo = self.gc_geometry;
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
         }
@@ -40462,9 +40479,10 @@ impl NativeCodeGenerator {
     }
 
     fn emit_generational_linux_heap_map(&mut self, entry: TextLabel, regular: TextLabel) {
-        use gc_codegen::production::{HEAP_BYTES, hugetlb_bytes_offset};
+        use gc_codegen::production::hugetlb_bytes_offset;
         const HUGE_PAGE: u64 = 2 * 1024 * 1024;
-        let mapped_bytes = HEAP_BYTES.next_multiple_of(HUGE_PAGE);
+        let heap_bytes = self.gc_geometry.heap_bytes;
+        let mapped_bytes = heap_bytes.next_multiple_of(HUGE_PAGE);
         let large = self.asm.create_text_label();
         let success = self.asm.create_text_label();
         self.asm.bind_text_label(entry);
@@ -40478,7 +40496,7 @@ impl NativeCodeGenerator {
             self.emit_write_data(self.platform.stderr_fd(), data, text.len());
             self.emit_exit_code(1);
         } else {
-            self.asm.mov_imm64(Reg::Rdi, HEAP_BYTES);
+            self.asm.mov_imm64(Reg::Rdi, heap_bytes);
             self.asm.jmp_label(regular);
         }
         self.asm.bind_text_label(success);
@@ -41561,14 +41579,15 @@ impl NativeCodeGenerator {
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
                 park_sample_offsets, pause_sample_offsets,
             };
+            let geometry = self.gc_geometry;
             self.emit_generational_timing_samples(
                 cell,
-                pause_sample_offsets(),
+                pause_sample_offsets(&geometry),
                 [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
             );
             self.emit_generational_timing_samples(
                 cell,
-                park_sample_offsets(),
+                park_sample_offsets(&geometry),
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
@@ -42617,7 +42636,7 @@ impl NativeCodeGenerator {
             store_bad: o.store_bad,
             heap_base: o.heap_base,
             threads: o.threads,
-            young: gc_codegen::production::YOUNG_PAYLOADS,
+            young: self.gc_geometry.young_payloads(),
             field_store: self.gc_store_pointer,
             check: runtime
                 .labels
@@ -45293,7 +45312,7 @@ struct StoreFast {
     store_bad: i32,
     heap_base: i32,
     threads: i32,
-    /// Heap offsets of Young payloads (`production::YOUNG_PAYLOADS`).
+    /// Heap offsets of Young payloads (`HeapGeometry::young_payloads`).
     young: std::ops::Range<i32>,
     field_store: TextLabel,
     /// `--gc-verify`: `field_store_check`, called on every hit.

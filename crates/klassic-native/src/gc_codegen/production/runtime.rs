@@ -423,14 +423,16 @@ pub(super) struct Runtime {
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     pub(super) threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
-    /// Relocation scan frontier of each mutator allocation page.
-    pub(super) young_scan_top: [u64; PAGES as usize],
+    /// Relocation scan frontier of each mutator allocation page, while the
+    /// geometry has at most this many Young pages (else the metadata
+    /// mapping holds the array: `Layout::young_scan_top`).
+    pub(super) young_scan_top: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
     pub(super) young_scan_epoch: u64,
     /// Per Old page (from `YOUNG_END`), the first remembered epoch after a
     /// sparse Old move took the page's holders elsewhere
     /// (`remset_lease.rs`). Written in the move's pause with every mutator
-    /// parked.
-    pub(super) remset_page_moved: [u64; (OLD_BYTES / HEAP_PAGE_BYTES) as usize],
+    /// parked. Spilled like `young_scan_top` (`Layout::remset_page_moved`).
+    pub(super) remset_page_moved: [u64; geometry::RUNTIME_OLD_PAGES as usize],
     pub(super) marks: MarkArena,
     pub(super) request: AllocationRequest,
     pub(super) into: AllocationInto,

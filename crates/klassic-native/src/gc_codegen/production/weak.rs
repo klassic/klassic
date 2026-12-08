@@ -25,8 +25,8 @@
 //! Entry allocation is serialized between mutators. A rendezvous stops
 //! every mutator when an entry is retired, and the worker never reads it.
 use super::{
-    Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK, RT_WEAK_CLEARED,
-    RT_WEAK_FREE, RT_WEAK_LEN,
+    HeapGeometry, Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
+    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -135,7 +135,7 @@ fn each<E: PortableAsm>(
 /// While relocation consumes a valid Young cut (`young_lane.rs`), a Young
 /// referent (V0, preserved) the cut left unmarked is dead. Otherwise the
 /// relocation sweep clears an entry whose Young referent it did not copy.
-fn admit_young<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
+fn admit_young<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dead: E::TextLabel) {
     let keep = a.create_text_label();
     let unmarked = a.create_text_label();
     let scratch = [R::V0, R::V1, R::V2, R::V6, R::V7, R::V8];
@@ -145,10 +145,10 @@ fn admit_young<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
     a.jcc_label(C::Equal, done);
     push_all(a, &scratch);
     a.mov_reg_reg(R::V1, R::V0);
-    heap_offset(a, R::V1, R::V8, keep);
-    a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
+    heap_offset(a, g, R::V1, R::V8, keep);
+    a.cmp_reg_imm32(R::V8, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, keep);
-    super::mark::test_mark(a, R::V8, R::V6, R::V7);
+    super::mark::test_mark(a, g, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.bind_text_label(keep);
     pop_all(a, &scratch);
@@ -163,8 +163,8 @@ fn admit_young<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
 /// Publish the admission before healing can replace the pre-cut address.
 /// The reader loads the referent with acquire ordering before checking the
 /// stamp, so seeing a healed address also sees its admission.
-fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
-    admit_young(a, dead);
+fn admit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, entry: R, dead: E::TextLabel) {
+    admit_young(a, g, dead);
     let done = a.create_text_label();
     let live = a.create_text_label();
     let unmarked = a.create_text_label();
@@ -179,11 +179,11 @@ fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
     a.shr_reg_imm8(R::V6, 32);
     a.cmp_reg_reg(R::V6, R::V2);
     a.jcc_label(C::Equal, live);
-    heap_offset(a, R::V0, R::V8, unmarked);
+    heap_offset(a, g, R::V0, R::V8, unmarked);
     // The Old cut says nothing about a Young referent (`admit_young`).
-    a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V8, g.young_end as i32);
     a.jcc_label(C::Below, live);
-    super::mark::test_mark(a, R::V8, R::V6, R::V7);
+    super::mark::test_mark(a, g, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.load_ptr_disp32(R::V8, R::V9, GENERATION);
     a.shl_reg_imm8(R::V8, 32);
@@ -207,14 +207,14 @@ fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
 /// In `finish`, with the relocation scan complete and the evacuated ranges
 /// still set (V3 = runtime): follow the objects that moved, drop the ones
 /// that did not. Clobbers the caller-saved registers.
-pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>) {
+pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Option<E::TextLabel>) {
     let resume = resume.map(|label| (label, offset_of!(super::Runtime, weak_relocation_yields)));
     each(a, resume, |a, next| {
         let moving = a.create_text_label();
         let dead = a.create_text_label();
-        admit(a, R::V11, dead);
+        admit(a, g, R::V11, dead);
         a.mov_reg_reg(R::V6, R::V0);
-        heap_offset(a, R::V0, R::V2, next);
+        heap_offset(a, g, R::V0, R::V2, next);
         for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
             a.mov_reg_reg(R::V7, R::V2);
             a.load_ptr_disp32(R::V8, R::V3, d(lo));
@@ -244,10 +244,10 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>)
 /// Retire weak handles rejected by a standalone mark. Every slice runs
 /// with mutators stopped. A relocation can restart the sweep and heal
 /// surviving handles if it opens before these slices finish.
-pub(super) fn sweep_mark<E: PortableAsm>(a: &mut E, resume: E::TextLabel) {
+pub(super) fn sweep_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: E::TextLabel) {
     each(a, Some((resume, MARK_SWEEP_YIELDS)), |a, next| {
         let dead = a.create_text_label();
-        admit(a, R::V11, dead);
+        admit(a, g, R::V11, dead);
         a.jmp_label(next);
         a.bind_text_label(dead);
         clear(a, R::V11);
@@ -297,6 +297,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     // weak_new: V0 = payload address -> V0 = handle, or all ones when the
     // table is full.
     let saved = [R::V1, R::V2, R::V6, R::V7, R::V3];
@@ -370,7 +371,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     lookup(a, dead);
-    admit(a, R::V1, dead);
+    admit(a, g, R::V1, dead);
     a.mov_imm64(R::V0, 1);
     a.jmp_label(done);
     a.bind_text_label(dead);
@@ -388,7 +389,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     lookup(a, dead);
-    admit(a, R::V1, dead);
+    admit(a, g, R::V1, dead);
     // The entry is a cell of one raw address: relocate and heal it.
     a.mov_reg_reg(R::V0, R::V1);
     a.call_label(l.root_load);
@@ -401,9 +402,9 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, done);
         push_all(a, &others);
-        heap_offset(a, R::V0, R::V2, marked);
+        heap_offset(a, g, R::V0, R::V2, marked);
         a.call_label(w.lock);
-        super::mark::enqueue_barrier(a, w);
+        super::mark::enqueue_barrier(a, g, w);
         a.call_label(w.unlock);
         a.bind_text_label(marked);
         pop_all(a, &others);

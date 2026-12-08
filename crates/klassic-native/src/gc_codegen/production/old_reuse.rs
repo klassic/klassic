@@ -6,8 +6,8 @@
 //! cleared prefix in the pool. The allocator publishes the tail's start
 //! with a fresh object identity. RawBytes adds no remembered slots.
 use super::{
-    L, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PHASE_OPEN, RT_RC_BUDGET, RT_RC_STAGE, Runtime, YOUNG_END, copy, d, mark,
+    HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID,
+    RT_OLD_BASE, RT_OLD_TOP, RT_PHASE_OPEN, RT_RC_BUDGET, RT_RC_STAGE, Runtime, copy, d, mark,
     starts, store_rt_imm, threads,
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, ObjectHeader};
@@ -31,20 +31,20 @@ const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const HEADER: i32 = copy::HEADER;
 const MIN_EXTENT: i32 = (MAX_PAYLOAD + 1).next_multiple_of(16) as i32 + HEADER;
 
-fn directory_entry<E: PortableAsm>(a: &mut E, page_offset: R, entry: R) {
+fn directory_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page_offset: R, entry: R) {
     a.mov_reg_reg(entry, page_offset);
-    a.sub_reg_imm32(entry, YOUNG_END as i32);
+    a.sub_reg_imm32(entry, g.young_end as i32);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 4);
     a.add_reg_reg(entry, R::V3);
-    a.add_reg_imm32(entry, L.old_large_extents as i32);
+    a.add_reg_imm32(entry, g.layout.old_large_extents as i32);
 }
 
 /// Record an Old allocation (encoded reference in V0, preserved). Each
 /// matching extent is wider than a page, so its header owns the entry.
 /// The directory is read only after all allocations in the snapshot have
 /// published. Tag entries with the Old incarnation instead of clearing them.
-pub(super) fn record<E: PortableAsm>(a: &mut E) {
+pub(super) fn record<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V0);
     a.shr_reg_imm8(R::V6, 16);
@@ -57,7 +57,7 @@ pub(super) fn record<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V1, R::V7, PAYLOAD);
     a.cmp_reg_imm32(R::V1, MAX_PAYLOAD as i32 + 1);
     a.jcc_label(C::Below, done);
-    directory_entry(a, R::V6, R::V7);
+    directory_entry(a, g, R::V6, R::V7);
     a.store_ptr_disp32(R::V7, 0, R::V6);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
@@ -119,6 +119,7 @@ pub(super) fn wait_if_preparing<E: PortableAsm>(a: &mut E, wait: E::TextLabel) {
 /// directory entry or clears part of one payload. The worker lock protects the job;
 /// allocations wait until the reclamation stage is idle to consume results.
 pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E::TextLabel) {
+    let g = &l.geo;
     let skip = a.create_text_label();
     let size = a.create_text_label();
     let finished = a.create_text_label();
@@ -134,7 +135,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.cmp_reg_imm32(R::V0, CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, done);
 
-    directory_entry(a, R::V8, R::V9);
+    directory_entry(a, g, R::V8, R::V9);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.load_ptr_disp32(R::V1, R::V9, 8);
@@ -147,7 +148,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.jcc_label(C::AboveOrEqual, skip);
     a.mov_reg_reg(R::V2, R::V8);
     a.add_reg_imm32(R::V2, HEADER);
-    mark::test_mark(a, R::V2, R::V0, R::V7);
+    mark::test_mark(a, g, R::V2, R::V0, R::V7);
     a.jcc_label(C::NotEqual, skip);
     // A previous mark may have prepared this extent without finding a
     // consumer. Avoid faulting in pages the OS discarded in the meantime.
@@ -169,7 +170,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
         // the pool. Clearing it faults pages in, so let stage 8 discard them
         // again during this job.
         a.push_reg(R::V1);
-        forget_discarded_pages(a, R::V2, R::V1);
+        forget_discarded_pages(a, g, R::V2, R::V1);
         a.pop_reg(R::V1);
         a.bind_text_label(started);
     }
@@ -200,7 +201,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
 
     a.bind_text_label(finished);
     merge_adjacent(a, l, prepared);
-    directory_entry(a, R::V8, R::V9);
+    directory_entry(a, g, R::V8, R::V9);
     a.mov_reg_reg(R::V0, R::V8);
     a.add_reg_imm32(R::V0, CLEAR_BIT);
     a.store_ptr_disp32(R::V9, 0, R::V0);
@@ -232,6 +233,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
 /// V8 is the header offset of a just-cleared extent. The pool is built in
 /// address order, so only its last entry can be adjacent on the left.
 fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E::TextLabel) {
+    let g = &l.geo;
     let separate = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LEN));
     a.test_reg_reg(R::V0, R::V0);
@@ -260,19 +262,19 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
     a.sub_reg_reg(R::V0, R::V6);
     a.store_ptr_disp32(R::V7, PAYLOAD, R::V0);
 
-    directory_entry(a, R::V8, R::V9);
+    directory_entry(a, g, R::V8, R::V9);
     a.mov_imm64(R::V1, 0);
     a.store_ptr_disp32(R::V9, 8, R::V1);
     if l.discard_payload.is_some() {
         // Both extents are wider than a page. The absorbed header's pages
         // are now inside the combined extent and have no other header.
-        starts::stamp_old_header_pages(a, R::V8, R::V1);
+        starts::stamp_old_header_pages(a, g, R::V8, R::V1);
     }
     a.push_reg(R::V8);
     a.mov_reg_reg(R::V0, R::V8);
     a.add_reg_imm32(R::V0, HEADER);
     a.shl_reg_imm8(R::V0, 16);
-    starts::unpublish(a, l.worker.is_some());
+    starts::unpublish(a, g, l.worker.is_some());
     a.pop_reg(R::V8);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V8);
@@ -302,6 +304,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     found: E::TextLabel,
 ) {
+    let g = &l.geo;
     let scan = a.create_text_label();
     let miss = a.create_text_label();
     let exact = a.create_text_label();
@@ -367,7 +370,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.bind_text_label(reused);
     super::reclaim::reset_old_candidate(a, true);
     if l.discard_payload.is_some() {
-        forget_discarded_pages(a, R::V6, R::V2);
+        forget_discarded_pages(a, g, R::V6, R::V2);
     }
     copy::bump(a, REUSED, R::V0);
     a.jmp_label(found);
@@ -388,6 +391,7 @@ fn remove_extent<E: PortableAsm>(a: &mut E) {
 /// mutator holds the registry gate, and an idle phase and reclaim job
 /// exclude worker reservations and pool changes. Returns 1 on a trim.
 pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let scan = a.create_text_label();
     let miss = a.create_text_label();
     let bounded = a.create_text_label();
@@ -424,14 +428,14 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
     // The payload was already cleared. Retire the directory entry and
     // object start, then clear the header before exposing the bump room.
-    directory_entry(a, R::V6, R::V9);
+    directory_entry(a, g, R::V6, R::V9);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V9, 8, R::V0);
     a.push_reg(R::V6);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
     a.shl_reg_imm8(R::V0, 16);
-    starts::unpublish(a, l.worker.is_some());
+    starts::unpublish(a, g, l.worker.is_some());
     a.pop_reg(R::V6);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
@@ -440,7 +444,7 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
     if l.discard_payload.is_some() {
         // Future bump allocations may write into pages discarded by
         // the previous mark. They must be eligible for discard again.
-        forget_discarded_pages(a, R::V6, R::V2);
+        forget_discarded_pages(a, g, R::V6, R::V2);
     }
     let mark_limit = d(offset_of!(Runtime, old_mark_limit));
     a.load_ptr_disp32(R::V0, R::V3, mark_limit);
@@ -459,10 +463,10 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
 /// Clear the discard stamps of the pages the caller will write.
 /// Clobbers V0, V1, V7 and V9.
-fn forget_discarded_pages<E: PortableAsm>(a: &mut E, start: R, bytes: R) {
+fn forget_discarded_pages<E: PortableAsm>(a: &mut E, g: &HeapGeometry, start: R, bytes: R) {
     let page = a.create_text_label();
     a.mov_reg_reg(R::V7, start);
-    a.sub_reg_imm32(R::V7, YOUNG_END as i32);
+    a.sub_reg_imm32(R::V7, g.young_end as i32);
     a.mov_reg_reg(R::V9, R::V7);
     a.add_reg_reg(R::V9, bytes);
     a.sub_reg_imm8(R::V9, 1);
@@ -474,7 +478,7 @@ fn forget_discarded_pages<E: PortableAsm>(a: &mut E, start: R, bytes: R) {
     a.bind_text_label(page);
     a.mov_reg_reg(R::V1, R::V3);
     a.add_reg_reg(R::V1, R::V7);
-    a.store_ptr_disp32(R::V1, L.old_discards as i32, R::V0);
+    a.store_ptr_disp32(R::V1, g.layout.old_discards as i32, R::V0);
     a.add_reg_imm32(R::V7, 8);
     a.cmp_reg_reg(R::V9, R::V7);
     a.jcc_label(C::AboveOrEqual, page);

@@ -28,6 +28,7 @@ mod copy;
 mod enums;
 mod epoch_wrap;
 mod fields;
+mod geometry;
 mod identity;
 mod lane;
 mod mark;
@@ -63,18 +64,14 @@ mod weak;
 mod worker;
 mod young_lane;
 
+pub(crate) use geometry::HeapGeometry;
+
 use offsets::*;
 use runtime::Runtime;
 pub(crate) use stats::{log_delimiters, log_fields};
-pub(crate) use store_fast::YOUNG_PAYLOADS;
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
-/// Young pages prepared at startup (64 MiB of payload), split into two
-/// semispaces of `HALF` pages: allocation fills one, a collection evacuates
-/// the live objects into the other and recycles the first.
-pub(crate) const PAGES: u64 = 512;
-const HALF: u64 = PAGES / 2;
 /// Forward cells per page: one per smallest object (32-byte header plus
 /// 16-byte minimum payload), so a page can never exhaust its table first.
 const CELLS_PER_PAGE: u64 = HEAP_PAGE_BYTES / 48;
@@ -89,8 +86,6 @@ const JOURNAL_ENTRIES: u64 = 4096;
 /// Largest payload one page can hold. Larger raw-bytes objects and pointer
 /// records are allocated in Old directly.
 pub(crate) const MAX_PAYLOAD: u64 = HEAP_PAGE_BYTES - size_of::<ObjectHeader>() as u64;
-/// Largest payload of an object allocated in Old directly.
-pub(crate) const MAX_LARGE_PAYLOAD: u64 = OLD_HALF - 4096;
 /// Bytes the print path copies out of the heap per `write`.
 pub(crate) const COPY_OUT_BYTES: u64 = 4096;
 /// Synthetic owner metadata-lease token for readiness publication; it is
@@ -123,99 +118,6 @@ const fn round_up(value: u64, align: u64) -> u64 {
     value.div_ceil(align) * align
 }
 
-/// Byte offsets inside the metadata mapping.
-struct Layout {
-    pages: u64,
-    starts: u64,
-    tables: u64,
-    cells: u64,
-    marks: u64,
-    roots: u64,
-    roots_bytes: u64,
-    remset: u64,
-    remset2: u64,
-    rbits: u64,
-    mbits: u64,
-    mstack: u64,
-    ystack: u64,
-    old_mark_pages: u64,
-    old_mark_span_ends: u64,
-    old_discards: u64,
-    old_headers: u64,
-    old_large_extents: u64,
-    old_inbound_rows: u64,
-    old_inbound_epochs: u64,
-    object_starts: u64,
-    verify_starts: u64,
-    pause_samples: u64,
-    park_samples: u64,
-    total: u64,
-}
-
-const fn layout() -> Layout {
-    let pages = round_up(size_of::<Runtime>() as u64, 4096);
-    let starts = pages + PAGES * size_of::<AllocationPage>() as u64;
-    let tables = starts + PAGES * STARTS_WORDS * 8;
-    let cells = round_up(tables + PAGES * size_of::<ForwardTable>() as u64, 64);
-    let marks = cells + PAGES * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64;
-    let roots = round_up(
-        marks + PAGES * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64,
-        64,
-    );
-    let roots_bytes = size_of::<RootStorage>() as u64
-        + ROOT_CELLS * size_of::<RootCell>() as u64
-        + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
-    let remset = round_up(roots + roots_bytes, 64);
-    let remset2 = round_up(remset + REMSET_ENTRIES * 8, 64);
-    let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
-    let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
-    let mstack = round_up(mbits + mark_bits::WORDS * 8, 64);
-    let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
-    let old_mark_pages = round_up(ystack + YSTACK_ENTRIES * 8, 64);
-    let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
-    let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
-    let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
-    let old_large_extents = old_headers + OLD_MARK_PAGE_COUNT * 8;
-    let old_inbound_rows = round_up(old_large_extents + OLD_MARK_PAGE_COUNT * 16, 64);
-    let old_inbound_epochs = old_inbound_rows + OLD_MARK_PAGE_COUNT * old_inbound::ROW_BYTES;
-    let object_starts = round_up(old_inbound_epochs + OLD_MARK_PAGE_COUNT * 8, 64);
-    let verify_starts = object_starts + OBJECT_START_WORDS * 8;
-    let pause_samples = round_up(verify_starts + OBJECT_START_WORDS * 8, 64);
-    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
-    let total = round_up(
-        park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
-        4096,
-    );
-    Layout {
-        pages,
-        starts,
-        tables,
-        cells,
-        marks,
-        roots,
-        roots_bytes,
-        remset,
-        remset2,
-        rbits,
-        mbits,
-        mstack,
-        ystack,
-        old_mark_pages,
-        old_mark_span_ends,
-        old_discards,
-        old_headers,
-        old_large_extents,
-        old_inbound_rows,
-        old_inbound_epochs,
-        object_starts,
-        verify_starts,
-        pause_samples,
-        park_samples,
-        total,
-    }
-}
-
-const L: Layout = layout();
 const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
@@ -224,16 +126,16 @@ pub(crate) fn shadow_roots_visited_offset() -> u32 {
     offset_of!(Runtime, shadow_roots_visited) as u32
 }
 
-pub(crate) fn pause_sample_offsets() -> (i32, i32) {
+pub(crate) fn pause_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     (
-        d(L.pause_samples as usize),
+        d(g.layout.pause_samples as usize),
         d(offset_of!(Runtime, pause_sample_len)),
     )
 }
 
-pub(crate) fn park_sample_offsets() -> (i32, i32) {
+pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     (
-        d(L.park_samples as usize),
+        d(g.layout.park_samples as usize),
         d(offset_of!(Runtime, park_sample_len)),
     )
 }
@@ -245,42 +147,9 @@ pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
-/// End of the Young pages (heap offset); the Old region follows.
-pub(super) const YOUNG_END: u64 = (PAGES + 1) * HEAP_PAGE_BYTES;
-/// Old generation: two semispaces of `OLD_HALF`. Promotion bump-allocates
-/// into the current half; a full collection copies every live object into
-/// the other half.
-pub(super) const OLD_HALF: u64 = 64 << 20;
-const OLD_MARK_PAGE_COUNT: u64 = OLD_BYTES / HEAP_PAGE_BYTES;
-pub(super) const OLD_BYTES: u64 = 2 * OLD_HALF;
-/// A Young collection may promote at most one Young semispace.
-pub(super) const YOUNG_SEMI_BYTES: u64 = (PAGES / 2) * HEAP_PAGE_BYTES;
-pub(crate) const HEAP_BYTES: u64 = YOUNG_END + OLD_BYTES;
-/// Capacity of each of the two remembered sets (current/previous): Old
-/// fields that hold Young payload addresses.
-pub(super) const REMSET_ENTRIES: u64 = 1 << 20;
-/// Remembered-slot bitmap: one bit per 8-byte heap word.
-pub(super) const RBITS_WORDS: u64 = HEAP_BYTES / 8 / 64;
-/// Object-start bitmap: one bit per 16-byte heap granule.
-pub(super) const OBJECT_START_WORDS: u64 = HEAP_BYTES / 16 / 64;
 /// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
-/// The Young lane's work stack (`young_lane.rs`): a mark bit admits each
-/// Young object once per trace, and the smallest object (header plus the
-/// minimum payload) takes 32 bytes of a Young semispace.
-pub(super) const YSTACK_ENTRIES: u64 = YOUNG_SEMI_BYTES / 32;
 const _: () = assert!(size_of::<crate::gc_abi::ObjectHeader>() + 16 >= 32);
-/// Concurrent marking starts once this many Young pages are in use.
-pub(super) const MARK_TRIGGER_PAGES: u64 = HALF / 4;
-const _: () = assert!(L.total < i32::MAX as u64);
-const _: () = assert!(L.pages >= size_of::<Runtime>() as u64);
-const _: () = assert!(L.pages < L.starts && L.starts < L.tables && L.tables < L.cells);
-const _: () = assert!(L.cells < L.marks && L.marks < L.roots && L.roots < L.total);
-const _: () =
-    assert!(L.starts.is_multiple_of(8) && L.tables.is_multiple_of(8) && L.cells.is_multiple_of(8));
-const _: () =
-    assert!(L.marks.is_multiple_of(8) && L.roots.is_multiple_of(8) && L.total.is_multiple_of(4096));
-const _: () = assert!(HEAP_BYTES.is_multiple_of(4096));
 // One forward cell per smallest possible object on a page.
 const _: () = assert!(CELLS_PER_PAGE * 48 <= HEAP_PAGE_BYTES);
 
@@ -428,6 +297,8 @@ pub(crate) struct Labels<T> {
     pub(crate) epoch_stress: bool,
     pub(crate) pause_samples: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
+    /// The heap geometry (`--gc-hard-max`), fixed at build time.
+    pub(crate) geo: HeapGeometry,
 }
 
 /// The Linux backend supplies rendezvous and registry leaves.
@@ -522,6 +393,7 @@ impl<T: Copy> Labels<T> {
             epoch_stress: false,
             pause_samples: false,
             mutators: None,
+            geo: HeapGeometry::default(),
         }
     }
 
@@ -626,7 +498,7 @@ fn root_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, request: usize
 pub(super) const EXTERNAL: i32 = 1;
 
 /// `value` (a payload address or null) -> reference bits, in place.
-fn encode<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
+fn encode<E: PortableAsm>(a: &mut E, g: &HeapGeometry, value: R, scratch: R) {
     let null = a.create_text_label();
     let external = a.create_text_label();
     a.test_reg_reg(value, value);
@@ -634,7 +506,7 @@ fn encode<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
     a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(value, scratch);
     a.jcc_label(C::Below, external);
-    a.mov_imm64(scratch, HEAP_BYTES);
+    a.mov_imm64(scratch, g.heap_bytes);
     a.cmp_reg_reg(value, scratch);
     a.jcc_label(C::AboveOrEqual, external);
     a.shl_reg_imm8(value, 16);

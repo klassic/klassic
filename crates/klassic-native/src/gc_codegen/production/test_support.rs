@@ -3,10 +3,9 @@
 //! program reports (mark bits, remembered-set contents, counters), so the
 //! tests observe the real emitted collector rather than a model of it.
 use super::{
-    HEAP_BYTES, Labels, RT_COLLECTIONS, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_ACTIVE,
+    HeapGeometry, Labels, RT_COLLECTIONS, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_ACTIVE,
     RT_MARK_CYCLES, RT_MARKED, RT_PHASE_OPEN, RT_REMSET_BASE, RT_REMSET_DROPPED, RT_REMSET_FLIPPED,
-    RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_UNMARKED, RT_WORKER_SCANNED, YOUNG_END, d,
-    mark,
+    RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_UNMARKED, RT_WORKER_SCANNED, d, mark,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -311,33 +310,41 @@ pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
 
 /// V0 = Old payload pointer -> charge for its page during the current mark.
 pub(crate) fn emit_old_mark_page_bytes<E: PortableAsm>(a: &mut E) {
-    emit_old_mark_page_word(a, 0);
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    emit_old_mark_page_word(a, g, 0);
 }
 
 /// V0 = Old payload pointer -> exclusive Old-relative end of a live span.
 pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
-    emit_old_mark_page_word(a, mark::old_mark_span_disp());
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    emit_old_mark_page_word(a, g, mark::old_mark_span_disp(g));
 }
 
 /// A losing promotion whose header straddles the first two Old pages.
 pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
-    let payload = YOUNG_END + super::HEAP_PAGE_BYTES + 16;
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    let payload = g.young_end + super::HEAP_PAGE_BYTES + 16;
     a.mov_imm64(R::V0, (payload << 16) | super::ref_tag());
-    super::starts::protect_old_header(a);
-    super::starts::publish(a, true);
-    super::starts::unpublish(a, true);
+    super::starts::protect_old_header(a, g);
+    super::starts::publish(a, g, true);
+    super::starts::unpublish(a, g, true);
 }
 
 pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::L.old_headers as usize + page * 8));
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    a.load_ptr_disp32(R::V0, R::V3, d(g.layout.old_headers as usize + page * 8));
 }
 
-fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, displacement: i32) {
+fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, g: &HeapGeometry, displacement: i32) {
     let current = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    mark::old_mark_page_address(a, R::V1, R::V0);
+    mark::old_mark_page_address(a, g, R::V1, R::V0);
     a.load_ptr_disp32(R::V0, R::V1, displacement);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 32);
@@ -365,7 +372,9 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
 /// Set synthetic Old occupancy before a Young pause; the harness never
 /// walks the unpopulated prefix and promotion appends at its end.
 pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
-    let promotion_limit = super::OLD_HALF - super::YOUNG_SEMI_BYTES;
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    let promotion_limit = g.old_half - g.young_semi_bytes;
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
@@ -374,12 +383,14 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0
 /// (V3 = runtime; clobbers V1, V2, V6, V8).
 pub(crate) fn emit_marked<E: PortableAsm>(a: &mut E) {
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
     let unset = a.create_text_label();
     let end = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V0);
-    mark::test_mark(a, R::V2, R::V6, R::V8);
+    mark::test_mark(a, g, R::V2, R::V6, R::V8);
     a.jcc_label(C::Equal, unset);
     a.mov_imm64(R::V0, 1);
     a.jmp_label(end);
@@ -396,15 +407,17 @@ pub(crate) fn emit_cell_referent<E: PortableAsm>(a: &mut E) {
 
 /// V0 = payload address -> V0 = 1 if it lies in the Old generation.
 pub(crate) fn emit_is_old<E: PortableAsm>(a: &mut E) {
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
     let no = a.create_text_label();
     let end = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, no);
-    a.mov_imm64(R::V1, YOUNG_END);
+    a.mov_imm64(R::V1, g.young_end);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, no);
-    a.mov_imm64(R::V1, HEAP_BYTES);
+    a.mov_imm64(R::V1, g.heap_bytes);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, no);
     a.mov_imm64(R::V0, 1);
@@ -455,7 +468,9 @@ pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
 }
 
 pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
-    mark::drain(a, &super::lane::OLD, true);
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    mark::drain(a, g, &super::lane::OLD, true);
 }
 
 /// V0 = raw payload address, returns 1 if selected from the Old page.
@@ -498,7 +513,9 @@ pub(crate) fn emit_mark_finish_sample<E: PortableAsm>(a: &mut E, pages: u64) {
     super::store_rt_imm(a, super::RT_MARK_FINISHED_PAGES, pages);
 }
 pub(crate) fn emit_field_bits<E: PortableAsm>(a: &mut E) {
-    super::fields::encode_field(a, R::V6, R::V0, R::V1);
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    super::fields::encode_field(a, g, R::V6, R::V0, R::V1);
 }
 
 pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {

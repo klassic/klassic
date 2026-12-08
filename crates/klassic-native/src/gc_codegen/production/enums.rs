@@ -7,7 +7,7 @@
 //! roots, collection-literal cells and structural equality. Copying is in
 //! `copy.rs`, the scan in `scan.rs`, marking in `mark.rs`.
 use super::{
-    L, Labels, RT_LIT_MARK,
+    Labels, RT_LIT_MARK,
     copy::{DESCRIPTOR, PAYLOAD, forward_target, unless_forwarded},
     d, decode, encode, load_runtime,
 };
@@ -15,7 +15,6 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 pub(super) use super::fields::heap_offset;
 
-const _: () = assert!(L.pages > 0);
 pub(super) fn emit_enums<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -31,6 +30,7 @@ pub(super) fn emit_enums<E: PortableAsm>(
 /// forward_cell_entry: one collection-literal cell, relocated in a pause
 /// or (with `lit_mark`) marked as a snapshot root.
 fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime: E::DataLabel) {
+    let g = &l.geo;
     // forward_cell_entry: V0 = native cell holding a payload address.
     // Called (by the backend's `literals` routine) from inside `collect`;
     // preserves V3 for that caller.
@@ -45,7 +45,7 @@ fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtim
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::Equal, relocate);
         a.load_ptr_disp32(R::V0, R::V0, 0);
-        heap_offset(a, R::V0, R::V2, empty);
+        heap_offset(a, g, R::V0, R::V2, empty);
         // `lit_mark` names the lane whose snapshot is being taken.
         let young = a.create_text_label();
         a.cmp_reg_imm8(R::V1, super::young_lane::LITERALS_TO_YOUNG as i8);
@@ -59,7 +59,7 @@ fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtim
     }
     super::threads::FORWARD_CELL.store(a, R::V0);
     a.load_ptr_disp32(R::V0, R::V0, 0);
-    encode(a, R::V0, R::V1);
+    encode(a, g, R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     a.call_label(l.forward);

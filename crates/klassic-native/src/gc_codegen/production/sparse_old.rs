@@ -5,8 +5,8 @@
 //! for selected Old sources. Its closing rendezvous replaces the evacuated
 //! page with one filler. Background reclamation prepares it for promotion.
 use super::{
-    Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID, RT_OLD_BASE,
-    RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
+    HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID,
+    RT_OLD_BASE, RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
     copy::{self, HEADER},
     d, lea_rt, reclaim, starts, store_rt_imm,
 };
@@ -30,7 +30,7 @@ const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 
 /// Both cuts must meet object boundaries, even through dead storage.
 /// V8 is the page; returns 1 in V0 if the entire page can be reclaimed.
-pub(super) fn recyclable<E: PortableAsm>(a: &mut E) {
+pub(super) fn recyclable<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let reject = a.create_text_label();
     let accepted = a.create_text_label();
     let done = a.create_text_label();
@@ -39,13 +39,13 @@ pub(super) fn recyclable<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::NotEqual, reject);
     a.mov_reg_reg(R::V0, R::V8);
     a.add_reg_imm32(R::V0, HEADER);
-    starts::require(a, R::V0, R::V7, R::V2, reject);
+    starts::require(a, g, R::V0, R::V7, R::V2, reject);
     a.add_reg_imm32(R::V0, PAGE - HEADER);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, accepted);
     a.add_reg_imm32(R::V0, HEADER);
-    starts::require(a, R::V0, R::V7, R::V2, reject);
+    starts::require(a, g, R::V0, R::V7, R::V2, reject);
     a.bind_text_label(accepted);
     a.mov_imm64(R::V0, 1);
     a.jmp_label(done);
@@ -57,6 +57,7 @@ pub(super) fn recyclable<E: PortableAsm>(a: &mut E) {
 /// Under the relocation rendezvous, reserve space for the selected bytes
 /// and any concurrent Young promotion. Copying stays lazy.
 pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_flip: bool) {
+    let g = &l.geo;
     if l.worker.is_none() {
         return;
     }
@@ -85,14 +86,14 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
     }
     a.load_ptr_disp32(R::V1, R::V3, d(reclaim::OLD_CANDIDATE_LIVE_BYTES));
     a.add_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, super::OLD_HALF as i32);
+    a.cmp_reg_imm32(R::V2, g.old_half as i32);
     a.jcc_label(C::Above, done);
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(reclaim::OLD_CANDIDATE_PAGE));
     a.store_ptr_disp32(R::V3, d(RT_RO_LO), R::V0);
     a.add_reg_imm32(R::V0, PAGE);
     a.store_ptr_disp32(R::V3, d(RT_RO_HI), R::V0);
-    super::old_inbound::open(a);
+    super::old_inbound::open(a, g);
     a.bind_text_label(done);
 }
 
@@ -145,14 +146,14 @@ pub(super) fn require_source<E: PortableAsm>(a: &mut E, absent: E::TextLabel) {
 }
 
 /// Count a won Old-to-Old copy. V0 holds the source address.
-pub(super) fn record_copy<E: PortableAsm>(a: &mut E) {
+pub(super) fn record_copy<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(LIMIT));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V0, g.young_end as i32);
     a.jcc_label(C::Below, done);
     // This counter is shared by copiers on different stripes even when
     // the program has only one mutator.
@@ -171,7 +172,7 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E) {
 
 /// All inbound slots and weak handles have been resolved. Preserve the
 /// linear allocation walk while background reclamation zeroes the page.
-pub(super) fn retire<E: PortableAsm>(a: &mut E) {
+pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LIMIT));
     a.test_reg_reg(R::V0, R::V0);
@@ -189,7 +190,7 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
     a.mov_imm64(R::V0, OBJECT_PUBLISHED);
     a.store_ptr_disp32(R::V2, super::identity::STATE, R::V0);
-    super::old_inbound::retire(a);
+    super::old_inbound::retire(a, g);
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, CYCLES, R::V0);
     a.bind_text_label(done);

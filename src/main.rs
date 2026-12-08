@@ -132,12 +132,34 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     };
     let uses_canonical_gc =
         command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
-    let discards_retired_pages = build
-        && command.config.gc_generational
-        && !uses_canonical_gc
+    let direct_generational_build = build && command.config.gc_generational && !uses_canonical_gc;
+    // A direct generational build sizes its heap from --gc-hard-max (the
+    // geometry validates the value); the other heap options stay C/LLVM
+    // only, except an immediate uncommit on direct Linux.
+    let direct_hard_max = if direct_generational_build {
+        command
+            .config
+            .canonical_gc_options
+            .map_or(0, |options| options.hard_max)
+    } else {
+        0
+    };
+    let other_heap_options = command
+        .config
+        .canonical_gc_options
+        .map(|options| GenerationalBackendConfig {
+            hard_max: if direct_generational_build {
+                0
+            } else {
+                options.hard_max
+            },
+            ..options
+        })
+        .filter(|options| *options != GenerationalBackendConfig::default());
+    let discards_retired_pages = direct_generational_build
         && direct_target == Some(NativeTarget::LinuxX86_64)
         && command.config.gc_large_pages == GcLargePages::Off
-        && command.config.canonical_gc_options
+        && other_heap_options
             == Some(GenerationalBackendConfig {
                 uncommit_delay_ns: Some(0),
                 ..Default::default()
@@ -177,10 +199,13 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
+    let direct_heap_options =
+        direct_generational_build && (other_heap_options.is_none() || discards_retired_pages);
     if command.config.canonical_gc_options.is_some()
-        && !(build && (uses_canonical_gc || discards_retired_pages))
+        && !(build && (uses_canonical_gc || direct_heap_options))
     {
         eprintln!("error: GC heap bounds and delayed uncommit require a generational C/LLVM build");
+        eprintln!("       --gc-hard-max also works on direct generational builds");
         eprintln!(
             "       --gc-uncommit-delay-ms=0 also works on direct Linux x86-64 with ordinary pages"
         );
@@ -318,6 +343,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_stress: command.config.gc_stress,
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_epoch_stress: command.config.gc_epoch_stress,
+                gc_hard_max: direct_hard_max,
                 gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
@@ -336,6 +362,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && !command.config.gc_pause_samples
                     && !command.config.gc_pre_touch
                     && !command.config.gc_epoch_stress
+                    && direct_hard_max == 0
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;

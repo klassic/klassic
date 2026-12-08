@@ -496,3 +496,24 @@ fn aarch64_generational_stress_roots_print_cursors_and_paths() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
 }
+
+/// Step 3.1: the Mach-O image sizes its heap from `--gc-hard-max` like the
+/// x86-64 targets (`heap_geometry.rs`): the smallest heap and one whose Old
+/// halves are not a power of two still match the evaluator under
+/// verification.
+#[test]
+fn aarch64_generational_honors_the_hard_max() {
+    let expected = evaluate("a64_hard_max_eval", PROGRAM);
+    for hard_max in ["--gc-hard-max=33554432", "--gc-hard-max=268435456"] {
+        let Some(run) = build_and_emulate(
+            "a64_hard_max",
+            &["--gc=generational", "--gc-verify", hard_max],
+            PROGRAM,
+        ) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{hard_max}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{hard_max}");
+    }
+}
