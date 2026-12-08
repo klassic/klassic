@@ -1,8 +1,10 @@
 // Relocation reserve fixture (step 3.5): forty live 256 KiB strings fill
-// most of a 32 MiB heap's 12 MiB Old half; then a balanced tree of 15,300
+// most of a 32 MiB heap's 12 MiB Old half; then a balanced tree of `leaves`
 // small strings outgrows Young. Every flip is then a full collection, and
 // the Young survivors that do not fit to-space are promoted into Old past
-// its accounted capacity, into the relocation reserve.
+// its accounted capacity, into the relocation reserve. The test rewrites
+// the `leaves` line to find the tree size that lands in the reserve on the
+// machine it runs on.
 enum Chain { case End; case Link(text: String, prev: Chain) }
 enum Node { case Leaf(text: String); case Pair(head: Node, tail: Node) }
 def dbl(s: String, n: Int): String = {
@@ -24,6 +26,7 @@ def weight(node: Node): Int = node match {
     case Leaf(text) => length(text)
     case Pair(head, tail) => weight(head) + weight(tail)
 }
+val leaves = 15300
 val seed = dbl("abcdefgh", 15)
 mutable big = End
 mutable i = 0
@@ -31,6 +34,6 @@ while (i < 40) {
     big = Link(seed + "#{i}", big)
     i += 1
 }
-val small = build(0, 15300)
+val small = build(0, leaves)
 println(chainWeight(big))
 println(weight(small))
