@@ -23,9 +23,13 @@ impl Fixture {
         Self::compile_source("klassic_gen_nmutator_driver_test.c", false)
     }
     fn compile_source(source: &str, separate_runtime: bool) -> Self {
+        // Parallel tests in one process can read the same clock value, so a
+        // per-process counter keeps each fixture directory unique.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "klassic-nmutator-driver-{}-{}",
+            "klassic-nmutator-driver-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
