@@ -80,6 +80,7 @@ impl Emitter {
         labels.verify_heap = self.gc_verify;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
+        labels.geo = self.gc_geometry;
         let mutators = self
             .box_mutable_captures
             .then(|| mutators::Mutators::new(asm));
@@ -385,14 +386,15 @@ impl Emitter {
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
                 park_sample_offsets, pause_sample_offsets,
             };
+            let geometry = self.gc_geometry;
             self.emit_generational_timing_samples(
                 cell,
-                pause_sample_offsets(),
+                pause_sample_offsets(&geometry),
                 [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
             );
             self.emit_generational_timing_samples(
                 cell,
-                park_sample_offsets(),
+                park_sample_offsets(&geometry),
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }

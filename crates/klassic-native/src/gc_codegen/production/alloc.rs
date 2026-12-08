@@ -9,6 +9,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     runtime: E::DataLabel,
     stress: bool,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.alloc);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
@@ -223,7 +224,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     threads::COPY_TOP.load(a, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, copying);
-    super::starts::publish(a, false);
+    super::starts::publish(a, g, false);
     mark::alloc_black(a, l);
     a.bind_text_label(copying);
     decode(a, R::V0, R::V1);
@@ -366,6 +367,7 @@ pub(super) fn account_closed_young_page<E: PortableAsm>(a: &mut E, page: R, tota
 /// Pointer record construction and updates use the field-store barrier, so
 /// references to Young are registered even before the record's first GC.
 fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
+    let g = &l.geo;
     let supported = a.create_text_label();
     let attempt = a.create_text_label();
     let retry = a.create_text_label();
@@ -374,7 +376,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     let allocated_header = a.create_text_label();
     let allocated = d(RT_CTX + offset_of!(MutatorContext, allocated_bytes));
     a.bind_text_label(entry);
-    a.mov_imm64(R::V1, MAX_LARGE_PAYLOAD);
+    a.mov_imm64(R::V1, g.max_large_payload);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Above, l.too_large);
     super::threads::ALLOC_TAG.load(a, R::V1);
@@ -421,7 +423,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
     a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
-    a.add_reg_imm32(R::V9, OLD_HALF as i32);
+    a.add_reg_imm32(R::V9, g.old_half as i32);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, collect);
     if l.worker.is_some() {
@@ -452,11 +454,11 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V1, ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
-    super::old_reuse::record(a);
+    super::old_reuse::record(a, g);
     if l.discard_payload.is_some() {
-        super::starts::protect_old_header(a);
+        super::starts::protect_old_header(a, g);
     }
-    super::starts::publish(a, l.worker.is_some());
+    super::starts::publish(a, g, l.worker.is_some());
     mark::alloc_black(a, l);
     mark::latch_old_pressure(a, l);
     decode(a, R::V0, R::V1);

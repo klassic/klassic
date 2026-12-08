@@ -243,7 +243,7 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
-    unless_short(a, super::HALF / 4, done);
+    unless_short(a, l.geo.half / 4, done);
     super::pause::begin(a, l);
     lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
@@ -264,6 +264,7 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
 /// taking the lock costs more than tracing 64 objects), so the cycle ends before the
 /// relocation pause that would otherwise abandon it. Falls through.
 pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
@@ -278,7 +279,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, skip);
-    unless_short(a, super::HALF / 8, skip);
+    unless_short(a, g.half / 8, skip);
     super::pause::begin(a, l);
     lock(a, l);
     // The worker had the lock in between.
@@ -290,7 +291,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
-    super::mark::complete(a, &super::lane::OLD);
+    super::mark::complete(a, g, &super::lane::OLD);
     a.bind_text_label(out);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
@@ -411,6 +412,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
@@ -543,7 +545,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
-    super::mark::complete(a, &super::lane::OLD);
+    super::mark::complete(a, g, &super::lane::OLD);
     a.bind_text_label(release);
     a.call_label(w.unlock);
     a.jmp_label(top);

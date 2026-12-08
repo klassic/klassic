@@ -13,8 +13,8 @@
 //! mutators the final rendezvous is also counted in the pause histogram,
 //! so the stall and pause totals can overlap.
 use super::{
-    Labels, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN, RT_RC_STAGE, RT_STALL_COUNT, RT_STALL_MAX,
-    RT_STALL_START, RT_STALL_TOTAL, d,
+    HeapGeometry, Labels, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN, RT_RC_STAGE, RT_STALL_COUNT,
+    RT_STALL_MAX, RT_STALL_START, RT_STALL_TOTAL, d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -30,7 +30,7 @@ pub(super) enum Cause {
 
 /// Jump to `target` when this allocation can carry a mark into a Young flip.
 /// Call after any pending phase has finished adding promotions to Old.
-pub(super) fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
     let full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
@@ -59,12 +59,12 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
         a.add_reg_reg(R::V1, R::V2);
     }
     let sized = a.create_text_label();
-    a.cmp_reg_imm32(R::V1, super::imm(super::YOUNG_SEMI_BYTES));
+    a.cmp_reg_imm32(R::V1, super::imm(g.young_semi_bytes));
     a.jcc_label(C::Below, sized);
-    a.mov_imm64(R::V1, super::YOUNG_SEMI_BYTES);
+    a.mov_imm64(R::V1, g.young_semi_bytes);
     a.bind_text_label(sized);
     a.add_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, super::imm(super::OLD_HALF));
+    a.cmp_reg_imm32(R::V0, super::imm(g.old_half));
     a.jcc_label(C::Below, target);
     a.bind_text_label(full);
 }
@@ -77,6 +77,7 @@ fn unless_pending<E: PortableAsm>(
     cause: Cause,
     target: E::TextLabel,
 ) {
+    let g = &l.geo;
     let pending = a.create_text_label();
     if cause != Cause::LargeAllocation && l.worker.is_some() {
         super::lea_rt(a, R::V1, super::lane::OLD.helper_inflight);
@@ -102,12 +103,12 @@ fn unless_pending<E: PortableAsm>(
         a.jcc_label(C::NotEqual, target);
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
-            unless_full(a, young);
+            unless_full(a, g, young);
             a.jmp_label(pending);
             a.bind_text_label(young);
             super::old_assist::unless_due(a, target);
         } else {
-            unless_full(a, target);
+            unless_full(a, g, target);
         }
     } else {
         a.jmp_label(target);
@@ -119,6 +120,7 @@ fn unless_pending<E: PortableAsm>(
 /// the caller-saved registers and the allocation request fields (the
 /// caller saved them).
 pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: Cause) {
+    let g = &l.geo;
     let done = a.create_text_label();
     let step = a.create_text_label();
     let finished = a.create_text_label();
@@ -182,7 +184,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
             let traced = a.create_text_label();
-            unless_full(a, young);
+            unless_full(a, g, young);
             trace_mark(a, w.mark_loop, STEP_OBJECTS);
             a.jmp_label(traced);
             a.bind_text_label(young);
@@ -191,12 +193,12 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             a.call_label(w.mark_assist_loop);
             a.bind_text_label(traced);
         } else {
-            unless_full(a, finished);
+            unless_full(a, g, finished);
             trace_mark(a, w.mark_loop, STEP_OBJECTS);
         }
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, next);
-        super::mark::complete(a, &super::lane::OLD);
+        super::mark::complete(a, g, &super::lane::OLD);
         a.jmp_label(finished);
     } else {
         a.jmp_label(finished);

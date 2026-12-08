@@ -2,7 +2,7 @@
 //! mark loop, the two work stacks in the mark arena, and the remap of
 //! pending work when Young relocation moves it. Split from `mark.rs`.
 use super::{
-    L, Labels, RT_HEAP_BASE, YOUNG_END,
+    HeapGeometry, Labels, RT_HEAP_BASE,
     copy::{DESCRIPTOR, HEADER, PAYLOAD, bump, footprint},
     d,
     lane::Lane,
@@ -14,7 +14,7 @@ pub(super) use super::mark_bits::test as test_mark;
 
 /// Copy the mark of a relocated object. The destination can be in either
 /// generation. V2 is a source address and V0 is the destination reference.
-pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, lane: &Lane) {
+pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
     let tracing = a.create_text_label();
     let mark = a.create_text_label();
     let done = a.create_text_label();
@@ -28,7 +28,7 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, lane: &Lane) {
     // Keep the published replacement live for Old reclamation.
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::Below, done);
     a.load_ptr_disp32(R::V1, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.cmp_reg_reg(R::V2, R::V1);
@@ -44,19 +44,19 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, lane: &Lane) {
         // snapshot and SATB covers it.
         a.mov_reg_reg(R::V1, R::V0);
         a.shr_reg_imm8(R::V1, 16);
-        a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+        a.cmp_reg_imm32(R::V1, g.young_end as i32);
         a.jcc_label(C::AboveOrEqual, destination);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    test_mark(a, R::V2, R::V6, R::V7);
+    test_mark(a, g, R::V2, R::V6, R::V7);
     a.jcc_label(C::Equal, done);
     a.bind_text_label(destination);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
     a.bind_text_label(mark);
     a.push_reg(R::V0);
-    set_mark(a, R::V2, R::V6, R::V7);
+    set_mark(a, g, R::V2, R::V6, R::V7);
     a.pop_reg(R::V0);
     a.bind_text_label(done);
 }
@@ -72,6 +72,7 @@ pub(super) fn remap_pending<E: PortableAsm>(
     fwd: E::TextLabel,
     paused: E::TextLabel,
 ) {
+    let g = &l.geo;
     if l.worker.is_none() {
         return;
     }
@@ -108,7 +109,7 @@ pub(super) fn remap_pending<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     a.shl_reg_imm8(R::V0, 3);
-    super::lea_rt(a, R::V2, lane.stack);
+    super::lea_rt(a, R::V2, lane.stack(g));
     a.add_reg_reg(R::V2, R::V0);
     a.bind_text_label(forward);
     super::scan::spend(a, paused);
@@ -123,7 +124,7 @@ pub(super) fn remap_pending<E: PortableAsm>(
     a.store_ptr_disp32(R::V1, 0, R::V0);
     // The old slot can have been marked after the object was forwarded.
     a.mov_reg_reg(R::V2, R::V0);
-    set_mark(a, R::V2, R::V6, R::V7);
+    set_mark(a, g, R::V2, R::V6, R::V7);
     let counted = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, cursor);
     a.cmp_reg_imm8(R::V0, 1);
@@ -141,9 +142,9 @@ pub(super) fn remap_pending<E: PortableAsm>(
 /// Atomically set the mark bit of payload offset `off` (preserved); V0 =
 /// the previous current-epoch bits, `bit` = the mask. Clobbers V1, V8,
 /// V9 and `addr`.
-pub(super) fn set_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
-    super::mark_bits::set(a, off, addr, bit);
-    account_old_mark(a, off, addr, bit);
+pub(super) fn set_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, addr: R, bit: R) {
+    super::mark_bits::set(a, g, off, addr, bit);
+    account_old_mark(a, g, off, addr, bit);
 }
 
 /// The first mark of an Old object charges its footprint to the page that
@@ -151,9 +152,15 @@ pub(super) fn set_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
 /// an ownership count and must not be used as a physical occupancy bitmap.
 /// Each CAS publishes the epoch and the count together. A new mark can reuse
 /// the table without clearing it in the snapshot pause.
-pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: R) {
+pub(super) fn account_old_mark<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    off: R,
+    addr: R,
+    bit: R,
+) {
     let done = a.create_text_label();
-    a.cmp_reg_imm32(off, YOUNG_END as i32 + HEADER);
+    a.cmp_reg_imm32(off, g.young_end as i32 + HEADER);
     a.jcc_label(C::Below, done);
     a.test_reg_reg(R::V0, bit);
     a.jcc_label(C::NotEqual, done);
@@ -163,7 +170,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: 
     a.add_reg_reg(R::V8, off);
     a.load_ptr_disp32(R::V8, R::V8, PAYLOAD);
     footprint(a, R::V8, R::V8);
-    old_mark_page_address(a, addr, off);
+    old_mark_page_address(a, g, addr, off);
     a.load_ptr_disp32(bit, R::V3, d(super::epoch_wrap::MARK_TAG));
     let retry = a.create_text_label();
     let current = a.create_text_label();
@@ -184,7 +191,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: 
     a.jcc_label(C::NotEqual, retry);
     let no_span = a.create_text_label();
     a.mov_reg_reg(R::V1, off);
-    a.sub_reg_imm32(R::V1, YOUNG_END as i32 + HEADER);
+    a.sub_reg_imm32(R::V1, g.young_end as i32 + HEADER);
     a.mov_reg_reg(R::V9, R::V1);
     a.and_reg_imm32(R::V9, super::HEAP_PAGE_BYTES as i32 - 1);
     a.add_reg_reg(R::V9, R::V8);
@@ -196,7 +203,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: 
     a.mov_reg_reg(R::V9, bit);
     a.shl_reg_imm8(R::V9, 32);
     a.or_reg_reg(R::V9, R::V1);
-    a.add_reg_imm32(addr, old_mark_span_disp());
+    a.add_reg_imm32(addr, old_mark_span_disp(g));
     a.atomic_store_release(addr, R::V9);
     a.bind_text_label(no_span);
     a.pop_reg(bit);
@@ -205,17 +212,17 @@ pub(super) fn account_old_mark<E: PortableAsm>(a: &mut E, off: R, addr: R, bit: 
 }
 
 /// Map an Old payload offset to its header page's mark accounting word.
-pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, addr: R, off: R) {
+pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, addr: R, off: R) {
     a.mov_reg_reg(addr, off);
-    a.sub_reg_imm32(addr, YOUNG_END as i32 + HEADER);
+    a.sub_reg_imm32(addr, g.young_end as i32 + HEADER);
     a.shr_reg_imm8(addr, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(addr, 3);
     a.add_reg_reg(addr, R::V3);
-    a.add_reg_imm32(addr, L.old_mark_pages as i32);
+    a.add_reg_imm32(addr, g.layout.old_mark_pages as i32);
 }
 
-pub(super) const fn old_mark_span_disp() -> i32 {
-    (L.old_mark_span_ends - L.old_mark_pages) as i32
+pub(super) fn old_mark_span_disp(g: &HeapGeometry) -> i32 {
+    (g.layout.old_mark_span_ends - g.layout.old_mark_pages) as i32
 }
 
 /// mark_loop: pop and trace objects until the stack is empty (V0 = 1) or
@@ -228,6 +235,7 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     w: &super::worker::WorkerLabels<E::TextLabel>,
     lane: &Lane,
 ) {
+    let g = &l.geo;
     let lb = lane.labels(w);
     let resume = a.create_text_label();
     let top = a.create_text_label();
@@ -264,7 +272,7 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     super::threads::advance(a, lane.root_scan);
     a.atomic_load_acquire(R::V0, R::V2);
     // A cell holds a raw word: a reference iff it addresses the heap.
-    super::enums::heap_offset(a, R::V0, R::V2, top);
+    super::enums::heap_offset(a, g, R::V0, R::V2, top);
     a.call_label(lb.mark_ref);
     a.jmp_label(top);
     a.bind_text_label(snapshot_done);
@@ -285,16 +293,16 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     // allocation-side quantum reserves progress for Old.
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, young_first);
-    pop_old(a, lane, take_young);
+    pop_old(a, g, lane, take_young);
     a.jmp_label(take_object);
     a.bind_text_label(take_young);
-    pop_young(a, lane, empty);
+    pop_young(a, g, lane, empty);
     a.jmp_label(take_object);
     a.bind_text_label(young_first);
-    pop_young(a, lane, take_old);
+    pop_young(a, g, lane, take_old);
     a.jmp_label(take_object);
     a.bind_text_label(take_old);
-    pop_old(a, lane, empty);
+    pop_old(a, g, lane, empty);
     a.bind_text_label(take_object);
     a.store_ptr_disp32(R::V3, d(lane.obj), R::V2);
     object_fields(a, top);
@@ -312,7 +320,7 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(lane.obj));
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V0, R::V7, 0);
-    super::fields::field_offset(a, R::V0, R::V2, next_field);
+    super::fields::field_offset(a, g, R::V0, R::V2, next_field);
     a.call_label(lb.mark_ref);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(lane.field));
@@ -367,21 +375,27 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
 
 /// Index in V0, slot address in V1. `len` selects one of the lane's
 /// stacks: the Old stack grows down from the end of the arena.
-pub(super) fn stack_slot<E: PortableAsm>(a: &mut E, lane: &Lane, len: usize) {
+pub(super) fn stack_slot<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, len: usize) {
     a.shl_reg_imm8(R::V0, 3);
     if len == lane.old_stack_len {
-        let last = (lane.stack_entries - 1) as usize * 8;
-        super::lea_rt(a, R::V1, lane.stack + last);
+        let last = (lane.stack_entries(g) - 1) as usize * 8;
+        super::lea_rt(a, R::V1, lane.stack(g) + last);
         a.sub_reg_reg(R::V1, R::V0);
     } else {
-        super::lea_rt(a, R::V1, lane.stack);
+        super::lea_rt(a, R::V1, lane.stack(g));
         a.add_reg_reg(R::V1, R::V0);
     }
 }
 
-pub(super) fn push_object<E: PortableAsm>(a: &mut E, lane: &Lane, index: R, len: usize) {
+pub(super) fn push_object<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    lane: &Lane,
+    index: R,
+    len: usize,
+) {
     a.mov_reg_reg(R::V0, index);
-    stack_slot(a, lane, len);
+    stack_slot(a, g, lane, len);
     a.store_ptr_disp32(R::V1, 0, R::V2);
     a.mov_reg_reg(R::V0, index);
     a.add_reg_imm32(R::V0, 1);
@@ -389,22 +403,38 @@ pub(super) fn push_object<E: PortableAsm>(a: &mut E, lane: &Lane, index: R, len:
 }
 
 /// Pop Young work into V2, or jump when the stack is empty.
-pub(super) fn pop_young<E: PortableAsm>(a: &mut E, lane: &Lane, empty: E::TextLabel) {
-    pop_object(a, lane, lane.young_stack_len, empty);
+pub(super) fn pop_young<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    lane: &Lane,
+    empty: E::TextLabel,
+) {
+    pop_object(a, g, lane, lane.young_stack_len, empty);
 }
 
 /// Pop stable Old work into V2, or jump when the stack is empty.
-pub(super) fn pop_old<E: PortableAsm>(a: &mut E, lane: &Lane, empty: E::TextLabel) {
-    pop_object(a, lane, lane.old_stack_len, empty);
+pub(super) fn pop_old<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    lane: &Lane,
+    empty: E::TextLabel,
+) {
+    pop_object(a, g, lane, lane.old_stack_len, empty);
 }
 
-pub(super) fn pop_object<E: PortableAsm>(a: &mut E, lane: &Lane, len: usize, empty: E::TextLabel) {
+pub(super) fn pop_object<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    lane: &Lane,
+    len: usize,
+    empty: E::TextLabel,
+) {
     a.load_ptr_disp32(R::V0, R::V3, d(len));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(len), R::V0);
-    stack_slot(a, lane, len);
+    stack_slot(a, g, lane, len);
     a.load_ptr_disp32(R::V2, R::V1, 0);
 }
 

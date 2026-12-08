@@ -7,8 +7,8 @@
 //! so lock wait is part of the sample. The clock is read only in `--gc-log`
 //! builds; without the flag nothing is emitted.
 use super::{
-    Labels, RT_PAUSE_COUNT, RT_PAUSE_LE_1MS, RT_PAUSE_LE_1US, RT_PAUSE_LE_10US, RT_PAUSE_LE_100US,
-    RT_PAUSE_MAX, RT_PAUSE_OVER_1MS, RT_PAUSE_START, RT_PAUSE_TOTAL, Runtime, d,
+    HeapGeometry, Labels, RT_PAUSE_COUNT, RT_PAUSE_LE_1MS, RT_PAUSE_LE_1US, RT_PAUSE_LE_10US,
+    RT_PAUSE_LE_100US, RT_PAUSE_MAX, RT_PAUSE_OVER_1MS, RT_PAUSE_START, RT_PAUSE_TOTAL, Runtime, d,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -109,6 +109,7 @@ fn record<E: PortableAsm>(a: &mut E, total: usize, max: usize) {
 /// mutators are safe. The global stopped interval ends just before their
 /// release. The older allocation/assist samples are recorded separately.
 pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     if !l.timing {
         a.bind_text_label(l.timed_stop);
         a.bind_text_label(l.timed_start);
@@ -174,7 +175,7 @@ pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
         offset_of!(Runtime, stopped_max_ns),
     );
     if l.pause_samples {
-        record_sample(a);
+        record_sample(a, g);
     }
     super::copy::bump(a, offset_of!(Runtime, global_stops), R::V1);
     a.bind_text_label(release);
@@ -189,10 +190,10 @@ pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
 
 /// V0 = stopped nanoseconds. Keep the first samples in order and count any
 /// additional stops so a percentile calculation can reject a truncated run.
-fn record_sample<E: PortableAsm>(a: &mut E) {
+fn record_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let full = a.create_text_label();
     let done = a.create_text_label();
-    let (samples, len) = super::pause_sample_offsets();
+    let (samples, len) = super::pause_sample_offsets(g);
     a.load_ptr_disp32(R::V1, R::V3, len);
     a.cmp_reg_imm32(R::V1, super::PAUSE_SAMPLE_CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, full);
@@ -218,6 +219,7 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     if !l.pause_samples || l.mutators.is_none() {
         a.bind_text_label(l.park_clock);
         a.bind_text_label(l.park_end);
@@ -248,7 +250,7 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.sub_reg_reg(R::V0, R::V6);
     a.mov_reg_reg(R::V6, R::V0); // duration
     super::load_runtime(a, runtime);
-    let (samples, len) = super::park_sample_offsets();
+    let (samples, len) = super::park_sample_offsets(g);
     a.mov_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, len);
     a.bind_text_label(retry);

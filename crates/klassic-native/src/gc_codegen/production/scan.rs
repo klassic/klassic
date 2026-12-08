@@ -12,9 +12,9 @@
 //! written before the page's `allocated_top`. In Old, the scan waits for
 //! a reserved slot's descriptor and the result of any forwarding claim.
 use super::{
-    Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF, RT_CS_PAGE,
-    RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES, RT_PROGRESS,
-    RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH, RT_YOUNG_SCAN_TOP, YOUNG_END,
+    HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
+    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
+    RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
     copy::{DESCRIPTOR, HEADER, load_copy_low},
     d,
     fields::{field_offset, forward_field, young_field_offset},
@@ -60,12 +60,12 @@ fn rewind_chain_b<E: PortableAsm>(a: &mut E) {
 
 /// V0 = Young page index. V1 returns its scanned frontier and V2 the
 /// published allocation frontier.
-fn load_frontiers<E: PortableAsm>(a: &mut E) {
+fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let new_page = a.create_text_label();
     let known = a.create_text_label();
     page_ptr(a, R::V8, R::V0, R::V1);
     top_slot(a, R::V0);
-    a.load_ptr_disp32(R::V1, R::V0, d(RT_YOUNG_SCAN_TOP));
+    a.load_ptr_disp32(R::V1, R::V0, d(g.layout.young_scan_top));
     a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);
     a.shl_reg_imm8(R::V0, 32);
@@ -81,13 +81,13 @@ fn load_frontiers<E: PortableAsm>(a: &mut E) {
     a.atomic_load_acquire(R::V2, R::V8);
 }
 
-fn store_frontier<E: PortableAsm>(a: &mut E, page: usize, cursor: usize) {
+fn store_frontier<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, cursor: usize) {
     a.load_ptr_disp32(R::V0, R::V3, d(page));
     top_slot(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
     a.load_ptr_disp32(R::V2, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V0, d(RT_YOUNG_SCAN_TOP), R::V1);
+    a.store_ptr_disp32(R::V0, d(g.layout.young_scan_top), R::V1);
 }
 
 /// Take one unit from the scan budget, or jump to `paused`. Records that
@@ -118,7 +118,7 @@ pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel)
 
 /// Point the chain-A cursor at the first to-space page and the chain-B
 /// cursor at the last one.
-pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
+pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, RT_CS_RESUME, 0);
     // Old-only work revisits still-bound Young pages. Invalidate old
     // frontiers by advancing one epoch rather than clearing them stopped.
@@ -126,7 +126,7 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V1, 1 << 32);
     a.add_reg_reg(R::V0, R::V1);
     // At the wrap every frontier is cleared instead (`epoch_wrap.rs`).
-    super::epoch_wrap::scan_epoch(a);
+    super::epoch_wrap::scan_epoch(a, g);
     a.store_ptr_disp32(R::V3, d(RT_YOUNG_SCAN_EPOCH), R::V0);
     rewind_chain_a(a);
     rewind_chain_b(a);
@@ -150,6 +150,7 @@ fn emit_cheney<E: PortableAsm>(
     fwd: E::TextLabel,
     relax: Option<E::TextLabel>,
 ) {
+    let g = &l.geo;
     let pass = a.create_text_label();
     let paused = a.create_text_label();
     let revisit = a.create_text_label();
@@ -194,7 +195,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, a_done);
-    load_frontiers(a);
+    load_frontiers(a, g);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, a_in);
     // Keep this page's frontier even when an earlier TLAB can still grow.
@@ -215,7 +216,7 @@ fn emit_cheney<E: PortableAsm>(
         paused,
     );
     a.bind_text_label(a_scanned);
-    store_frontier(a, RT_CS_PAGE, RT_CS_OFF);
+    store_frontier(a, g, RT_CS_PAGE, RT_CS_OFF);
     a.jmp_label(a_page);
     a.bind_text_label(a_done);
     rewind_chain_a(a);
@@ -231,7 +232,7 @@ fn emit_cheney<E: PortableAsm>(
     load_copy_low(a, R::V1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, b_done);
-    load_frontiers(a);
+    load_frontiers(a, g);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, b_in);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CB_PAGE));
@@ -251,7 +252,7 @@ fn emit_cheney<E: PortableAsm>(
         paused,
     );
     a.bind_text_label(b_scanned);
-    store_frontier(a, RT_CB_PAGE, RT_CB_OFF);
+    store_frontier(a, g, RT_CB_PAGE, RT_CB_OFF);
     a.jmp_label(b_page);
     a.bind_text_label(b_done);
 
@@ -327,7 +328,7 @@ fn emit_cheney<E: PortableAsm>(
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
-    field_offset(a, R::V0, R::V1, old_next_field);
+    field_offset(a, g, R::V0, R::V1, old_next_field);
     let old_lost = a.create_text_label();
     let old_appended = a.create_text_label();
     a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::LIMIT));
@@ -345,7 +346,7 @@ fn emit_cheney<E: PortableAsm>(
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     super::worker::heal(a, l, old_lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     let old_target = a.create_text_label();
     a.jcc_label(C::AboveOrEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
@@ -360,7 +361,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, RT_OLD_SCAN);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_field_offset(a, R::V0, R::V1, old_next_field);
+    young_field_offset(a, g, R::V0, R::V1, old_next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(old_next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -403,6 +404,7 @@ fn scan_young_object<E: PortableAsm>(
     resume: (u8, E::TextLabel),
     paused: E::TextLabel,
 ) {
+    let g = &l.geo;
     let fields = a.create_text_label();
     let (kind, field_loop) = resume;
     let forward = a.create_text_label();
@@ -434,14 +436,14 @@ fn scan_young_object<E: PortableAsm>(
     field_address(a, R::V2, R::V7, cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
-    field_offset(a, R::V0, R::V1, next_field);
+    field_offset(a, g, R::V0, R::V1, next_field);
     let young_flip = a.create_text_label();
     a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, young_flip);
     super::old_inbound::repair(a, l, fwd, next_field);
     a.bind_text_label(young_flip);
-    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, forward);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
     a.test_reg_reg(R::V1, R::V1);

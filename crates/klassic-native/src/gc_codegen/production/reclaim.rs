@@ -19,11 +19,12 @@
 //! `[index, end)` (stages 1-2), zero ranges `(address, qwords)` and an
 //! Old page scan (stage 5). The scan selects a relocation candidate and,
 //! where supported, discards dead pages. Mark changes are epoch advances.
+use super::HeapGeometry;
 pub(super) use super::reclaim_old::*;
 use super::{
-    HALF, L, Labels, PAGES, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE, RT_RC,
-    RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS, collect::arena, d,
-    imm, lea_rt, load_runtime, scan::page_ptr, worker::WorkerLabels,
+    Labels, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE, RT_RC, RT_RC_BUDGET,
+    RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS, collect::arena, d, imm, lea_rt,
+    load_runtime, scan::page_ptr, worker::WorkerLabels,
 };
 use crate::gc_abi::{AllocationPage, ForwardTable, HEAP_PAGE_BYTES, PAGE_READY};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -59,7 +60,8 @@ pub(super) fn pair(index: usize) -> (i32, i32) {
 /// In `finish` (V3 = runtime, lock held): describe the space the phase
 /// just evacuated. Clobbers V0, V1, V2.
 pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    open_young_ranges(a);
+    let g = &l.geo;
+    open_young_ranges(a, g);
     if l.worker.is_some() {
         for index in 0..YOUNG_RANGES {
             a.load_ptr_disp32(R::V0, R::V3, pair(index).1);
@@ -100,7 +102,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.sub_reg_reg(R::V1, R::V2);
     a.shl_reg_imm8(R::V2, 3);
     a.add_reg_reg(R::V2, R::V3);
-    a.add_reg_imm32(R::V2, L.rbits as i32);
+    a.add_reg_imm32(R::V2, g.layout.rbits as i32);
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(no_slots);
     a.store_ptr_disp32(R::V3, limit, R::V1);
@@ -120,12 +122,12 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.sub_reg_reg(R::V1, R::V2);
     a.shl_reg_imm8(R::V2, 3);
     a.add_reg_reg(R::V2, R::V3);
-    a.add_reg_imm32(R::V2, d(L.object_starts as usize));
+    a.add_reg_imm32(R::V2, d(g.layout.object_starts as usize));
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(young_only);
     a.store_ptr_disp32(R::V3, limit, R::V1);
-    open_sparse_ranges(a);
-    open_inbound_range(a);
+    open_sparse_ranges(a, g);
+    open_inbound_range(a, g);
     open_old_page_job(a);
     super::old_reuse::open(a);
     a.mov_imm64(R::V0, 0);
@@ -152,7 +154,7 @@ fn open_mark_ranges<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, RT_RC_STAGE, OLD_SCAN_STAGE as u64);
 }
 
-fn open_young_ranges<E: PortableAsm>(a: &mut E) {
+fn open_young_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let flip = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
@@ -177,12 +179,12 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FROM_COPY_LOW));
     a.store_ptr_disp32(R::V3, cursor, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.add_reg_imm32(R::V0, imm(HALF));
+    a.add_reg_imm32(R::V0, imm(g.half));
     a.store_ptr_disp32(R::V3, limit, R::V0);
     // The used part of from-space's mark arena (168 B = 21 qwords each).
     let (cursor, limit) = pair(2);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    arena(a, R::V2, R::V0);
+    arena(a, g, R::V2, R::V0);
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FROM_MARKS));
     a.mov_reg_reg(R::V0, R::V1);
@@ -195,7 +197,7 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
-fn open_inbound_range<E: PortableAsm>(a: &mut E) {
+fn open_inbound_range<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let sparse = a.create_text_label();
     let format = a.create_text_label();
     let done = a.create_text_label();
@@ -207,7 +209,7 @@ fn open_inbound_range<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_FROM));
     a.mov_imm64(
         R::V1,
-        super::OLD_HALF / HEAP_PAGE_BYTES * super::old_inbound::ROW_BYTES / 8,
+        g.old_half / HEAP_PAGE_BYTES * super::old_inbound::ROW_BYTES / 8,
     );
     a.jmp_label(format);
     a.bind_text_label(sparse);
@@ -216,13 +218,13 @@ fn open_inbound_range<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, done);
     a.mov_imm64(R::V1, super::old_inbound::ROW_BYTES / 8);
     a.bind_text_label(format);
-    super::old_inbound::row_address(a, R::V0);
+    super::old_inbound::row_address(a, g, R::V0);
     a.store_ptr_disp32(R::V3, cursor, R::V0);
     a.bind_text_label(done);
     a.store_ptr_disp32(R::V3, limit, R::V1);
 }
 
-fn open_sparse_ranges<E: PortableAsm>(a: &mut E) {
+fn open_sparse_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     a.mov_imm64(R::V0, 0);
     for index in 7..10 {
@@ -232,8 +234,8 @@ fn open_sparse_ranges<E: PortableAsm>(a: &mut E) {
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, done);
     for (index, table, shift, words) in [
-        (7, L.object_starts, 7, STARTS_WORDS),
-        (8, L.rbits, 6, HEAP_PAGE_BYTES / (8 * 64)),
+        (7, g.layout.object_starts, 7, STARTS_WORDS),
+        (8, g.layout.rbits, 6, HEAP_PAGE_BYTES / (8 * 64)),
     ] {
         a.mov_reg_reg(R::V0, R::V2);
         a.shr_reg_imm8(R::V0, shift);
@@ -274,6 +276,7 @@ pub(super) fn set_paced_budget<E: PortableAsm>(a: &mut E) {
 }
 
 pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let (cursor, limit) = pair(0);
     let page = |f: usize| d(f);
     // reclaim_step: V3 = runtime, `rc_budget` = qwords it may zero -> V0 =
@@ -308,7 +311,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::NotEqual, clear_stage);
     super::old_reuse::step(a, l, top);
     walk_old_page(a, l, top);
-    super::mark_bits::retire_trace(a);
+    super::mark_bits::retire_trace(a, g);
     a.jmp_label(next_stage);
     a.bind_text_label(clear_stage);
     // V9 = runtime + (stage - 1) * 16: the stage's pair is at `pair(0)`.
@@ -365,7 +368,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.mov_imm64(R::V0, PAGE_READY);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, state)), R::V0);
     a.load_ptr_disp32(R::V0, R::V8, page(offset_of!(AllocationPage, incarnation)));
-    a.add_reg_imm32(R::V0, imm(PAGES));
+    a.add_reg_imm32(R::V0, imm(g.pages));
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
     a.load_ptr_disp32(R::V0, R::V9, cursor);
     a.add_reg_imm32(R::V0, 1);
@@ -412,7 +415,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.sub_reg_reg(R::V1, R::V7);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.add_reg_imm32(R::V7, d(L.object_starts as usize));
+    a.add_reg_imm32(R::V7, d(g.layout.object_starts as usize));
     a.bind_text_label(have);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_DONE));
     a.sub_reg_reg(R::V1, R::V0);

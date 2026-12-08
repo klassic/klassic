@@ -14,9 +14,9 @@
 //! can keep tracing the Old queue while those objects move. A full flip
 //! ends the mark.
 use super::{
-    HALF, L, Labels, RT_COLLECTIONS, RT_LIT_MARK, RT_MARK_CYCLES, RT_MARK_DRAINS,
+    HeapGeometry, Labels, RT_COLLECTIONS, RT_LIT_MARK, RT_MARK_CYCLES, RT_MARK_DRAINS,
     RT_MARK_FINISHED_PAGES, RT_MARK_TRIGGER_PAGES, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE,
-    RT_WORKER_ALIVE, YOUNG_END,
+    RT_WORKER_ALIVE,
     copy::bump,
     d,
     lane::{self, Lane},
@@ -29,8 +29,10 @@ pub(super) use super::mark_satb::{emit_satb_flush, enqueue_barrier, record_previ
 pub(super) use super::mark_trace::*;
 
 const TRIGGER_STEP: i32 = 8;
-const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
-const LATEST_TRIGGER: i32 = HALF as i32 / 2;
+/// The first Old occupancy that starts an Old mark.
+fn first_old_trigger(g: &HeapGeometry) -> u64 {
+    g.old_half / 4
+}
 const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
 pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
 pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
@@ -38,8 +40,6 @@ pub(super) const ASSIST_BUDGET: u64 = 256;
 const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
-const FIRST_OLD_TRIGGER: u64 = super::OLD_HALF / 4;
-const OLD_GROWTH: u64 = super::OLD_HALF / 8;
 pub(super) const OLD_PRESSURE_STARTS: usize = offset_of!(super::Runtime, old_pressure_mark_starts);
 pub(super) const CUT_SWEEP_PENDING: i8 = 1;
 const CUT_SWEPT: u64 = 2;
@@ -54,6 +54,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.summarize_old_mark);
     if !l.timing {
         a.ret();
@@ -62,8 +63,8 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.push_reg(R::V3);
     super::load_runtime(a, runtime);
     super::worker::lock(a, l);
-    super::lea_rt(a, R::V6, L.old_mark_pages as usize);
-    a.mov_imm64(R::V1, super::OLD_MARK_PAGE_COUNT);
+    super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
+    a.mov_imm64(R::V1, g.old_pages);
     a.load_ptr_disp32(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
@@ -84,15 +85,15 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_reg(R::V8, R::V0);
     a.add_reg_imm32(R::V9, 1);
-    a.mov_imm64(R::V2, super::OLD_MARK_PAGE_COUNT);
+    a.mov_imm64(R::V2, g.old_pages);
     a.sub_reg_reg(R::V2, R::V1);
     let one_page = a.create_text_label();
     let end_ready = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp());
+    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp(g));
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, one_page);
-    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp());
+    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp(g));
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32 - 1);
@@ -145,6 +146,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
 /// also while an independent snapshot waits for Young. Clobbers V1, V2,
 /// V6..V9.
 pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     if l.worker.is_none() {
         return;
     }
@@ -153,7 +155,7 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let old = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, old);
     a.load_ptr_disp32(R::V2, R::V3, d(lane::YOUNG.active));
     a.test_reg_reg(R::V2, R::V2);
@@ -171,7 +173,7 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.push_reg(R::V0);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    set_mark(a, R::V2, R::V6, R::V7);
+    set_mark(a, g, R::V2, R::V6, R::V7);
     a.pop_reg(R::V0);
     a.pop_reg(R::V0);
     a.bind_text_label(skip);
@@ -228,8 +230,8 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(skip);
 }
 
-pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E) {
-    super::store_rt_imm(a, OLD_TRIGGER_BYTES, FIRST_OLD_TRIGGER);
+pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    super::store_rt_imm(a, OLD_TRIGGER_BYTES, first_old_trigger(g));
     super::store_rt_imm(a, OLD_START_PENDING, 0);
 }
 
@@ -262,7 +264,7 @@ fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
     a.sub_reg_reg(used, base);
 }
 
-fn record_start_pressure<E: PortableAsm>(a: &mut E) {
+fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let watermark = a.create_text_label();
     let store = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
@@ -273,10 +275,10 @@ fn record_start_pressure<E: PortableAsm>(a: &mut E) {
     bump(a, OLD_PRESSURE_STARTS, R::V0);
     a.bind_text_label(watermark);
     old_usage(a, R::V0, R::V1);
-    a.add_reg_imm32(R::V0, super::imm(OLD_GROWTH));
-    a.cmp_reg_imm32(R::V0, super::imm(FIRST_OLD_TRIGGER));
+    a.add_reg_imm32(R::V0, super::imm(g.old_half / 8));
+    a.cmp_reg_imm32(R::V0, super::imm(first_old_trigger(g)));
     a.jcc_label(C::AboveOrEqual, store);
-    a.mov_imm64(R::V0, FIRST_OLD_TRIGGER);
+    a.mov_imm64(R::V0, first_old_trigger(g));
     a.bind_text_label(store);
     a.store_ptr_disp32(R::V3, d(OLD_TRIGGER_BYTES), R::V0);
 }
@@ -350,13 +352,13 @@ pub(super) fn adopt_cut<E: PortableAsm>(a: &mut E, lane: &Lane) {
 
 /// Publish completion with a sample of the Young allocation headroom.
 /// Called under the mark lock after a quantum has drained all work.
-pub(super) fn complete<E: PortableAsm>(a: &mut E, lane: &Lane) {
+pub(super) fn complete<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
     let same_cycle = a.create_text_label();
     let sampled = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, same_cycle);
-    a.mov_imm64(R::V0, HALF);
+    a.mov_imm64(R::V0, g.half);
     a.jmp_label(sampled);
     a.bind_text_label(same_cycle);
     allocated_pages(a);
@@ -368,7 +370,7 @@ pub(super) fn complete<E: PortableAsm>(a: &mut E, lane: &Lane) {
 /// V0 = the number of mutator pages used when marking completed, or a
 /// full semispace when it was abandoned. Use a wide deadband to avoid
 /// changing the trigger on ordinary cycle-to-cycle variation.
-fn tune_trigger<E: PortableAsm>(a: &mut E) {
+fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let later = a.create_text_label();
     let update = a.create_text_label();
     let done = a.create_text_label();
@@ -379,16 +381,16 @@ fn tune_trigger<E: PortableAsm>(a: &mut E) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
-    a.cmp_reg_imm32(R::V0, HALF as i32 / 2);
+    a.cmp_reg_imm32(R::V0, g.half as i32 / 2);
     a.jcc_label(C::Below, later);
-    a.cmp_reg_imm32(R::V0, HALF as i32 * 7 / 8);
+    a.cmp_reg_imm32(R::V0, g.half as i32 * 7 / 8);
     a.jcc_label(C::Below, done);
-    a.cmp_reg_imm32(R::V1, EARLIEST_TRIGGER + 1);
+    a.cmp_reg_imm32(R::V1, g.half as i32 / 16 + 1);
     a.jcc_label(C::Below, done);
     a.sub_reg_imm32(R::V1, TRIGGER_STEP);
     a.jmp_label(update);
     a.bind_text_label(later);
-    a.cmp_reg_imm32(R::V1, LATEST_TRIGGER);
+    a.cmp_reg_imm32(R::V1, g.half as i32 / 2);
     a.jcc_label(C::AboveOrEqual, done);
     a.add_reg_imm32(R::V1, TRIGGER_STEP);
     a.bind_text_label(update);
@@ -396,8 +398,8 @@ fn tune_trigger<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
-pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E, lane: &Lane) {
-    drain(a, lane, false);
+pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
+    drain(a, g, lane, false);
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
     a.test_reg_reg(R::V0, R::V0);
@@ -416,7 +418,7 @@ pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E, lane: &Lane) {
 
 /// Validate a complete mark. An unfinished mark survives Young relocation
 /// and can be abandoned at a full flip, which also recycles Old addresses.
-pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
+pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, full: bool) {
     let none = a.create_text_label();
     let drained = a.create_text_label();
     let tune = a.create_text_label();
@@ -458,7 +460,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
             a.store_ptr_disp32(R::V3, d(field), R::V0);
         }
         lane::publish_roots_pending(a);
-        a.mov_imm64(R::V0, HALF);
+        a.mov_imm64(R::V0, g.half);
         a.jmp_label(tune);
     }
     a.bind_text_label(drained);
@@ -478,11 +480,12 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
     super::weak::publish_mark(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
     a.bind_text_label(tune);
-    tune_trigger(a);
+    tune_trigger(a, g);
     a.bind_text_label(none);
 }
 
 pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lane: &Lane) {
+    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
@@ -490,20 +493,20 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     // it was queued. Caller holds the lock. Clobbers V1, V6..V9.
     let known = a.create_text_label();
     a.bind_text_label(lane.labels(w).mark_ref);
-    super::starts::require(a, R::V2, R::V6, R::V7, l.fail);
+    super::starts::require(a, g, R::V2, R::V6, R::V7, l.fail);
     if lane.ignores_young {
         // The Old lane reaches Old objects behind Young through its
         // boundary walk (`old_boundary.rs`), not by tracing Young.
-        a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+        a.cmp_reg_imm32(R::V2, g.young_end as i32);
         a.jcc_label(C::Below, known);
     }
     if lane.ignores_old {
         // The Young lane leaves Old objects to the Old lane: an Old->Young
         // edge reaches it through the remembered set instead.
-        a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+        a.cmp_reg_imm32(R::V2, g.young_end as i32);
         a.jcc_label(C::AboveOrEqual, known);
     }
-    set_mark(a, R::V2, R::V6, R::V7);
+    set_mark(a, g, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);
     bump(a, lane.marked, R::V0);
@@ -511,15 +514,15 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     a.load_ptr_disp32(R::V7, R::V3, d(lane.old_stack_len));
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_reg(R::V0, R::V7);
-    a.cmp_reg_imm32(R::V0, lane.stack_entries as i32);
+    a.cmp_reg_imm32(R::V0, lane.stack_entries(g) as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
     let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::Below, young);
-    push_object(a, lane, R::V7, lane.old_stack_len);
+    push_object(a, g, lane, R::V7, lane.old_stack_len);
     a.ret();
     a.bind_text_label(young);
-    push_object(a, lane, R::V6, lane.young_stack_len);
+    push_object(a, g, lane, R::V6, lane.young_stack_len);
     a.ret();
     a.bind_text_label(known);
     a.mov_imm64(R::V0, 0);
@@ -531,9 +534,9 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
         return;
     }
     if lane.boundary_pending.is_some() {
-        super::old_boundary::emit(a, w);
+        super::old_boundary::emit(a, g, w);
     }
-    super::mark_help::emit(a, w, lane);
+    super::mark_help::emit(a, g, w, lane);
     emit_mark_start(a, l, lane, w.mark_start);
     emit_mark_finish(a, l, lane, w.mark_finish);
 }
@@ -544,6 +547,7 @@ fn emit_mark_finish<E: PortableAsm>(
     lane: &Lane,
     entry: E::TextLabel,
 ) {
+    let g = &l.geo;
     let release = a.create_text_label();
     let sweep = a.create_text_label();
     a.bind_text_label(entry);
@@ -556,7 +560,7 @@ fn emit_mark_finish<E: PortableAsm>(
     // Parked mutators published their SATB buffers before they acknowledged
     // the rendezvous. Publishing this mutator's buffer can rearm tracing.
     a.call_label(l.flush_satb_locked);
-    drain(a, lane, false);
+    drain(a, g, lane, false);
     // A validated lane no longer adds its stale parity to the store mask.
     super::masks::publish(a);
     a.load_ptr_disp32(R::V0, R::V3, d(lane.valid));
@@ -567,7 +571,7 @@ fn emit_mark_finish<E: PortableAsm>(
     bump(a, INDEPENDENT_FINISHES, R::V0);
 
     a.bind_text_label(sweep);
-    super::weak::sweep_mark(a, release);
+    super::weak::sweep_mark(a, g, release);
     super::reclaim::open_mark_job(a);
     super::store_rt_imm(a, lane.cut, CUT_SWEPT);
     super::worker::request_work(a);
@@ -585,6 +589,7 @@ fn emit_mark_start<E: PortableAsm>(
     lane: &Lane,
     entry: E::TextLabel,
 ) {
+    let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
     a.bind_text_label(entry);
@@ -606,7 +611,7 @@ fn emit_mark_start<E: PortableAsm>(
     // A swept cut has no outstanding weak readers. Change its epoch
     // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, lane.cut, 0);
-    super::mark_bits::advance_trace_epochs(a, lane);
+    super::mark_bits::advance_trace_epochs(a, g, lane);
     super::fields::flip_mark_color(a, lane);
     a.mov_imm64(R::V0, 0);
     for field in [
@@ -623,7 +628,7 @@ fn emit_mark_start<E: PortableAsm>(
     }
     // The per-page liveness tag restarts after clearing its tables at
     // the 32-bit wrap, instead of matching old table entries.
-    super::epoch_wrap::mark_tag(a);
+    super::epoch_wrap::mark_tag(a, g);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
@@ -633,7 +638,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
     super::old_assist::record_start(a);
-    record_start_pressure(a);
+    record_start_pressure(a, g);
     // The root snapshot is not taken here: the cells live now, [1,
     // cell_sp], are marked by `mark_loop` while the mutator runs, and until
     // it has visited them all a cell that loses a reference marks it first

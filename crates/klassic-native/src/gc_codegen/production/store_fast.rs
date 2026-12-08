@@ -91,17 +91,11 @@
 //! from the certified store before it) and re-registers the slot, or a
 //! value stored after it re-decides from the slot.
 use super::{
-    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_PHASE_OPEN, RT_REMSET_EPOCH,
-    RT_THREAD_HIGH, RT_THREADS, YOUNG_END, d, fields, lane, load_runtime, remset, sparse_old,
-    threads,
+    HeapGeometry, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_PHASE_OPEN, RT_REMSET_EPOCH,
+    RT_THREAD_HIGH, RT_THREADS, d, fields, lane, load_runtime, remset, sparse_old, threads,
 };
 use crate::gc_abi::{REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
-
-/// Heap offsets of Young payloads: a non-null value takes the store fast
-/// path only when its heap offset lies in this range (`field_store`'s own
-/// Young test).
-pub(crate) const YOUNG_PAYLOADS: std::ops::Range<i32> = fields::YOUNG_LOW..YOUNG_END as i32;
 
 pub(super) const SLOW_STORES: usize = std::mem::offset_of!(super::Runtime, slow_stores);
 
@@ -120,6 +114,7 @@ pub(super) fn emit_check<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.field_store_check);
     if !l.verify_heap {
         a.ret();
@@ -142,7 +137,7 @@ pub(super) fn emit_check<E: PortableAsm>(
         a.jcc_label(C::NotEqual, l.fail);
     }
     // A managed old word (null fails) with the current remap color.
-    fields::field_offset(a, R::V9, R::V1, l.fail);
+    fields::field_offset(a, g, R::V9, R::V1, l.fail);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.xor_reg_reg(R::V1, R::V9);
     a.and_reg_imm32(R::V1, i32::from(REMAP_MASK));
@@ -161,9 +156,9 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V1, R::V7);
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, l.fail);
-    a.mov_imm64(R::V8, HEAP_BYTES);
+    a.mov_imm64(R::V8, g.heap_bytes);
     a.cmp_reg_reg(R::V1, R::V8);
     a.jcc_label(C::AboveOrEqual, l.fail);
     // A null or Young value.
@@ -171,16 +166,16 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.jcc_label(C::Equal, remembered);
     a.mov_reg_reg(R::V1, R::V6);
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, YOUNG_PAYLOADS.start);
+    a.cmp_reg_imm32(R::V1, g.young_payloads().start);
     a.jcc_label(C::Below, l.fail);
-    a.cmp_reg_imm32(R::V1, YOUNG_PAYLOADS.end);
+    a.cmp_reg_imm32(R::V1, g.young_payloads().end);
     a.jcc_label(C::AboveOrEqual, l.fail);
 
     a.bind_text_label(remembered);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, done);
-    slot_bit_set(a, done);
+    slot_bit_set(a, g, done);
     // Not yet published: some mutator's buffer holds the slot. A flush
     // sets the slot bit before it empties the buffer, so a slot missed
     // here because its owner was flushing has its bit set by the recheck.
@@ -211,7 +206,7 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.sub_reg_imm8(R::V9, 1);
     a.jmp_label(each);
     a.bind_text_label(recheck);
-    slot_bit_set(a, done);
+    slot_bit_set(a, g, done);
     a.jmp_label(l.fail);
 
     a.bind_text_label(done);
@@ -222,8 +217,8 @@ pub(super) fn emit_check<E: PortableAsm>(
 }
 
 /// Jump to `set` if the slot bit of V7 is set. Clobbers V0, V1, V10, V11.
-fn slot_bit_set<E: PortableAsm>(a: &mut E, set: E::TextLabel) {
-    remset::slot_bit(a, R::V7, R::V11, R::V10);
+fn slot_bit_set<E: PortableAsm>(a: &mut E, g: &HeapGeometry, set: E::TextLabel) {
+    remset::slot_bit(a, g, R::V7, R::V11, R::V10);
     a.atomic_load_acquire(R::V0, R::V11);
     a.test_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, set);

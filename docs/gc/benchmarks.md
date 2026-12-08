@@ -154,6 +154,19 @@ the ordinary mapping and is the default. `hugetlb_bytes` reports the size of
 the explicit HugeTLB mapping, including the unused prefix and alignment tail.
 The option leaves metadata and collector stacks on their ordinary mappings.
 
+`--gc-hard-max=<bytes>` sizes the direct generational heap of every target
+(ELF, PE and Mach-O) at build time. The default is 192 MiB: two 32 MiB Young
+semispaces and two 64 MiB Old halves. Accepted values run from 33554432
+(32 MiB) to 2147483648 (2 GiB); others are build errors. A Young semispace
+is the largest power of two up to a sixth of the value, capped at 128 MiB,
+and the Old halves take the rest in 2 MiB steps, so the heap never exceeds
+the hard max (`production/geometry.rs`). At 2 GiB the Old halves are 894
+MiB, which keeps every heap offset below 2^31. The page tables, bitmaps,
+remembered sets and work stacks are sized from the same geometry. Windows
+commits the heap and its metadata at startup, so a large hard max needs
+that much commit charge there. `--gc-soft-max`, `--gc-min-heap` and
+positive uncommit delays remain C/LLVM options.
+
 On the direct Linux x86-64 build, `--gc-uncommit-delay-ms=0` returns whole
 OS pages from retired ordinary heap mappings to the OS. The collector keeps
 the virtual reservation so those pages fault in zero-filled on reuse.

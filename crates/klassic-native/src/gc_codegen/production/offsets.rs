@@ -155,7 +155,6 @@ pub(super) const RT_GATE_SERVING: usize = offset_of!(Runtime, gate_serving);
 pub(super) const RT_PAUSE_REQUESTED: usize = offset_of!(Runtime, pause_requested);
 pub(super) const RT_LIVE_THREADS: usize = offset_of!(Runtime, live_threads);
 pub(super) const RT_THREADS: usize = offset_of!(Runtime, threads);
-pub(super) const RT_YOUNG_SCAN_TOP: usize = offset_of!(Runtime, young_scan_top);
 pub(super) const RT_YOUNG_SCAN_EPOCH: usize = offset_of!(Runtime, young_scan_epoch);
 pub(super) const RT_THREAD_HIGH: usize = offset_of!(Runtime, thread_high);
 pub(super) const RT_WEAK_LEN: usize = offset_of!(Runtime, weak_len);

@@ -58,10 +58,11 @@
 //! holder that died and whose memory was reused in the meantime is
 //! excluded the same way: Old reuse follows an Old mark finish, which is
 //! also a rendezvous that publishes every buffer.
+use super::HeapGeometry;
 use super::threads::{TH_REMEMBERED_SLOTS, TH_SELF};
 use super::{
-    Labels, RT_FIELD_COLOR, RT_FULL, RT_HEAP_BASE, RT_REMSET_EPOCH, RT_RO_LO, Runtime, YOUNG_END,
-    copy::bump, d, fields::young_field_offset, remset::remember,
+    Labels, RT_FIELD_COLOR, RT_FULL, RT_HEAP_BASE, RT_REMSET_EPOCH, RT_RO_LO, Runtime, copy::bump,
+    d, fields::young_field_offset, remset::remember,
 };
 use crate::gc_abi::{HEAP_PAGE_SHIFT, REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -70,13 +71,12 @@ use std::mem::offset_of;
 pub(super) const RERECORDED: usize = offset_of!(Runtime, remset_rerecorded);
 pub(super) const STALE_DROPPED: usize = offset_of!(Runtime, remset_stale_dropped);
 const FULL_MOVED: usize = offset_of!(Runtime, remset_full_moved_epoch);
-const PAGE_MOVED: usize = offset_of!(Runtime, remset_page_moved);
 
 /// After the remembered epoch advanced in a pause that may move Old
 /// holders (V3 = runtime, every mutator parked; clobbers V0, V1): stamp
 /// the new epoch on a full collection (`full_flip`: this pause decided
 /// `RT_FULL`) and on the source page of a sparse Old move that opened.
-pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, full_flip: bool) {
+pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_flip: bool) {
     let sparse = a.create_text_label();
     let done = a.create_text_label();
     if full_flip {
@@ -93,12 +93,12 @@ pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, full_flip: bool) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RO_LO));
-    a.sub_reg_imm32(R::V0, YOUNG_END as i32);
+    a.sub_reg_imm32(R::V0, g.young_end as i32);
     a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
-    a.store_ptr_disp32(R::V0, d(PAGE_MOVED), R::V1);
+    a.store_ptr_disp32(R::V0, d(g.layout.remset_page_moved), R::V1);
     a.bind_text_label(done);
 }
 
@@ -107,6 +107,7 @@ pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, full_flip: bool) {
 /// Clobbers V0-V2 and V6-V11; leaves V8 zero. The caller empties the
 /// buffer afterwards.
 pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let each = a.create_text_label();
     let dropped = a.create_text_label();
     let next = a.create_text_label();
@@ -123,22 +124,22 @@ pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     // An Old holder: `field_store` records only slots at or above YOUNG_END.
-    a.sub_reg_imm32(R::V0, YOUNG_END as i32);
+    a.sub_reg_imm32(R::V0, g.young_end as i32);
     a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V0, R::V0, d(PAGE_MOVED));
+    a.load_ptr_disp32(R::V0, R::V0, d(g.layout.remset_page_moved));
     a.cmp_reg_reg(R::V6, R::V0);
     a.jcc_label(C::Below, dropped);
     // 2. Re-read: only a slot that still holds a Young word matters.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, dropped);
     // 3. Heal a from-space referent or a stale remap color.
     a.mov_reg_reg(R::V10, R::V7);
     a.call_label(l.field_load);
     // 4. Read again, register at the current epoch, then certify.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, dropped);
     a.mov_reg_reg(R::V11, R::V0);
     remember(a, l, R::V7, R::V1, R::V2);
     bump(a, RERECORDED, R::V0);

@@ -7,10 +7,10 @@
 //! while a mark cycle is taking its root snapshot) and the scope entry and
 //! exit. The collector recognises a reference by the heap range.
 use super::{
-    HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_FRAME_ROOT,
-    RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI,
-    RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END,
-    RT_VERIFIED, d,
+    HANDLE_CELL, HeapGeometry, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
+    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN,
+    RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE,
+    RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
@@ -59,6 +59,7 @@ fn rest(saved: &[R]) -> Vec<R> {
 /// The common case is one load and a branch (`scratch` is clobbered); the
 /// slow path keeps `cell` and the registers in `live`.
 fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scratch: R, live: &[R]) {
+    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
@@ -70,7 +71,7 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     push_all(a, live);
     a.push_reg(cell);
     a.atomic_load_acquire(R::V0, cell);
-    heap_offset(a, R::V0, R::V2, done);
+    heap_offset(a, g, R::V0, R::V2, done);
     a.call_label(w.lock);
     super::mark::record_previous(a, l);
     a.call_label(w.unlock);
@@ -89,6 +90,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     // root_adopt: V0 = slot address (clobbered); the slot holds a payload
     // address or null. The next cell above the top takes the value and the
     // slot takes the cell. Cells are reused LIFO: only a push beyond the
@@ -186,7 +188,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.mov_reg_reg(R::V10, R::V1);
     // V1 = heap offset of the referent (anything else is not a reference).
     a.mov_reg_reg(R::V7, R::V0);
-    heap_offset(a, R::V7, R::V1, settled);
+    heap_offset(a, g, R::V7, R::V1, settled);
     for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
         a.mov_reg_reg(R::V2, R::V1);
         a.load_ptr_disp32(R::V6, R::V3, d(lo));
@@ -240,6 +242,7 @@ pub(super) fn scan_cells<E: PortableAsm>(
     fwd: E::TextLabel,
     paused: E::TextLabel,
 ) {
+    let g = &l.geo;
     let entry = a.create_text_label();
     let next = a.create_text_label();
     let done = a.create_text_label();
@@ -256,7 +259,7 @@ pub(super) fn scan_cells<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_ROOT_CELL), R::V2);
     a.atomic_load_acquire(R::V0, R::V2);
     super::worker::remember_read(a, l);
-    heap_offset(a, R::V0, R::V1, next);
+    heap_offset(a, g, R::V0, R::V1, next);
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
     a.mov_imm64(R::V1, super::ref_tag());
@@ -279,6 +282,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.verify);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
@@ -299,8 +303,8 @@ pub(super) fn emit_verify<E: PortableAsm>(
     let walk_heap = a.create_text_label();
     if l.verify_heap {
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 0);
-        super::lea_rt(a, R::V7, super::L.verify_starts as usize);
-        a.mov_imm64(R::V1, super::OBJECT_START_WORDS);
+        super::lea_rt(a, R::V7, g.layout.verify_starts as usize);
+        a.mov_imm64(R::V1, g.object_start_words);
         a.call_label(l.zero);
     }
     a.call_label(walk_heap);
@@ -308,7 +312,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 1);
         a.call_label(walk_heap);
         verify_remembered(a, l);
-        super::reclaim::verify_old_candidate(a, l.fail);
+        super::reclaim::verify_old_candidate(a, g, l.fail);
         a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, l.fail);
@@ -423,14 +427,15 @@ pub(super) fn emit_verify<E: PortableAsm>(
 
 /// Object-start bitmap address and bit for a heap payload offset.
 /// Clobbers the shift-count register V1.
-fn verify_start_bit<E: PortableAsm>(a: &mut E, offset: R, address: R, mask: R) {
-    super::starts::location(a, super::L.verify_starts, offset, address, mask);
+fn verify_start_bit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, address: R, mask: R) {
+    super::starts::location(a, g.layout.verify_starts, offset, address, mask);
 }
 
 /// At exit, first index every active object by its payload address, then
 /// validate pointer fields against that complete inventory. V1 = header
 /// address, V2 = footprint, V6 = header offset. Preserves the walk state.
 fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     use super::copy::{HEADER, PAYLOAD};
 
     let scan = a.create_text_label();
@@ -450,10 +455,10 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, done);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
-    super::starts::require(a, R::V0, R::V0, R::V2, l.fail);
+    super::starts::require(a, g, R::V0, R::V0, R::V2, l.fail);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
-    verify_start_bit(a, R::V0, R::V0, R::V2);
+    verify_start_bit(a, g, R::V0, R::V0, R::V2);
     a.load_ptr_disp32(R::V1, R::V0, 0);
     a.or_reg_reg(R::V1, R::V2);
     a.store_ptr_disp32(R::V0, 0, R::V1);
@@ -500,7 +505,7 @@ fn verify_remembered<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V8, R::V3, d(super::RT_REMSET_BASE));
     a.add_reg_reg(R::V8, R::V3);
     a.load_ptr_disp32(R::V9, R::V3, d(super::RT_REMSET_LEN));
-    a.cmp_reg_imm32(R::V9, super::REMSET_ENTRIES as i32);
+    a.cmp_reg_imm32(R::V9, l.geo.remset_entries as i32);
     a.jcc_label(C::Above, l.fail);
     a.bind_text_label(entry);
     a.test_reg_reg(R::V9, R::V9);
@@ -535,21 +540,22 @@ fn verify_reference<E: PortableAsm>(
     done: E::TextLabel,
     remembered: bool,
 ) {
+    let g = &l.geo;
     let external = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.bt_reg_imm8(R::V0, 0);
     a.jcc_label(C::Below, external);
-    super::fields::field_offset(a, R::V0, R::V2, l.fail);
+    super::fields::field_offset(a, g, R::V0, R::V2, l.fail);
     if !remembered {
         let check = a.create_text_label();
-        a.cmp_reg_imm32(R::V6, super::YOUNG_END as i32);
+        a.cmp_reg_imm32(R::V6, g.young_end as i32);
         a.jcc_label(C::Below, check);
-        a.cmp_reg_imm32(R::V2, super::YOUNG_END as i32);
+        a.cmp_reg_imm32(R::V2, g.young_end as i32);
         a.jcc_label(C::Below, done);
         a.bind_text_label(check);
     }
-    verify_start_bit(a, R::V2, R::V0, R::V10);
+    verify_start_bit(a, g, R::V2, R::V0, R::V10);
     a.load_ptr_disp32(R::V1, R::V0, 0);
     a.test_reg_reg(R::V1, R::V10);
     a.jcc_label(C::Equal, l.fail);
@@ -563,6 +569,6 @@ fn verify_reference<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.fail);
-    super::fields::heap_offset(a, R::V0, R::V2, done);
+    super::fields::heap_offset(a, g, R::V0, R::V2, done);
     a.jmp_label(l.fail);
 }

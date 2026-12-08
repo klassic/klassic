@@ -2,7 +2,7 @@
 //! overwritten referent and the per-mutator buffer flush. One buffer holds
 //! the referents of both generations; each is routed by its address to the
 //! lane of its generation (completion-plan step 1.5). Split from `mark.rs`.
-use super::{Labels, d, lane, worker::WorkerLabels};
+use super::{HeapGeometry, Labels, d, lane, worker::WorkerLabels};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 pub(super) use super::mark_bits::test as test_mark;
@@ -11,10 +11,10 @@ use super::threads::{SATB_CAPACITY, TH_SATB_SLOTS, TH_SATB_TOP, TH_SELF};
 /// Jump to `skip` unless the lane of the referent's generation (V2 =
 /// payload offset, preserved) is active: a Young referent belongs to the
 /// Young lane and an Old one to the Old lane. Clobbers V0.
-fn unless_lane_active<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
+fn unless_lane_active<E: PortableAsm>(a: &mut E, g: &HeapGeometry, skip: E::TextLabel) {
     let old = a.create_text_label();
     let gated = a.create_text_label();
-    a.cmp_reg_imm32(R::V2, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, old);
     a.load_ptr_disp32(R::V0, R::V3, d(lane::YOUNG.active));
     a.jmp_label(gated);
@@ -29,11 +29,15 @@ fn unless_lane_active<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
 /// in the lane of its generation, or drop it when that lane is not
 /// active (it finished, was abandoned, or never started). Rearm a drained
 /// lane only if it has work. The caller holds the collector lock.
-pub(super) fn enqueue_barrier<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
+pub(super) fn enqueue_barrier<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    w: &WorkerLabels<E::TextLabel>,
+) {
     let known = a.create_text_label();
     let old = a.create_text_label();
-    unless_lane_active(a, known);
-    a.cmp_reg_imm32(R::V2, super::YOUNG_END as i32);
+    unless_lane_active(a, g, known);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, old);
     for (lane, mark_ref, next) in [
         (&lane::YOUNG, w.young_mark_ref, Some(old)),
@@ -57,18 +61,19 @@ pub(super) fn enqueue_barrier<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::Tex
 /// publishes before a rendezvous; the flush routes each entry by address.
 /// The caller holds the collector lock.
 pub(super) fn record_previous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
     let done = a.create_text_label();
-    unless_lane_active(a, done);
+    unless_lane_active(a, g, done);
     if !a.mutator_uses_tls() {
-        enqueue_barrier(a, w);
+        enqueue_barrier(a, g, w);
         a.bind_text_label(done);
         return;
     }
     let append = a.create_text_label();
-    test_mark(a, R::V2, R::V6, R::V7);
+    test_mark(a, g, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, done);
     a.load_mutator_word(R::V1, R::V3, 0, TH_SATB_TOP);
     a.cmp_reg_imm32(R::V1, SATB_CAPACITY);
@@ -94,6 +99,7 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
+    let g = &l.geo;
     a.bind_text_label(l.flush_satb);
     let Some(worker) = l.worker.as_ref().filter(|_| a.mutator_uses_tls()) else {
         a.bind_text_label(l.flush_satb_locked);
@@ -139,7 +145,7 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
     a.test_reg_reg(R::V11, R::V11);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V2, R::V10, 0);
-    enqueue_barrier(a, worker);
+    enqueue_barrier(a, g, worker);
     a.add_reg_imm32(R::V10, 8);
     a.sub_reg_imm8(R::V11, 1);
     a.jmp_label(next);

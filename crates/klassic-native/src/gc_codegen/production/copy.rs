@@ -11,13 +11,14 @@
 //! race or becomes a filler. Young publication advances the page top.
 //! Old promotions reserve from a common frontier and publish their state
 //! after the forwarding claim resolves.
+use super::HeapGeometry;
 use super::identity;
 use super::threads::{self, Word};
 use super::{
-    HEAP_BYTES, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES,
-    RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
-    RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC,
-    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
+    Labels, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
+    RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED,
+    RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED,
+    RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
 };
 use crate::gc_abi::{
     AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
@@ -204,7 +205,7 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.shr_reg_imm8(R::V1, 16);
     a.cmp_reg_imm32(R::V1, HEAP_PAGE as i32);
     a.jcc_label(C::Below, not_ref);
-    a.mov_imm64(R::V2, HEAP_BYTES);
+    a.mov_imm64(R::V2, l.geo.heap_bytes);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, heap);
     a.bind_text_label(not_ref);
@@ -238,6 +239,7 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// forward: V3 = runtime, V0 = non-null bits -> V0 = to-space bits.
 /// Clobbers every other caller-saved register.
 fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<E::TextLabel>) {
+    let g = &l.geo;
     let concurrent = l.worker.is_some();
     a.bind_text_label(c.entry);
     if c.kind == CopierKind::OldHelper {
@@ -248,7 +250,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     } else {
         require_moving(a, l);
     }
-    super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
+    super::starts::require(a, g, R::V1, R::V2, R::V7, l.fail);
     let copy = a.create_text_label();
     a.shr_reg_imm8(R::V0, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -262,7 +264,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     c.src.store(a, R::V0);
     c.desc.store(a, R::V1);
     if concurrent {
-        unmarked_check(a, c.unmarked);
+        unmarked_check(a, g, c.unmarked);
     }
     if c.kind == CopierKind::OldHelper {
         emit_promotion(a, l, c, concurrent);
@@ -281,7 +283,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, promote);
     a.jmp_label(copy_young);
     a.bind_text_label(young_only);
@@ -292,7 +294,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, promote);
     a.bind_text_label(age);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
@@ -314,7 +316,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     load_copy_low(a, R::V2);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, (super::HALF / 2) as i32);
+    a.cmp_reg_imm32(R::V2, (g.half / 2) as i32);
     a.jcc_label(C::Less, overflow);
     a.bind_text_label(copy_young);
     match c.kind {
@@ -327,7 +329,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.bind_text_label(overflow);
     a.jmp_label(promote);
     a.bind_text_label(claim);
-    emit_claim(a, c, concurrent, false);
+    emit_claim(a, g, c, concurrent, false);
 
     a.bind_text_label(promote);
     emit_promotion(a, l, c, concurrent);
@@ -339,6 +341,7 @@ fn emit_promotion<E: PortableAsm>(
     c: &Copier<E::TextLabel>,
     concurrent: bool,
 ) {
+    let g = &l.geo;
     if let Some(w) = &l.worker {
         let retry = a.create_text_label();
         let held = a.create_text_label();
@@ -367,7 +370,7 @@ fn emit_promotion<E: PortableAsm>(
     }
     c.src.load(a, R::V0);
     promote_copy(a, l, c, concurrent);
-    emit_claim(a, c, concurrent, concurrent);
+    emit_claim(a, g, c, concurrent, concurrent);
 }
 
 /// A stripe shares Old reservation ownership between concurrent promoters
@@ -394,14 +397,14 @@ fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
 /// lane did not reach (an invariant violation; it is still copied). A
 /// Young source is checked against the Young lane's cut, an Old one
 /// against the Old lane's. V0 = source payload address (preserved).
-fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
+fn unmarked_check<E: PortableAsm>(a: &mut E, g: &HeapGeometry, counter: usize) {
     let checked = a.create_text_label();
     let young = a.create_text_label();
     let gated = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, d(super::YOUNG_END as usize));
+    a.cmp_reg_imm32(R::V2, d(g.young_end as usize));
     a.jcc_label(C::Below, young);
     a.load_ptr_disp32(R::V1, R::V3, d(super::lane::OLD.valid));
     a.jmp_label(gated);
@@ -410,7 +413,7 @@ fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
     a.bind_text_label(gated);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, checked);
-    super::mark_bits::test(a, R::V2, R::V6, R::V7);
+    super::mark_bits::test(a, g, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, checked);
     bump(a, counter, R::V2);
     a.bind_text_label(checked);
@@ -547,6 +550,7 @@ fn promote_copy<E: PortableAsm>(
     c: &Copier<E::TextLabel>,
     concurrent: bool,
 ) {
+    let g = &l.geo;
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
     footprint(a, R::V2, R::V1);
     let reserved = a.create_text_label();
@@ -579,7 +583,7 @@ fn promote_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
     a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
-    a.add_reg_imm32(R::V9, OLD_HALF as i32);
+    a.add_reg_imm32(R::V9, g.old_half as i32);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, l.old_full);
     if concurrent {
@@ -621,9 +625,9 @@ fn promote_copy<E: PortableAsm>(
     a.add_reg_imm32(R::V7, DESCRIPTOR);
     a.atomic_store_release(R::V7, R::V2);
     c.new.load(a, R::V0);
-    super::old_reuse::record(a);
+    super::old_reuse::record(a, g);
     if l.discard_payload.is_some() {
-        super::starts::protect_old_header(a);
+        super::starts::protect_old_header(a, g);
     }
 }
 
@@ -648,13 +652,14 @@ fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
 /// answers the winner's bits.
 fn emit_claim<E: PortableAsm>(
     a: &mut E,
+    g: &HeapGeometry,
     c: &Copier<E::TextLabel>,
     concurrent: bool,
     promoted: bool,
 ) {
     let lost = concurrent.then(|| a.create_text_label());
     c.new.load(a, R::V0);
-    super::starts::publish(a, promoted);
+    super::starts::publish(a, g, promoted);
     c.new.load(a, R::V6);
     a.and_reg_imm32(R::V6, -0x10000);
     a.mov_imm64(R::V1, FWD16 as u64);
@@ -677,13 +682,13 @@ fn emit_claim<E: PortableAsm>(
     copy_done(a, c, promoted);
     if promoted {
         c.src.load(a, R::V0);
-        super::sparse_old::record_copy(a);
+        super::sparse_old::record_copy(a, g);
         promotion_unlock(a, c);
     }
     c.new.load(a, R::V0);
     if concurrent {
         c.src.load(a, R::V2);
-        super::mark::preserve_copy_mark(a, &super::lane::OLD);
+        super::mark::preserve_copy_mark(a, g, &super::lane::OLD);
     }
     if promoted {
         // A load barrier may already use the initialized payload, but
@@ -705,7 +710,7 @@ fn emit_claim<E: PortableAsm>(
         a.bind_text_label(lost);
         a.push_reg(R::V0);
         c.new.load(a, R::V0);
-        super::starts::unpublish(a, promoted);
+        super::starts::unpublish(a, g, promoted);
         a.pop_reg(R::V0);
         a.mov_reg_reg(R::V2, R::V0);
         c.new.load(a, R::V1);

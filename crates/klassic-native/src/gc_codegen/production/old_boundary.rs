@@ -33,8 +33,8 @@
 //! written there. Field reads race only with null-replacing stores; any
 //! other overwrite takes the same lock for its SATB record.
 use super::{
-    Labels, RT_BUDGET, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_NEXT_PAGE, RT_SPACE_BASE, RT_SPACE_END,
-    Runtime, YOUNG_END,
+    HeapGeometry, Labels, RT_BUDGET, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_NEXT_PAGE, RT_SPACE_BASE,
+    RT_SPACE_END, Runtime,
     copy::{DESCRIPTOR, HEADER, bump, footprint, load_copy_low, unless_forwarded},
     d,
     fields::field_offset,
@@ -119,7 +119,7 @@ pub(super) fn step<E: PortableAsm>(
 /// `old_boundary` (V3 = runtime, lock held, budget in `RT_BUDGET`):
 /// V0 = 1 once the walk is complete, 0 when the budget ran out. A later
 /// call resumes inside the same object. Clobbers V0, V1, V2, V6..V9.
-pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
+pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels<E::TextLabel>) {
     let object = a.create_text_label();
     let fields = a.create_text_label();
     let field_loop = a.create_text_label();
@@ -192,9 +192,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.load_ptr_disp32(R::V1, R::V3, d(OFFSET));
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V0, R::V7, HEADER);
-    field_offset(a, R::V0, R::V2, next_field);
+    field_offset(a, g, R::V0, R::V2, next_field);
     // Only Old referents are boundary roots of the Old lane.
-    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
     a.jcc_label(C::Below, next_field);
     a.call_label(w.mark_ref);
     a.bind_text_label(next_field);

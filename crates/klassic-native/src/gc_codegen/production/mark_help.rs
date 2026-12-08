@@ -3,7 +3,7 @@
 //! queue and both cursors. A bounded batch reads fields outside the lock
 //! and publishes its referents under the lock before releasing its lease.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARKED, RT_PHASE_OPEN, Runtime, d,
+    HeapGeometry, Labels, RT_HEAP_BASE, RT_MARKED, RT_PHASE_OPEN, Runtime, d,
     lane::{self, Lane},
     lea_rt, mark, store_rt_imm,
     worker::WorkerLabels,
@@ -57,7 +57,12 @@ pub(super) fn wait_for_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
 /// V3 = runtime. Return one if this worker made progress. The caller
 /// holds no lock. Clobbers caller-saved registers.
-pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>, lane: &Lane) {
+pub(super) fn emit<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    w: &WorkerLabels<E::TextLabel>,
+    lane: &Lane,
+) {
     let idle = a.create_text_label();
     let unlock_idle = a.create_text_label();
     let unlock_progress = a.create_text_label();
@@ -101,10 +106,10 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>, la
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, take_old);
-    mark::pop_young(a, lane, take_old);
+    mark::pop_young(a, g, lane, take_old);
     a.jmp_label(take_object);
     a.bind_text_label(take_old);
-    mark::pop_old(a, lane, unlock_idle);
+    mark::pop_old(a, g, lane, unlock_idle);
     a.bind_text_label(take_object);
     mark::object_fields(a, unlock_progress);
     a.store_ptr_disp32(R::V3, d(lane.helper_object), R::V2);
@@ -141,7 +146,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>, la
 
     a.bind_text_label(scan);
     a.atomic_load_acquire(R::V0, R::V7);
-    super::fields::field_offset(a, R::V0, R::V2, scalar);
+    super::fields::field_offset(a, g, R::V0, R::V2, scalar);
     a.jmp_label(buffer);
     a.bind_text_label(scalar);
     a.mov_imm64(R::V2, 0);
@@ -163,7 +168,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>, la
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, count_fields);
     a.load_ptr_disp32(R::V1, R::V3, d(lane.helper_object));
-    a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, count_fields);
     a.add_shared_word(R::V3, d(OLD_FIELDS_DURING_YOUNG), R::V0, R::V1);
     a.bind_text_label(count_fields);

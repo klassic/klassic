@@ -57,8 +57,8 @@
 //! `--gc-epoch-stress` starts every one of these just below its wrap point
 //! so that ordinary programs cross each wrap within a few collections.
 use super::{
-    HEAP_PAGE_BYTES, L, OLD_HALF, PAGES, RT_REMSET_EPOCH, RT_YOUNG_SCAN_EPOCH, RT_YOUNG_SCAN_TOP,
-    Runtime, YOUNG_END, YOUNG_SEMI_BYTES, copy::bump, d, lea_rt, store_rt_imm,
+    HEAP_PAGE_BYTES, HeapGeometry, RT_REMSET_EPOCH, RT_YOUNG_SCAN_EPOCH, Runtime, copy::bump, d,
+    lea_rt, store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -70,10 +70,6 @@ const U32_MAX: u64 = u32::MAX as u64;
 /// Bitmap words per Young semispace and per Old half (`mark_bits.rs`:
 /// one word per 512 heap bytes).
 const BITMAP_SHIFT: u8 = 9;
-const YOUNG_WORDS: u64 = YOUNG_SEMI_BYTES >> BITMAP_SHIFT;
-const OLD_WORDS: u64 = OLD_HALF >> BITMAP_SHIFT;
-const _: () = assert!(YOUNG_WORDS.is_power_of_two() && OLD_WORDS.is_power_of_two());
-const _: () = assert!(YOUNG_END == HEAP_PAGE_BYTES + 2 * YOUNG_SEMI_BYTES);
 
 /// Start values under `--gc-epoch-stress`. Each wraps within three
 /// advances (the inbound incarnation at its page's first retirement).
@@ -85,7 +81,7 @@ pub(super) const STRESS_INBOUND: u64 = U32_MAX;
 
 /// Startup under `--gc-epoch-stress` (V3 = runtime; clobbers V0, V1).
 /// Before any thread exists, so plain stores.
-pub(super) fn stress<E: PortableAsm>(a: &mut E) {
+pub(super) fn stress<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     store_rt_imm(a, RT_REMSET_EPOCH, STRESS_REMSET_EPOCH);
     for space in 0..4 {
         store_rt_imm(a, MARK_EPOCHS + space * 8, STRESS_MARK_EPOCH);
@@ -94,11 +90,11 @@ pub(super) fn stress<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, RT_YOUNG_SCAN_EPOCH, STRESS_SCAN_EPOCH);
     let each = a.create_text_label();
     a.push_reg(R::V2);
-    lea_rt(a, R::V1, L.old_inbound_epochs as usize);
+    lea_rt(a, R::V1, g.layout.old_inbound_epochs as usize);
     lea_rt(
         a,
         R::V2,
-        (L.old_inbound_epochs + super::OLD_MARK_PAGE_COUNT * 8) as usize,
+        (g.layout.old_inbound_epochs + g.old_pages * 8) as usize,
     );
     a.mov_imm64(R::V0, STRESS_INBOUND);
     a.bind_text_label(each);
@@ -134,14 +130,14 @@ pub(super) fn remset_at_wrap<E: PortableAsm>(a: &mut E, not_due: E::TextLabel) {
 /// `young_scan_epoch` advanced to V0 = 0: clear every page's frontier and
 /// restart at the first epoch. The caller holds the collector lock in a
 /// pause and no relocation scan is running. Clobbers V1; V0 = the epoch.
-pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E) {
+pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let each = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
     a.push_reg(R::V2);
-    lea_rt(a, R::V1, RT_YOUNG_SCAN_TOP);
-    lea_rt(a, R::V2, RT_YOUNG_SCAN_TOP + PAGES as usize * 8);
+    lea_rt(a, R::V1, g.layout.young_scan_top);
+    lea_rt(a, R::V2, g.layout.young_scan_top + g.pages as usize * 8);
     a.bind_text_label(each);
     // Under the collector lock with no scanner: a plain store.
     a.store_ptr_disp32(R::V1, 0, R::V0);
@@ -157,14 +153,14 @@ pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E) {
 /// Advance the mark epoch at address V2 (`mark_bits::advance`), wrapping
 /// from 2^32 - 1 to 1 after zeroing the space's bitmap words. Clobbers
 /// V0, V1.
-pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E) {
+pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let normal = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.mov_imm64(R::V1, U32_MAX);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, normal);
-    clear_space_bitmap(a);
+    clear_space_bitmap(a, g);
     bump(a, WRAPS, R::V0);
     a.mov_imm64(R::V0, 1);
     // Readers must see the zeroed words before the restarted epoch.
@@ -178,7 +174,7 @@ pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E) {
 
 /// Zero the bitmap words of the space whose epoch is at V2. Clobbers V0,
 /// V1; preserves the rest.
-fn clear_space_bitmap<E: PortableAsm>(a: &mut E) {
+fn clear_space_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let old = a.create_text_label();
     let words = a.create_text_label();
     let each = a.create_text_label();
@@ -192,19 +188,31 @@ fn clear_space_bitmap<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V7, R::V6);
     a.cmp_reg_imm32(R::V6, 2);
     a.jcc_label(C::AboveOrEqual, old);
-    a.shl_reg_imm8(R::V7, YOUNG_WORDS.trailing_zeros() as u8);
+    let young_words = g.young_semi_bytes >> BITMAP_SHIFT;
+    let old_words = g.old_half >> BITMAP_SHIFT;
+    debug_assert!(young_words.is_power_of_two());
+    a.shl_reg_imm8(R::V7, young_words.trailing_zeros() as u8);
     a.add_reg_imm32(R::V7, (HEAP_PAGE_BYTES >> BITMAP_SHIFT) as i32);
-    a.mov_imm64(R::V1, YOUNG_WORDS);
+    a.mov_imm64(R::V1, young_words);
     a.jmp_label(words);
     a.bind_text_label(old);
     a.sub_reg_imm32(R::V7, 2);
-    a.shl_reg_imm8(R::V7, OLD_WORDS.trailing_zeros() as u8);
-    a.add_reg_imm32(R::V7, (YOUNG_END >> BITMAP_SHIFT) as i32);
-    a.mov_imm64(R::V1, OLD_WORDS);
+    // V7 = 0 or 1: the Old half's first word.
+    if old_words.is_power_of_two() {
+        a.shl_reg_imm8(R::V7, old_words.trailing_zeros() as u8);
+    } else {
+        let first = a.create_text_label();
+        a.test_reg_reg(R::V7, R::V7);
+        a.jcc_label(C::Equal, first);
+        a.mov_imm64(R::V7, old_words);
+        a.bind_text_label(first);
+    }
+    a.add_reg_imm32(R::V7, (g.young_end >> BITMAP_SHIFT) as i32);
+    a.mov_imm64(R::V1, old_words);
     a.bind_text_label(words);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.add_reg_imm32(R::V7, d(L.mbits as usize));
+    a.add_reg_imm32(R::V7, d(g.layout.mbits as usize));
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(each);
     // A concurrent `mark_bits::set` CASes against whatever it read.
@@ -221,20 +229,22 @@ fn clear_space_bitmap<E: PortableAsm>(a: &mut E) {
 /// mutator parked, collector lock held; clobbers V0, V1, V2): at the wrap
 /// zero both per-Old-page tables and restart the tag, so the increment
 /// that follows yields 1.
-pub(super) fn mark_tag<E: PortableAsm>(a: &mut E) {
+pub(super) fn mark_tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let each = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(MARK_TAG));
     a.mov_imm64(R::V2, U32_MAX);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, done);
-    const _: () =
-        assert!(L.old_mark_span_ends == L.old_mark_pages + super::OLD_MARK_PAGE_COUNT * 8);
-    lea_rt(a, R::V1, L.old_mark_pages as usize);
+    debug_assert_eq!(
+        g.layout.old_mark_span_ends,
+        g.layout.old_mark_pages + g.old_pages * 8
+    );
+    lea_rt(a, R::V1, g.layout.old_mark_pages as usize);
     lea_rt(
         a,
         R::V2,
-        (L.old_mark_pages + 2 * super::OLD_MARK_PAGE_COUNT * 8) as usize,
+        (g.layout.old_mark_pages + 2 * g.old_pages * 8) as usize,
     );
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(each);
@@ -251,7 +261,7 @@ pub(super) fn mark_tag<E: PortableAsm>(a: &mut E) {
 /// V2 = an Old page's next holder incarnation (V1 = its address, both
 /// preserved). If it passed 2^32 - 1, mark every inbound row saturated
 /// and restart at 0. Mutators are parked. Clobbers V0.
-pub(super) fn inbound_incarnation<E: PortableAsm>(a: &mut E) {
+pub(super) fn inbound_incarnation<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let each = a.create_text_label();
     a.mov_imm64(R::V0, U32_MAX);
@@ -259,11 +269,11 @@ pub(super) fn inbound_incarnation<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::AboveOrEqual, done);
     a.push_reg(R::V6);
     a.push_reg(R::V7);
-    lea_rt(a, R::V6, L.old_inbound_rows as usize);
+    lea_rt(a, R::V6, g.layout.old_inbound_rows as usize);
     lea_rt(
         a,
         R::V7,
-        (L.old_inbound_rows + super::OLD_MARK_PAGE_COUNT * super::old_inbound::ROW_BYTES) as usize,
+        (g.layout.old_inbound_rows + g.old_pages * super::old_inbound::ROW_BYTES) as usize,
     );
     a.mov_imm64(R::V0, 1);
     a.bind_text_label(each);
