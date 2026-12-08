@@ -29,6 +29,10 @@ const TRIGGER_STEP: i32 = 8;
 const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
 const LATEST_TRIGGER: i32 = HALF as i32 / 2;
 const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
+pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
+pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
+const BACKGROUND_FLIPS: i32 = 2;
+pub(super) const ASSIST_BUDGET: u64 = 256;
 const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
@@ -506,6 +510,22 @@ pub(super) fn skip_if_already_started<E: PortableAsm>(a: &mut E, skip: E::TextLa
     a.jcc_label(C::Equal, skip);
 }
 
+/// The cycle gets two Young flips for background work. Once it has
+/// crossed those flips, give it a quantum before each subsequent flip.
+pub(super) fn unless_flip_assist_due<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
+    young_flips_since_start(a);
+    a.cmp_reg_imm32(R::V0, BACKGROUND_FLIPS);
+    a.jcc_label(C::Below, skip);
+}
+
+/// V0 = completed Young flips since starting the active trace.
+fn young_flips_since_start<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V0, 1);
+    a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
+    a.sub_reg_reg(R::V0, R::V1);
+}
+
 /// The slow allocator owns the registry gate. Take a separate rendezvous
 /// for a drained trace or the next bounded slice of its weak sweep.
 pub(super) fn try_finish<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
@@ -598,6 +618,13 @@ pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, done);
     super::store_rt_imm(a, super::RT_MARK_RELOC_CURSOR, 0);
     bump(a, super::RT_MARK_YOUNG_OVERLAPS, R::V0);
+    // The allocation path increments the collection count after the flip.
+    young_flips_since_start(a);
+    a.add_reg_imm32(R::V0, 1);
+    a.load_ptr_disp32(R::V1, R::V3, d(MAX_YOUNG_OVERLAPS));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.store_ptr_disp32(R::V3, d(MAX_YOUNG_OVERLAPS), R::V0);
     a.bind_text_label(done);
 }
 
@@ -853,6 +880,7 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     let empty = a.create_text_label();
     let paused = a.create_text_label();
     let stack = a.create_text_label();
+    let take_young = a.create_text_label();
     let take_object = a.create_text_label();
     let snapshot_done = a.create_text_label();
     a.bind_text_label(entry);
@@ -888,8 +916,12 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     super::scan::spend(a, paused);
-    pop_young(a, take_object);
-    pop_old(a, empty);
+    // The helper normally takes Young work first. Direct the primary
+    // and allocation-side assists to Old after the root snapshot.
+    pop_old(a, take_young);
+    a.jmp_label(take_object);
+    a.bind_text_label(take_young);
+    pop_young(a, empty);
     a.bind_text_label(take_object);
     a.store_ptr_disp32(R::V3, d(RT_M_OBJ), R::V2);
     object_fields(a, top);
@@ -966,12 +998,9 @@ fn push_object<E: PortableAsm>(a: &mut E, index: R, len: usize) {
     a.store_ptr_disp32(R::V3, d(len), R::V0);
 }
 
-/// Pop Young work into V2 when available, or fall through.
-pub(super) fn pop_young<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
-    let empty = a.create_text_label();
+/// Pop Young work into V2, or jump when the stack is empty.
+pub(super) fn pop_young<E: PortableAsm>(a: &mut E, empty: E::TextLabel) {
     pop_object(a, RT_MSTACK_LEN, empty);
-    a.jmp_label(found);
-    a.bind_text_label(empty);
 }
 
 /// Pop stable Old work into V2, or jump when the stack is empty.

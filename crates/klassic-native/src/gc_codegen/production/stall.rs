@@ -6,7 +6,8 @@
 //! collection also finishes marking before recycling Old addresses.
 //! The allocating thread does that work in bounded steps, each a short hold
 //! of the collector lock, before it opens the relocation pause; the worker
-//! keeps working in between. The whole wait is timed as one stall
+//! keeps working in between. A mark that spans several Young flips gets a
+//! tracing quantum before each subsequent flip. The wait is timed as one stall
 //! (`stalls`, `total_stall_ns`, `max_stall_ns` in `--gc-log`). With parallel
 //! mutators the final rendezvous is also counted in the pause histogram,
 //! so the stall and pause totals can overlap.
@@ -87,7 +88,15 @@ fn unless_pending<E: PortableAsm>(
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, target);
-        unless_full(a, target);
+        if before_flip {
+            let young = a.create_text_label();
+            unless_full(a, young);
+            a.jmp_label(pending);
+            a.bind_text_label(young);
+            super::mark::unless_flip_assist_due(a, target);
+        } else {
+            unless_full(a, target);
+        }
     } else {
         a.jmp_label(target);
     }
@@ -147,18 +156,37 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, before_f
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, finished);
-        // A Young flip can preserve the marker. Full relocation must
-        // complete the mark's use of existing Old addresses first.
-        unless_full(a, finished);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, finished);
-        a.mov_imm64(R::V0, STEP_OBJECTS);
+        // A Full flip needs the completed trace. A Young flip gives an
+        // overdue trace just one bounded turn while mutators still run.
+        if before_flip {
+            let young = a.create_text_label();
+            let trace = a.create_text_label();
+            unless_full(a, young);
+            a.mov_imm64(R::V0, STEP_OBJECTS);
+            a.jmp_label(trace);
+            a.bind_text_label(young);
+            super::mark::unless_flip_assist_due(a, finished);
+            super::copy::bump(a, super::mark::FLIP_ASSISTS, R::V0);
+            a.mov_imm64(R::V0, super::mark::ASSIST_BUDGET);
+            a.bind_text_label(trace);
+        } else {
+            unless_full(a, finished);
+            a.mov_imm64(R::V0, STEP_OBJECTS);
+        }
         a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
         a.call_label(w.mark_loop);
+        let unfinished = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, next);
+        a.jcc_label(C::Equal, unfinished);
         super::mark::complete(a);
+        a.jmp_label(finished);
+        a.bind_text_label(unfinished);
+        if before_flip {
+            unless_full(a, finished);
+        }
         a.jmp_label(next);
     } else {
         a.jmp_label(finished);

@@ -1127,6 +1127,102 @@ fn an_unfinished_old_mark_survives_a_young_collection() {
 }
 
 #[test]
+fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
+    fn probe(g: &mut NativeCodeGenerator, field: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, (field + 1) * 8, A);
+        h.alloc(1, 16, B);
+        h.store(Src::Raw(A), field as u32, Src::Raw(B), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+
+        // Run without background threads to model repeated flips while
+        // the workers are busy or descheduled.
+        h.mark_start();
+        h.mark_step(2);
+        for _ in 0..2 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
+        h.report("child_before_assist", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_two_flips", Counter::MarkFlipAssists);
+        emit_collection(h.g, &h.l);
+        h.report("child_after_assist", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_three_flips", Counter::MarkFlipAssists);
+        h.report_counter("mark_after_three_flips", Counter::MarkActive);
+        h.settle();
+        emit_collection(h.g, &h.l);
+        h.report("child_after_next_flip", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("assists_after_four_flips", Counter::MarkFlipAssists);
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.report_counter("max_overlaps", Counter::MarkMaxYoungOverlaps);
+        h.report_counter("full_collections", Counter::FullCollections);
+    }
+    for (field, assists) in [(1000, 1), (9000, 2)] {
+        let output = run(probe, field, false);
+        assert_eq!(output.get("old_holder"), 1);
+        assert_eq!(output.get("child_before_assist"), 0);
+        assert_eq!(output.get("assists_after_two_flips"), 0);
+        assert_eq!(output.get("assists_after_three_flips"), 1);
+        assert_eq!(output.get("child_after_assist"), 2 - assists);
+        assert_eq!(output.get("mark_after_three_flips"), assists - 1);
+        if assists == 2 {
+            assert_eq!(output.get("child_after_next_flip"), 1);
+        }
+        assert_eq!(output.get("assists_after_four_flips"), assists);
+        assert_eq!(output.get("overlaps"), assists + 1);
+        assert_eq!(output.get("max_overlaps"), assists + 1);
+        assert_eq!(output.get("full_collections"), 0);
+    }
+}
+
+#[test]
+fn the_primary_marker_prefers_old_work_when_both_queues_are_ready() {
+    const YOUNG_HOLDER: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(1, 16, B);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
+        h.alloc(2, 16, YOUNG_HOLDER);
+        h.alloc(1, 16, C);
+        h.store(Src::Raw(YOUNG_HOLDER), 0, Src::Raw(C), true);
+        h.root(YOUNG_HOLDER);
+
+        h.mark_start();
+        h.mark_step(2); // Both roots are queued.
+        h.mark_step(1); // Only one of their holders can be traced.
+        h.report("old_child_marked", |h| {
+            h.load_address(Src::Root(A), 0);
+            emit_marked(h.g);
+        });
+        h.report("young_child_marked", |h| h.marked(Src::Raw(C)));
+        h.drain_marks();
+        h.report("young_child_after_drain", |h| h.marked(Src::Raw(C)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("old_holder"), 1);
+    assert_eq!(output.get("old_child_marked"), 1);
+    assert_eq!(output.get("young_child_marked"), 0);
+    assert_eq!(output.get("young_child_after_drain"), 1);
+}
+
+#[test]
 fn a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion() {
     const QUEUED: u32 = 4;
     const QUEUED_CHILD: u32 = 5;

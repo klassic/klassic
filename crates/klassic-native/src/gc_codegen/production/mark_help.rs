@@ -103,7 +103,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, take_old);
-    mark::pop_young(a, take_object);
+    mark::pop_young(a, take_old);
+    a.jmp_label(take_object);
     a.bind_text_label(take_old);
     mark::pop_old(a, unlock_idle);
     a.bind_text_label(take_object);

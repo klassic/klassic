@@ -364,6 +364,8 @@ struct Runtime {
     old_pressure_mark_starts: u64,
     old_marks_finished_independently: u64,
     mark_young_overlaps: u64,
+    mark_max_young_overlaps: u64,
+    mark_flip_assists: u64,
     marked: u64,
     mark_drains: u64,
     unmarked: u64,

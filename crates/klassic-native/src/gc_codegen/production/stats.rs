@@ -68,6 +68,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             mark::INDEPENDENT_FINISHES,
         ),
         ("mark_young_overlaps", RT_MARK_YOUNG_OVERLAPS),
+        ("mark_max_young_overlaps", mark::MAX_YOUNG_OVERLAPS),
+        ("mark_flip_assists", mark::FLIP_ASSISTS),
         ("mark_trigger_pages", RT_MARK_TRIGGER_PAGES),
         ("marked", RT_MARKED),
         ("mark_drains", RT_MARK_DRAINS),
