@@ -39,11 +39,16 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.jcc_label(C::NotEqual, slow);
             a.jmp_label(fits);
             a.bind_text_label(idle);
-            for field in [RT_RC_STAGE, sparse_old::READY] {
+            for field in [RT_RC_STAGE, RT_MARK_DONE, sparse_old::READY] {
                 a.load_ptr_disp32(R::V0, R::V3, d(field));
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, slow);
             }
+            a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+            a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
+            a.jcc_label(C::Equal, slow);
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::NotEqual, fits);
             a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, fits);
@@ -51,7 +56,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, fits);
             mark::compare_trigger(a);
-            a.jcc_label(C::AboveOrEqual, slow);
+            a.jcc_label(C::Below, fits);
+            mark::skip_if_already_started(a, fits);
+            a.jmp_label(slow);
             a.bind_text_label(fits);
             threads::TLAB_TOP.load(a, R::V0);
             a.test_reg_reg(R::V0, R::V0);
@@ -78,6 +85,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.push_reg(R::V6);
     a.store_ptr_disp32(R::V3, d(RT_RC_PACE), R::V7);
     a.call_label(l.quantum);
+    mark::try_finish(a, l);
     if !stress {
         sparse_old::trigger(a, l);
     }

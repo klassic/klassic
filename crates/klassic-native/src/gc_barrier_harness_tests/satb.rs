@@ -266,7 +266,7 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
     const LARGE: u64 = HEAP_PAGE_BYTES * 2;
     const SMALL: u64 = 64;
     const HOLDER: u32 = 5;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut NativeCodeGenerator, validated: u64) {
         let mut h = H::begin(g);
         h.alloc(1, LARGE, A);
         h.report("hole", |h| h.value(Src::Raw(A)));
@@ -287,11 +287,18 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
         emit_collection(h.g, &h.l);
         h.settle();
         h.g.call_label(h.l.reclaim_all);
+        if validated != 0 {
+            h.mark_start();
+            h.drain_marks();
+            h.g.call_label(h.l.mark_finish);
+            h.g.call_label(h.l.reclaim_all);
+        }
         emit_collection(h.g, &h.l);
         h.g.call_label(h.l.lock);
         emit_scan_budget(h.g, u64::MAX);
         h.g.call_label(h.l.worker_cheney);
         h.g.call_label(h.l.unlock);
+        h.report("promoted_marked", |h| h.marked(Src::Root(B)));
         h.settle();
         h.g.call_label(h.l.reclaim_all);
 
@@ -323,8 +330,16 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
         });
     }
 
-    for discard in [false, true] {
-        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+    for (validated, discard) in [(0, false), (0, true), (1, false), (1, true)] {
+        let output = super::observe(super::run_configured(
+            probe, validated, false, true, discard,
+        ));
+        assert_eq!(
+            output.get("promoted_marked"),
+            validated as i64,
+            "{}",
+            output.text()
+        );
         assert_eq!(
             output.get("promoted"),
             output.get("hole") + (LARGE - SMALL) as i64,

@@ -6,16 +6,16 @@
 //! while the mutator runs. The previous reclamation job clears the bitmap.
 //! Objects allocated during marking are born marked. The SATB barrier
 //! records overwritten references, and mutators publish their batches
-//! before the relocation pause validates completed
-//! marks and abandons unfinished ones. A validated mark lets the collector
+//! before the mark-finish rendezvous validates a drained trace. The
+//! relocation rendezvous can also validate it. A validated mark lets the collector
 //! drop dead remembered-set entries and count copies of unmarked objects.
 //! Young relocation suspends unfinished marking and repairs its pending
 //! references before the marker resumes. A full flip ends the mark.
 use super::{
-    HALF, L, Labels, MSTACK_ENTRIES, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ,
-    RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS, RT_MARK_FINISHED_PAGES,
-    RT_MARK_TRIGGER_PAGES, RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN, RT_NEXT_PAGE, RT_PHASE_OPEN,
-    RT_SPACE_BASE, RT_WORKER_ALIVE, YOUNG_END,
+    HALF, L, Labels, MSTACK_ENTRIES, RT_COLLECTIONS, RT_HEAP_BASE, RT_LIT_MARK, RT_M_COUNT,
+    RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_DONE, RT_MARK_DRAINS,
+    RT_MARK_FINISHED_PAGES, RT_MARK_TRIGGER_PAGES, RT_MARK_VALID, RT_MARKED, RT_MSTACK_LEN,
+    RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE, RT_WORKER_ALIVE, YOUNG_END,
     copy::{DESCRIPTOR, HEADER, PAYLOAD, bump, footprint},
     d,
 };
@@ -27,21 +27,46 @@ use super::threads::{SATB_CAPACITY, TH_SATB_SLOTS, TH_SATB_TOP, TH_SELF};
 const TRIGGER_STEP: i32 = 8;
 const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
 const LATEST_TRIGGER: i32 = HALF as i32 / 2;
+const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
+pub(super) const CUT: usize = offset_of!(super::Runtime, mark_cut);
+pub(super) const CUT_SWEEP_PENDING: i8 = 1;
+const CUT_SWEPT: u64 = 2;
+pub(super) const INDEPENDENT_FINISHES: usize =
+    offset_of!(super::Runtime, old_marks_finished_independently);
+pub(super) const MAX_FINISH_NS: usize = offset_of!(super::Runtime, pause_max_mark_finish);
 
 /// Copy the mark of a relocated object. The destination can be in either
 /// generation. V2 is a source address and V0 is the destination reference.
 pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E) {
+    let tracing = a.create_text_label();
+    let mark = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, tracing);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_VALID));
+    a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
+    // A promotion can replace storage below the validated Old frontier.
+    // Keep the published replacement live for Old reclamation.
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, 16);
+    a.cmp_reg_imm32(R::V2, YOUNG_END as i32);
+    a.jcc_label(C::Below, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.jmp_label(mark);
+
+    a.bind_text_label(tracing);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
     test_mark(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::Equal, done);
-    a.push_reg(R::V0);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
+    a.bind_text_label(mark);
+    a.push_reg(R::V0);
     set_mark(a, R::V2, R::V6, R::V7);
     a.pop_reg(R::V0);
     a.bind_text_label(done);
@@ -305,16 +330,22 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.ret();
 }
 
-/// In `alloc_raw`, V0 = the new object's bits (preserved): while marking,
-/// a new object is born marked. Clobbers V1, V2, V6..V9.
+/// In `alloc_raw`, V0 = the new object's bits (preserved). A new object
+/// is born marked during tracing and while an independent snapshot waits
+/// for Young. Clobbers V1, V2, V6..V9.
 pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
     }
+    let mark = a.create_text_label();
     let skip = a.create_text_label();
     a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, mark);
+    a.load_ptr_disp32(R::V2, R::V3, d(CUT));
+    a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, skip);
+    a.bind_text_label(mark);
     a.push_reg(R::V0);
     a.push_reg(R::V0);
     a.mov_reg_reg(R::V2, R::V0);
@@ -340,6 +371,8 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for flag in [
         RT_PHASE_OPEN,
         RT_MARK_ACTIVE,
+        RT_MARK_VALID,
+        CUT,
         super::RT_RC_STAGE,
         super::sparse_old::READY,
     ] {
@@ -349,6 +382,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     compare_trigger(a);
     a.jcc_label(C::Below, skip);
+    skip_if_already_started(a, skip);
     a.call_label(w.mark_start);
     a.bind_text_label(skip);
 }
@@ -364,6 +398,52 @@ pub(super) fn compare_trigger<E: PortableAsm>(a: &mut E) {
     allocated_pages(a);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
     a.cmp_reg_reg(R::V0, R::V1);
+}
+
+/// Limit mark starts to one per Young allocation interval. An early
+/// validation can leave the allocation trigger exceeded for a long time.
+pub(super) fn skip_if_already_started<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V0, 1);
+    a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Equal, skip);
+}
+
+/// The slow allocator owns the registry gate. Take a separate rendezvous
+/// for a drained trace or the next bounded slice of its weak sweep.
+pub(super) fn try_finish<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let Some(w) = &l.worker else {
+        return;
+    };
+    let skip = a.create_text_label();
+    let finish = a.create_text_label();
+    for field in [RT_PHASE_OPEN, super::RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, skip);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, finish);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, skip);
+    a.bind_text_label(finish);
+    a.call_label(w.mark_finish);
+    a.bind_text_label(skip);
+}
+
+/// At a Young or Full flip, use the standalone snapshot until relocation
+/// closes. Objects allocated since its cutoff were born marked.
+pub(super) fn adopt_cut<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    super::store_rt_imm(a, CUT, 0);
+    super::store_rt_imm(a, RT_MARK_VALID, 1);
+    a.bind_text_label(done);
 }
 
 /// Publish completion with a sample of the Young allocation headroom.
@@ -505,6 +585,40 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
     emit_mark_loop(a, w.mark_loop, w.mark_ref);
     emit_mark_start(a, l, w.mark_start);
+    emit_mark_finish(a, l, w.mark_finish);
+}
+
+fn emit_mark_finish<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
+    let release = a.create_text_label();
+    let sweep = a.create_text_label();
+    a.bind_text_label(entry);
+    super::pause::begin(a, l);
+    super::threads::stop(a, l);
+    super::worker::lock(a, l);
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, sweep);
+    // Parked mutators published their SATB buffers before they acknowledged
+    // the rendezvous. Publishing this mutator's buffer can rearm tracing.
+    a.call_label(l.flush_satb_locked);
+    drain(a, false);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_VALID));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    super::store_rt_imm(a, RT_MARK_VALID, 0);
+    super::store_rt_imm(a, CUT, CUT_SWEEP_PENDING as u64);
+    bump(a, INDEPENDENT_FINISHES, R::V0);
+
+    a.bind_text_label(sweep);
+    super::weak::sweep_mark(a, release);
+    super::reclaim::open_mark_job(a);
+    super::store_rt_imm(a, CUT, CUT_SWEPT);
+    super::worker::request_work(a);
+    a.bind_text_label(release);
+    super::worker::unlock(a, l);
+    super::threads::start(a, l);
+    super::pause::end(a, l, MAX_FINISH_NS);
+    a.ret();
 }
 
 /// Mark an overwritten or weakly loaded reference. Rearm a drained
@@ -742,6 +856,9 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.store_ptr_disp32(R::V3, d(RT_MARK_ACTIVE), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V0);
     bump(a, RT_MARK_CYCLES, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
     // The root snapshot is not taken here: the cells live now, [1,
     // cell_sp], are marked by `mark_loop` while the mutator runs, and until
     // it has visited them all a cell that loses a reference marks it first

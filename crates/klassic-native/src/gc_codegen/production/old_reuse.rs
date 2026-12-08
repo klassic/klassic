@@ -88,6 +88,10 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
+pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
+    store_rt_imm(a, END, 0);
+}
+
 /// Run before reclaiming the mark bitmap. Each iteration inspects a single
 /// directory entry or clears part of one payload. The worker lock protects the job;
 /// allocations wait until the reclamation stage is idle to consume results.
@@ -283,6 +287,9 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
+    a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+    a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, miss);
     super::sparse_old::take(a, found);
     a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
@@ -367,6 +374,9 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, miss);
     }
+    a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+    a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, miss);
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
     a.mov_reg_reg(R::V9, R::V8);
     a.bind_text_label(scan);

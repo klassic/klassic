@@ -42,19 +42,21 @@ pub(super) const WEAK_ENTRIES: usize = 4096;
 /// epoch or a free entry's one-based next index.
 pub(super) const WEAK_WORDS: usize = 2;
 const GENERATION: i32 = 8;
-const RELOCATION_CURSOR: usize = offset_of!(super::Runtime, weak_relocation_cursor);
+const SWEEP_CURSOR: usize = offset_of!(super::Runtime, weak_sweep_cursor);
 const MARK_EPOCH: i32 = offset_of!(super::Runtime, weak_mark_epoch) as i32;
-const RELOCATION_QUANTUM: i32 = 128;
+const SWEEP_QUANTUM: i32 = 128;
+pub(super) const MARK_SWEEP_YIELDS: usize = offset_of!(super::Runtime, weak_mark_yields);
 
 pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
-    super::store_rt_imm(a, RELOCATION_CURSOR, 0);
+    super::store_rt_imm(a, SWEEP_CURSOR, 0);
 }
 
 /// Publish the weak liveness cutoff at mark validation, with the mutators
-/// stopped. The bitmap stays available through the relocation sweep.
+/// stopped. The bitmap stays available through the weak sweep.
 pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_CYCLES));
     a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
+    super::store_rt_imm(a, SWEEP_CURSOR, 0);
 }
 
 /// `entry = address of entry `index`` (`index` is clobbered).
@@ -92,14 +94,14 @@ fn clear<E: PortableAsm>(a: &mut E, entry: R) {
 /// non-null referent, and may clobber everything but V10, V11 and V3.
 fn each<E: PortableAsm>(
     a: &mut E,
-    resume: Option<E::TextLabel>,
+    resume: Option<(E::TextLabel, usize)>,
     body: impl FnOnce(&mut E, E::TextLabel),
 ) {
     let entries = a.create_text_label();
     let next = a.create_text_label();
     let done = a.create_text_label();
     if resume.is_some() {
-        a.load_ptr_disp32(R::V10, R::V3, d(RELOCATION_CURSOR));
+        a.load_ptr_disp32(R::V10, R::V3, d(SWEEP_CURSOR));
     } else {
         a.mov_imm64(R::V10, 0);
     }
@@ -107,14 +109,14 @@ fn each<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
-    if let Some(resume) = resume {
+    if let Some((resume, yields)) = resume {
         let visit = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(RELOCATION_CURSOR));
-        a.add_reg_imm32(R::V1, RELOCATION_QUANTUM);
+        a.load_ptr_disp32(R::V1, R::V3, d(SWEEP_CURSOR));
+        a.add_reg_imm32(R::V1, SWEEP_QUANTUM);
         a.cmp_reg_reg(R::V10, R::V1);
         a.jcc_label(C::Below, visit);
-        a.store_ptr_disp32(R::V3, d(RELOCATION_CURSOR), R::V10);
-        bump(a, offset_of!(super::Runtime, weak_relocation_yields), R::V0);
+        a.store_ptr_disp32(R::V3, d(SWEEP_CURSOR), R::V10);
+        bump(a, yields, R::V0);
         a.jmp_label(resume);
         a.bind_text_label(visit);
     }
@@ -175,6 +177,7 @@ fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
 /// still set (V3 = runtime): follow the objects that moved, drop the ones
 /// that did not. Clobbers the caller-saved registers.
 pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>) {
+    let resume = resume.map(|label| (label, offset_of!(super::Runtime, weak_relocation_yields)));
     each(a, resume, |a, next| {
         let moving = a.create_text_label();
         let dead = a.create_text_label();
@@ -199,6 +202,21 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, resume: Option<E::TextLabel>)
         a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V0, R::V1);
         a.store_ptr_disp32(R::V11, 0, R::V0);
+        a.jmp_label(next);
+        a.bind_text_label(dead);
+        clear(a, R::V11);
+    });
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
+}
+
+/// Retire weak handles rejected by a standalone mark. Every slice runs
+/// with mutators stopped. A relocation can restart the sweep and heal
+/// surviving handles if it opens before these slices finish.
+pub(super) fn sweep_mark<E: PortableAsm>(a: &mut E, resume: E::TextLabel) {
+    each(a, Some((resume, MARK_SWEEP_YIELDS)), |a, next| {
+        let dead = a.create_text_label();
+        admit(a, R::V11, dead);
         a.jmp_label(next);
         a.bind_text_label(dead);
         clear(a, R::V11);

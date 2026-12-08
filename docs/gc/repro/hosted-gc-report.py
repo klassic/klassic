@@ -79,11 +79,13 @@ def main():
             "young_collections": young,
             "full_collections": summary["full_collections"],
             "old_only_collections": summary.get("old_only_collections", 0),
+            "old_marks_finished_independently": summary["old_marks_finished_independently"],
             "mark_young_overlaps": summary["mark_young_overlaps"],
             "reclaim_worker_started": summary["reclaim_worker_started"],
             "reclaim_worker_pages": summary["reclaim_worker_pages"],
             "allocation_stalls": summary["stalls"],
             "max_stall_ns": summary["max_stall_ns"],
+            "max_mark_finish_ns": summary["max_mark_finish_ns"],
         })
         pauses += max(0, summary["global_stops"] - warmup)
         if pauses >= required:

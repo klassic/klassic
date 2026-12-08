@@ -47,6 +47,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("mutator_copies", RT_MUTATOR_COPIES),
         ("mutator_lost", RT_MUTATOR_LOST),
         ("mark_cycles", RT_MARK_CYCLES),
+        (
+            "old_marks_finished_independently",
+            mark::INDEPENDENT_FINISHES,
+        ),
         ("mark_young_overlaps", RT_MARK_YOUNG_OVERLAPS),
         ("mark_trigger_pages", RT_MARK_TRIGGER_PAGES),
         ("marked", RT_MARKED),
@@ -60,6 +64,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             "weak_relocation_yields",
             offset_of!(Runtime, weak_relocation_yields),
         ),
+        ("weak_mark_yields", weak::MARK_SWEEP_YIELDS),
         (
             "old_mark_start_pages",
             offset_of!(Runtime, old_mark_start_pages),
@@ -120,6 +125,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pause_le_1ms", RT_PAUSE_LE_1MS),
         ("pause_over_1ms", RT_PAUSE_OVER_1MS),
         ("max_mark_start_ns", RT_PAUSE_MAX_MARK_START),
+        ("max_mark_finish_ns", mark::MAX_FINISH_NS),
         ("max_relocate_ns", RT_PAUSE_MAX_RELOCATE),
         ("max_finish_ns", RT_PAUSE_MAX_FINISH),
         ("max_quantum_ns", RT_PAUSE_MAX_QUANTUM),

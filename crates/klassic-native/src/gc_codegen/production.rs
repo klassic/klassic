@@ -199,7 +199,8 @@ struct Runtime {
     weak_len: u64,
     weak_cleared: u64,
     weak_free: u64,
-    weak_relocation_cursor: u64,
+    weak_sweep_cursor: u64,
+    weak_mark_yields: u64,
     weak_relocation_yields: u64,
     weak_mark_epoch: u64,
     weak_write_lock: u64,
@@ -311,11 +312,17 @@ struct Runtime {
     mark_finished_pages: u64,
     mark_reloc_cursor: u64,
     mark_valid: u64,
+    /// A validated standalone snapshot surviving outside relocation.
+    /// One while weak entries are pending, two once swept.
+    mark_cut: u64,
+    /// Young/Full collection count at the last mark start, plus one.
+    mark_start_collection: u64,
     mstack_len: u64,
     m_obj: u64,
     m_field: u64,
     m_count: u64,
     mark_cycles: u64,
+    old_marks_finished_independently: u64,
     mark_young_overlaps: u64,
     marked: u64,
     mark_drains: u64,
@@ -325,6 +332,7 @@ struct Runtime {
     /// `--gc-log` pause accounting (`pause.rs`): the open pause's start,
     /// totals, a decade histogram and the longest pause of each kind.
     pause_start: u64,
+    pause_max_mark_finish: u64,
     pause_count: u64,
     pause_total: u64,
     pause_max: u64,

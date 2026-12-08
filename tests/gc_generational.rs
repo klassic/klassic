@@ -85,14 +85,13 @@ fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
         let value: u64 = value.parse().expect("unsigned counter");
         assert!(values.insert(key, value).is_none(), "duplicate field {key}");
     }
-    assert!(values["collections"] > 0, "{stderr}");
     assert!(values["pauses"] > 0, "{stderr}");
     assert!(values["min_pause_ns"] <= values["max_pause_ns"], "{stderr}");
     values
 }
 
 fn assert_json_gc_summary(stderr: &str) {
-    json_gc_summary(stderr);
+    assert!(json_gc_summary(stderr)["collections"] > 0, "{stderr}");
 }
 
 #[allow(dead_code)]
@@ -801,6 +800,71 @@ fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     }
 }
 
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn native_old_mark_retires_weak_handles_without_a_young_flip() {
+    let source = r#"
+enum Wrapped { case Text(value: String) }
+def doubles(input: String, n: Int): String =
+  if (n == 0) input else doubles(input + input, n - 1)
+def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
+def makeWeak(): Weak<String> = watch(Text(doubles("d", 19)))
+def churn(input: String, count: Int): Unit = {
+  mutable i = 0
+  while (i < count) { val part = input + input; i += length(part) / 16384 }
+}
+val strong = Text(doubles("s", 19))
+val live = watch(strong)
+mutable entries = 0
+while (entries < 140) {
+  val handle = watch(strong)
+  if (weakAlive(handle)) { entries += 1 } else { () }
+}
+val dead = makeWeak()
+println(weakAlive(dead))
+val seed = doubles("x", 13)
+churn(seed, 500)
+mutable rounds = 0
+while (rounds < 32) {
+  sleep(2)
+  churn(seed, 8)
+  rounds += 1
+}
+println(weakAlive(dead))
+println(length(weakGet(live, "")))
+println(length(strong match { case Text(value) => value }))
+"#;
+    let input = write_source("independent_old_mark", source);
+    let output = temp_path(
+        "independent_old_mark",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let built = build(&["--gc-log-format=json", "--gc-verify"], &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"true\nfalse\n524288\n524288\n", "{stderr}");
+    let gc = json_gc_summary(&stderr);
+    assert_eq!(gc["collections"], 0, "{gc:?}");
+    assert_eq!(gc["old_marks_finished_independently"], 1, "{gc:?}");
+    assert!(gc["old_objects"] >= 2, "{gc:?}");
+    assert_eq!(gc["weak_cleared"], 1, "{gc:?}");
+    assert!(gc["weak_mark_yields"] > 0, "{gc:?}");
+}
+
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows")
@@ -924,6 +988,14 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
+        assert!(
+            stats
+                .get("old_marks_finished_independently")
+                .copied()
+                .unwrap_or(0)
+                > 0,
+            "{mutators} mutators: {stats:?}"
+        );
         reclaimed_by_helper += stats["reclaim_worker_pages"];
         assert_eq!(
             stats["remset_epoch"],

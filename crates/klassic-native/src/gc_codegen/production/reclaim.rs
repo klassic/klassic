@@ -105,37 +105,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     a.bind_text_label(no_slots);
     a.store_ptr_disp32(R::V3, limit, R::V1);
-    // The mark bitmap, when a mark cycle used it (worker builds only).
-    let (cursor, limit) = pair(4);
-    a.mov_imm64(R::V1, 0);
-    if l.worker.is_some() {
-        let clean = a.create_text_label();
-        let whole = a.create_text_label();
-        let selected = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MBITS_DIRTY));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, clean);
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, whole);
-        // Preserve Old and to-space marks for the suspended cycle.
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-        a.add_reg_imm32(R::V0, 1);
-        a.shl_reg_imm8(R::V0, (MARK_WORDS_PER_PAGE * 8).trailing_zeros() as u8);
-        a.add_reg_reg(R::V0, R::V3);
-        a.add_reg_imm32(R::V0, L.mbits as i32);
-        a.mov_imm64(R::V1, HALF * MARK_WORDS_PER_PAGE);
-        a.jmp_label(selected);
-        a.bind_text_label(whole);
-        a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V1);
-        a.mov_reg_reg(R::V0, R::V3);
-        a.add_reg_imm32(R::V0, L.mbits as i32);
-        a.mov_imm64(R::V1, MBITS_WORDS);
-        a.bind_text_label(selected);
-        a.store_ptr_disp32(R::V3, cursor, R::V0);
-        a.bind_text_label(clean);
-    }
-    a.store_ptr_disp32(R::V3, limit, R::V1);
+    open_mark_bitmap_range(a, l);
     // Retire Old's published starts. Young's starts are reclaimed together
     // with the rest of each used page's metadata.
     let (cursor, limit) = pair(6);
@@ -165,6 +135,53 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_RC_STAGE), R::V0);
+}
+
+/// Select an Old page while Young keeps running. Preserve the bitmap for
+/// the next flip, which can also prepare reusable extents after dropping
+/// dead Young edges. Only relocation may retire their object starts.
+pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E) {
+    open_old_page_scan(a);
+    super::old_reuse::stop_preparing(a);
+    a.mov_imm64(R::V0, 0);
+    for index in MARK_BITMAP_STAGE as usize - 1..STAGES as usize {
+        a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
+    }
+    super::store_rt_imm(a, RT_RC_STAGE, MARK_BITMAP_STAGE as u64);
+}
+
+fn open_mark_bitmap_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    // The mark bitmap, when a mark cycle used it (worker builds only).
+    let (cursor, limit) = pair(MARK_BITMAP_STAGE as usize - 1);
+    a.mov_imm64(R::V1, 0);
+    if l.worker.is_some() {
+        let clean = a.create_text_label();
+        let whole = a.create_text_label();
+        let selected = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MBITS_DIRTY));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, clean);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, whole);
+        // Preserve Old and to-space marks for the suspended cycle.
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
+        a.add_reg_imm32(R::V0, 1);
+        a.shl_reg_imm8(R::V0, (MARK_WORDS_PER_PAGE * 8).trailing_zeros() as u8);
+        a.add_reg_reg(R::V0, R::V3);
+        a.add_reg_imm32(R::V0, L.mbits as i32);
+        a.mov_imm64(R::V1, HALF * MARK_WORDS_PER_PAGE);
+        a.jmp_label(selected);
+        a.bind_text_label(whole);
+        a.store_ptr_disp32(R::V3, d(super::RT_MBITS_DIRTY), R::V1);
+        a.mov_reg_reg(R::V0, R::V3);
+        a.add_reg_imm32(R::V0, L.mbits as i32);
+        a.mov_imm64(R::V1, MBITS_WORDS);
+        a.bind_text_label(selected);
+        a.store_ptr_disp32(R::V3, cursor, R::V0);
+        a.bind_text_label(clean);
+    }
+    a.store_ptr_disp32(R::V3, limit, R::V1);
 }
 
 fn open_young_ranges<E: PortableAsm>(a: &mut E) {
@@ -276,13 +293,17 @@ fn open_old_page_job<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_VALID));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
+    open_old_page_scan(a);
+    a.bind_text_label(done);
+}
+
+fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
-    a.bind_text_label(done);
 }
 
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the

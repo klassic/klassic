@@ -85,6 +85,43 @@ fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
 }
 
 #[test]
+fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, X);
+        h.root(X);
+        h.gc_until(2);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("holder_is_old", |h| h.is_old(Src::Root(X)));
+        h.repeat(384, |h| {
+            h.value(Src::Root(X));
+            h.g.call_label(h.l.weak_new);
+        });
+        h.mark_start();
+        h.drain_marks();
+        h.g.call_label(h.l.mark_finish);
+        h.report_counter("sweep_yielded", Counter::WeakMarkYields);
+        young(&mut h, Y, MAGIC_Y);
+        h.store(Src::Root(X), 0, Src::Raw(Y), true);
+        h.report_counter("pending_at_flip", Counter::MarkCut);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("adopted_cut", Counter::MarkCut);
+        h.report("retained", |h| h.deref_field(Src::Root(X), 0, 1));
+        h.report_counter("unmarked_copied", Counter::Unmarked);
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("holder_is_old"), 1);
+    assert_eq!(output.get("sweep_yielded"), 1);
+    assert_eq!(output.get("pending_at_flip"), 1);
+    assert_eq!(output.get("adopted_cut"), 0);
+    assert_eq!(output.get("retained"), MAGIC_Y as i64);
+    assert_eq!(output.get("unmarked_copied"), 0);
+}
+
+#[test]
 fn a_remembered_entry_from_the_wrong_epoch_fails_before_use() {
     use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
 

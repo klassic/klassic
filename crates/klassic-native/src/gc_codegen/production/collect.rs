@@ -114,6 +114,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
+    if l.worker.is_some() {
+        super::mark::adopt_cut(a);
+    }
     // Flip Old too if it cannot absorb the footprint of every occupied
     // source block in Young. Closing pages accounts their used bytes, so
     // page-tail slack need not be reserved for promotion.
@@ -259,6 +262,9 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
+    // The sparse page moves before Young can use this snapshot. Its saved
+    // starts govern the move, and phase close will clear the bitmap.
+    super::store_rt_imm(a, super::mark::CUT, 0);
     super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
     a.call_label(l.flush_remembered);
     // Old holders can move even though all their Young referents stay.
