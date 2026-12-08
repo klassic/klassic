@@ -35,14 +35,26 @@
 //! (`gc_abi::PhaseSnapshot::is_good`): a store fast path must route it to
 //! the slow path, or prove the new value needs no remembering.
 //!
-//! The masks are a function of `field_color`, the two lanes' `active` flags
-//! and `remset_epoch`. Every one of those changes in a rendezvous with all
-//! other mutators parked: lane starts (`mark.rs`, `young_lane.rs`), the
-//! Old mark finish, the Young flip, and the Old-only relocation open
-//! (`collect.rs`). Each calls `publish`, which recomputes them into the
+//! While a sparse Old page is evacuating (`sparse_old::LIMIT != 0`, from
+//! the relocation open to its close in `finish`) the load mask is
+//! `REMAP_MASK | 1`: every non-null managed load takes the slow path. An
+//! Old-only relocation keeps the remap color, and a combined flip installs
+//! the color of an earlier layout, so in both cases an Old->Old word into
+//! the evacuating page can carry the good remap color (`fields.rs`, load
+//! fast path). The store mask includes the load mask, so it widens too.
+//!
+//! The masks are a function of `field_color`, the two lanes' `active`
+//! flags, `remset_epoch` and whether a sparse move is open. Every one of
+//! those changes in a rendezvous with all other mutators parked: lane
+//! starts (`mark.rs`, `young_lane.rs`), the Old mark finish, the Young
+//! flip, the Old-only relocation open and the relocation close
+//! (`collect.rs`, `finish`, always called between `threads::stop` and
+//! `threads::start`). Each calls `publish`, which recomputes them into the
 //! runtime block and writes every thread record `[0, high)`. A parked or
 //! blocked mutator rereads its record only after the rendezvous releases
-//! it. Closing a relocation phase changes none of the inputs. A record's
+//! it, so the widening at a sparse open is seen before any mutator can
+//! load a word into the page, and the narrowing at the close only after
+//! every inbound slot has been healed. A record's
 //! masks are read only by its own mutator and written only by the stopping
 //! mutator while that one is parked (or blocked), or by its spawner before
 //! it starts. The spawner holds the registry gate, which excludes a
@@ -53,7 +65,7 @@
 //! (`threads::start`) and fails unless the runtime block, every live record
 //! and the current thread's own record (through its TLS path) agree.
 use super::{Labels, RT_FIELD_COLOR, RT_REMSET_EPOCH, RT_THREAD_HIGH, RT_THREADS, Runtime, d};
-use super::{lane, threads};
+use super::{lane, sparse_old, threads};
 use crate::gc_abi::{REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -114,6 +126,14 @@ fn compute<E: PortableAsm>(a: &mut E) {
     // The remap color is one of the REMAP_MASK bits, and bit 0 is clear.
     a.mov_imm64(R::V2, u64::from(REMAP_MASK) | 1);
     a.xor_reg_reg(R::V0, R::V2);
+    // A sparse Old page is evacuating: a word into it can carry the good
+    // remap color, so every remap color is bad until the phase closes.
+    let settled = a.create_text_label();
+    a.load_ptr_disp32(R::V2, R::V3, d(sparse_old::LIMIT));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, settled);
+    a.mov_imm64(R::V0, u64::from(REMAP_MASK) | 1);
+    a.bind_text_label(settled);
     a.or_reg_reg(R::V1, R::V0);
 }
 
@@ -205,9 +225,14 @@ pub(super) fn emit_verify<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
 /// The masks `compute` emits, as plain arithmetic.
 #[cfg(test)]
-pub(crate) fn expected(color: u64, young: bool, old: bool, epoch: u64) -> (u64, u64) {
+pub(crate) fn expected(color: u64, young: bool, old: bool, epoch: u64, sparse: bool) -> (u64, u64) {
     use crate::gc_abi::{OLD_MARK_MASK, YOUNG_MARK_MASK};
-    let load = (u64::from(REMAP_MASK) & !color) | 1;
+    let remap = if sparse {
+        u64::from(REMAP_MASK)
+    } else {
+        u64::from(REMAP_MASK) & !color
+    };
+    let load = remap | 1;
     let mut store = load;
     for (active, mask) in [(young, YOUNG_MARK_MASK), (old, OLD_MARK_MASK)] {
         if active {
@@ -226,7 +251,7 @@ mod tests {
     #[test]
     fn masks_pass_good_words_and_reject_stale_ones() {
         let color = 0x2000 | 0x200 | 0x400 | 0x30;
-        let (load, store) = expected(color, true, false, 1);
+        let (load, store) = expected(color, true, false, 1, false);
         assert_eq!(load, 0xd001);
         assert_eq!(store, 0xd001 | 0x100 | 0x10);
         let offset = 0x4_0000u64 << 16;
@@ -238,5 +263,11 @@ mod tests {
         assert_ne!((offset | 0x2000 | 0x100 | 0x400 | 0x20) & store, 0);
         assert_ne!((offset | 0x2000 | 0x200 | 0x400 | 0x30) & store, 0);
         assert_ne!(((0x1234u64 << 1) | 1) & load, 0, "external words fail");
+        // While a sparse Old page moves, every managed word is slow; null
+        // still passes.
+        let (sparse_load, sparse_store) = expected(color, true, false, 1, true);
+        assert_eq!(sparse_load, u64::from(crate::gc_abi::REMAP_MASK) | 1);
+        assert_eq!(sparse_store, store | sparse_load);
+        assert_ne!(certified & sparse_load, 0);
     }
 }

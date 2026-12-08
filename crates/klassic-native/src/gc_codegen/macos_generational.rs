@@ -269,13 +269,18 @@ impl Emitter {
 
     /// The heap-field load under the flag: x8 = field address, x0 = the
     /// loaded word on entry and the payload address on exit.
+    /// The inline fast path tests the word against this mutator's
+    /// `TH_LOAD_BAD` and decodes it; only a miss calls the wrapper around
+    /// `field_load` (`Assembler::emit_field_load_fast`).
     pub(super) fn emit_generational_field_load(&mut self) {
-        self.asm.ldr_imm(Reg::X0, Reg::X8, 0);
-        self.asm.atomic_fence();
+        let o = production::thread_offsets();
+        let check = self
+            .gen_labels()
+            .verify_heap
+            .then(|| self.check_trampoline_label());
         let wrapper = self.barrier_trampoline_label();
-        self.asm.push_frame_record();
-        self.asm.branch(wrapper, super::BranchKind::Link);
-        self.asm.pop_frame_record();
+        self.asm
+            .emit_field_load_fast(o.load_bad as u32, o.heap_base as u32, wrapper, check);
     }
 
     /// `emit_read_fd_to_string` under the flag (x0 = fd -> x0 = string).

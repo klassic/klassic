@@ -69,6 +69,8 @@ pub(crate) enum Counter {
     RemsetEpoch,
     LoadBad,
     StoreBad,
+    SparseLimit,
+    LoadRecolored,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -131,6 +133,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetEpoch => super::RT_REMSET_EPOCH,
         Counter::LoadBad => super::masks::RT_LOAD_BAD,
         Counter::StoreBad => super::masks::RT_STORE_BAD,
+        Counter::SparseLimit => super::sparse_old::LIMIT,
+        Counter::LoadRecolored => super::fields::RECOLORED,
     })
 }
 

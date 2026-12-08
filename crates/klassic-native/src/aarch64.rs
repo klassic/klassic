@@ -130,6 +130,9 @@ enum Reg {
     X12 = 12,
     /// Darwin syscall number register.
     X16 = 16,
+    /// Intra-procedure scratch: the `--gc-verify` load fast path keeps the
+    /// loaded word here (`emit_field_load_fast`). Never live elsewhere.
+    X17 = 17,
     /// Reserved (formerly the bump allocator's next/end pointers, which
     /// the garbage collector's `gc_alloc` and its `__DATA` cells replaced).
     #[allow(dead_code)]
@@ -1109,6 +1112,81 @@ impl Assembler {
     /// `ret`
     fn ret(&mut self) {
         self.word(0xd65f_03c0);
+    }
+
+    /// The generational heap-field load (completion plan step 2.3): x8 =
+    /// field address -> x0 = payload address or null. x28 is the current
+    /// mutator's thread record; `load_bad` and `heap_base` are its
+    /// `TH_LOAD_BAD` and `TH_HEAP_BASE` offsets. Clobbers x16 (and x17
+    /// under `--gc-verify`). A word that tests zero against the mask is
+    /// decoded inline; any other calls `slow`, the barrier wrapper around
+    /// `field_load` (`production/fields.rs` documents why a hit needs no
+    /// slow path):
+    ///
+    /// ```text
+    ///   ldr  x0, [x8]
+    ///   dmb  ish
+    ///   ldr  x16, [x28, #TH_LOAD_BAD]
+    ///   tst  x0, x16
+    ///   b.ne slow
+    ///   lsr  x0, x0, #16
+    ///   cbz  x0, decoded           ; null
+    ///   ldr  x16, [x28, #TH_HEAP_BASE]
+    ///   add  x0, x0, x16
+    /// decoded:
+    ///   b    done
+    /// slow:
+    ///   stp x29, x30, [sp, #-16]! ; bl slow ; ldp x29, x30, [sp], #16
+    /// done:
+    /// ```
+    ///
+    /// `check` (`--gc-verify`) is the wrapper around `field_load_check`,
+    /// called on every hit with x0 = the word and x1 = the inline result.
+    /// Returns the byte range of the hit path, `[start, slow)`.
+    fn emit_field_load_fast(
+        &mut self,
+        load_bad: u32,
+        heap_base: u32,
+        slow: Label,
+        check: Option<Label>,
+    ) -> std::ops::Range<usize> {
+        let start = self.code.len();
+        let miss = self.new_label();
+        let decoded = self.new_label();
+        let done = self.new_label();
+        self.ldr_imm(Reg::X0, Reg::X8, 0);
+        // Kept from the call-only barrier: orders the referent's reads
+        // after the reference's.
+        self.word(0xd503_3bbf); // dmb ish
+        self.ldr_imm(Reg::X16, Reg::X28, load_bad);
+        self.tst_reg(Reg::X0, Reg::X16);
+        self.branch(miss, BranchKind::Conditional(Cond::Ne));
+        if check.is_some() {
+            self.mov_reg(Reg::X17, Reg::X0);
+        }
+        // A managed payload offset is at least one page: zero is null.
+        self.lsr_imm(Reg::X0, Reg::X0, 16);
+        self.branch(decoded, BranchKind::CompareZero(Reg::X0));
+        self.ldr_imm(Reg::X16, Reg::X28, heap_base);
+        self.add_reg(Reg::X0, Reg::X0, Reg::X16);
+        self.bind(decoded);
+        if let Some(check) = check {
+            self.push(Reg::X1);
+            self.mov_reg(Reg::X1, Reg::X0);
+            self.mov_reg(Reg::X0, Reg::X17);
+            self.push_frame_record();
+            self.branch(check, BranchKind::Link);
+            self.pop_frame_record();
+            self.pop(Reg::X1);
+        }
+        self.branch(done, BranchKind::Unconditional);
+        let hit = start..self.code.len();
+        self.bind(miss);
+        self.push_frame_record();
+        self.branch(slow, BranchKind::Link);
+        self.pop_frame_record();
+        self.bind(done);
+        hit
     }
 }
 
@@ -2450,6 +2528,9 @@ struct Emitter {
     gc_barrier_trampoline_label: Option<Label>,
     gc_alloc_trampoline_label: Option<Label>,
     gc_store_trampoline_label: Option<Label>,
+    /// `--gc-verify`: the same wrapper around `field_load_check`, called
+    /// on every load fast-path hit.
+    gc_check_trampoline_label: Option<Label>,
     /// `__bss` cells for the GC shadow stack (base pointer, top index),
     /// shared by `reserve_gc_state` and the mutator's root pushes.
     shadow_stack_cells: Option<(DataLabel, DataLabel)>,
@@ -5585,6 +5666,18 @@ impl Emitter {
         }
     }
 
+    /// The same around `field_load_check` (`--gc-verify` only).
+    fn check_trampoline_label(&mut self) -> Label {
+        match self.gc_check_trampoline_label {
+            Some(label) => label,
+            None => {
+                let label = self.asm.new_label();
+                self.gc_check_trampoline_label = Some(label);
+                label
+            }
+        }
+    }
+
     /// The same for an allocation.
     fn alloc_trampoline_label(&mut self) -> Label {
         match self.gc_alloc_trampoline_label {
@@ -5644,6 +5737,24 @@ impl Emitter {
         }
         self.asm.pop_frame_record();
         self.asm.ret();
+
+        if self.gc_gen.is_some() && self.gen_labels().verify_heap {
+            let check = self.gen_labels().field_load_check;
+            // x0 = the word, x1 = the inline result (saved and restored
+            // unchanged by the list).
+            let wrapper = self.check_trampoline_label();
+            self.asm.bind(wrapper);
+            self.asm.push_frame_record();
+            for reg in BARRIER_SAVED {
+                self.asm.push(reg);
+            }
+            self.asm.branch(check, BranchKind::Link);
+            for reg in BARRIER_SAVED.into_iter().rev() {
+                self.asm.pop(reg);
+            }
+            self.asm.pop_frame_record();
+            self.asm.ret();
+        }
 
         let alloc_wrapper = self.alloc_trampoline_label();
         let alloc = self.gc_alloc_entry_label();
@@ -14695,6 +14806,30 @@ pub(super) fn gc_atomic_test_code(operation: crate::gc_atomic_tests::Operation) 
     asm.ret();
     asm.finish();
     asm.code
+}
+
+/// The load fast path alone (`Assembler::emit_field_load_fast`), followed
+/// by the bodies of its two call targets: the code, the hit range, and the
+/// offsets of the slow and check targets.
+#[cfg(test)]
+pub(super) fn gc_load_fast_test_code(
+    load_bad: u32,
+    heap_base: u32,
+    verify: bool,
+) -> (Vec<u8>, std::ops::Range<usize>, usize, usize) {
+    let mut asm = Assembler::default();
+    let slow = asm.new_label();
+    let check = asm.new_label();
+    let hit = asm.emit_field_load_fast(load_bad, heap_base, slow, verify.then_some(check));
+    asm.ret();
+    let slow_at = asm.code.len();
+    asm.bind(slow);
+    asm.ret();
+    let check_at = asm.code.len();
+    asm.bind(check);
+    asm.ret();
+    asm.finish();
+    (asm.code, hit, slow_at, check_at)
 }
 
 #[cfg(test)]

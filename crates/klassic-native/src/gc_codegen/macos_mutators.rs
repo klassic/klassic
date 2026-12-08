@@ -522,10 +522,12 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.str_imm(Reg::X0, Reg::X20, o.mark_snap as u32);
     a.str_imm(Reg::X0, Reg::X20, o.young_mark_snap as u32);
     // The registry gate excludes a rendezvous: the runtime's bad masks are
-    // current until the child is published.
+    // current until the child is published. The heap base is constant;
+    // the child's load fast path reads its own copy.
     for (field, current) in [
         (o.load_bad, o.runtime_load_bad),
         (o.store_bad, o.runtime_store_bad),
+        (o.heap_base, o.runtime_heap_base),
     ] {
         load(a, Reg::X0, Reg::X19, current);
         a.str_imm(Reg::X0, Reg::X20, field as u32);

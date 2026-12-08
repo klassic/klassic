@@ -365,6 +365,10 @@ pub(crate) struct Labels<T> {
     /// Heap-field load: V0 = reference bits -> V0 = payload address.
     /// Preserves every other register.
     pub field_load: T,
+    /// `--gc-verify` check of an inline fast-path hit (`fields.rs`): V0 =
+    /// word, V1 = the inline result, V10 = field address -> V0 = result.
+    /// Preserves every other register.
+    pub field_load_check: T,
     /// Heap-field store (legacy `gc_store_pointer` ABI): V7 = field
     /// address, V6 = payload address or null.
     pub field_store: T,
@@ -474,6 +478,7 @@ impl<T: Copy> Labels<T> {
             finish: create(),
             quantum: create(),
             field_load: create(),
+            field_load_check: create(),
             field_store: backend.field_store,
             flush_remembered: create(),
             flush_satb: create(),

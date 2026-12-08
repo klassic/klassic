@@ -19,6 +19,7 @@ pub(super) fn report_masks(h: &mut H<'_>, name: &str) {
         ("epoch", Counter::RemsetEpoch),
         ("young", Counter::YoungMarkActive),
         ("old", Counter::MarkActive),
+        ("sparse", Counter::SparseLimit),
         ("rt_load", Counter::LoadBad),
         ("rt_store", Counter::StoreBad),
     ] {
@@ -40,6 +41,7 @@ pub(super) fn assert_masks(output: &Observed, name: &str) -> (u64, u64) {
         get("young") != 0,
         get("old") != 0,
         get("epoch"),
+        get("sparse") != 0,
     );
     let text = output.text();
     assert_eq!(
@@ -134,4 +136,59 @@ fn bad_masks_follow_each_color_change() {
     assert_ne!(word("certified") & flip.0, 0, "{text}");
     assert_eq!(word("healed") & closed.0, 0, "{text}");
     assert_ne!(word("healed"), word("certified"), "{text}");
+}
+
+/// Step 2.3: an Old->Old slot is never rewritten by a Young flip, so after
+/// the flip it keeps a stale remap color and every load of it would miss
+/// the inline fast path. The settled slow path installs the good remap
+/// color with a CAS (offset, mark and remembered bits unchanged), so the
+/// next load hits. A second load does not recolor again.
+#[test]
+fn settled_slow_load_recolors_a_stale_remap_word() {
+    const B: u32 = 2;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, HEAP_PAGE_BYTES, A);
+        h.alloc(2, HEAP_PAGE_BYTES, B);
+        h.root(A);
+        h.root(B);
+        h.report("a_old", |h| h.is_old(Src::Root(A)));
+        h.report("b_old", |h| h.is_old(Src::Root(B)));
+        h.store(Src::Root(A), 0, Src::Root(B), true);
+        h.report("before", |h| h.load(Src::Root(A), 0));
+        emit_collection(h.g, &h.l);
+        h.settle();
+        report_masks(&mut h, "closed");
+        h.report("stale", |h| h.load(Src::Root(A), 0));
+        h.report("loaded", |h| h.load_barriered(Src::Root(A), 0));
+        h.report("b", |h| h.value(Src::Root(B)));
+        h.report("recolored", |h| h.load(Src::Root(A), 0));
+        h.report_counter("recolors", Counter::LoadRecolored);
+        h.report("again", |h| h.load_barriered(Src::Root(A), 0));
+        h.report_counter("recolors_again", Counter::LoadRecolored);
+    }
+
+    let output = super::observe(super::run_output(probe, 0, false, true));
+    let text = output.text();
+    let word = |name: &str| output.get(name) as u64;
+    assert_eq!((word("a_old"), word("b_old")), (1, 1), "{text}");
+    let (load, _) = assert_masks(&output, "closed");
+    assert_eq!(word("before"), word("stale"), "not rewritten: {text}");
+    assert_ne!(word("stale") & load, 0, "the remap color is stale: {text}");
+    assert_eq!(
+        word("recolored") & load,
+        0,
+        "healed to the good color: {text}"
+    );
+    let remap = u64::from(crate::gc_abi::REMAP_MASK);
+    assert_eq!(
+        word("stale") & !remap,
+        word("recolored") & !remap,
+        "only the remap color changes: {text}"
+    );
+    assert_eq!(word("loaded"), word("b"), "{text}");
+    assert_eq!(word("again"), word("b"), "{text}");
+    assert_eq!(word("recolors"), 1, "{text}");
+    assert_eq!(word("recolors_again"), 1, "{text}");
 }

@@ -4,6 +4,8 @@ mod gc_atomic_tests;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod gc_barrier_harness_tests;
 mod gc_codegen;
+#[cfg(test)]
+mod gc_load_fast_tests;
 mod gc_model;
 #[cfg(test)]
 mod gc_windows_tests;
@@ -15183,9 +15185,8 @@ impl NativeCodeGenerator {
             // this same funnel must NOT strip (its high bits are data).
             self.asm.mov_reg_reg(Reg::R10, Reg::Rax); // field addr, for self-heal
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
-            if let Some(runtime) = &self.gc_gen {
-                let load = runtime.labels.field_load;
-                self.asm.call_label(load);
+            if self.gc_gen.is_some() {
+                self.emit_generational_field_load();
             } else {
                 let slow = self.gc_load_barrier_slow;
                 // Nothing to save: the slow routine keeps what this
@@ -41035,10 +41036,12 @@ impl NativeCodeGenerator {
         self.asm
             .store_ptr_disp32(Reg::R15, o.young_mark_snap, Reg::Rax);
         // The registry gate excludes a rendezvous: the runtime's bad masks
-        // are current until the child is published.
+        // are current until the child is published. The heap base is
+        // constant; the child's load fast path reads its own copy.
         for (field, current) in [
             (o.load_bad, o.runtime_load_bad),
             (o.store_bad, o.runtime_store_bad),
+            (o.heap_base, o.runtime_heap_base),
         ] {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
             self.asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
@@ -42550,6 +42553,35 @@ impl NativeCodeGenerator {
         self.store_value_slot(slot.offset, src, slot.value);
     }
 
+    /// The generational heap-field load barrier: Rax = the loaded word, R10
+    /// = the field address -> Rax = payload address or null; every other
+    /// register survives. Inline fast path, `field_load` slow path.
+    fn emit_generational_field_load(&mut self) {
+        let fast = self.load_fast();
+        self.asm.emit_field_load_fast(&fast);
+    }
+
+    fn load_fast(&self) -> LoadFast {
+        let runtime = self.gc_gen.as_ref().expect("generational runtime");
+        let o = gc_codegen::production::thread_offsets();
+        let record = match (self.is_windows, runtime.windows_tls) {
+            (false, _) => LoadRecord::Fs,
+            (true, Some(tls)) => LoadRecord::WindowsTeb(tls.index),
+            (true, None) => LoadRecord::Runtime(runtime.data.runtime),
+        };
+        LoadFast {
+            record,
+            load_bad: o.load_bad,
+            heap_base: o.heap_base,
+            threads: o.threads,
+            field_load: runtime.labels.field_load,
+            check: runtime
+                .labels
+                .verify_heap
+                .then_some(runtime.labels.field_load_check),
+        }
+    }
+
     /// Load a variable slot into `dst`; see `store_var_slot`.
     fn load_var_slot(&mut self, dst: Reg, slot: VarSlot) {
         if self.boxed_thread_vars.contains(&slot.id) {
@@ -42557,19 +42589,14 @@ impl NativeCodeGenerator {
                 slot.value,
                 NativeValue::HeapPointer | NativeValue::HeapString
             ) {
-                let load = self
-                    .gc_gen
-                    .as_ref()
-                    .expect("thread runtime")
-                    .labels
-                    .field_load;
+                assert!(self.gc_gen.is_some(), "thread runtime");
                 if dst != Reg::Rax {
                     self.asm.push_reg(Reg::Rax);
                 }
                 self.asm.push_reg(Reg::R10);
                 self.load_value_slot(Reg::R10, slot.offset, NativeValue::HeapPointer);
                 self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
-                self.asm.call_label(load);
+                self.emit_generational_field_load();
                 self.asm.pop_reg(Reg::R10);
                 if dst != Reg::Rax {
                     self.asm.mov_reg_reg(dst, Reg::Rax);
@@ -45183,6 +45210,41 @@ struct Assembler {
     relocs: Vec<Reloc>,
 }
 
+/// Where the x86 generational load fast path finds the current mutator's
+/// thread record (`production::threads`): its load bad mask and heap base.
+#[derive(Clone, Copy, Debug)]
+enum LoadRecord {
+    /// Linux: FS points at the record.
+    Fs,
+    /// Windows mutator builds: the record is the value of the TLS index
+    /// held in the cell, read straight from the TEB's `TlsSlots`
+    /// (`gs:[0x1480 + index * 8]`, what `TlsGetValue` returns for an index
+    /// below 64; startup rejects any other index). No call, no API.
+    WindowsTeb(DataLabel),
+    /// Single-mutator Windows builds: record 0 inside the runtime block,
+    /// whose address the cell holds.
+    Runtime(DataLabel),
+}
+
+/// What `Assembler::emit_field_load_fast` needs.
+#[derive(Clone, Copy, Debug)]
+struct LoadFast {
+    record: LoadRecord,
+    /// Record offsets of `TH_LOAD_BAD` and `TH_HEAP_BASE`, and the runtime
+    /// block offset of record 0.
+    load_bad: i32,
+    heap_base: i32,
+    threads: i32,
+    field_load: TextLabel,
+    /// `--gc-verify`: `field_load_check`, called on every hit.
+    check: Option<TextLabel>,
+}
+
+/// `TEB.TlsSlots` on x86-64 Windows.
+const WINDOWS_TEB_TLS_SLOTS: i32 = 0x1480;
+/// `TlsSlots` entries; a higher index lives in the expansion slots.
+const WINDOWS_TEB_TLS_SLOT_COUNT: u64 = 64;
+
 /// Data labels created while lowering managed code form the mutator's region.
 /// Some become shared when a later thread expression captures the binding.
 /// Reserve space for both address encodings and resolve those uses after
@@ -45567,6 +45629,124 @@ impl Assembler {
         self.byte((((reg as u8) & 7) << 3) | 4);
         self.byte(0x25); // absolute disp32 SIB, no base/index
         self.imm32(offset);
+    }
+
+    /// `op reg, qword [base + disp32]` for a two-operand ALU opcode whose
+    /// memory operand is the source (`0x85` test, `0x03` add).
+    fn alu_reg_mem_disp32(&mut self, opcode: u8, reg: Reg, base: Reg, disp: i32) {
+        self.rex_w(reg, base);
+        self.byte(opcode);
+        self.byte(0x80 | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
+        if (base as u8) & 7 == 4 {
+            self.byte(0x24);
+        }
+        self.imm32(disp);
+    }
+
+    /// `mov reg, gs:[reg * 8 + TlsSlots]`: `reg` holds a TLS index below
+    /// 64 and receives that slot of the current thread's TEB.
+    fn load_windows_tls_slot(&mut self, reg: Reg) {
+        let low = (reg as u8) & 7;
+        let high = ((reg as u8) >> 3) & 1;
+        self.byte(0x65); // GS segment: the TEB on x86-64 Windows
+        self.byte(0x48 | (high << 2) | (high << 1));
+        self.byte(0x8b);
+        self.byte((low << 3) | 4); // mod 00, SIB follows
+        self.byte(0xc0 | (low << 3) | 5); // scale 8, index reg, no base
+        self.imm32(WINDOWS_TEB_TLS_SLOTS);
+    }
+
+    /// The generational field load at an x86 site (completion plan step
+    /// 2.3): Rax = the loaded field word, R10 = the field address -> Rax =
+    /// payload address or null. Preserves every other register. A word
+    /// that tests zero against this thread's `TH_LOAD_BAD` is decoded
+    /// inline (`(word >> 16) + TH_HEAP_BASE`, null staying null); any
+    /// other word calls `field_load`, the slow path (`production/fields.rs`
+    /// documents why a hit needs no slow path). On Linux the hit path is
+    ///
+    /// ```text
+    ///   test rax, fs:[TH_LOAD_BAD]
+    ///   jnz  slow
+    ///   shr  rax, 16
+    ///   jz   decoded              ; null
+    ///   add  rax, fs:[TH_HEAP_BASE]
+    /// decoded:
+    ///   jmp  done
+    /// slow:
+    ///   call field_load
+    /// done:
+    /// ```
+    ///
+    /// and on Windows the record pointer is first loaded into R11, saved
+    /// around the sequence (TEB slot or runtime block, see `LoadRecord`).
+    /// Returns the byte range of the hit path, `[start, slow)`.
+    fn emit_field_load_fast(&mut self, fast: &LoadFast) -> std::ops::Range<usize> {
+        const RECORD: Reg = Reg::R11;
+        let start = self.text.len();
+        let slow = self.create_text_label();
+        let done = self.create_text_label();
+        let decoded = self.create_text_label();
+        let (load_bad, heap_base) = match fast.record {
+            LoadRecord::Runtime(_) => (fast.threads + fast.load_bad, fast.threads + fast.heap_base),
+            _ => (fast.load_bad, fast.heap_base),
+        };
+        let in_register = !matches!(fast.record, LoadRecord::Fs);
+        let restore = if in_register {
+            self.create_text_label()
+        } else {
+            slow
+        };
+        match fast.record {
+            LoadRecord::Fs => self.fs_u64(0x85, Reg::Rax, load_bad),
+            LoadRecord::WindowsTeb(index) => {
+                self.push_reg(RECORD);
+                self.mov_data_addr(RECORD, index);
+                self.load_u32_ptr_disp32(RECORD, RECORD, 0);
+                self.load_windows_tls_slot(RECORD);
+                self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, load_bad);
+            }
+            LoadRecord::Runtime(runtime) => {
+                self.push_reg(RECORD);
+                self.mov_data_addr(RECORD, runtime);
+                self.load_ptr_disp32(RECORD, RECORD, 0);
+                self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, load_bad);
+            }
+        }
+        self.jcc_label(Condition::NotEqual, restore);
+        if fast.check.is_some() {
+            self.push_reg(Reg::Rcx);
+            self.mov_reg_reg(Reg::Rcx, Reg::Rax);
+        }
+        // A managed payload offset is at least one page: zero is null.
+        self.shr_reg_imm8(Reg::Rax, 16);
+        self.jcc_label(Condition::Equal, decoded);
+        if in_register {
+            self.alu_reg_mem_disp32(0x03, Reg::Rax, RECORD, heap_base);
+        } else {
+            self.fs_u64(0x03, Reg::Rax, heap_base);
+        }
+        self.bind_text_label(decoded);
+        if let Some(check) = fast.check {
+            // field_load_check: V0 = the word, V1 = the inline result.
+            self.push_reg(Reg::Rax);
+            self.mov_reg_reg(Reg::Rax, Reg::Rcx);
+            self.pop_reg(Reg::Rcx);
+            self.call_label(check);
+            self.pop_reg(Reg::Rcx);
+        }
+        if in_register {
+            self.pop_reg(RECORD);
+        }
+        self.jmp_label(done);
+        let hit = start..self.text.len();
+        if in_register {
+            self.bind_text_label(restore);
+            self.pop_reg(RECORD);
+        }
+        self.bind_text_label(slow);
+        self.call_label(fast.field_load);
+        self.bind_text_label(done);
+        hit
     }
 
     fn call_reg(&mut self, target: Reg) {

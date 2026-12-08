@@ -197,9 +197,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
     super::weak::begin_relocation(a);
     super::fields::publish_field_color(a);
-    // The lanes were validated or abandoned above, and the remembered-set
-    // epoch advanced: every input of the bad masks is final.
-    super::masks::publish(a);
     // From-space ranges: exactly the objects this collection moves.
     let full_range = a.create_text_label();
     let ranges = a.create_text_label();
@@ -226,6 +223,10 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
     super::sparse_old::open(a, l, true);
+    // The lanes were validated or abandoned above, the remembered-set
+    // epoch advanced and a sparse move is decided: every input of the bad
+    // masks is final.
+    super::masks::publish(a);
     start_relocation(a, l);
     if l.worker.is_some() {
         super::store_rt_imm(a, super::mark_help::PAUSED, 0);
@@ -292,7 +293,8 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Re-register kept slots and discover moved holders' new slot addresses.
     super::remset::emit_flip(a);
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
-    // The remap color stays; the epoch and the Young lane changed.
+    // The remap color stays; the epoch and the Young lane changed, and the
+    // sparse move makes every remap color bad for loads (`masks.rs`).
     super::masks::publish(a);
     super::weak::begin_relocation(a);
     clear_scratch(a, l);
@@ -510,6 +512,10 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             a.store_ptr_disp32(R::V3, d(part), R::V0);
         }
     }
+    // A retired sparse move narrows the load mask again. Every inbound
+    // slot and weak handle has been resolved, and the caller has stopped
+    // the mutators, which reread their masks when released.
+    super::masks::publish(a);
     a.bind_text_label(closed);
     a.ret();
     if let Some(resume) = resume {

@@ -110,12 +110,17 @@ pub(super) const TH_YSNAP: i32 = TH_SATB_SLOTS + SATB_CAPACITY * 8;
 /// this one starts; read by this mutator.
 pub(super) const TH_LOAD_BAD: i32 = TH_YSNAP + 8;
 pub(super) const TH_STORE_BAD: i32 = TH_LOAD_BAD + 8;
+/// A copy of `Runtime::heap_base` (constant after startup), so the inline
+/// load fast path decodes a field word from the record alone
+/// (`fields::emit_field_load`). Written by `init_main` for record 0 and by
+/// the spawner before a new mutator starts.
+pub(super) const TH_HEAP_BASE: i32 = TH_STORE_BAD + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_STORE_BAD + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_HEAP_BASE + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -258,6 +263,9 @@ pub(crate) struct ThreadOffsets {
     pub store_bad: i32,
     pub runtime_load_bad: i32,
     pub runtime_store_bad: i32,
+    /// The record's heap base copy, and the runtime block's value.
+    pub heap_base: i32,
+    pub runtime_heap_base: i32,
     pub stack: i32,
     pub shadow: i32,
     pub shadow_top: i32,
@@ -299,6 +307,8 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         store_bad: TH_STORE_BAD,
         runtime_load_bad: d(super::masks::RT_LOAD_BAD),
         runtime_store_bad: d(super::masks::RT_STORE_BAD),
+        heap_base: TH_HEAP_BASE,
+        runtime_heap_base: d(super::RT_HEAP_BASE),
         stack: TH_STACK,
         shadow: TH_SHADOW,
         shadow_top: TH_SHADOW_TOP,
@@ -351,6 +361,8 @@ pub(super) fn init_main<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V1, TH_TOP, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_LIMIT));
     a.store_ptr_disp32(R::V1, TH_LIMIT, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_HEAP_BASE));
+    a.store_ptr_disp32(R::V1, TH_HEAP_BASE, R::V0);
 }
 
 pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
