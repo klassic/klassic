@@ -1,9 +1,10 @@
 //! Old page selection for background reclamation: the stage-5 page scan
-//! that picks a sparse relocation candidate, saves its object starts and
-//! discards dead payload pages. Split from `reclaim.rs`.
+//! that picks the sparse relocation candidates (`reloc_set.rs`), saves
+//! their object starts and discards dead payload pages. Split from
+//! `reclaim.rs`.
 use super::HeapGeometry;
 use super::reclaim::*;
-use super::{Labels, RT_HEAP_BASE, RT_RC_BUDGET, STARTS_WORDS, d};
+use super::{Labels, RT_HEAP_BASE, RT_RC_BUDGET, d, reloc_set};
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -34,6 +35,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
 /// plan, including one whose page walk has not begun. Clobbers V0.
 pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
     a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, d(reloc_set::COUNT), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
     a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
@@ -70,15 +72,15 @@ pub(super) fn snapshot_old_candidate<E: PortableAsm>(a: &mut E) {
     );
 }
 
-/// The selected page has no marked object crossing into or out of it, so
-/// the corresponding page in the mark bitmap names exactly its sources.
-/// The page and bytes fields are committed when OLD_END is cleared.
+/// No selected page has a marked object crossing into or out of it, so
+/// the corresponding page of the mark bitmap names exactly its sources.
+/// The table is committed when OLD_END is cleared.
 pub(super) fn save_old_candidate_starts<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_PAGE));
+    a.load_ptr_disp32(R::V0, R::V3, d(reloc_set::COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    super::mark_bits::snapshot_old_page(a, g, OLD_CANDIDATE_STARTS);
+    reloc_set::save(a, g);
     super::copy::bump(a, OLD_PAGE_CANDIDATES, R::V0);
     a.bind_text_label(done);
 }
@@ -91,32 +93,10 @@ pub(super) fn verify_old_candidate<E: PortableAsm>(
     fail: E::TextLabel,
 ) {
     let done = a.create_text_label();
-    let check = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V7, R::V3, d(OLD_CANDIDATE_PAGE));
-    a.test_reg_reg(R::V7, R::V7);
-    a.jcc_label(C::Equal, done);
-    a.shr_reg_imm8(R::V7, 7);
-    a.add_reg_reg(R::V7, R::V3);
-    a.add_reg_imm32(R::V7, g.layout.verify_starts as i32);
-    super::lea_rt(a, R::V8, OLD_CANDIDATE_STARTS);
-    a.mov_imm64(R::V2, STARTS_WORDS);
-    a.mov_imm64(R::V9, 0);
-    a.bind_text_label(check);
-    a.load_ptr_disp32(R::V0, R::V8, 0);
-    a.or_reg_reg(R::V9, R::V0);
-    a.load_ptr_disp32(R::V1, R::V7, 0);
-    a.and_reg_reg(R::V1, R::V0);
-    a.cmp_reg_reg(R::V1, R::V0);
-    a.jcc_label(C::NotEqual, fail);
-    a.add_reg_imm32(R::V7, 8);
-    a.add_reg_imm32(R::V8, 8);
-    a.sub_reg_imm8(R::V2, 1);
-    a.jcc_label(C::NotEqual, check);
-    a.test_reg_reg(R::V9, R::V9);
-    a.jcc_label(C::Equal, fail);
+    reloc_set::verify(a, g, fail);
     a.bind_text_label(done);
 }
 
@@ -199,31 +179,19 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.bind_text_label(idle);
 }
 
-/// Prefer a page whose storage can be retired, then minimize marked bytes.
-/// Keep a sparse page for diagnostics even when neither cut can be used.
+/// Offer a sparse page to the candidate table (`reloc_set.rs`), which
+/// prefers pages whose storage can be retired and then the fewest marked
+/// bytes. V0 says whether the page is recyclable.
 pub(super) fn consider_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.cmp_reg_imm32(R::V1, MAX_CANDIDATE_BYTES);
     a.jcc_label(C::Above, next);
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_BLOCKED));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, next);
-    let select = a.create_text_label();
     a.push_reg(R::V1);
     super::sparse_old::recyclable(a, g);
     a.pop_reg(R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::READY));
-    a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::Below, next);
-    a.jcc_label(C::Above, select);
-    a.load_ptr_disp32(R::V2, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, select);
-    a.cmp_reg_reg(R::V1, R::V2);
-    a.jcc_label(C::AboveOrEqual, next);
-    a.bind_text_label(select);
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V8);
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V1);
-    a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
+    reloc_set::consider(a, g, next);
 }
 
 /// Header pages, even those containing only dead objects, stay readable

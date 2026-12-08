@@ -224,7 +224,9 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Opt
             a.cmp_reg_reg(R::V7, R::V9);
             a.jcc_label(C::Below, moving);
         }
-        a.jmp_label(next);
+        // A page of the sparse relocation set (the set is still open).
+        super::reloc_set::member(a, g, R::V2, R::V7, next);
+        a.jmp_label(moving);
         a.bind_text_label(moving);
         a.load_ptr_disp32(R::V0, R::V6, DESCRIPTOR);
         unless_forwarded(a, R::V0, R::V1, dead);

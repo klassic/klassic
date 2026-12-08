@@ -46,6 +46,7 @@ mod old_reuse;
 mod pause;
 mod reclaim;
 mod reclaim_old;
+mod reloc_set;
 mod remset;
 mod remset_lease;
 mod remset_remap;
@@ -79,6 +80,8 @@ pub(crate) use worker::WorkerHooks;
 const CELLS_PER_PAGE: u64 = HEAP_PAGE_BYTES / 48;
 /// Object-start bitmap words per page (one bit per 16-byte granule).
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
+/// Old pages one sparse relocation can move (`reloc_set.rs`).
+const RELOC_PAGES: usize = 16;
 /// Distinct identity range per page (granules per page).
 const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 /// Frame root cells (LIFO) plus the allocation scratch root.

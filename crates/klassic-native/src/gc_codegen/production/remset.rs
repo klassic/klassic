@@ -383,7 +383,7 @@ fn scan_entry<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));
     a.sub_reg_reg(R::V2, R::V1);
     a.mov_reg_reg(R::V1, R::V2);
-    super::sparse_old::source_offset(a, active_holder);
+    super::sparse_old::source_offset(a, g, active_holder);
     super::remset_remap::remap(a, fwd, scan.slot, scan.observed, active_holder, next);
     a.bind_text_label(active_holder);
     a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));

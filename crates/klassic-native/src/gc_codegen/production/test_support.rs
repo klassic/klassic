@@ -51,6 +51,8 @@ pub(crate) enum Counter {
     OldSparseIndexedCycles,
     OldSparseIndexedSlots,
     OldOnlyCollections,
+    OldSparsePagesMovedMax,
+    OldSparseFree,
     OldHelperCopies,
     YoungHelperSurvivors,
     OldBoundaryPending,
@@ -122,6 +124,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
             std::mem::offset_of!(super::Runtime, old_sparse_indexed_slots)
         }
         Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
+        Counter::OldSparsePagesMovedMax => super::sparse_old::PAGES_MOVED_MAX,
+        Counter::OldSparseFree => super::sparse_old::FREE,
         Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
         Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
         Counter::OldBoundaryPending => super::old_boundary::PENDING,

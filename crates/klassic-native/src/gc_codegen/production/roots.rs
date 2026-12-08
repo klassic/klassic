@@ -198,7 +198,8 @@ pub(super) fn emit_roots<E: PortableAsm>(
         a.cmp_reg_reg(R::V2, R::V7);
         a.jcc_label(C::Below, hit);
     }
-    a.jmp_label(settled);
+    // ... or a page of an open sparse relocation set.
+    super::reloc_set::member(a, g, R::V1, R::V2, settled);
     a.bind_text_label(hit);
     a.push_reg(R::V0);
     a.push_reg(R::V10);

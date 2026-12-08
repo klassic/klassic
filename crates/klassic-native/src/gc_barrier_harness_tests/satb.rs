@@ -905,6 +905,8 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         collect(&mut h);
         h.store(Src::Root(HOLDER), 1, Src::Root(SOURCE), true);
         if mode == 2 {
+            // A saturated inbound row keeps its page out of every
+            // relocation set: nothing moves.
             for field in 2..160 {
                 h.store(Src::Root(HOLDER), field, Src::Root(SOURCE), true);
             }
@@ -912,13 +914,14 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.store(Src::Raw(DEAD_HOLDER), 0, Src::Root(FILLER), true);
         h.pop_root();
         if mode == 3 {
+            // SECOND's page stays dense until its filler dies after the
+            // first move, so only the second cycle moves it.
             h.alloc(2, 16, SECOND);
             h.root(SECOND);
             h.alloc(1, PAGE - 2 * HEADER - 16, SECOND_FILLER);
-            h.root(SECOND_FILLER);
+            h.store(Src::Root(SECOND), 0, Src::Raw(SECOND_FILLER), true);
             collect(&mut h);
             collect(&mut h);
-            h.pop_root();
             h.store(Src::Root(SOURCE), 1, Src::Root(SECOND), true);
         }
         h.alloc(2, PAGE, BOUNDARY);
@@ -1046,6 +1049,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             // This address used to be SOURCE.field[1]. It now belongs
             // to a RawBytes object and happens to contain pointer bits.
             h.g.store_ptr_disp32(R::V7, 8, R::V0);
+            h.store(Src::Root(SECOND), 0, Src::Null, true);
             h.mark_start();
             h.drain_marks();
             collect(&mut h);
@@ -1070,13 +1074,22 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     for mode in 0..5 {
         for discard in [false, true] {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
-            assert!(output.get("candidate") > 0, "{}", output.text());
-            assert_ne!(
-                output.get("before"),
-                output.get("after"),
-                "{}",
-                output.text()
-            );
+            if mode == 2 {
+                assert_eq!(output.get("candidate"), 0, "{}", output.text());
+                assert_eq!(output.get("before"), output.get("after"));
+            } else {
+                assert!(output.get("candidate") > 0, "{}", output.text());
+                assert_ne!(
+                    output.get("before"),
+                    output.get("after"),
+                    "{}",
+                    output.text()
+                );
+                assert_eq!(
+                    output.get("replacement"),
+                    output.get("old_holder") + (4 * PAGE) as i64
+                );
+            }
             assert_eq!(
                 output.get("after"),
                 output.get("during"),
@@ -1095,12 +1108,11 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             assert_eq!(output.get("old_edge"), 1);
             assert_eq!(output.get("late_edge"), 1);
             assert_eq!(output.get("young_edge"), 1);
-            assert_eq!(output.get("dead_edge"), 0);
+            if mode != 2 {
+                // The move repaired the dead holder's slot.
+                assert_eq!(output.get("dead_edge"), 0);
+            }
             assert_eq!(output.get("child_value"), 83);
-            assert_eq!(
-                output.get("replacement"),
-                output.get("old_holder") + (4 * PAGE) as i64
-            );
             assert_eq!(output.get("full"), 0);
             let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
             assert_eq!(output.get("indexed"), cycles, "{}", output.text());

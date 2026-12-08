@@ -45,12 +45,12 @@ pub(super) const OLD_SCAN_STAGE: i8 = 5;
 pub(super) const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
 pub(super) const OLD_END: usize = offset_of!(super::Runtime, rc_old_end);
 pub(super) const OLD_LIVE_END: usize = offset_of!(super::Runtime, rc_old_live_end);
-pub(super) const OLD_CANDIDATE_PAGE: usize = offset_of!(super::Runtime, old_candidate_page);
-pub(super) const OLD_CANDIDATE_LIVE_BYTES: usize =
-    offset_of!(super::Runtime, old_candidate_live_bytes);
+/// The first (sparsest) candidate (`reloc_set.rs`).
+pub(super) const OLD_CANDIDATE_PAGE: usize = super::reloc_set::PAGES;
+pub(super) const OLD_CANDIDATE_LIVE_BYTES: usize = super::reloc_set::LIVE;
 pub(super) const OLD_PAGE_CANDIDATES: usize = offset_of!(super::Runtime, old_page_candidates);
 pub(super) const OLD_CANDIDATE_BLOCKED: usize = offset_of!(super::Runtime, old_candidate_blocked);
-pub(super) const OLD_CANDIDATE_STARTS: usize = offset_of!(super::Runtime, old_candidate_starts);
+pub(super) const OLD_CANDIDATE_STARTS: usize = super::reloc_set::STARTS;
 pub(super) const MAX_CANDIDATE_BYTES: i32 = (HEAP_PAGE_BYTES / 4) as i32;
 
 pub(super) fn pair(index: usize) -> (i32, i32) {
@@ -214,9 +214,7 @@ fn open_inbound_range<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     );
     a.jmp_label(format);
     a.bind_text_label(sparse);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::RETIRED));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
+    super::sparse_old::retired_page(a, R::V0, R::V2, done);
     a.mov_imm64(R::V1, super::old_inbound::ROW_BYTES / 8);
     a.bind_text_label(format);
     super::old_inbound::row_address(a, g, R::V0);
@@ -231,9 +229,7 @@ fn open_sparse_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     for index in 7..10 {
         a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
     }
-    a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::RETIRED));
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, done);
+    super::sparse_old::retired_page(a, R::V2, R::V0, done);
     for (index, table, shift, words) in [
         (7, g.layout.object_starts, 7, STARTS_WORDS),
         (8, g.layout.rbits, 6, HEAP_PAGE_BYTES / (8 * 64)),
@@ -473,12 +469,24 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.add_reg_imm32(R::V0, 1);
     a.cmp_reg_imm32(R::V0, STAGES);
     a.jcc_label(C::LessEqual, set_stage);
+    // Each retired sparse page runs the per-page stages 8-11 (pairs 7-10)
+    // in turn. The pages become free together, for `sparse_old::take`.
     let no_retired = a.create_text_label();
+    let last_retired = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::RETIRED));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, no_retired);
+    a.sub_reg_imm8(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::RETIRED), R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, last_retired);
+    open_sparse_ranges(a, g);
+    open_inbound_range(a, g);
+    a.mov_imm64(R::V0, 8);
+    a.jmp_label(set_stage);
+    a.bind_text_label(last_retired);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LEN));
     a.store_ptr_disp32(R::V3, d(super::sparse_old::FREE), R::V1);
-    super::store_rt_imm(a, super::sparse_old::RETIRED, 0);
     a.bind_text_label(no_retired);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(set_stage);

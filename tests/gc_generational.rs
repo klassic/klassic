@@ -964,6 +964,85 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     }
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
+    use std::fmt::Write;
+
+    // As in the single-page test, a record allocated directly in Old holds
+    // the small strings, now one on each of three sparse pages (and the
+    // seeds of the second and third page).
+    const LINKS: [&str; 5] = ["keep", "more", "last", "seed_more", "seed_last"];
+    let extra_fields = 16_385;
+    let mut holder = String::from("enum OldHolder { case Wide(");
+    holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
+    for field in 0..extra_fields {
+        write!(holder, ", f{field}: Int").unwrap();
+    }
+    holder.push_str(") }\ndef hold(");
+    holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
+    holder.push_str("): OldHolder = Wide(");
+    holder.push_str(&LINKS.join(", "));
+    holder.push_str(&", 1".repeat(extra_fields));
+    holder.push_str(")\n");
+    for (index, link) in LINKS.iter().enumerate() {
+        let pattern = LINKS.map(|other| if other == *link { other } else { "_" });
+        writeln!(
+            holder,
+            "def kept{index}(holder: OldHolder): String = holder match {{ case Wide({}{}) => {link} }}",
+            pattern.join(", "),
+            ", _".repeat(extra_fields)
+        )
+        .unwrap();
+    }
+
+    // Each stage repeats the single-page layout: seed, live string, filler
+    // and temporary boxes fill one integral Old page.
+    let source = include_str!("gc_generational/sparse_old_pages.kl.in")
+        .replace("@HOLDER@", &holder)
+        .replace("@SEED@", &"s".repeat(8192))
+        .replace("@SEED_MORE@", &"t".repeat(8192))
+        .replace("@SEED_LAST@", &"u".repeat(8192))
+        .replace("@FILLER@", &"f".repeat(122644))
+        .replace("@FILLER_MORE@", &"g".repeat(122644))
+        .replace("@FILLER_LAST@", &"h".repeat(122644));
+    let expected = evaluate("sparse_old_pages_eval", &source);
+    let input = write_source("sparse_old_pages", &source);
+    let executable = temp_path(
+        "sparse_old_pages",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let built = build(
+        &["--gc-log-format=json", "--gc-verify"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{stderr}");
+    assert_eq!(
+        expected,
+        "196608000\n196608000\n196608000\n367932\n442368012\nkeepmorelast\n32768\n"
+    );
+    let gc = json_gc_summary(&stderr);
+    assert_eq!(gc["full_collections"], 0, "{gc:?}");
+    assert!(gc["old_pages_moved_max"] >= 3, "{gc:?}");
+    assert!(gc["old_sparse_moved_objects"] >= 6, "{gc:?}");
+    assert!(gc["old_sparse_indexed_slots"] > 0, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+}
+
 #[cfg(any(
     all(
         target_arch = "x86_64",
