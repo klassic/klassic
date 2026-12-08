@@ -1074,11 +1074,12 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     for mode in 0..5 {
         for discard in [false, true] {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            // A saturated page is still reported, as the walk's
+            // unopenable entry.
+            assert!(output.get("candidate") > 0, "{}", output.text());
             if mode == 2 {
-                assert_eq!(output.get("candidate"), 0, "{}", output.text());
                 assert_eq!(output.get("before"), output.get("after"));
             } else {
-                assert!(output.get("candidate") > 0, "{}", output.text());
                 assert_ne!(
                     output.get("before"),
                     output.get("after"),
