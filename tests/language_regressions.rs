@@ -2030,3 +2030,32 @@ fn nested_module_functions_inherit_definition_source_and_restore_the_caller() {
     );
     assert_eq!(error.diagnostic.call_name.as_deref(), Some("local"));
 }
+
+#[test]
+fn weak_handles_are_not_part_of_the_language() {
+    // Weak handles are a runtime-internal collector API, not a builtin.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            for (source, name) in [
+                (
+                    "val w = weakRef(1)
+w",
+                    "weakRef",
+                ),
+                ("weakAlive(1)", "weakAlive"),
+                ("weakGet(1, 2)", "weakGet"),
+            ] {
+                let error = evaluate_text("<expr>", source).expect_err(source);
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("undefined variable `{name}`")),
+                    "{source}: {error}"
+                );
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("weak builtins are rejected");
+}

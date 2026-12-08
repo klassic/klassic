@@ -655,12 +655,11 @@ def churn(part: String): Int = {
 "#;
     let source = format!(
         r#"{definitions}
-def abandoned(): Weak<Holder> = weakRef(Text(dbl("d", 23)))
+def abandoned(): Int = Text(dbl("d", 23)) match {{ case Text(bytes) => length(bytes) }}
 val keep = dbl("kept", 20)
 val dropped = abandoned()
 val part = dbl("x", 15)
 println(churn(part))
-println(weakAlive(dropped))
 println(keep == dbl("kept", 20))
 "#
     );
@@ -689,7 +688,7 @@ println(keep == dbl("kept", 20))
         (run.stdout, gc_stats(&stderr))
     };
     let (stdout, stats) = run_fixture(&source);
-    assert_eq!(stdout, b"150732800\nfalse\ntrue\n");
+    assert_eq!(stdout, b"150732800\ntrue\n");
     assert_eq!(stats["full_collections"], 0, "{stats:?}");
     if cfg!(target_os = "linux") {
         let discarded = stats["discarded_dead_old_bytes"];
@@ -725,14 +724,14 @@ assert(length(p0) + length(p1) + length(p2) + length(p3) + length(p4) + length(p
                 r#"val first = left + right
   val second = left + right
   assert(length(first) == length(second))
-  weakRef(Text(first))"#,
+  Text(first) match { case Text(bytes) => length(bytes) }"#,
                 "p5, p3",
                 "p5 + p4",
                 5_505_024,
             )
         } else {
             (
-                "weakRef(Text(left + right))",
+                "Text(left + right) match { case Text(bytes) => length(bytes) }",
                 "p6, p4",
                 "p6 + p4",
                 9_175_040,
@@ -740,13 +739,14 @@ assert(length(p0) + length(p1) + length(p2) + length(p3) + length(p4) + length(p
         };
         let program = format!(
             r#"{definitions}{backing_strings}
-def abandonHole(left: String, right: String): Weak<Holder> = {{
+def abandonHole(left: String, right: String): Int = {{
   {abandon}
 }}
 val hole = abandonHole({operands})
 val guard = p0 + p0
 println(churn(seed))
-println(weakAlive(hole))
+// Let background reclamation retire the dead extent before reuse.
+sleep(200)
 val replacement = {replacement}
 println(length(replacement))
 println(substring(replacement, 0, 4) == "pppp")
@@ -757,7 +757,7 @@ assert(length(guard) == 229376)
         let (stdout, stats) = run_fixture(&program);
         assert_eq!(
             stdout,
-            format!("150732800\n150732800\nfalse\n{expected_bytes}\ntrue\n").as_bytes()
+            format!("150732800\n150732800\n{expected_bytes}\ntrue\n").as_bytes()
         );
         assert_eq!(stats["full_collections"], 0, "{stats:?}");
         assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
@@ -771,11 +771,11 @@ assert(length(guard) == 229376)
     // once that tail has been trimmed.
     let tail = format!(
         r#"{definitions}{backing_strings}
-def abandonTail(left: String, right: String): Weak<Holder> = weakRef(Text(left + right))
+def abandonTail(left: String, right: String): Int = Text(left + right) match {{ case Text(bytes) => length(bytes) }}
 val pad = p5 + p4
 val released = abandonTail(p6, p4)
 println(churn(seed))
-println(weakAlive(released))
+sleep(200)
 val joined = keep + keep
 println(length(keep))
 println(length(joined))
@@ -785,10 +785,7 @@ assert(length(pad) == 5505024)
 "#
     );
     let (stdout, stats) = run_fixture(&tail);
-    assert_eq!(
-        stdout,
-        b"150732800\n150732800\nfalse\n14680064\n29360128\ntrue\n"
-    );
+    assert_eq!(stdout, b"150732800\n150732800\n14680064\n29360128\ntrue\n");
     assert!(stats["old_trimmed_bytes"] > 0, "{stats:?}");
     assert_eq!(stats["full_collections"], 0, "{stats:?}");
 }
@@ -846,85 +843,12 @@ fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn native_old_mark_retires_weak_handles_without_a_young_flip() {
-    let source = r#"
-enum Wrapped { case Text(value: String) }
-def doubles(input: String, n: Int): String =
-  if (n == 0) input else doubles(input + input, n - 1)
-def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
-def makeWeak(): Weak<String> = watch(Text(doubles("d", 19)))
-def churn(input: String, count: Int): Int = {
-  mutable i = 0
-  mutable bytes = 0
-  while (i < count) {
-    val part = input + input
-    bytes += length(part)
-    i += 1
-  }
-  bytes
-}
-val strong = Text(doubles("s", 19))
-val live = watch(strong)
-mutable entries = 0
-while (entries < 140) {
-  val handle = watch(strong)
-  assert(weakAlive(handle))
-  entries += 1
-}
-val dead = makeWeak()
-println(weakAlive(dead))
-val seed = doubles("x", 13)
-churn(seed, 500)
-mutable rounds = 0
-while (rounds < 32) {
-  sleep(2)
-  churn(seed, 8)
-  rounds += 1
-}
-println(weakAlive(dead))
-println(length(weakGet(live, "")))
-println(length(strong match { case Text(value) => value }))
-"#;
-    let input = write_source("independent_old_mark", source);
-    let output = temp_path(
-        "independent_old_mark",
-        if cfg!(windows) { "exe" } else { "bin" },
-    );
-    let built = build(&["--gc-log-format=json", "--gc-verify"], &input, &output);
-    let _ = fs::remove_file(input);
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
-    let _ = fs::remove_file(output);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"true\nfalse\n524288\n524288\n", "{stderr}");
-    let gc = json_gc_summary(&stderr);
-    assert_eq!(gc["collections"], 0, "{gc:?}");
-    assert_eq!(gc["old_marks_finished_independently"], 1, "{gc:?}");
-    assert!(gc["old_objects"] >= 2, "{gc:?}");
-    assert_eq!(gc["weak_cleared"], 1, "{gc:?}");
-    assert!(gc["weak_mark_yields"] > 0, "{gc:?}");
-}
-
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
-#[test]
 fn native_old_pressure_restarts_marks_below_young_trigger() {
     let source = r#"
 enum Wrapped { case Text(value: String) }
 def doubles(input: String, n: Int): String =
   if (n == 0) input else doubles(input + input, n - 1)
-def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
-def makeWeak(): Weak<String> = watch(Text(doubles("d", 19)))
+def makeDead(): Int = length(Text(doubles("d", 19)) match { case Text(value) => value })
 def spendOld(input: String, n: Int): Int = {
   mutable i = 0
   mutable bytes = 0
@@ -935,27 +859,23 @@ def spendOld(input: String, n: Int): Int = {
   }
   bytes
 }
-def stillAlive(w: Weak<String>, input: String): Bool = {
+def settle(input: String): Int = {
   mutable polls = 0
-  while (weakAlive(w) && polls < 100) {
+  while (polls < 100) {
     sleep(2)
     val tick = doubles(input, 7)
     assert(length(tick) == 128)
     polls += 1
   }
-  weakAlive(w)
+  polls
 }
 val strong = Text(doubles("s", 19))
-val live = watch(strong)
-val first = makeWeak()
-println(weakAlive(first))
+println(makeDead())
 println(spendOld("o", 3))
-println(stillAlive(first, "y"))
-val second = makeWeak()
-println(weakAlive(second))
+println(settle("y"))
+println(makeDead())
 println(spendOld("o", 2))
-println(stillAlive(second, "y"))
-println(length(weakGet(live, "")))
+println(settle("y"))
 println(length(strong match { case Text(value) => value }))
 "#;
     let input = write_source("old_pressure_marks", source);
@@ -975,7 +895,7 @@ println(length(strong match { case Text(value) => value }))
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(
-        run.stdout, b"true\n12582912\nfalse\ntrue\n8388608\nfalse\n524288\n524288\n",
+        run.stdout, b"524288\n12582912\n100\n524288\n8388608\n100\n524288\n",
         "{stderr}"
     );
     let gc = json_gc_summary(&stderr);
@@ -985,7 +905,6 @@ println(length(strong match { case Text(value) => value }))
     assert!(gc["allocated_bytes"] >= 32 * 1024 * 1024, "{gc:?}");
     assert!(gc["old_pressure_mark_starts"] >= 2, "{gc:?}");
     assert!(gc["old_marks_finished_independently"] >= 2, "{gc:?}");
-    assert_eq!(gc["weak_cleared"], 2, "{gc:?}");
 }
 
 #[cfg(all(
@@ -1032,10 +951,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     let _ = fs::remove_file(executable);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert_eq!(
-        run.stdout,
-        b"196608000\n122644\n442368004\ntrue\nkeep\n16384\n"
-    );
+    assert_eq!(run.stdout, b"196608000\n122644\n442368004\nkeep\n16384\n");
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
@@ -1132,7 +1048,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
-        assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\ntrue\nfalse\n");
+        assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\n");
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
         assert!(
@@ -1165,7 +1081,6 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["mark_young_overlaps"] > 0,
             "{mutators} mutators: {stats:?}"
         );
-        assert!(stats["weak_cleared"] > 0, "{mutators} mutators: {stats:?}");
         assert_eq!(
             stats["unmarked_copied"], 0,
             "{mutators} mutators: {stats:?}"
@@ -1342,57 +1257,6 @@ fn blocked_integer_output_does_not_hold_up_a_collection() {
         "println(1000000000000000000 + writes)",
         false,
     );
-}
-
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
-#[test]
-fn weak_handles_preserve_live_heap_strings_and_clear_dead_ones() {
-    let source = write_source(
-        "weak_heap_strings",
-        r#"
-enum Wrapped { case Text(value: String) }
-def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
-def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
-def temporary(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value + "x") }
-mutable n = 0
-while (n < 7) { n += 1 }
-val strong = Text(grow("s", n))
-val live = watch(strong)
-val dead = temporary(strong)
-while (n < 30) { assertResult(n + 1)(length(grow("s", n))); n += 1 }
-println(weakGet(live, "fallback"))
-println(strong match { case Text(value) => value })
-println(weakAlive(dead))
-println(weakGet(dead, "fallback"))
-"#,
-    );
-    let binary = temp_path(
-        "weak_heap_strings",
-        if cfg!(windows) { "exe" } else { "bin" },
-    );
-    let built = build(
-        &["--gc=generational", "--gc-stress", "--gc-log-format=json"],
-        &source,
-        &binary,
-    );
-    let _ = fs::remove_file(&source);
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let run = run_built(&binary, &[], Some(std::time::Duration::from_secs(30)));
-    let _ = fs::remove_file(&binary);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"sxxxxxxx\nsxxxxxxx\nfalse\nfallback\n");
-    assert_eq!(json_gc_summary(&stderr)["weak_cleared"], 1);
 }
 
 #[cfg(any(
@@ -1620,78 +1484,6 @@ printlnError("collected")
     feed.unwrap_or_else(|error| panic!("{error}: {line:?}"));
     assert!(output.status.success());
     assert_eq!(output.stdout, b"3\n");
-}
-
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
-#[test]
-fn parallel_relocation_sweeps_weak_handles_in_bounded_slices() {
-    let source = write_source(
-        "weak_slices",
-        r#"
-enum Tree { case Leaf(n: Int) }
-def value(t: Tree): Int = t match { case Leaf(n) => n }
-def transientLeaf(): Weak<Tree> = weakRef(Leaf(64))
-def make(n: Int): String = {
-    mutable bytes = "x"
-    mutable j = 0
-    while (j < n) { bytes = bytes + bytes; j += 1 }
-    bytes
-}
-mutable ready = false
-mutable finished = false
-thread(() => {
-    ready = true
-    while (!finished) { () }
-    ()
-})
-while (!ready) { () }
-val keeper = Leaf(32)
-val first = weakRef(keeper)
-mutable i = 0
-while (i < 260) {
-    weakRef(keeper)
-    i += 1
-}
-val transient = transientLeaf()
-val chunk = make(16)
-mutable total = 0
-i = 0
-while (i < 1500) {
-    total += length(chunk + "x")
-    if (i / 50 * 50 == i) {
-        assertResult(32)(value(weakGet(first, Leaf(-100))))
-    }
-    i += 1
-}
-println(total)
-println(weakAlive(first))
-println(weakAlive(transient))
-println(value(keeper))
-finished = true
-"#,
-    );
-    let binary = temp_path("weak_slices", if cfg!(windows) { "exe" } else { "bin" });
-    let result = build(&["--gc-log", "--gc-verify"], &source, &binary);
-    let _ = fs::remove_file(&source);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let run = run_built(&binary, &[], Some(std::time::Duration::from_secs(30)));
-    let _ = fs::remove_file(&binary);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"98305500\ntrue\nfalse\n32\n");
-    let stats = gc_stats(&stderr);
-    assert!(stats["weak_relocation_yields"] >= 2, "{stats:?}");
-    assert!(stats["weak_cleared"] > 0, "{stats:?}");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2477,7 +2269,3 @@ mod races;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_generational/threads.rs"]
 mod threads;
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[path = "gc_generational/weak.rs"]
-mod weak;

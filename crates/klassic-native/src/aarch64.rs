@@ -2662,13 +2662,10 @@ impl Emitter {
             return Ok(ValueType::Enum(shape));
         }
         // `Result<JsonStep, String>`: a generic enum applied to concrete types.
-        if let Some((head, arguments)) = split_type_arguments(bare) {
-            if head == "Weak" && arguments.len() == 1 {
-                return Ok(ValueType::Int);
-            }
-            if let Some(shape) = self.instantiate_generic_enum(head, &arguments, span) {
-                return Ok(ValueType::Enum(shape));
-            }
+        if let Some((head, arguments)) = split_type_arguments(bare)
+            && let Some(shape) = self.instantiate_generic_enum(head, &arguments, span)
+        {
+            return Ok(ValueType::Enum(shape));
         }
         // `List<X>` / `Set<X>` over anything nameable, not just the three
         // spellings written out below.
@@ -8054,71 +8051,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
-        if matches!(name, "weakRef" | "weakGet" | "weakAlive") && self.gc_gen.is_none() {
-            return Err(unsupported(
-                span,
-                "native weak handles without --gc=generational",
-            ));
-        }
         match (name, arguments.len()) {
-            ("weakRef", 1) => {
-                let ty = self.expression(&arguments[0])?;
-                if !matches!(
-                    ty,
-                    ValueType::Ptr
-                        | ValueType::Str
-                        | ValueType::LoweredEnum(_)
-                        | ValueType::Enum(_)
-                        | ValueType::Record(_)
-                ) {
-                    return Err(unsupported(span, "native weak handle to this type"));
-                }
-                let new = self.gen_labels().weak_new;
-                portable_asm::PortableAsm::call_label(&mut self.asm, new);
-                let made = self.asm.new_label();
-                self.asm.mov_imm64(Reg::X1, u64::MAX);
-                self.asm.cmp_reg(Reg::X0, Reg::X1);
-                self.asm.branch(made, BranchKind::Conditional(Cond::Ne));
-                self.asm
-                    .emit_write_rodata(STDERR_FD, b"weakRef: too many weak handles\n");
-                self.asm.emit_exit(1);
-                self.asm.bind(made);
-                Ok(Some(ValueType::Int))
-            }
-            ("weakGet", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Int {
-                    return Err(unsupported(span, "native weakGet for a non-handle"));
-                }
-                self.asm.push(Reg::X0);
-                let fallback = self.expression(&arguments[1])?;
-                if !matches!(
-                    fallback,
-                    ValueType::Ptr
-                        | ValueType::Str
-                        | ValueType::LoweredEnum(_)
-                        | ValueType::Enum(_)
-                        | ValueType::Record(_)
-                ) {
-                    return Err(unsupported(span, "native weakGet with this fallback type"));
-                }
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.asm.pop(Reg::X0);
-                let get = self.gen_labels().weak_get;
-                portable_asm::PortableAsm::call_label(&mut self.asm, get);
-                let alive = self.asm.new_label();
-                self.asm.branch(alive, BranchKind::CompareNonZero(Reg::X0));
-                self.asm.mov_reg(Reg::X0, Reg::X1);
-                self.asm.bind(alive);
-                Ok(Some(fallback))
-            }
-            ("weakAlive", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Int {
-                    return Err(unsupported(span, "native weakAlive for a non-handle"));
-                }
-                let alive = self.gen_labels().weak_alive;
-                portable_asm::PortableAsm::call_label(&mut self.asm, alive);
-                Ok(Some(ValueType::Bool))
-            }
             ("length", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "length of a non-string"));
@@ -11464,21 +11397,16 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     // `floor`/`int`/`ceil` are Int-valued here, like the
                     // evaluator's -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
-                    "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "weakRef"
-                    | "Map#size" | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd"
-                    | "Math#powInt" | "Math#sqrtInt" => {
+                    "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "Map#size"
+                    | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd" | "Math#powInt"
+                    | "Math#sqrtInt" => {
                         return Some(ValueType::Int);
                     }
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"
                     | "containsValue" | "Map#containsKey" | "Map#isEmpty" | "Map#containsValue"
                     | "Set#isEmpty" | "Set#contains" | "startsWith" | "endsWith"
-                    | "String#isInt" | "String#isDouble" | "weakAlive" => {
+                    | "String#isInt" | "String#isDouble" => {
                         return Some(ValueType::Bool);
-                    }
-                    "weakGet" => {
-                        return arguments.get(1).and_then(|fallback| {
-                            self.static_type_under(fallback, locals, depth + 1)
-                        });
                     }
                     "String#parseInt" => return Some(ValueType::Int),
                     // The set builders, so `std.set`'s extension methods can

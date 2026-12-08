@@ -719,11 +719,6 @@ impl TypeChecker {
                     Type::Enum(name, head_args) if head_args.is_empty() => {
                         return Type::Enum(name.clone(), args);
                     }
-                    // The type of weak handles (`weakRef`) has no
-                    // declaration to find.
-                    Type::Named(name) if name == "Weak" && args.len() == 1 => {
-                        return Type::Enum(name.clone(), args);
-                    }
                     Type::Named(name) if self.record_schemas.contains_key(name) => {
                         return Type::Record(name.clone(), args);
                     }
@@ -2805,25 +2800,6 @@ impl TypeChecker {
             "sleep".to_string(),
             false,
             Type::Function(vec![Type::Int], Box::new(Type::Unit)),
-        );
-        // Weak handles: `Weak<a>` is a nominal type without constructors,
-        // made by `weakRef` only.
-        let referent = self.fresh_var();
-        let weak = Type::Enum("Weak".to_string(), vec![referent.clone()]);
-        self.declare_poly(
-            "weakRef".to_string(),
-            false,
-            Type::Function(vec![referent.clone()], Box::new(weak.clone())),
-        );
-        self.declare_poly(
-            "weakGet".to_string(),
-            false,
-            Type::Function(vec![weak.clone(), referent.clone()], Box::new(referent)),
-        );
-        self.declare_poly(
-            "weakAlive".to_string(),
-            false,
-            Type::Function(vec![weak], Box::new(Type::Bool)),
         );
         self.declare_poly(
             "stopwatch".to_string(),

@@ -20,7 +20,6 @@ def age(seed: String): String = {
 }
 val seed = unwrap(Text("@SEED@"))
 val holder = hold(age(seed))
-val weak = weakRef(kept(holder))
 val retained = seed + seed
 mutable result = 0
 thread(() => { result = churn(seed, 8000) })
@@ -28,6 +27,5 @@ val count = churn(seed, 19000)
 while (result == 0) { sleep(1) }
 sleep(100)
 println(count + result + length(kept(holder)))
-println(weakAlive(weak))
 println(kept(holder))
 println(length(retained))

@@ -83,32 +83,6 @@ value, runs the body, and returns the elapsed milliseconds as an
 `Int`. The native code lowers to `clock_gettime(CLOCK_MONOTONIC)`
 (Windows target: `QueryPerformanceCounter` / `QueryPerformanceFrequency`).
 
-## Weak handles
-
-```kl
-enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
-
-val cache = weakRef(expensiveTree())          // Weak<Tree>
-// ...
-if (weakAlive(cache)) println("still there")
-val tree = weakGet(cache, Leaf(0))            // the tree, or Leaf(0)
-```
-
-`weakRef(x)` makes a handle of type `Weak<a>` that does not keep `x`
-alive. `weakGet(handle, fallback)` answers the referent while the
-collector has not reclaimed it and `fallback` afterwards;
-`weakAlive(handle)` asks without making the referent reachable again.
-
-- Native builds need `--gc=generational`; the referent and the fallback
-  must be heap objects (enum values and nominal records, not strings,
-  numbers or collection literals). At most 4096 referents can be weakly
-  held at once (`weakRef: too many weak handles`); a handle whose
-  referent died costs nothing.
-- A referent dies when a collection finds nothing else holding it, which
-  is some time after the last strong reference is gone. In the evaluator,
-  which has no collector, it never dies. Do not print a handle: its
-  representation differs between the two.
-
 ## Wall-clock time
 
 ```kl

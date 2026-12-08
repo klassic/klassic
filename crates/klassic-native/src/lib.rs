@@ -6928,8 +6928,6 @@ impl NativeCodeGenerator {
             | "printlnError"
             | "sleep"
             | "thread"
-            | "weakRef"
-            | "weakAlive"
             | "stopwatch"
             | "assert"
             | "toString"
@@ -6983,7 +6981,6 @@ impl NativeCodeGenerator {
             | "String#isDouble"
             | "Random#nextInt" => Some(1),
             "at"
-            | "weakGet"
             | "matches"
             | "split"
             | "startsWith"
@@ -8687,9 +8684,6 @@ impl NativeCodeGenerator {
             }
             "sleep" => self.compile_sleep(arguments, span),
             "thread" => self.compile_thread(arguments, span),
-            "weakRef" => self.compile_weak_ref(arguments, span),
-            "weakGet" => self.compile_weak_get(arguments, span),
-            "weakAlive" => self.compile_weak_alive(arguments, span),
             "stopwatch" => self.compile_stopwatch(arguments, span),
             "Time#nowMillis" => self.compile_time_now_millis(arguments, span),
             "Math#powInt" => self.compile_math_pow_int(arguments, span),
@@ -9956,9 +9950,6 @@ impl NativeCodeGenerator {
             }
             "sleep" => self.compile_sleep(arguments, span).map(Some),
             "thread" => self.compile_thread(arguments, span).map(Some),
-            "weakRef" => self.compile_weak_ref(arguments, span).map(Some),
-            "weakGet" => self.compile_weak_get(arguments, span).map(Some),
-            "weakAlive" => self.compile_weak_alive(arguments, span).map(Some),
             "stopwatch" => self.compile_stopwatch(arguments, span).map(Some),
             "Time#nowMillis" => self.compile_time_now_millis(arguments, span).map(Some),
             "Math#powInt" => self.compile_math_pow_int(arguments, span).map(Some),
@@ -15577,123 +15568,6 @@ impl NativeCodeGenerator {
             thread: queued_thread,
         });
         Ok(NativeValue::Unit)
-    }
-
-    /// The weak-handle entry points of `--gc=generational`; other
-    /// collectors have no weak table.
-    fn weak_labels(&self, span: Span) -> Result<(TextLabel, TextLabel, TextLabel), Diagnostic> {
-        self.gc_gen
-            .as_ref()
-            .map(|runtime| {
-                (
-                    runtime.labels.weak_new,
-                    runtime.labels.weak_get,
-                    runtime.labels.weak_alive,
-                )
-            })
-            .ok_or_else(|| unsupported(span, "native weak handles without --gc=generational"))
-    }
-
-    /// `weakRef(value)`: a handle that does not keep `value` alive.
-    fn compile_weak_ref(
-        &mut self,
-        arguments: &[Expr],
-        span: Span,
-    ) -> Result<NativeValue, Diagnostic> {
-        if arguments.len() != 1 {
-            return Err(Diagnostic::compile(
-                span,
-                format!("weakRef expects 1 argument but got {}", arguments.len()),
-            ));
-        }
-        let (new, _, _) = self.weak_labels(span)?;
-        if !matches!(
-            self.compile_expr(&arguments[0])?,
-            NativeValue::HeapPointer | NativeValue::HeapString
-        ) {
-            return Err(unsupported(
-                span,
-                "native weak handle to a value that is not a heap object",
-            ));
-        }
-        // The handle does not carry the referent's shape.
-        self.pending_enum_shape = None;
-        let made = self.asm.create_text_label();
-        self.asm.call_label(new);
-        self.asm.cmp_reg_imm8(Reg::Rax, -1);
-        self.asm.jcc_label(Condition::NotEqual, made);
-        self.emit_runtime_error(span, "weakRef: too many weak handles");
-        self.asm.bind_text_label(made);
-        Ok(NativeValue::Int)
-    }
-
-    /// `weakGet(handle, fallback)`: the referent while it is alive, else
-    /// `fallback`.
-    fn compile_weak_get(
-        &mut self,
-        arguments: &[Expr],
-        span: Span,
-    ) -> Result<NativeValue, Diagnostic> {
-        if arguments.len() != 2 {
-            return Err(Diagnostic::compile(
-                span,
-                format!("weakGet expects 2 arguments but got {}", arguments.len()),
-            ));
-        }
-        let (_, get, _) = self.weak_labels(span)?;
-        if self.compile_expr(&arguments[0])? != NativeValue::Int {
-            return Err(unsupported(span, "native weakGet for a non-handle"));
-        }
-        self.push_temp_reg(Reg::Rax);
-        // The fallback fixes the result's representation (and, for a
-        // generic enum, its shape, which stays pending for the caller).
-        let fallback = match self.compile_expr(&arguments[1])? {
-            value @ (NativeValue::HeapPointer | NativeValue::HeapString) => value,
-            NativeValue::StaticString { label, len } => {
-                self.emit_static_string_to_heap_string(label, len);
-                NativeValue::HeapString
-            }
-            NativeValue::RuntimeString { data, len } => {
-                self.emit_runtime_string_to_heap_string(data, len);
-                NativeValue::HeapString
-            }
-            _ => {
-                return Err(unsupported(
-                    span,
-                    "native weakGet with a fallback that is not a heap object",
-                ));
-            }
-        };
-        let alive = self.asm.create_text_label();
-        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
-        self.pop_temp_reg(Reg::Rax);
-        self.asm.call_label(get);
-        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.asm.jcc_label(Condition::NotEqual, alive);
-        self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
-        self.asm.bind_text_label(alive);
-        Ok(fallback)
-    }
-
-    /// `weakAlive(handle)`: whether the referent has not been collected.
-    /// Asking does not keep it alive.
-    fn compile_weak_alive(
-        &mut self,
-        arguments: &[Expr],
-        span: Span,
-    ) -> Result<NativeValue, Diagnostic> {
-        if arguments.len() != 1 {
-            return Err(Diagnostic::compile(
-                span,
-                format!("weakAlive expects 1 argument but got {}", arguments.len()),
-            ));
-        }
-        let (_, _, alive) = self.weak_labels(span)?;
-        if self.compile_expr(&arguments[0])? != NativeValue::Int {
-            return Err(unsupported(span, "native weakAlive for a non-handle"));
-        }
-        self.asm.call_label(alive);
-        Ok(NativeValue::Bool)
     }
 
     fn emit_queued_threads(&mut self) -> Result<(), Diagnostic> {
@@ -29285,9 +29159,6 @@ impl NativeCodeGenerator {
                 | "ToDo"
                 | "sleep"
                 | "thread"
-                | "weakRef"
-                | "weakGet"
-                | "weakAlive"
                 | "stopwatch"
                 | "assert"
                 | "assertResult"
@@ -43677,9 +43548,6 @@ fn static_expr_is_pure(expr: &Expr) -> bool {
                         | "ToDo"
                         | "sleep"
                         | "thread"
-                        | "weakRef"
-                        | "weakGet"
-                        | "weakAlive"
                         | "stopwatch"
                         | "FileOutput#write"
                         | "FileOutput#append"
