@@ -223,6 +223,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
     super::sparse_old::open(a, l, true);
+    // Stale remembered batches must not read slots of holders moved here.
+    super::remset_lease::note_old_moves(a, true);
     // The lanes were validated or abandoned above, the remembered-set
     // epoch advanced and a sparse move is decided: every input of the bad
     // masks is final.
@@ -293,6 +295,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Re-register kept slots and discover moved holders' new slot addresses.
     super::remset::emit_flip(a);
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::remset_lease::note_old_moves(a, false);
     // The remap color stays; the epoch and the Young lane changed, and the
     // sparse move makes every remap color bad for loads (`masks.rs`).
     super::masks::publish(a);

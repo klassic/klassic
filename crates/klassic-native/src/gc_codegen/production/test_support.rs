@@ -72,6 +72,8 @@ pub(crate) enum Counter {
     SparseLimit,
     LoadRecolored,
     SlowStores,
+    RemsetRerecorded,
+    RemsetStaleDropped,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -137,6 +139,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::SparseLimit => super::sparse_old::LIMIT,
         Counter::LoadRecolored => super::fields::RECOLORED,
         Counter::SlowStores => super::store_fast::SLOW_STORES,
+        Counter::RemsetRerecorded => super::remset_lease::RERECORDED,
+        Counter::RemsetStaleDropped => super::remset_lease::STALE_DROPPED,
     })
 }
 
@@ -403,6 +407,21 @@ pub(crate) fn emit_current_entry<E: PortableAsm>(a: &mut E, index: u32) {
     a.add_reg_reg(R::V1, R::V3);
     a.load_ptr_disp32(R::V0, R::V1, (index * 8) as i32);
     super::remset::decode_entry(a);
+}
+
+/// Hold the calling mutator's remembered batch back from the flushes a
+/// collection runs: V0 = its length, and the buffer looks empty. The slots
+/// and the epoch stamp stay in place for `emit_resume_remembered_batch`.
+/// Harness only: production code never hides a batch.
+pub(crate) fn emit_hold_remembered_batch<E: PortableAsm>(a: &mut E) {
+    a.load_mutator_word(R::V0, R::V3, 0, super::threads::TH_REMEMBERED_TOP);
+    a.mov_imm64(R::V1, 0);
+    a.store_mutator_word(R::V3, 0, super::threads::TH_REMEMBERED_TOP, R::V1);
+}
+
+/// Give the held batch (length in V0) back to the calling mutator.
+pub(crate) fn emit_resume_remembered_batch<E: PortableAsm>(a: &mut E) {
+    a.store_mutator_word(R::V3, 0, super::threads::TH_REMEMBERED_TOP, R::V0);
 }
 
 /// Flip the low epoch bit of the first current entry without moving its slot.

@@ -3,7 +3,8 @@
 //! and the set does not grow. The directed cases (registration, dedupe, drops
 //! by referent age / liveness, full-collection discard, racing stores) are
 //! the machine-code harness tests in `klassic-native`
-//! (`gc_barrier_harness_tests::remset`).
+//! (`gc_barrier_harness_tests::remset`, and `remset_lease` for batches
+//! held past their epoch).
 use super::linux_x86_64::build_and_run;
 use super::*;
 
@@ -37,6 +38,9 @@ fn remembered_sets_flip_once_per_young_or_old_only_collection() {
     );
     assert!(stats["remset_kept"] <= stats["remset_flipped"], "{stats:?}");
     assert!(stats["remset_len"] < 64, "{stats:?}");
+    // Every pause publishes the mutator's batch first, so none is stale.
+    assert_eq!(stats["remset_rerecorded"], 0, "{stats:?}");
+    assert_eq!(stats["remset_stale_dropped"], 0, "{stats:?}");
 }
 
 #[test]

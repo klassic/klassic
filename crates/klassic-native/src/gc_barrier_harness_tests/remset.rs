@@ -176,8 +176,12 @@ fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
     assert_eq!(output.get("unmarked_copied"), 0);
 }
 
+/// A mutator batch held past its epoch is re-recorded (`remset_lease.rs`,
+/// harness `a_stale_batch_is_rerecorded_at_the_current_epoch`), so every
+/// published entry carries the epoch of the set it is in. An entry that
+/// does not is corruption, and the scan fails before using its slot.
 #[test]
-fn a_remembered_entry_from_the_wrong_epoch_fails_before_use() {
+fn a_corrupted_published_entry_fails_before_use() {
     use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
 
     fn probe(g: &mut NativeCodeGenerator, _: u64) {

@@ -184,6 +184,14 @@ pub(super) struct Runtime {
     pub(super) remset_flips: u64,
     pub(super) remset_flipped: u64,
     pub(super) remset_kept: u64,
+    /// Step 2.5 epoch leases (`remset_lease.rs`): slots of stale mutator
+    /// batches re-recorded at the current epoch, and stale slots dropped
+    /// (no longer Young, or the holder moved). Atomic increments.
+    pub(super) remset_rerecorded: u64,
+    pub(super) remset_stale_dropped: u64,
+    /// The first remembered epoch after the last full collection moved
+    /// every Old holder. Written in that pause with every mutator parked.
+    pub(super) remset_full_moved_epoch: u64,
     /// M-G6 worker: ticket lock, wake sequence (futex word), liveness,
     /// phase-scanned flag, objects scanned by the worker, pending wake,
     /// and the field word a Cheney heal expects (CAS).
@@ -407,6 +415,11 @@ pub(super) struct Runtime {
     /// Relocation scan frontier of each mutator allocation page.
     pub(super) young_scan_top: [u64; PAGES as usize],
     pub(super) young_scan_epoch: u64,
+    /// Per Old page (from `YOUNG_END`), the first remembered epoch after a
+    /// sparse Old move took the page's holders elsewhere
+    /// (`remset_lease.rs`). Written in the move's pause with every mutator
+    /// parked.
+    pub(super) remset_page_moved: [u64; (OLD_BYTES / HEAP_PAGE_BYTES) as usize],
     pub(super) marks: MarkArena,
     pub(super) request: AllocationRequest,
     pub(super) into: AllocationInto,

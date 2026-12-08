@@ -44,6 +44,7 @@ mod pause;
 mod reclaim;
 mod reclaim_old;
 mod remset;
+mod remset_lease;
 mod roots;
 mod runtime;
 mod scan;

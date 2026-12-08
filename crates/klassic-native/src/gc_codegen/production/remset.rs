@@ -6,7 +6,9 @@
 //! names the *current* one. Mutators (`field_store`) and the relocation
 //! scan (promoted objects whose children stay Young) append to the current
 //! set. Linux mutators batch stores and publish their buffer before leaving
-//! managed execution. At a Young flip the current set becomes the previous
+//! managed execution; a batch held past the end of its epoch is
+//! re-recorded against the slots' current contents (`remset_lease.rs`).
+//! At a Young flip the current set becomes the previous
 //! one and an empty set becomes current. The relocation scan that
 //! follows the pause consumes the previous set concurrently with the
 //! mutator (`scan_entries`, a part of every Cheney pass) -- each referent
@@ -106,7 +108,9 @@ pub(super) fn record_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(done);
 }
 
-/// Publish the calling mutator's buffer, preserving every register.
+/// Publish the calling mutator's buffer, preserving every register. A
+/// batch stamped in an epoch that has since ended is re-recorded slot by
+/// slot against the slots' current contents (`remset_lease.rs`).
 pub(super) fn emit_flush_remembered<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -114,12 +118,25 @@ pub(super) fn emit_flush_remembered<E: PortableAsm>(
 ) {
     a.bind_text_label(l.flush_remembered);
     if a.mutator_uses_tls() {
-        let regs = [R::V0, R::V1, R::V2, R::V3, R::V7, R::V8, R::V10];
+        let regs = [
+            R::V0,
+            R::V1,
+            R::V2,
+            R::V3,
+            R::V6,
+            R::V7,
+            R::V8,
+            R::V9,
+            R::V10,
+            R::V11,
+        ];
         for reg in regs {
             a.push_reg(reg);
         }
         super::load_runtime(a, runtime);
         let next = a.create_text_label();
+        let stale = a.create_text_label();
+        let empty = a.create_text_label();
         let done = a.create_text_label();
         a.load_mutator_word(R::V8, R::V3, 0, TH_REMEMBERED_TOP);
         a.test_reg_reg(R::V8, R::V8);
@@ -127,7 +144,7 @@ pub(super) fn emit_flush_remembered<E: PortableAsm>(
         a.load_mutator_word(R::V7, R::V3, 0, TH_REMEMBERED_EPOCH);
         a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
         a.cmp_reg_reg(R::V7, R::V1);
-        a.jcc_label(C::NotEqual, l.fail);
+        a.jcc_label(C::NotEqual, stale);
         a.load_mutator_word(R::V10, R::V3, 0, TH_SELF);
         a.add_reg_imm32(R::V10, TH_REMEMBERED_SLOTS);
         a.bind_text_label(next);
@@ -137,6 +154,10 @@ pub(super) fn emit_flush_remembered<E: PortableAsm>(
         a.sub_reg_imm8(R::V8, 1);
         a.test_reg_reg(R::V8, R::V8);
         a.jcc_label(C::NotEqual, next);
+        a.jmp_label(empty);
+        a.bind_text_label(stale);
+        super::remset_lease::rerecord(a, l);
+        a.bind_text_label(empty);
         a.store_mutator_word(R::V3, 0, TH_REMEMBERED_TOP, R::V8);
         a.bind_text_label(done);
         for reg in regs.into_iter().rev() {

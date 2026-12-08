@@ -370,7 +370,12 @@ leave = true
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"97\n");
-    assert!(gc_stats(&stderr)["remset_flipped"] > 0, "{stderr}");
+    let stats = gc_stats(&stderr);
+    assert!(stats["remset_flipped"] > 0, "{stderr}");
+    // The blocked thread published its batch, so no batch outlived its
+    // epoch: nothing needed the stale-batch re-record (Step 2.5).
+    assert_eq!(stats["remset_rerecorded"], 0, "{stderr}");
+    assert_eq!(stats["remset_stale_dropped"], 0, "{stderr}");
 }
 
 #[test]
