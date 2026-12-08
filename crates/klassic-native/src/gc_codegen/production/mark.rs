@@ -34,7 +34,6 @@ const LATEST_TRIGGER: i32 = HALF as i32 / 2;
 const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
 pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
 pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
-const BACKGROUND_FLIPS: i32 = 2;
 pub(super) const ASSIST_BUDGET: u64 = 256;
 const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
@@ -305,16 +304,8 @@ pub(super) fn skip_if_already_started<E: PortableAsm>(a: &mut E, skip: E::TextLa
     a.jcc_label(C::Equal, skip);
 }
 
-/// The cycle gets two Young flips for background work. Once it has
-/// crossed those flips, give it a quantum before each subsequent flip.
-pub(super) fn unless_flip_assist_due<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
-    young_flips_since_start(a);
-    a.cmp_reg_imm32(R::V0, BACKGROUND_FLIPS);
-    a.jcc_label(C::Below, skip);
-}
-
-/// V0 = completed Young flips since starting the active trace.
-fn young_flips_since_start<E: PortableAsm>(a: &mut E) {
+/// V0 = completed Young flips since starting the active trace. Clobbers V1.
+pub(super) fn young_flips_since_start<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
@@ -479,6 +470,9 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, lane: &Lane, full: bool) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_mark_limit)), R::V0);
     super::reclaim::reset_old_candidate(a, false);
+    if lane.boundary_pending.is_some() {
+        super::old_assist::record_validation(a);
+    }
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
     super::weak::publish_mark(a);
@@ -635,6 +629,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
+    super::old_assist::record_start(a);
     record_start_pressure(a);
     // The root snapshot is not taken here: the cells live now, [1,
     // cell_sp], are marked by `mark_loop` while the mutator runs, and until

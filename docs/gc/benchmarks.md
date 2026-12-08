@@ -82,7 +82,9 @@ evidence and timing samples. The acceptance workload is shorter than the
 ### Shared WSL measurement, 2026-12-07
 
 The `mark-young-overlap.kl` workload was run with 180,000 allocations per
-mutator on four mutators. Each run printed `47185920000` and `3342336`. The
+mutator on four mutators. Each run printed `47185920000` and `3342336`.
+(Step 1.6 later added a fifth, writer thread to the workload; these
+figures predate it.) The
 host had a Ryzen 9 5900X with 24 logical CPUs. Workspace tests ran on the
 same shared host. The first 200 global stops per run were excluded from
 the pause percentiles. The table pools two runs for each implementation.

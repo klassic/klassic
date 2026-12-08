@@ -69,7 +69,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("mark_young_overlaps", RT_MARK_YOUNG_OVERLAPS),
         ("mark_max_young_overlaps", mark::MAX_YOUNG_OVERLAPS),
+        // The most Young flips one Old mark has crossed (step 1.6).
+        ("old_mark_young_cycles_max", mark::MAX_YOUNG_OVERLAPS),
         ("mark_flip_assists", mark::FLIP_ASSISTS),
+        ("old_mark_overdue_assists", old_assist::OVERDUE_ASSISTS),
+        ("old_marks_completed", old_assist::COMPLETED),
         ("mark_trigger_pages", RT_MARK_TRIGGER_PAGES),
         ("marked", RT_MARKED),
         ("old_boundary_objects", old_boundary::OBJECTS),
@@ -155,6 +159,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("stalls", RT_STALL_COUNT),
         ("total_stall_ns", RT_STALL_TOTAL),
         ("max_stall_ns", RT_STALL_MAX),
+        ("max_young_stall_ns", offset_of!(Runtime, young_stall_max)),
     ]
     .into_iter()
     .map(move |(name, offset)| {

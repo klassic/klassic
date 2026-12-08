@@ -7,7 +7,8 @@
 //! The allocating thread does that work in bounded steps, each a short hold
 //! of the collector lock, before it opens the relocation pause; the worker
 //! keeps working in between. A mark that spans several Young flips gets a
-//! tracing quantum when Young subsequently exhausts. The wait is timed as one stall
+//! tracing quantum when Young subsequently exhausts, sized by its backlog
+//! once it is overdue (`old_assist.rs`). The wait is timed as one stall
 //! (`stalls`, `total_stall_ns`, `max_stall_ns` in `--gc-log`). With parallel
 //! mutators the final rendezvous is also counted in the pause histogram,
 //! so the stall and pause totals can overlap.
@@ -104,7 +105,7 @@ fn unless_pending<E: PortableAsm>(
             unless_full(a, young);
             a.jmp_label(pending);
             a.bind_text_label(young);
-            super::mark::unless_flip_assist_due(a, target);
+            super::old_assist::unless_due(a, target);
         } else {
             unless_full(a, target);
         }
@@ -132,6 +133,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     if cause != Cause::LargeAllocation {
         super::mark_help::wait_for_batch(a, l);
     }
+    super::old_assist::reset(a);
     a.bind_text_label(step);
     super::worker::lock(a, l);
     let reclaim = a.create_text_label();
@@ -175,7 +177,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, finished);
         // A Full flip needs the completed trace. A Young flip gives an
-        // overdue trace just one bounded turn while mutators still run.
+        // overdue trace one bounded quantum, sized by its backlog and spent
+        // in chunks between lock holds, while mutators still run.
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
             let traced = a.create_text_label();
@@ -183,24 +186,18 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             trace_mark(a, w.mark_loop, STEP_OBJECTS);
             a.jmp_label(traced);
             a.bind_text_label(young);
-            super::mark::unless_flip_assist_due(a, finished);
-            super::copy::bump(a, super::mark::FLIP_ASSISTS, R::V0);
-            trace_mark(a, w.mark_assist_loop, super::mark::ASSIST_BUDGET);
+            super::old_assist::unless_due(a, finished);
+            super::old_assist::take_chunk(a, STEP_OBJECTS, finished);
+            a.call_label(w.mark_assist_loop);
             a.bind_text_label(traced);
         } else {
             unless_full(a, finished);
             trace_mark(a, w.mark_loop, STEP_OBJECTS);
         }
-        let unfinished = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, unfinished);
+        a.jcc_label(C::Equal, next);
         super::mark::complete(a, &super::lane::OLD);
         a.jmp_label(finished);
-        a.bind_text_label(unfinished);
-        if cause == Cause::YoungExhausted {
-            unless_full(a, finished);
-        }
-        a.jmp_label(next);
     } else {
         a.jmp_label(finished);
     }
@@ -222,6 +219,15 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         a.jcc_label(C::AboveOrEqual, keep);
         a.store_ptr_disp32(R::V3, d(RT_STALL_MAX), R::V0);
         a.bind_text_label(keep);
+        if cause == Cause::YoungExhausted {
+            let keep = a.create_text_label();
+            let young_max = d(std::mem::offset_of!(super::Runtime, young_stall_max));
+            a.load_ptr_disp32(R::V1, R::V3, young_max);
+            a.cmp_reg_reg(R::V1, R::V0);
+            a.jcc_label(C::AboveOrEqual, keep);
+            a.store_ptr_disp32(R::V3, young_max, R::V0);
+            a.bind_text_label(keep);
+        }
     }
     a.load_ptr_disp32(R::V0, R::V3, d(RT_STALL_COUNT));
     a.add_reg_imm32(R::V0, 1);
