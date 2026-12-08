@@ -197,6 +197,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
     super::weak::begin_relocation(a);
     super::fields::publish_field_color(a);
+    // The lanes were validated or abandoned above, and the remembered-set
+    // epoch advanced: every input of the bad masks is final.
+    super::masks::publish(a);
     // From-space ranges: exactly the objects this collection moves.
     let full_range = a.create_text_label();
     let ranges = a.create_text_label();
@@ -289,6 +292,8 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Re-register kept slots and discover moved holders' new slot addresses.
     super::remset::emit_flip(a);
     super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    // The remap color stays; the epoch and the Young lane changed.
+    super::masks::publish(a);
     super::weak::begin_relocation(a);
     clear_scratch(a, l);
     start_relocation(a, l);

@@ -41034,6 +41034,15 @@ impl NativeCodeGenerator {
         self.asm.store_ptr_disp32(Reg::R15, o.mark_snap, Reg::Rax);
         self.asm
             .store_ptr_disp32(Reg::R15, o.young_mark_snap, Reg::Rax);
+        // The registry gate excludes a rendezvous: the runtime's bad masks
+        // are current until the child is published.
+        for (field, current) in [
+            (o.load_bad, o.runtime_load_bad),
+            (o.store_bad, o.runtime_store_bad),
+        ] {
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
+            self.asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+        }
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
         self.asm.add_reg_imm32(Reg::Rax, 1);
         self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);

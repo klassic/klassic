@@ -105,12 +105,17 @@ pub(super) const TH_SATB_TOP: i32 =
 pub(super) const TH_SATB_SLOTS: i32 = TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8;
 /// The top live cell at the last Young lane start (0: none).
 pub(super) const TH_YSNAP: i32 = TH_SATB_SLOTS + SATB_CAPACITY * 8;
+/// The thread's load and store bad masks (`masks.rs`). Written by the
+/// stopping mutator while this one is parked, or by the spawner before
+/// this one starts; read by this mutator.
+pub(super) const TH_LOAD_BAD: i32 = TH_YSNAP + 8;
+pub(super) const TH_STORE_BAD: i32 = TH_LOAD_BAD + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_YSNAP + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_STORE_BAD + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -168,6 +173,16 @@ pub(super) const IDENTITY_NEXT: Word =
     Word::local(super::RT_IDENTITY_NEXT, offset_of!(Scratch, identity_next));
 pub(super) const IDENTITY_END: Word =
     Word::local(super::RT_IDENTITY_END, offset_of!(Scratch, identity_end));
+/// The bad masks: a single-mutator build reads thread record 0's.
+pub(super) const LOAD_BAD: Word = record_word(TH_LOAD_BAD);
+pub(super) const STORE_BAD: Word = record_word(TH_STORE_BAD);
+
+const fn record_word(field: i32) -> Word {
+    Word {
+        runtime: RT_THREADS + field as usize,
+        tls: Some(field as usize),
+    }
+}
 
 const fn context_word(field: usize) -> Word {
     Word {
@@ -237,6 +252,12 @@ pub(crate) struct ThreadOffsets {
     pub snap: i32,
     pub mark_snap: i32,
     pub young_mark_snap: i32,
+    /// The record's bad masks, and the runtime block's current values a
+    /// spawner copies into a new record under the registry gate.
+    pub load_bad: i32,
+    pub store_bad: i32,
+    pub runtime_load_bad: i32,
+    pub runtime_store_bad: i32,
     pub stack: i32,
     pub shadow: i32,
     pub shadow_top: i32,
@@ -274,6 +295,10 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         snap: TH_SNAP,
         mark_snap: TH_MSNAP,
         young_mark_snap: TH_YSNAP,
+        load_bad: TH_LOAD_BAD,
+        store_bad: TH_STORE_BAD,
+        runtime_load_bad: d(super::masks::RT_LOAD_BAD),
+        runtime_store_bad: d(super::masks::RT_STORE_BAD),
         stack: TH_STACK,
         shadow: TH_SHADOW,
         shadow_top: TH_SHADOW_TOP,
@@ -337,6 +362,9 @@ pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
 }
 
 pub(super) fn start<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    if l.verify_heap {
+        a.call_label(l.verify_masks);
+    }
     if l.timing {
         a.call_label(l.timed_start);
     } else if let Some(hooks) = l.mutators {

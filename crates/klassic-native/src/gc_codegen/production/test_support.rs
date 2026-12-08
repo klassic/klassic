@@ -10,6 +10,7 @@ use super::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
+pub(crate) use super::masks::{BadMask, expected as expected_masks, load_bad_mask};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use super::reclaim::emit_payload_lease_probe;
 
@@ -65,6 +66,9 @@ pub(crate) enum Counter {
     OldStackLen,
     RootsAnyPending,
     FieldColor,
+    RemsetEpoch,
+    LoadBad,
+    StoreBad,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -124,6 +128,9 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldStackLen => super::lane::OLD.old_stack_len,
         Counter::RootsAnyPending => super::lane::ROOTS_ANY_PENDING,
         Counter::FieldColor => super::RT_FIELD_COLOR,
+        Counter::RemsetEpoch => super::RT_REMSET_EPOCH,
+        Counter::LoadBad => super::masks::RT_LOAD_BAD,
+        Counter::StoreBad => super::masks::RT_STORE_BAD,
     })
 }
 

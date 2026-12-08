@@ -964,7 +964,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.set_scalar(Src::Raw(CHILD), 0, 83);
         h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
         if mode == 4 {
+            super::masks::report_masks(&mut h, "pre_old_only");
             h.g.call_label(h.l.collect_old);
+            super::masks::report_masks(&mut h, "old_only");
             h.report("old_helper_work", |h| h.g.call_label(h.l.old_help));
             h.repeat(2, |h| h.g.call_label(h.l.old_help));
             h.report_counter("old_helper_copies", Counter::OldHelperCopies);
@@ -1120,6 +1122,12 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 );
                 assert_eq!(output.get("dead_young_edge"), 0);
                 assert_eq!(output.get("old_only"), 1);
+                // An Old-only relocation keeps the remap color and advances
+                // the remembered-set epoch.
+                let before = super::masks::assert_masks(&output, "pre_old_only");
+                let after = super::masks::assert_masks(&output, "old_only");
+                assert_eq!(before.0, after.0, "{}", output.text());
+                assert_ne!(before.1, after.1, "{}", output.text());
                 assert_eq!(output.get("child_after_young"), 83);
             }
         }

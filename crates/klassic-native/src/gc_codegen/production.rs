@@ -34,6 +34,7 @@ mod mark_bits;
 mod mark_help;
 mod mark_satb;
 mod mark_trace;
+mod masks;
 mod offsets;
 mod old_assist;
 mod old_boundary;
@@ -404,6 +405,8 @@ pub(crate) struct Labels<T> {
     timing: bool,
     timed_stop: T,
     timed_start: T,
+    /// `--gc-verify`: check every thread's bad masks (`masks.rs`).
+    verify_masks: T,
     pub(crate) park_clock: T,
     pub(crate) park_end: T,
     pub(crate) summarize_old_mark: T,
@@ -494,6 +497,7 @@ impl<T: Copy> Labels<T> {
             timing: false,
             timed_stop: create(),
             timed_start: create(),
+            verify_masks: create(),
             park_clock: create(),
             park_end: create(),
             summarize_old_mark: create(),
@@ -676,6 +680,7 @@ pub(crate) fn emit<E: PortableAsm>(
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
+    masks::emit_verify(a, l);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_JOURNAL));
