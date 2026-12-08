@@ -92,6 +92,29 @@ pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, END, 0);
 }
 
+/// Give a direct RawBytes allocation first use of extents the current
+/// relocation job is preparing. The caller drives the job outside a pause
+/// and retries the pool before reserving more Old bump space.
+pub(super) fn wait_if_preparing<E: PortableAsm>(a: &mut E, wait: E::TextLabel) {
+    let done = a.create_text_label();
+    super::threads::ALLOC_TAG.load(a, R::V0);
+    a.cmp_reg_imm8(R::V0, RAW_BYTES);
+    a.jcc_label(C::NotEqual, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(LEN));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, wait);
+    a.load_ptr_disp32(R::V1, R::V3, d(CURSOR));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::Below, wait);
+    a.bind_text_label(done);
+}
+
 /// Run before reclaiming the mark bitmap. Each iteration inspects a single
 /// directory entry or clears part of one payload. The worker lock protects the job;
 /// allocations wait until the reclamation stage is idle to consume results.

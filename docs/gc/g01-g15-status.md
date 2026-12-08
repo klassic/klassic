@@ -137,7 +137,9 @@ validated mark and weak cleanup, background reclamation clears the payloads
 of up to 16 dead extents in bounded quanta. Adjacent cleared extents are
 merged while building the pool. Reclamation removes the absorbed start and
 directory entry, clears its header, and lets Linux discard its former header
-pages. A later RawBytes allocation reuses an exact footprint when available.
+pages. A large RawBytes allocation waits for in-progress extent preparation
+as an allocation stall before trying the pool and the Old bump frontier.
+It reuses an exact footprint when available.
 It can also take the tail of a larger extent when the cleared prefix remains
 larger than one GC page. The new object receives a fresh identity and a
 published start, and the prefix keeps its directory entry. During a Young

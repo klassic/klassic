@@ -380,7 +380,9 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     let settled = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, settled);
+    a.jcc_label(C::NotEqual, wait);
+    super::old_reuse::wait_if_preparing(a, wait);
+    a.jmp_label(settled);
     a.bind_text_label(wait);
     threads::ALLOC_SIZE.load(a, R::V0);
     a.push_reg(R::V0);
