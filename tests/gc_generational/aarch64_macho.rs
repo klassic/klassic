@@ -284,8 +284,10 @@ fn aarch64_deep_recursion_temporaries_are_root_cells() {
 /// Step 4.1 (G08): the longest pause does not grow with the stack. The
 /// same program at recursion depth 100 and 5000 (two rooted temporaries per
 /// frame) pauses at most twice as long, plus a fixed allowance for clock
-/// granularity. Wall-clock pauses need the real hardware, so this runs on
-/// arm64 macOS only.
+/// granularity. The 32 MiB hard max shrinks Young to 4 MiB, so the churn at
+/// the bottom of the recursion (about 48 MiB) collects many times while the
+/// whole stack is live. Wall-clock pauses need the real hardware, so this
+/// runs on arm64 macOS only.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn aarch64_deep_recursion_pause_is_independent_of_depth() {
@@ -298,7 +300,7 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
             .map(|round| {
                 let run = build_and_emulate(
                     &format!("a64_pause_depth_{depth}_{round}"),
-                    &["--gc-log-format=json"],
+                    &["--gc-hard-max=33554432", "--gc-log-format=json"],
                     &source,
                 )
                 .expect("arm64 macOS runs the image natively");
