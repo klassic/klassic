@@ -36,10 +36,22 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, lane: &Lane) {
     a.jmp_label(mark);
 
     a.bind_text_label(tracing);
+    let destination = a.create_text_label();
+    if lane.ignores_young {
+        // A promotion during the trace is born black. The boundary walk
+        // offers its source's Old children (from-space stays until the
+        // walk is complete), or the source was allocated after the
+        // snapshot and SATB covers it.
+        a.mov_reg_reg(R::V1, R::V0);
+        a.shr_reg_imm8(R::V1, 16);
+        a.cmp_reg_imm32(R::V1, YOUNG_END as i32);
+        a.jcc_label(C::AboveOrEqual, destination);
+    }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
     test_mark(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::Equal, done);
+    a.bind_text_label(destination);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
     a.bind_text_label(mark);
@@ -304,6 +316,19 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     super::store_rt_imm(a, lane.count, 0);
     a.jmp_label(top);
     a.bind_text_label(empty);
+    if let Some(pending) = lane.boundary_pending {
+        // The Young boundary walk feeds the drained stacks. The primary
+        // worker runs it first (`worker.rs`); assists reach it here.
+        let walked = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(pending));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, walked);
+        a.call_label(w.old_boundary);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, paused);
+        a.jmp_label(top);
+        a.bind_text_label(walked);
+    }
     // When the helper is between batches, the primary can adopt its
     // partial object. A Full stall uses this after pausing helper claims.
     a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_inflight));

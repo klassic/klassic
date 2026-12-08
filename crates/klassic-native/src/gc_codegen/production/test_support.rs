@@ -53,6 +53,8 @@ pub(crate) enum Counter {
     OldOnlyCollections,
     OldHelperCopies,
     YoungHelperSurvivors,
+    OldBoundaryPending,
+    OldBoundaryObjects,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -100,6 +102,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
         Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
         Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
+        Counter::OldBoundaryPending => super::old_boundary::PENDING,
+        Counter::OldBoundaryObjects => super::old_boundary::OBJECTS,
     })
 }
 
@@ -135,6 +139,7 @@ pub(crate) struct HarnessLabels<T> {
     pub young_help: T,
     pub young_help_copy: T,
     pub mark_finish: T,
+    pub old_boundary: T,
     pub lock: T,
     pub unlock: T,
     pub cheney: T,
@@ -168,6 +173,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         young_help: w.young_help,
         young_help_copy: w.young_help_copy,
         mark_finish: w.mark_finish,
+        old_boundary: w.old_boundary,
         lock: w.lock,
         unlock: w.unlock,
         cheney: l.cheney,

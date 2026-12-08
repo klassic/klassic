@@ -390,7 +390,8 @@ fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
 }
 
 /// With a valid mark: count a copied object the mark did not reach (an
-/// invariant violation; it is still copied). V0 = source payload address
+/// invariant violation; it is still copied). The Old lane does not mark
+/// Young, so only an Old source is checked. V0 = source payload address
 /// (preserved).
 fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
     let checked = a.create_text_label();
@@ -400,6 +401,10 @@ fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
+    if super::lane::OLD.ignores_young {
+        a.cmp_reg_imm32(R::V2, d(super::YOUNG_END as usize));
+        a.jcc_label(C::Below, checked);
+    }
     super::mark_bits::test(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, checked);
     bump(a, counter, R::V2);

@@ -5,6 +5,7 @@
 //! emitted code with its own flags, work stacks, cursors and root
 //! snapshot. Each lane has two work stacks in one arena: the Young stack
 //! grows up from the arena start and the Old stack grows down from its end.
+//! The Old lane ignores Young targets, so its Young stack stays empty.
 use super::{
     L, MSTACK_ENTRIES, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_DONE,
     RT_MARK_VALID, RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime,
@@ -43,10 +44,16 @@ pub(super) struct Lane {
     pub(super) helper_field: usize,
     pub(super) helper_count: usize,
     pub(super) helper_inflight: usize,
+    /// The lane marks only Old objects: `mark_ref` ignores Young targets.
+    pub(super) ignores_young: bool,
+    /// Nonzero while the lane's Young boundary walk is pending.
+    pub(super) boundary_pending: Option<usize>,
 }
 
-/// Today's single combined trace over both generations. Step 1.4 of
-/// `docs/gc/completion-plan.md` adds an independent `YOUNG` lane.
+/// The Old trace. It does not trace into Young: its Young boundary roots
+/// are the Old referents of the Young objects present at its start
+/// (`old_boundary.rs`). Step 1.4 of `docs/gc/completion-plan.md` adds an
+/// independent `YOUNG` lane.
 pub(super) const OLD: Lane = Lane {
     active: RT_MARK_ACTIVE,
     done: RT_MARK_DONE,
@@ -67,4 +74,6 @@ pub(super) const OLD: Lane = Lane {
     helper_field: offset_of!(Runtime, mark_helper_field),
     helper_count: offset_of!(Runtime, mark_helper_count),
     helper_inflight: offset_of!(Runtime, mark_helper_inflight),
+    ignores_young: true,
+    boundary_pending: Some(offset_of!(Runtime, old_boundary_pending)),
 };

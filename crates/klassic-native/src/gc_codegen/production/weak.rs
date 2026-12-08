@@ -152,6 +152,12 @@ fn admit<E: PortableAsm>(a: &mut E, entry: R, dead: E::TextLabel) {
     a.cmp_reg_reg(R::V6, R::V2);
     a.jcc_label(C::Equal, live);
     heap_offset(a, R::V0, R::V8, unmarked);
+    if super::lane::OLD.ignores_young {
+        // The Old cut says nothing about a Young referent. Relocation
+        // clears it if the Young collection does not copy it.
+        a.cmp_reg_imm32(R::V8, super::YOUNG_END as i32);
+        a.jcc_label(C::Below, live);
+    }
     super::mark::test_mark(a, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.load_ptr_disp32(R::V8, R::V9, GENERATION);

@@ -33,6 +33,11 @@ pub(super) fn record_previous<E: PortableAsm>(
     }
     let append = a.create_text_label();
     let done = a.create_text_label();
+    if lane::OLD.ignores_young {
+        // `mark_ref` would ignore a Young referent: do not buffer it.
+        a.cmp_reg_imm32(R::V2, super::YOUNG_END as i32);
+        a.jcc_label(C::Below, done);
+    }
     test_mark(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, done);
     a.load_mutator_word(R::V1, R::V3, 0, TH_SATB_TOP);

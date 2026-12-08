@@ -529,11 +529,12 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
     const NEW_HANDLE: u32 = 6;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
-        h.alloc(2, 16, A);
+        // The Old mark judges only Old referents.
+        h.alloc(2, HEAP_PAGE_BYTES, A);
         h.value(Src::Raw(A));
         h.g.call_label(h.l.weak_new);
         h.keep(DEAD_HANDLE);
-        h.alloc(2, 16, B);
+        h.alloc(2, HEAP_PAGE_BYTES, B);
         h.root(B);
         h.value(Src::Root(B));
         h.g.call_label(h.l.weak_new);
@@ -619,27 +620,30 @@ fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
     let output = run(probe, 0, false);
     assert_eq!(output.get("cycles_after_sweep"), 1);
     assert_eq!(output.get("old_first_mark"), 1);
-    assert_eq!(output.get("young_first_mark"), 1);
+    // The Old lane ignores Young targets, even rooted ones.
+    assert_eq!(output.get("young_first_mark"), 0);
     assert_eq!(output.get("cycles_on_restart"), 2);
     assert_eq!(output.get("old_before_revisit"), 0);
     assert_eq!(output.get("young_before_revisit"), 0);
     assert_eq!(output.get("old_second_mark"), 1);
-    assert_eq!(output.get("young_second_mark"), 1);
+    assert_eq!(output.get("young_second_mark"), 0);
     assert_eq!(output.get("no_relocation"), 0);
 }
 
+/// The Old lane leaves Young unmarked, and reusing a Young half does not
+/// disturb its Old marks. A survivor promoted while it traces is black.
 #[test]
-fn reusing_a_young_half_invalidates_its_marks_during_the_same_old_trace() {
+fn an_old_trace_keeps_its_marks_across_young_half_reuse() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
-        h.alloc(1, HEAP_PAGE_BYTES + 64, A);
+        h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 8192, B);
         h.value(Src::Raw(B));
         h.keep(B_AGAIN);
         h.root(A);
         h.root(B);
         h.mark_start();
-        h.mark_step(3); // Both roots are marked, and the Young object is partial.
+        h.mark_step(3); // Both roots are visited, and the Old record is partial.
         h.report("young_before_flip", |h| h.marked(Src::Raw(B_AGAIN)));
         emit_collection(h.g, &h.l);
         h.settle();
@@ -654,8 +658,8 @@ fn reusing_a_young_half_invalidates_its_marks_during_the_same_old_trace() {
         h.report("promoted", |h| h.is_old(Src::Root(B)));
     }
     let output = run(probe, 0, false);
-    assert_eq!(output.get("young_before_flip"), 1);
-    assert_eq!(output.get("young_copy_mark"), 1);
+    assert_eq!(output.get("young_before_flip"), 0);
+    assert_eq!(output.get("young_copy_mark"), 0);
     assert_eq!(output.get("same_mark_cycle"), 1);
     assert_eq!(output.get("mark_still_active"), 1);
     assert_eq!(output.get("reused_half_mark"), 0);
@@ -1128,8 +1132,9 @@ fn a_full_satb_buffer_publishes_without_losing_referents() {
         let mut h = H::begin(g);
         h.alloc(2, 160, A);
         h.root(A);
+        // The referents are Old: the Old lane records no Young referent.
         for field in 0..20 {
-            h.alloc(2, 16, B);
+            h.alloc(1, HEAP_PAGE_BYTES, B);
             h.store(Src::Root(A), field, Src::Raw(B), true);
         }
         h.mark_start();
@@ -1150,7 +1155,7 @@ fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, A);
-        h.alloc(2, 16, B);
+        h.alloc(1, HEAP_PAGE_BYTES, B); // an Old referent
         h.store(Src::Raw(A), 0, Src::Raw(B), true);
         h.root(A);
         h.mark_start();
@@ -1260,8 +1265,10 @@ fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
     }
 }
 
+/// The Old lane ignores a Young root, so either slice order traces the Old
+/// holder and no order marks the Young child.
 #[test]
-fn the_overdue_assist_prefers_old_work_when_both_queues_are_ready() {
+fn the_old_lane_queues_no_young_holder_in_either_slice_order() {
     const YOUNG_HOLDER: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, assist: u64) {
         let mut h = H::begin(g);
@@ -1278,8 +1285,8 @@ fn the_overdue_assist_prefers_old_work_when_both_queues_are_ready() {
         h.root(YOUNG_HOLDER);
 
         h.mark_start();
-        h.mark_step(2); // Both roots are queued.
-        // Only one of the holders can be traced in this slice.
+        h.mark_step(2); // Both roots are visited; only the Old one is queued.
+        // One holder fits in this slice.
         if assist != 0 {
             h.g.call_label(h.l.lock);
             emit_scan_budget(h.g, 1);
@@ -1299,67 +1306,61 @@ fn the_overdue_assist_prefers_old_work_when_both_queues_are_ready() {
     for assist in [0, 1] {
         let output = run(probe, assist, false);
         assert_eq!(output.get("old_holder"), 1);
-        assert_eq!(output.get("old_child_marked"), assist as i64);
-        assert_eq!(output.get("young_child_marked"), 1 - assist as i64);
-        assert_eq!(output.get("young_child_after_drain"), 1);
+        assert_eq!(output.get("old_child_marked"), 1);
+        assert_eq!(output.get("young_child_marked"), 0);
+        assert_eq!(output.get("young_child_after_drain"), 0);
     }
 }
 
+/// Y (Young, rooted) holds C (Young). The Old lane never traces Y, so the
+/// promotions of Y and C during the trace must be black: the boundary walk
+/// read their fields before the flip, and nothing will trace them later.
+/// The partial Old record A keeps the trace active across both flips.
 #[test]
-fn a_suspended_mark_remaps_its_cursor_stack_and_live_bits_through_promotion() {
-    const QUEUED: u32 = 4;
-    const QUEUED_CHILD: u32 = 5;
+fn a_promotion_during_an_old_trace_is_born_black() {
+    const Y: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
-        h.alloc(2, 8192, A);
-        h.alloc(2, 16, B);
+        h.alloc(2, HEAP_PAGE_BYTES, A);
+        h.alloc(2, 16, Y);
         h.alloc(2, 16, C);
-        h.alloc(2, 16, QUEUED);
-        h.alloc(2, 16, QUEUED_CHILD);
-        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
-        h.store(Src::Raw(QUEUED), 0, Src::Raw(QUEUED_CHILD), true);
-        h.root(QUEUED);
+        h.store(Src::Raw(Y), 0, Src::Raw(C), true);
         h.root(A);
-        h.root(B);
+        h.root(Y);
         h.mark_start();
-        h.mark_step(5); // three roots, all of B, and the beginning of A
-
-        emit_collection(h.g, &h.l);
-        h.settle();
-        emit_collection(h.g, &h.l);
-        h.settle();
+        h.mark_step(3); // both roots and the beginning of A
+        h.report("child_marked_while_young", |h| h.marked(Src::Raw(C)));
+        for _ in 0..2 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
         h.report_counter("mark_active", Counter::MarkActive);
         h.report_counter("overlaps", Counter::MarkYoungOverlaps);
         h.report_counter("full_collections", Counter::FullCollections);
-        h.report("cursor_promoted", |h| h.is_old(Src::Root(A)));
-        h.report("black_object_still_marked", |h| h.marked(Src::Root(B)));
-        h.report("cursor_child_before_resume", |h| {
-            h.load_address(Src::Root(A), 1000);
+        h.report("holder_promoted", |h| h.is_old(Src::Root(Y)));
+        h.report("child_promoted", |h| h.field_is_old(Src::Root(Y), 0));
+        h.report("holder_marked", |h| h.marked(Src::Root(Y)));
+        h.report("child_marked", |h| {
+            h.load_address(Src::Root(Y), 0);
             emit_marked(h.g);
         });
         h.drain_marks();
-        h.report("cursor_child_after_resume", |h| {
-            h.load_address(Src::Root(A), 1000);
-            emit_marked(h.g);
-        });
-        h.report("queued_child_after_resume", |h| {
-            h.load_address(Src::Root(QUEUED), 0);
-            emit_marked(h.g);
-        });
+        h.report_counter("unmarked_copied", Counter::Unmarked);
     }
     let output = run(probe, 0, false);
-    assert_eq!(output.get("mark_active"), 1);
+    assert_eq!(output.get("child_marked_while_young"), 0);
+    assert_eq!(output.get("mark_active"), 1, "{}", output.text());
     assert_eq!(output.get("overlaps"), 2);
     assert_eq!(output.get("full_collections"), 0);
-    assert_eq!(output.get("cursor_promoted"), 1);
-    assert_eq!(output.get("black_object_still_marked"), 1);
-    assert_eq!(output.get("cursor_child_before_resume"), 0);
-    assert_eq!(output.get("cursor_child_after_resume"), 1);
-    assert_eq!(output.get("queued_child_after_resume"), 1);
+    assert_eq!(output.get("holder_promoted"), 1);
+    assert_eq!(output.get("child_promoted"), 1);
+    assert_eq!(output.get("holder_marked"), 1);
+    assert_eq!(output.get("child_marked"), 1);
+    assert_eq!(output.get("unmarked_copied"), 0);
 }
 
 #[test]
-fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
+fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 8192, A);
@@ -1395,11 +1396,9 @@ fn a_late_satb_entry_keeps_its_from_space_referent_during_remap() {
         output.get("field_before_overwrite"),
         output.get("source_address")
     );
-    assert_ne!(output.get("weak_after_relocation"), 0);
-    assert_ne!(
-        output.get("weak_after_relocation"),
-        output.get("source_address")
-    );
+    // The Old lane records no Young referent, so the overwrite leaves B
+    // only weakly reachable. Its from-space source is never handed out.
+    assert_eq!(output.get("weak_after_relocation"), 0);
 }
 
 #[test]
@@ -1429,7 +1428,7 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
         h.mark_step(2); // Queue both roots and leave the Old holder's fields untraced.
         emit_collection(h.g, &h.l);
         h.g.call_label(h.l.lock);
-        emit_scan_budget(h.g, 3); // Two frame roots and the queued Young root.
+        emit_scan_budget(h.g, 2); // The two frame roots; the Old lane queues no Young root.
         h.g.call_label(h.l.cheney);
         h.g.call_label(h.l.unlock);
         h.report_counter("young_phase_open", Counter::PhaseOpen);
@@ -1467,16 +1466,14 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
         output.get("young_source")
     );
     assert_eq!(output.get("old_mark_during_young"), 1);
-    assert_eq!(output.get("young_mark_at_source"), 1);
+    // The helper publishes the Young edge too, and the Old lane ignores it.
+    assert_eq!(output.get("young_mark_at_source"), 0);
     assert_eq!(output.get("young_phase_after_mark"), 1);
     assert_eq!(output.get("old_fields_during_young"), 2);
     assert_eq!(output.get("young_phase_while_batch_leased"), 1);
     assert_eq!(output.get("young_phase_after_publication"), 0);
-    assert_ne!(output.get("young_target_after_relocation"), 0);
-    assert_ne!(
-        output.get("young_target_after_relocation"),
-        output.get("young_source")
-    );
+    // Nothing kept B once its only edge was dropped before the scan.
+    assert_eq!(output.get("young_target_after_relocation"), 0);
 }
 
 #[test]
@@ -1515,9 +1512,9 @@ fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
 fn a_mark_quantum_can_resume_inside_a_large_object() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
-        h.alloc(2, 8192, A);
-        h.alloc(2, 16, B);
-        h.alloc(2, 16, C);
+        h.alloc(2, HEAP_PAGE_BYTES, A); // Old records and referents
+        h.alloc(1, HEAP_PAGE_BYTES, B);
+        h.alloc(1, HEAP_PAGE_BYTES, C);
         h.store(Src::Raw(A), 0, Src::Raw(B), true);
         h.store(Src::Raw(A), 1000, Src::Raw(C), true);
         h.root(A);
@@ -1535,12 +1532,12 @@ fn a_mark_quantum_can_resume_inside_a_large_object() {
 }
 
 #[test]
-fn the_second_mark_worker_resumes_its_cursor_after_young_promotion() {
+fn the_second_mark_worker_resumes_its_cursor_across_young_flips() {
     fn probe(g: &mut NativeCodeGenerator, primary_takes_over: u64) {
         let mut h = H::begin(g);
-        h.alloc(2, 8192, A);
-        h.alloc(2, 16, B);
-        h.alloc(2, 16, C);
+        h.alloc(2, HEAP_PAGE_BYTES, A); // Old records and referents
+        h.alloc(1, HEAP_PAGE_BYTES, B);
+        h.alloc(1, HEAP_PAGE_BYTES, C);
         h.store(Src::Raw(A), 0, Src::Raw(B), true);
         h.store(Src::Raw(A), 1000, Src::Raw(C), true);
         h.root(A);
@@ -1556,7 +1553,7 @@ fn the_second_mark_worker_resumes_its_cursor_after_young_promotion() {
             h.settle();
         }
         h.report_counter("helper_remaps", Counter::MarkHelperRemaps);
-        h.report("promoted", |h| h.is_old(Src::Root(A)));
+        h.report("old_holder", |h| h.is_old(Src::Root(A)));
         if primary_takes_over != 0 {
             h.drain_marks();
         } else {
@@ -1574,7 +1571,7 @@ fn the_second_mark_worker_resumes_its_cursor_after_young_promotion() {
         assert_eq!(output.get("marked_near"), 1);
         assert_eq!(output.get("marked_far_before_move"), 0);
         assert_eq!(output.get("helper_remaps"), 2);
-        assert_eq!(output.get("promoted"), 1);
+        assert_eq!(output.get("old_holder"), 1);
         assert_eq!(output.get("fields_after_resume"), fields);
         assert_eq!(output.get("marked_far_after_resume"), 1);
     }
@@ -1608,14 +1605,14 @@ fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
 /// picks B up through A.f0 into a *new* root (created after the snapshot, so
 /// the cycle never scans it); then A.f0 is overwritten with C. `arg` 0 uses
 /// the real `field_store`; 1 is the negative control, a plain store that
-/// skips the SATB pre-barrier. The marker is then drained and a real
+/// skips the SATB pre-barrier. The marker is then drained and a real full
 /// collection follows, which counts any live object the mark missed.
 fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     let barrier = arg == 0;
     let mut h = H::begin(g);
-    h.alloc(2, 16, A);
-    h.alloc(2, 16, B);
-    h.alloc(2, 16, C);
+    h.alloc(2, HEAP_PAGE_BYTES, A); // Old: the Old lane marks these
+    h.alloc(2, HEAP_PAGE_BYTES, B);
+    h.alloc(2, HEAP_PAGE_BYTES, C);
     h.set_scalar(Src::Raw(B), 1, MAGIC_B);
     h.store(Src::Raw(A), 0, Src::Raw(B), true);
     h.root(A);
@@ -1638,7 +1635,8 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
     h.report("b_marked_after_drain", |h| h.marked(Src::Raw(B)));
     h.report("c_marked_after_drain", |h| h.marked(Src::Root(C)));
     h.report("a_marked_after_drain", |h| h.marked(Src::Root(A)));
-    h.gc_until(1);
+    // A full collection copies Old objects, so it can count a missed one.
+    emit_full_collection(h.g, &h.l);
     h.settle();
     h.report_counter("collections", Counter::Collections);
     h.report_counter("unmarked_copied", Counter::Unmarked);
@@ -1752,4 +1750,122 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
         o.text()
     );
     assert_eq!(o.get("b_marked_after_stores"), 0);
+}
+
+/// O (Old) is reachable only through the Young record Y. The Old lane does
+/// not trace Y, so O must come from the boundary walk of the Young pages
+/// present at the mark start. D (Old) is unreachable and stays unmarked.
+/// The mark then drives Old reclamation, which must keep O intact.
+///
+/// `mode` 1 flips Young right after the mark start. Modes 2 and 3 first
+/// walk a few objects with a tiny budget, so Y is still unwalked, then
+/// flip. The flip does not run the walk: it stays pending over the
+/// snapshot pages (now from-space), and the relocation phase stays open
+/// until the walk is complete. In mode 3 the mutator first moves O into a
+/// new root and drops Y, so Y dies at the flip: only the from-space walk
+/// of Y still offers O.
+#[test]
+fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
+    use crate::portable_asm::Reg as R;
+    const O: u32 = 4;
+    const D: u32 = 5;
+    const Y: u32 = 6;
+    const R2: u32 = 7;
+    const FILLER: u32 = 8;
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, HEAP_PAGE_BYTES, O);
+        h.set_scalar(Src::Raw(O), 1, MAGIC_B);
+        h.alloc(2, HEAP_PAGE_BYTES, D);
+        // Young records ahead of Y keep a tiny walk budget away from it.
+        for _ in 0..8 {
+            h.alloc(2, 16, FILLER);
+        }
+        h.alloc(2, 16, Y);
+        h.store(Src::Raw(Y), 0, Src::Raw(O), true);
+        h.root(Y);
+        h.report("holder_young", |h| h.is_old(Src::Root(Y)));
+        h.report("referent_old", |h| h.is_old(Src::Raw(O)));
+        h.mark_start();
+        h.report_counter("walk_pending_at_start", Counter::OldBoundaryPending);
+        if mode >= 2 {
+            h.boundary_step(1);
+            h.report_counter("walk_pending_after_step", Counter::OldBoundaryPending);
+            h.report("referent_marked_after_step", |h| {
+                h.load_address(Src::Root(Y), 0);
+                emit_marked(h.g);
+            });
+        }
+        if mode == 3 {
+            // O moves to a root made after the snapshot, and Y dies.
+            h.load_barriered(Src::Root(Y), 0);
+            h.keep(R2);
+            h.root(R2);
+            h.g.mov_imm64(R::V0, 0);
+            h.set_root(Y);
+        }
+        if mode != 0 {
+            emit_collection(h.g, &h.l);
+            h.report_counter("walk_pending_after_flip", Counter::OldBoundaryPending);
+            h.report_counter("phase_open_after_flip", Counter::PhaseOpen);
+            h.report_counter("mark_active_after_flip", Counter::MarkActive);
+            h.settle();
+            h.report_counter("walk_pending_after_settle", Counter::OldBoundaryPending);
+            // From-space is reclaimed once the phase has closed.
+            h.g.call_label(h.l.reclaim_all);
+        }
+        h.drain_marks();
+        h.report_counter("walk_pending_after_drain", Counter::OldBoundaryPending);
+        h.report_counter("walked_objects", Counter::OldBoundaryObjects);
+        let holder = if mode == 3 { R2 } else { Y };
+        if mode != 3 {
+            h.report("holder_marked", |h| h.marked(Src::Root(Y)));
+            h.report("referent_marked", |h| {
+                h.load_address(Src::Root(Y), 0);
+                emit_marked(h.g);
+            });
+        } else {
+            h.report("referent_marked", |h| h.marked(Src::Root(R2)));
+        }
+        h.report("dead_marked", |h| h.marked(Src::Raw(D)));
+        h.g.call_label(h.l.mark_finish);
+        h.g.call_label(h.l.reclaim_all);
+        h.report_counter("mark_cut", Counter::MarkCut);
+        if mode == 3 {
+            h.report("referent_magic", |h| {
+                h.value(Src::Root(holder));
+                h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            });
+        } else {
+            h.report("referent_magic", |h| h.deref_field(Src::Root(holder), 0, 1));
+        }
+        h.report_counter("unmarked_copied", Counter::Unmarked);
+    }
+    for mode in [0, 1, 2, 3] {
+        let output = run(probe, mode, false);
+        let text = output.text();
+        assert_eq!(output.get("holder_young"), 0, "{text}");
+        assert_eq!(output.get("referent_old"), 1, "{text}");
+        assert_eq!(output.get("walk_pending_at_start"), 1, "{text}");
+        if mode >= 2 {
+            assert_eq!(output.get("walk_pending_after_step"), 1, "{text}");
+            assert_eq!(output.get("referent_marked_after_step"), 0, "{text}");
+        }
+        if mode != 0 {
+            assert_eq!(output.get("walk_pending_after_flip"), 1, "{text}");
+            assert_eq!(output.get("phase_open_after_flip"), 1, "{text}");
+            assert_eq!(output.get("mark_active_after_flip"), 1, "{text}");
+            assert_eq!(output.get("walk_pending_after_settle"), 0, "{text}");
+        }
+        assert_eq!(output.get("walk_pending_after_drain"), 0, "{text}");
+        assert!(output.get("walked_objects") >= 1, "{text}");
+        if mode != 3 {
+            assert_eq!(output.get("holder_marked"), 0, "{text}");
+        }
+        assert_eq!(output.get("referent_marked"), 1, "{text}");
+        assert_eq!(output.get("dead_marked"), 0, "{text}");
+        assert_eq!(output.get("mark_cut"), 2, "{text}");
+        assert_eq!(output.get("referent_magic"), MAGIC_B as i64, "{text}");
+        assert_eq!(output.get("unmarked_copied"), 0, "{text}");
+    }
 }

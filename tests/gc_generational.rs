@@ -2213,7 +2213,13 @@ mod linux_x86_64 {
             assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
             let stats = gc_stats(&stderr);
             assert!(stats["mark_cycles"] >= 1, "stats: {stats:?}");
-            assert!(stats["marked"] > 0, "stats: {stats:?}");
+            // The Old lane marks only Old objects; this program's data is
+            // Young, so the concurrent trace shows up as the Young boundary
+            // walk the Old mark runs over the snapshot's Young pages.
+            assert!(
+                stats["marked"] + stats["old_boundary_objects"] > 0,
+                "stats: {stats:?}"
+            );
             // Relocation after a complete mark never meets an unmarked object.
             assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
             assert!(stats["worker_copies"] > 0, "stats: {stats:?}");
@@ -2269,3 +2275,7 @@ mod races;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_generational/threads.rs"]
 mod threads;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "gc_generational/old_lane.rs"]
+mod old_lane;
