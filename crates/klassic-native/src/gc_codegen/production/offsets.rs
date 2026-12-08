@@ -72,6 +72,7 @@ pub(super) const RT_REMSET_FLIPPED: usize = offset_of!(Runtime, remset_flipped);
 pub(super) const RT_REMSET_KEPT: usize = offset_of!(Runtime, remset_kept);
 pub(super) const RT_LOCK_NEXT: usize = offset_of!(Runtime, lock_next);
 pub(super) const RT_LOCK_SERVING: usize = offset_of!(Runtime, lock_serving);
+pub(super) const RT_LOCK_WAITERS: usize = offset_of!(Runtime, lock_waiters);
 pub(super) const RT_WORK_SEQ: usize = offset_of!(Runtime, work_seq);
 pub(super) const RT_WORKER_ALIVE: usize = offset_of!(Runtime, worker_alive);
 pub(super) const RT_WORKER_DONE: usize = offset_of!(Runtime, worker_done);

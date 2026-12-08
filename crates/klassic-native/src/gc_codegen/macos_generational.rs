@@ -71,6 +71,8 @@ impl Emitter {
             park,
             park_reclaimer: park,
             relax: asm.new_label(),
+            lock_wait: asm.new_label(),
+            lock_wake: asm.new_label(),
         };
         let mut labels = Labels::new(|| asm.new_label(), map, alloc, backend)
             .with_timing(gc_log)
@@ -549,6 +551,8 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
         Reg::X12,
         Reg::X16,
     ];
+    // Lock waiters yield on Mach-O (no address wait yet).
+    asm.bind(hooks.lock_wait);
     asm.bind(hooks.relax);
     asm.push_frame_record();
     for reg in caller_saved {
@@ -559,6 +563,8 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
         asm.pop(reg);
     }
     asm.pop_frame_record();
+    asm.ret();
+    asm.bind(hooks.lock_wake);
     asm.ret();
 }
 

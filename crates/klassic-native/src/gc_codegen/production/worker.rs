@@ -16,10 +16,14 @@
 //! the lock. Without a worker, allocation quanta drive relocation and
 //! reclamation.
 use super::{
-    Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN,
-    RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt, load_runtime,
+    Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_LOCK_WAITERS, RT_MARK_ACTIVE, RT_MARK_DONE,
+    RT_PHASE_OPEN, RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt,
+    load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+
+/// Polls of `serving` before a lock waiter sleeps.
+const SPIN_POLLS: i32 = 128;
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
@@ -44,6 +48,13 @@ pub(crate) struct WorkerHooks<T> {
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
+    /// `(V1 = address of a u64 word, V9 = its observed value)`: sleep while
+    /// the low 32 bits are unchanged, for at most about a millisecond, or
+    /// until `lock_wake`. Preserves every register.
+    pub lock_wait: T,
+    /// `(V1 = address)`: wake every `lock_wait` sleeper on that word.
+    /// Preserves every register.
+    pub lock_wake: T,
 }
 
 pub(super) struct WorkerLabels<T> {
@@ -391,11 +402,14 @@ pub(super) fn emit_worker<E: PortableAsm>(
         return;
     };
     // lock: fair ticket lock. V3 = runtime; preserves every register.
+    // A waiter polls briefly, then sleeps on `serving`: yielding in a loop
+    // starves the next ticket's owner when threads outnumber CPUs.
     let retry = a.create_text_label();
     let wait = a.create_text_label();
     let held = a.create_text_label();
+    let sleep = a.create_text_label();
     a.bind_text_label(w.lock);
-    for reg in [R::V0, R::V1, R::V2, R::V8, R::V9] {
+    for reg in [R::V0, R::V1, R::V2, R::V8, R::V9, R::V10] {
         a.push_reg(reg);
     }
     lea_rt(a, R::V1, RT_LOCK_NEXT);
@@ -409,22 +423,34 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.jcc_label(C::NotEqual, retry);
     // V8 = my ticket.
     lea_rt(a, R::V1, RT_LOCK_SERVING);
+    lea_rt(a, R::V10, RT_LOCK_WAITERS);
     a.mov_imm64(R::V2, 0);
-    let spin = a.create_text_label();
     a.bind_text_label(wait);
     a.atomic_load_acquire(R::V9, R::V1);
     a.cmp_reg_reg(R::V9, R::V8);
     a.jcc_label(C::Equal, held);
-    // Yield every 128 failed polls: on one CPU the holder needs it.
     a.add_reg_imm32(R::V2, 1);
-    a.mov_reg_reg(R::V9, R::V2);
-    a.and_reg_imm32(R::V9, 127);
-    a.jcc_label(C::NotEqual, spin);
-    a.call_label(w.hooks.relax);
-    a.bind_text_label(spin);
-    a.jmp_label(wait);
+    a.cmp_reg_imm32(R::V2, SPIN_POLLS);
+    a.jcc_label(C::Below, wait);
+    // Register as a sleeper, then re-check: `unlock` publishes `serving`
+    // before it reads the waiter count, and both sides fence in between.
+    a.bind_text_label(sleep);
+    add_waiters(a, 1);
+    a.atomic_fence();
+    a.atomic_load_acquire(R::V9, R::V1);
+    let served = a.create_text_label();
+    a.cmp_reg_reg(R::V9, R::V8);
+    a.jcc_label(C::Equal, served);
+    a.call_label(w.hooks.lock_wait);
+    add_waiters(a, u64::MAX);
+    a.atomic_load_acquire(R::V9, R::V1);
+    a.cmp_reg_reg(R::V9, R::V8);
+    a.jcc_label(C::NotEqual, sleep);
+    a.jmp_label(held);
+    a.bind_text_label(served);
+    add_waiters(a, u64::MAX);
     a.bind_text_label(held);
-    for reg in [R::V9, R::V8, R::V2, R::V1, R::V0] {
+    for reg in [R::V10, R::V9, R::V8, R::V2, R::V1, R::V0] {
         a.pop_reg(reg);
     }
     a.ret();
@@ -454,6 +480,14 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.add_reg_imm32(R::V0, 1);
     lea_rt(a, R::V1, RT_LOCK_SERVING);
     a.atomic_store_release(R::V1, R::V0);
+    // Pairs with the waiter's fence between its count and its re-check.
+    a.atomic_fence();
+    let unlocked = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_WAITERS));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, unlocked);
+    a.call_label(w.hooks.lock_wake);
+    a.bind_text_label(unlocked);
     a.pop_reg(R::V1);
     a.pop_reg(R::V0);
     a.ret();
@@ -535,4 +569,18 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_inbound::emit_helper(a, l);
     super::remset::emit_helper(a, l);
     super::reclaim::emit_worker(a, l, w, runtime);
+}
+
+/// Atomically add `delta` to the lock's waiter count (V10 = its address).
+/// Clobbers V0, V2 and V9.
+fn add_waiters<E: PortableAsm>(a: &mut E, delta: u64) {
+    let retry = a.create_text_label();
+    a.atomic_load_acquire(R::V0, R::V10);
+    a.bind_text_label(retry);
+    a.mov_reg_reg(R::V9, R::V0);
+    a.mov_imm64(R::V2, delta);
+    a.add_reg_reg(R::V2, R::V0);
+    a.atomic_compare_exchange(R::V10, R::V2);
+    a.cmp_reg_reg(R::V0, R::V9);
+    a.jcc_label(C::NotEqual, retry);
 }
