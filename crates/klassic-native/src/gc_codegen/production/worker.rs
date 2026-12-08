@@ -278,7 +278,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
-    super::mark::complete(a);
+    super::mark::complete(a, &super::lane::OLD);
     a.bind_text_label(out);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
@@ -518,7 +518,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
-    super::mark::complete(a);
+    super::mark::complete(a, &super::lane::OLD);
     a.bind_text_label(release);
     a.call_label(w.unlock);
     a.jmp_label(top);

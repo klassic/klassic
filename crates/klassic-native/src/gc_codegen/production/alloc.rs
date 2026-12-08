@@ -49,7 +49,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, slow);
             }
-            a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+            a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
             a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
             a.jcc_label(C::Equal, slow);
             a.test_reg_reg(R::V0, R::V0);
@@ -90,7 +90,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.push_reg(R::V6);
     a.store_ptr_disp32(R::V3, d(RT_RC_PACE), R::V7);
     a.call_label(l.quantum);
-    mark::try_finish(a, l);
+    mark::try_finish(a, l, &super::lane::OLD);
     if !stress {
         sparse_old::trigger(a, l);
     }

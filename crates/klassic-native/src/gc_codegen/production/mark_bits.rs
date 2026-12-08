@@ -34,7 +34,7 @@ pub(super) fn advance_trace_epochs<E: PortableAsm>(a: &mut E, l: &Labels<E::Text
 /// standalone cut or a continuing trace still has readers and writers.
 pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
-    for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::mark::CUT] {
+    for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::lane::OLD.cut] {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);

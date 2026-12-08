@@ -1,7 +1,7 @@
 //! SATB recording for the concurrent mark: the pre-barrier that keeps an
 //! overwritten referent and the per-mutator buffer flush. Split from
 //! `mark.rs`.
-use super::{Labels, RT_MARK_DONE};
+use super::{Labels, lane};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 pub(super) use super::mark_bits::test as test_mark;
@@ -14,7 +14,7 @@ pub(super) fn enqueue_barrier<E: PortableAsm>(a: &mut E, mark_ref: E::TextLabel)
     a.call_label(mark_ref);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, known);
-    super::store_rt_imm(a, RT_MARK_DONE, 0);
+    super::store_rt_imm(a, lane::OLD.done, 0);
     super::worker::request_work(a);
     a.bind_text_label(known);
 }

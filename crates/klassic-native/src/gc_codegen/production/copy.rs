@@ -673,7 +673,7 @@ fn emit_claim<E: PortableAsm>(
     c.new.load(a, R::V0);
     if concurrent {
         c.src.load(a, R::V2);
-        super::mark::preserve_copy_mark(a);
+        super::mark::preserve_copy_mark(a, &super::lane::OLD);
     }
     if promoted {
         // A load barrier may already use the initialized payload, but
