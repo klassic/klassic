@@ -269,6 +269,15 @@ pub(super) struct Runtime {
     pub(super) old_coalesced_extents: u64,
     pub(super) old_hole_promotions: u64,
     pub(super) old_trimmed_bytes: u64,
+    /// Header offsets of pointer objects copied below the Old Cheney
+    /// cursor in this relocation phase (`old_holes.rs`).
+    pub(super) old_hole_scan: [u64; old_holes::CAPACITY],
+    /// Cross-thread: appended by the GC worker's copier (release store),
+    /// read by whichever thread runs the Cheney pass (acquire load).
+    pub(super) old_hole_len: u64,
+    pub(super) old_hole_index: u64,
+    pub(super) old_hole_cursor: u64,
+    pub(super) old_reuse_pointer_objects: u64,
     /// Liveness epochs of the two Young and two Old semispaces.
     pub(super) mark_epochs: [u64; 4],
     pub(super) retired_mark_cycle: u64,

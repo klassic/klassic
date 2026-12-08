@@ -9,7 +9,7 @@
 //!
 //! The retired and free pages share one list (`old_sparse_pages`, `LEN`
 //! entries). `RETIRED` counts the pages reclamation has yet to clear, from
-//! index `LEN - RETIRED`; `FREE` counts the pages still offered to RawBytes,
+//! index `LEN - RETIRED`; `FREE` counts the pages still offered for reuse,
 //! from index `LEN - FREE`. At most one of the two is non-zero. Both change
 //! in the closing rendezvous, under the reclamation job's collector lock,
 //! or under the exclusion `old_reuse::take_extent` already holds.
@@ -233,8 +233,9 @@ pub(super) fn retired_page<E: PortableAsm>(a: &mut E, dst: R, scratch: R, none: 
     a.load_ptr_disp32(dst, dst, d(PAGES));
 }
 
-/// A prepared page is only offered to RawBytes, which introduces no Old
-/// fields below the Cheney cursor. Leave an iterable filler at its front.
+/// A prepared page is offered to any object kind. A pointer object copied
+/// below the Cheney cursor is listed by its copier (`old_holes.rs`). Leave
+/// an iterable filler at its front.
 /// V2 = requested footprint, V6 = header on success.
 pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     let miss = a.create_text_label();

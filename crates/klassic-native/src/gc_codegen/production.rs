@@ -41,6 +41,7 @@ mod masks;
 mod offsets;
 mod old_assist;
 mod old_boundary;
+mod old_holes;
 mod old_inbound;
 mod old_reuse;
 mod pause;
@@ -477,7 +478,7 @@ pub(crate) const RECOMMIT_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational could not recommit idle heap pages)
 ";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
-    b"klassic gc: object too large for --gc=generational (raw bytes and pointer records must fit in one Old half, other objects in one page)\n";
+    b"klassic gc: object too large for --gc=generational (raw bytes, pointer records and pointer lists must fit in one Old half)\n";
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.

@@ -6,10 +6,12 @@
 //! chain A, the to-space pages the mutator TLABs bind bottom-up (pause
 //! copies, load-barrier copies and fresh objects); chain B, the workers'
 //! private copy pages taken top-down; and the Old objects promoted during
-//! this collection. A pass scans all three; the scan is complete after a
-//! pass that scanned nothing. With a worker the mutator keeps adding to
-//! chain A and the promoted range while the worker scans: every header is
-//! written before the page's `allocated_top`. In Old, the scan waits for
+//! this collection, above the Old frontier or, for pointer objects copied
+//! into reused runs, on the phase's list (`old_holes.rs`). A pass scans
+//! all three; the scan is complete after a pass that scanned nothing.
+//! With a worker the mutator keeps adding to chain A and the promoted
+//! range while the worker scans: every header is written before the
+//! page's `allocated_top`. In Old, the scan waits for
 //! a reserved slot's descriptor and the result of any forwarding claim.
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
@@ -27,6 +29,7 @@ const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 const RESUME_A: u8 = 1;
 const RESUME_B: u8 = 2;
 const RESUME_OLD: u8 = 3;
+const RESUME_HOLE: u8 = 4;
 
 /// `dst = pages + index * 112`.
 pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
@@ -120,6 +123,7 @@ pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel)
 /// cursor at the last one.
 pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, RT_CS_RESUME, 0);
+    super::old_holes::reset(a);
     // Old-only work revisits still-bound Young pages. Invalidate old
     // frontiers by advancing one epoch rather than clearing them stopped.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
@@ -157,6 +161,7 @@ fn emit_cheney<E: PortableAsm>(
     let a_fields = a.create_text_label();
     let b_fields = a.create_text_label();
     let old_field = a.create_text_label();
+    let hole_field = a.create_text_label();
     let roots = a.create_text_label();
     a.bind_text_label(entry);
     a.bind_text_label(pass);
@@ -171,6 +176,7 @@ fn emit_cheney<E: PortableAsm>(
         (RESUME_A, a_fields),
         (RESUME_B, b_fields),
         (RESUME_OLD, old_field),
+        (RESUME_HOLE, hole_field),
     ] {
         a.cmp_reg_imm8(R::V0, kind as i8);
         a.jcc_label(C::Equal, fields);
@@ -259,10 +265,7 @@ fn emit_cheney<E: PortableAsm>(
     // Objects promoted during this collection.
     let old_object = a.create_text_label();
     let old_done = a.create_text_label();
-    let old_fields = a.create_text_label();
-    let old_next_field = a.create_text_label();
     let old_next_object = a.create_text_label();
-    let old_field_paused = a.create_text_label();
     a.bind_text_label(old_object);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
@@ -270,93 +273,33 @@ fn emit_cheney<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, old_done);
     // The scan starts at the Old frontier of the opening rendezvous, above
     // every page of a sparse relocation set (`reloc_set.rs`).
-    if let Some(relax) = relax {
-        let old_ready = a.create_text_label();
-        let old_pending = a.create_text_label();
-        // A reservation is not traversable until its descriptor exists
-        // and an attempted promotion has resolved its forwarding race.
-        a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-        a.add_reg_reg(R::V2, R::V0);
-        a.add_reg_imm32(R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-        a.atomic_load_acquire(R::V1, R::V2);
-        a.test_reg_reg(R::V1, R::V1);
-        a.jcc_label(C::Equal, old_pending);
-        a.add_reg_imm32(
-            R::V2,
-            d(offset_of!(ObjectHeader, state)) - d(offset_of!(ObjectHeader, descriptor_id)),
-        );
-        a.atomic_load_acquire(R::V1, R::V2);
-        a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
-        a.jcc_label(C::Equal, old_ready);
-        a.bind_text_label(old_pending);
-        a.call_label(relax);
-        a.jmp_label(paused);
-        a.bind_text_label(old_ready);
-    }
-    spend(a, paused);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V2, R::V0);
-    a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr_disp32(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
-    a.shr_reg_imm8(R::V6, 3);
-    a.store_ptr_disp32(R::V3, d(RT_CS_COUNT), R::V6);
-    a.mov_imm64(R::V7, 0);
-    a.cmp_reg_imm8(R::V0, 2);
-    a.jcc_label(C::Equal, old_fields);
-    a.cmp_reg_imm8(R::V0, 4);
-    a.jcc_label(C::NotEqual, old_next_object);
-    a.mov_imm64(R::V7, 1);
-    a.bind_text_label(old_fields);
-    a.store_ptr_disp32(R::V3, d(RT_CS_FIELD), R::V7);
-    a.bind_text_label(old_field);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_CS_COUNT));
-    a.cmp_reg_reg(R::V7, R::V6);
-    a.jcc_label(C::AboveOrEqual, old_next_object);
-    spend_field_block(a, old_field_paused);
-    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    a.load_ptr_disp32(R::V0, R::V2, 0);
-    super::worker::remember_read(a, l);
-    field_offset(a, g, R::V0, R::V1, old_next_field);
-    let old_lost = a.create_text_label();
-    forward_field(a, fwd);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    super::worker::heal(a, l, old_lost);
-    a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    let old_target = a.create_text_label();
-    a.jcc_label(C::AboveOrEqual, old_target);
-    super::remset::remember(a, l, R::V2, R::V1, R::V6);
-    a.jmp_label(old_next_field);
-    a.bind_text_label(old_target);
-    a.call_label(l.record_old_edge);
-    a.jmp_label(old_next_field);
-    // The mutator changed the field since the read. A store registers the
-    // field itself, but the load barrier's heal does not: remember the
-    // field here if it holds a Young address now.
-    a.bind_text_label(old_lost);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    field_address(a, R::V2, R::V7, RT_OLD_SCAN);
-    a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_field_offset(a, g, R::V0, R::V1, old_next_field);
-    super::remset::remember(a, l, R::V2, R::V1, R::V6);
-    a.bind_text_label(old_next_field);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    a.add_reg_imm32(R::V7, 1);
-    a.store_ptr_disp32(R::V3, d(RT_CS_FIELD), R::V7);
-    a.jmp_label(old_field);
+    let old = OldScan {
+        cursor: RT_OLD_SCAN,
+        resume: (RESUME_OLD, old_field),
+        next_object: old_next_object,
+    };
+    scan_old_object(a, l, fwd, relax, &old, paused);
     a.bind_text_label(old_next_object);
     advance(a, RT_OLD_SCAN);
     a.jmp_label(old_object);
-
-    a.bind_text_label(old_field_paused);
-    super::store_rt_imm(a, RT_CS_RESUME, u64::from(RESUME_OLD));
-    a.jmp_label(paused);
-
     a.bind_text_label(old_done);
+
+    // Pointer objects copied into reused runs below the frontier.
+    let hole_object = a.create_text_label();
+    let hole_done = a.create_text_label();
+    let hole_next_object = a.create_text_label();
+    a.bind_text_label(hole_object);
+    super::old_holes::next(a, hole_done);
+    let hole = OldScan {
+        cursor: super::old_holes::CURSOR,
+        resume: (RESUME_HOLE, hole_field),
+        next_object: hole_next_object,
+    };
+    scan_old_object(a, l, fwd, relax, &hole, paused);
+    a.bind_text_label(hole_next_object);
+    super::old_holes::advance(a);
+    a.jmp_label(hole_object);
+    a.bind_text_label(hole_done);
     super::old_inbound::join_helper(a, l, paused, old_object);
     super::remset::join_helper(a, l, paused, revisit);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PROGRESS));
@@ -370,6 +313,114 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(paused);
     a.mov_imm64(R::V0, 0);
     a.ret();
+}
+
+/// An Old object the Cheney pass scans: its header offset is in `[cursor]`.
+struct OldScan<T> {
+    cursor: usize,
+    /// Resume kind and the label of the field loop it resumes.
+    resume: (u8, T),
+    next_object: T,
+}
+
+/// Scan the fields of the Old object at `[cursor]`, then jump to
+/// `next_object`. Young referents are forwarded and the healed slots
+/// remembered; Old referents are recorded for the inbound rows.
+fn scan_old_object<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    fwd: E::TextLabel,
+    relax: Option<E::TextLabel>,
+    s: &OldScan<E::TextLabel>,
+    paused: E::TextLabel,
+) {
+    let g = &l.geo;
+    let (kind, field_loop) = s.resume;
+    let fields = a.create_text_label();
+    let next_field = a.create_text_label();
+    let field_paused = a.create_text_label();
+    if let Some(relax) = relax {
+        let ready = a.create_text_label();
+        let pending = a.create_text_label();
+        // A reservation is not traversable until its descriptor exists
+        // and an attempted promotion has resolved its forwarding race.
+        a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V2, R::V0);
+        a.add_reg_imm32(R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+        a.atomic_load_acquire(R::V1, R::V2);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, pending);
+        a.add_reg_imm32(
+            R::V2,
+            d(offset_of!(ObjectHeader, state)) - d(offset_of!(ObjectHeader, descriptor_id)),
+        );
+        a.atomic_load_acquire(R::V1, R::V2);
+        a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
+        a.jcc_label(C::Equal, ready);
+        a.bind_text_label(pending);
+        a.call_label(relax);
+        a.jmp_label(paused);
+        a.bind_text_label(ready);
+    }
+    spend(a, paused);
+    a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V2, R::V0);
+    a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.load_ptr_disp32(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.shr_reg_imm8(R::V6, 3);
+    a.store_ptr_disp32(R::V3, d(RT_CS_COUNT), R::V6);
+    a.mov_imm64(R::V7, 0);
+    a.cmp_reg_imm8(R::V0, 2);
+    a.jcc_label(C::Equal, fields);
+    a.cmp_reg_imm8(R::V0, 4);
+    a.jcc_label(C::NotEqual, s.next_object);
+    a.mov_imm64(R::V7, 1);
+    a.bind_text_label(fields);
+    a.store_ptr_disp32(R::V3, d(RT_CS_FIELD), R::V7);
+    a.bind_text_label(field_loop);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    a.load_ptr_disp32(R::V6, R::V3, d(RT_CS_COUNT));
+    a.cmp_reg_reg(R::V7, R::V6);
+    a.jcc_label(C::AboveOrEqual, s.next_object);
+    spend_field_block(a, field_paused);
+    field_address(a, R::V2, R::V7, s.cursor);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    super::worker::remember_read(a, l);
+    field_offset(a, g, R::V0, R::V1, next_field);
+    let lost = a.create_text_label();
+    forward_field(a, fwd);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    field_address(a, R::V2, R::V7, s.cursor);
+    super::worker::heal(a, l, lost);
+    a.shr_reg_imm8(R::V1, 16);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
+    let old_target = a.create_text_label();
+    a.jcc_label(C::AboveOrEqual, old_target);
+    super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.jmp_label(next_field);
+    a.bind_text_label(old_target);
+    a.call_label(l.record_old_edge);
+    a.jmp_label(next_field);
+    // The mutator changed the field since the read. A store registers the
+    // field itself, but the load barrier's heal does not: remember the
+    // field here if it holds a Young address now.
+    a.bind_text_label(lost);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    field_address(a, R::V2, R::V7, s.cursor);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    young_field_offset(a, g, R::V0, R::V1, next_field);
+    super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.bind_text_label(next_field);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+    a.add_reg_imm32(R::V7, 1);
+    a.store_ptr_disp32(R::V3, d(RT_CS_FIELD), R::V7);
+    a.jmp_label(field_loop);
+    a.bind_text_label(field_paused);
+    super::store_rt_imm(a, RT_CS_RESUME, u64::from(kind));
+    a.jmp_label(paused);
 }
 
 /// Scan the Young object at heap offset `[cursor]`. Old-only relocation

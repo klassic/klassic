@@ -568,6 +568,7 @@ fn leased_young_payload_delays_page_retirement() {
 
 mod colors;
 mod epochs;
+mod free_runs;
 mod mark_help;
 mod masks;
 mod reloc_set;

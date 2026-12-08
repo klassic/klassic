@@ -4,7 +4,14 @@
 //! extents. Reclamation clears their payload and merges adjacent extents
 //! before advertising them. A split allocates from the tail, leaving the
 //! cleared prefix in the pool. The allocator publishes the tail's start
-//! with a fresh object identity. RawBytes adds no remembered slots.
+//! with a fresh object identity.
+//!
+//! Only dead RawBytes become extents: a dead pointer object may still own
+//! remembered slots, which must not come to name the bytes of a later
+//! string. Any object kind can be placed into an extent (step 3.4). A
+//! direct large allocation finds a zeroed payload and registers its fields
+//! through the store barrier; a worker copy of a pointer object is scanned
+//! from the phase's list (`old_holes.rs`).
 use super::{
     HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID,
     RT_OLD_BASE, RT_OLD_TOP, RT_PHASE_OPEN, RT_RC_BUDGET, RT_RC_STAGE, Runtime, copy, d, mark,
@@ -44,23 +51,28 @@ fn directory_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page_offset: R, 
 /// matching extent is wider than a page, so its header owns the entry.
 /// The directory is read only after all allocations in the snapshot have
 /// published. Tag entries with the Old incarnation instead of clearing them.
+/// A large pointer object can take an exact extent whose entry still names
+/// the same header as cleared: retire the entry instead.
 pub(super) fn record<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
+    let tag = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V0);
     a.shr_reg_imm8(R::V6, 16);
     a.sub_reg_imm32(R::V6, HEADER);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr_disp32(R::V1, R::V7, DESC);
-    a.cmp_reg_imm8(R::V1, RAW_BYTES);
-    a.jcc_label(C::NotEqual, done);
     a.load_ptr_disp32(R::V1, R::V7, PAYLOAD);
     a.cmp_reg_imm32(R::V1, MAX_PAYLOAD as i32 + 1);
     a.jcc_label(C::Below, done);
+    a.load_ptr_disp32(R::V2, R::V7, DESC);
     directory_entry(a, g, R::V6, R::V7);
+    a.mov_imm64(R::V1, 0);
+    a.cmp_reg_imm8(R::V2, RAW_BYTES);
+    a.jcc_label(C::NotEqual, tag);
     a.store_ptr_disp32(R::V7, 0, R::V6);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
+    a.bind_text_label(tag);
     a.add_reg_imm32(R::V7, 8);
     a.atomic_store_release(R::V7, R::V1);
     a.bind_text_label(done);
@@ -92,14 +104,11 @@ pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, END, 0);
 }
 
-/// Give a direct RawBytes allocation first use of extents the current
+/// Give a direct large allocation first use of extents the current
 /// relocation job is preparing. The caller drives the job outside a pause
 /// and retries the pool before reserving more Old bump space.
 pub(super) fn wait_if_preparing<E: PortableAsm>(a: &mut E, wait: E::TextLabel) {
     let done = a.create_text_label();
-    super::threads::ALLOC_TAG.load(a, R::V0);
-    a.cmp_reg_imm8(R::V0, RAW_BYTES);
-    a.jcc_label(C::NotEqual, done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -285,18 +294,22 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
     a.bind_text_label(separate);
 }
 
-/// V2 is the request footprint. On a hit, V6 is the chosen header offset.
-/// The allocating mutator holds the registry gate and the job is idle.
+/// Take space for a direct large allocation of any kind. V2 is the
+/// request footprint. On a hit, V6 is the chosen header offset. The
+/// allocating mutator holds the registry gate and the job is idle.
 pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E::TextLabel) {
     let miss = a.create_text_label();
-    threads::ALLOC_TAG.load(a, R::V0);
-    a.cmp_reg_imm8(R::V0, RAW_BYTES);
-    a.jcc_label(C::NotEqual, miss);
-    take_extent(a, l, found);
+    let hit = a.create_text_label();
+    take_extent(a, l, hit);
+    a.jmp_label(miss);
+    a.bind_text_label(hit);
+    threads::ALLOC_TAG.load(a, R::V7);
+    super::old_holes::count_pointer(a, R::V7, R::V0);
+    a.jmp_label(found);
     a.bind_text_label(miss);
 }
 
-/// Take space for RawBytes (footprint in V2, header offset out in V6).
+/// Take space for an object (footprint in V2, header offset out in V6).
 /// A mutator can consume the pool between relocations. During a Young
 /// relocation only the worker can consume it, under its collector lock.
 pub(super) fn take_extent<E: PortableAsm>(
@@ -354,7 +367,8 @@ pub(super) fn take_extent<E: PortableAsm>(
     // The prefix keeps its header, zeroed payload, and directory entry.
     // A prefix larger than a page gives the tail its own directory entry.
     // Reclaim is idle and the relocation scanner starts at the Old bump
-    // frontier, past these extents. RawBytes has no fields to enqueue there.
+    // frontier, past these extents. A worker copy of a pointer object is
+    // listed for the scan by its caller (`old_holes.rs`).
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V7);
     a.load_ptr_disp32(R::V0, R::V1, PAYLOAD);

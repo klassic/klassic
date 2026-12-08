@@ -1,0 +1,37 @@
+// Large-object churn: every iteration allocates a 256 KiB string directly
+// in Old and drops it, and three Young strings of up to 64 KiB. A chain of
+// small enum records keeps one slice of each large string live for up to a
+// hundred iterations, so records survive Young flips and are promoted while
+// dead large strings leave free runs behind.
+enum Node { case Leaf(text: String); case Pair(head: Node, tail: Node) }
+def dbl(s: String, n: Int): String = {
+    mutable value = s
+    mutable remaining = n
+    while (remaining > 0) {
+        value = value + value
+        remaining -= 1
+    }
+    value
+}
+def weight(node: Node): Int = node match {
+    case Leaf(text) => length(text)
+    case Pair(head, tail) => weight(head) + weight(tail)
+}
+val seed = dbl("abcdefgh", 15)
+mutable keep = Leaf("")
+mutable total = 0
+mutable i = 0
+while (i < 600) {
+    val big = seed + "#{i}"
+    total += length(big) + length(dbl("j#{i}", 14)) + length(dbl("k#{i}", 14)) + length(dbl("m#{i}", 14))
+    keep = Pair(Leaf(substring(big, 262140, 262146)), keep)
+    if (i - (i / 100) * 100 == 99) {
+        total += weight(keep)
+        keep = Leaf("")
+    } else {
+        total += 0
+    }
+    i += 1
+}
+println(total)
+println(weight(keep))
