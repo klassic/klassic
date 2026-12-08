@@ -130,6 +130,7 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     open_inbound_range(a, g);
     open_old_page_job(a);
     super::old_reuse::open(a);
+    super::uncommit::arm(a, l);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
     a.store_ptr_disp32(R::V3, d(RT_RC_DONE), R::V0);
@@ -575,6 +576,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
+    super::uncommit::worker_turn(a, l, top);
     lea_rt(a, R::V7, super::RT_WORK_SEQ);
     a.call_label(w.hooks.park_reclaimer);
     load_runtime(a, runtime);

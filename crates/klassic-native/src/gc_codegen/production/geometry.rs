@@ -77,6 +77,18 @@ pub(crate) struct HeapGeometry {
     pub(super) ystack_entries: u64,
     /// Concurrent marking starts once this many Young pages are in use.
     pub(super) mark_trigger_pages: u64,
+    /// The adaptive Young trigger rises no higher than this
+    /// (`mark::tune_trigger`).
+    pub(super) mark_trigger_cap: u64,
+    /// Old bytes in use that first start a trace, and the headroom each
+    /// mark start leaves before the next one (`mark::record_start_pressure`).
+    pub(super) old_trigger: u64,
+    pub(super) old_trigger_step: u64,
+    /// The requested hard max (the default when none was given).
+    pub(super) hard_max: u64,
+    /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
+    /// idle pages stay committed.
+    pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
     /// Largest payload of an object allocated in Old directly.
     pub(crate) max_large_payload: u64,
     /// Byte offsets inside the metadata mapping.
@@ -143,7 +155,8 @@ impl HeapGeometry {
         let budget = requested.min((1 << 31) - HEAP_PAGE_BYTES - 1);
         let young_semi_bytes = prev_power_of_two(requested / 6).min(MAX_YOUNG_SEMI);
         let old_half = ((budget - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
-        let geometry = Self::from_halves(young_semi_bytes, old_half);
+        let mut geometry = Self::from_halves(young_semi_bytes, old_half);
+        geometry.hard_max = requested;
         geometry.check()?;
         Ok(geometry)
     }
@@ -170,6 +183,11 @@ impl HeapGeometry {
             mark_words: heap_bytes >> mark_bits::WORD_SHIFT,
             ystack_entries: young_semi_bytes / 32,
             mark_trigger_pages: half / 4,
+            mark_trigger_cap: half / 2,
+            old_trigger: old_half / 4,
+            old_trigger_step: old_half / 8,
+            hard_max: 0,
+            uncommit: None,
             max_large_payload: old_half - 4096,
             layout: Layout::EMPTY,
         };

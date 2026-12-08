@@ -1,0 +1,222 @@
+//! Step 3.2: soft max, min heap, delayed uncommit and pre-touch on every
+//! direct target (`production/bounds.rs`, `production/uncommit.rs`). The
+//! committed size comes from the `--gc-log` summary: `committed_bytes` is
+//! the collector's own count of heap bytes it has not given back, so the
+//! same assertions hold on Linux, Windows and macOS.
+use super::*;
+use std::collections::HashMap;
+
+/// The default heap: two 32 MiB Young semispaces and two 64 MiB Old
+/// halves, all committed at startup.
+const HEAP_BYTES: u64 = 192 << 20;
+const PAGE_BYTES: u64 = 128 << 10;
+
+/// About 200 MB of short-lived strings (several Young flips), then a pause
+/// long enough for the reclamation worker to release what stays idle.
+const CHURN_THEN_IDLE: &str = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
+mutable i = 0\n\
+mutable a = 0\n\
+while (i < 3000) {\n\
+  val s = dbl(\"abcdefgh\", 12) + \"x#{i}\"\n\
+  a = a + length(s)\n\
+  i = i + 1\n\
+}\n\
+println(a)\n\
+sleep(500)\n\
+println(\"idle\")\n";
+
+fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
+    let input = write_source(tag, source);
+    let output = temp_path(tag, if cfg!(windows) { "exe" } else { "bin" });
+    let result = build(flags, &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "build with {flags:?} should succeed\nstderr:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new(&output)
+        .output()
+        .expect("the executable should run");
+    let _ = fs::remove_file(output);
+    run
+}
+
+fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<String, u64> {
+    let mut all = vec!["--gc=generational", "--gc-log"];
+    all.extend_from_slice(flags);
+    let run = build_and_run_host(tag, &all, source);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{flags:?}: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "{flags:?}");
+    let stats = gc_stats(&stderr);
+    // The committed size is the heap less the pages still released.
+    assert_eq!(
+        stats["committed_bytes"],
+        HEAP_BYTES - (stats["uncommitted_pages"] - stats["recommitted_pages"]) * PAGE_BYTES,
+        "{flags:?}: {stats:?}"
+    );
+    assert_eq!(stats["uncommit_failures"], 0, "{flags:?}: {stats:?}");
+    stats
+}
+
+#[test]
+fn uncommit_returns_idle_pages_after_delay() {
+    const OUTPUT: &str = "98317890\nidle\n";
+    // Without a delay every page stays committed.
+    let kept = run_stats("uncommit_off", &[], CHURN_THEN_IDLE, OUTPUT);
+    assert!(kept["collections"] > 0, "{kept:?}");
+    assert_eq!(kept["committed_bytes"], HEAP_BYTES, "{kept:?}");
+    assert_eq!(kept["uncommitted_pages"], 0, "{kept:?}");
+    // With one, the idle Young semispace and the unused Old half go back
+    // to the OS during the pause.
+    let released = run_stats(
+        "uncommit_delay",
+        &["--gc-uncommit-delay-ms=50"],
+        CHURN_THEN_IDLE,
+        OUTPUT,
+    );
+    assert!(released["collections"] > 0, "{released:?}");
+    assert!(
+        released["committed_bytes"] <= HEAP_BYTES - (64 << 20),
+        "{released:?}"
+    );
+    // The min heap stops it early.
+    let floor = 150_000_000;
+    let bounded = run_stats(
+        "uncommit_floor",
+        &["--gc-uncommit-delay-ms=50", "--gc-min-heap=150000000"],
+        CHURN_THEN_IDLE,
+        OUTPUT,
+    );
+    assert!(bounded["uncommitted_pages"] > 0, "{bounded:?}");
+    assert!(bounded["committed_bytes"] >= floor, "{bounded:?}");
+    assert!(
+        bounded["committed_bytes"] < floor + 8 * PAGE_BYTES,
+        "{bounded:?}"
+    );
+}
+
+/// A zero delay releases each evacuated semispace as soon as reclamation
+/// has zeroed it, so every flip recommits pages before allocating from
+/// them (on Windows, after `MEM_DECOMMIT`). A full collection does the
+/// same for the Old halves. Heap verification checks the result.
+#[test]
+fn uncommit_recommits_released_pages_before_reuse() {
+    let young = run_stats(
+        "uncommit_young_reuse",
+        &["--gc-uncommit-delay-ms=0", "--gc-verify"],
+        CHURN_THEN_IDLE,
+        "98317890\nidle\n",
+    );
+    assert!(young["collections"] > 1, "{young:?}");
+    assert!(young["recommitted_pages"] > 0, "{young:?}");
+    assert_eq!(young["objects"], young["published"], "{young:?}");
+    let full_source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
+                       val keep = dbl(\"0123456789abcdef\", 18)\n\
+                       mutable i = 0\n\
+                       mutable a = 0\n\
+                       while (i < 60) {\n\
+                         val s = dbl(\"abcdefgh\", 17) + \"x#{i}\"\n\
+                         a = a + length(s) + length(keep)\n\
+                         i = i + 1\n\
+                       }\n\
+                       println(a)\n\
+                       println(keep == dbl(\"0123456789abcdef\", 18))\n\
+                       sleep(200)\n";
+    let full = run_stats(
+        "uncommit_old_reuse",
+        &["--gc-uncommit-delay-ms=0"],
+        full_source,
+        "314572970\ntrue\n",
+    );
+    assert!(full["full_collections"] > 0, "{full:?}");
+    assert!(full["recommitted_pages"] > 0, "{full:?}");
+}
+
+/// A soft max of a quarter of the hard max scales the first Young mark
+/// trigger from 64 pages to 16. The program allocates about 8 MiB and
+/// never flips, so each run starts exactly one mark, at the trigger.
+#[test]
+fn soft_max_starts_marks_earlier() {
+    let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+                  def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), build(n - 1))\n\
+                  def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
+                  println(total(build(15)))\n";
+    let default = run_stats("soft_max_off", &[], source, "32768\n");
+    let soft = run_stats(
+        "soft_max_on",
+        &["--gc-soft-max=50331648"],
+        source,
+        "32768\n",
+    );
+    for stats in [&default, &soft] {
+        assert_eq!(stats["collections"], 0, "{stats:?}");
+        assert_eq!(stats["young_trigger_mark_starts"], 1, "{stats:?}");
+    }
+    assert!(
+        soft["mark_start_young_pages"] < default["mark_start_young_pages"],
+        "soft {soft:?}\ndefault {default:?}"
+    );
+    assert!(default["mark_start_young_pages"] >= 64, "{default:?}");
+    // The adaptive trigger stays under the scaled cap (32) plus one step.
+    assert!(soft["mark_trigger_pages"] <= 40, "{soft:?}");
+}
+
+#[test]
+fn pre_touch_works_with_and_without_uncommit() {
+    let touched = run_stats("pre_touch_host", &["--gc-pre-touch"], "println(1)\n", "1\n");
+    assert_eq!(touched["pretouched_bytes"], HEAP_BYTES, "{touched:?}");
+    assert_eq!(touched["committed_bytes"], HEAP_BYTES, "{touched:?}");
+    let released = run_stats(
+        "pre_touch_uncommit",
+        &["--gc-pre-touch", "--gc-uncommit-delay-ms=10"],
+        "sleep(300)\nprintln(1)\n",
+        "1\n",
+    );
+    assert_eq!(released["pretouched_bytes"], HEAP_BYTES, "{released:?}");
+    assert!(released["uncommitted_pages"] > 0, "{released:?}");
+}
+
+#[test]
+fn heap_bound_combinations_are_build_errors() {
+    for (flags, expected) in [
+        (
+            &["--gc=generational", "--gc-soft-max=268435456"][..],
+            "--gc-soft-max=268435456 exceeds the hard max (201326592 bytes)",
+        ),
+        (
+            &[
+                "--gc=generational",
+                "--gc-soft-max=67108864",
+                "--gc-min-heap=67108865",
+            ],
+            "--gc-min-heap=67108865 exceeds the soft max (67108864 bytes)",
+        ),
+        (
+            &[
+                "--gc=generational",
+                "--gc-hard-max=33554432",
+                "--gc-min-heap=33554433",
+            ],
+            "--gc-min-heap=33554433 exceeds the hard max (33554432 bytes)",
+        ),
+        (
+            &[
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--gc=generational",
+                "--gc-large-pages=try",
+                "--gc-uncommit-delay-ms=5",
+            ],
+            "delayed GC uncommit requires a direct generational heap with ordinary pages",
+        ),
+        (
+            &["--gc=legacy", "--gc-soft-max=67108864"],
+            "GC heap bounds and delayed uncommit require a generational build",
+        ),
+    ] {
+        let stderr = build_failure_stderr("heap_bounds", flags, "println(1)\n");
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+    }
+}

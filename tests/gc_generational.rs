@@ -475,13 +475,10 @@ fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
 
     let stderr = build_failure_stderr(
         "heap_option_backend",
-        &["--gc=generational", "--gc-min-heap=1048576"],
+        &["--gc=legacy", "--gc-min-heap=1048576"],
         "println(1)\n",
     );
-    assert!(
-        stderr.contains("require a generational C/LLVM build"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("require a generational build"), "{stderr}");
 }
 
 #[cfg(all(
@@ -2304,3 +2301,13 @@ mod epochs;
 ))]
 #[path = "gc_generational/heap_geometry.rs"]
 mod heap_geometry;
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[path = "gc_generational/heap_bounds.rs"]
+mod heap_bounds;

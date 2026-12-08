@@ -72,22 +72,13 @@ fn hard_max_outside_the_supported_range_is_a_build_error() {
             "{value}: {stderr}"
         );
     }
-    // The other heap bounds stay C/LLVM-only on the direct path, and a
-    // legacy build has no heap geometry to size.
-    for flags in [
-        &[
-            "--gc=generational",
-            "--gc-hard-max=268435456",
-            "--gc-soft-max=134217728",
-        ][..],
+    // A legacy build has no heap geometry to size.
+    let stderr = build_failure_stderr(
+        "hard_max_mix",
         &["--gc=legacy", "--gc-hard-max=268435456"],
-    ] {
-        let stderr = build_failure_stderr("hard_max_mix", flags, "println(1)\n");
-        assert!(
-            stderr.contains("require a generational C/LLVM build"),
-            "{flags:?}: {stderr}"
-        );
-    }
+        "println(1)\n",
+    );
+    assert!(stderr.contains("require a generational build"), "{stderr}");
 }
 
 /// The largest supported heap: two 128 MiB Young semispaces and two Old

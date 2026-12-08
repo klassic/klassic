@@ -14715,7 +14715,7 @@ pub(crate) fn emit_macho_program(
         gc_stress: config.gc_stress,
         gc_pre_touch: config.gc_pre_touch,
         gc_epoch_stress: config.gc_epoch_stress,
-        gc_geometry: crate::gc_codegen::production::HeapGeometry::new(config.gc_hard_max)
+        gc_geometry: crate::gc_codegen::production::HeapGeometry::for_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational

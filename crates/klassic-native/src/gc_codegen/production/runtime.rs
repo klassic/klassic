@@ -451,4 +451,11 @@ pub(super) struct Runtime {
     /// The weak table, last: it is large and a program without weak
     /// handles never touches it.
     pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
+    /// Delayed uncommit and the committed heap size (`uncommit.rs`). After
+    /// the weak table, so every earlier field keeps its offset.
+    pub(super) uncommit: uncommit::State,
+    /// `--gc-log`: Young pages in use at the mark starts the Young trigger
+    /// caused, and their count (`mark::record_start_pressure`).
+    pub(super) mark_start_young_pages: u64,
+    pub(super) young_trigger_mark_starts: u64,
 }

@@ -23,6 +23,7 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
 mod alloc;
+mod bounds;
 mod collect;
 mod copy;
 mod enums;
@@ -60,6 +61,7 @@ mod store_fast;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod threads;
+mod uncommit;
 mod weak;
 mod worker;
 mod young_lane;
@@ -215,6 +217,9 @@ pub(crate) struct Labels<T> {
     /// V7 = address, V1 = qwords, V0 = bytes the OS discarded.
     /// The backend leaf preserves the arguments and the other registers.
     pub discard_payload: Option<T>,
+    /// Delayed uncommit (`uncommit.rs`); the backend sets it when the
+    /// geometry has an uncommit policy.
+    pub uncommit: Option<UncommitLabels<T>>,
     step: T,
     tlab_page: T,
     pub(crate) close_tlab: T,
@@ -301,6 +306,32 @@ pub(crate) struct Labels<T> {
     pub(crate) geo: HeapGeometry,
 }
 
+/// Delayed uncommit labels (`uncommit.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct UncommitLabels<T> {
+    /// Backend leaf: `(V7 = page-aligned address, V1 = bytes) -> V0 = 1`
+    /// when the OS took the pages back, else 0. Clobbers the caller-saved
+    /// registers.
+    pub(crate) leaf: T,
+    /// Same contract: make released pages usable (zeroed) again. None
+    /// where a released page is usable as it is (Linux).
+    pub(crate) recommit: Option<T>,
+    step: T,
+    /// With `recommit`: the out-of-memory exit when it fails.
+    recommit_oom: Option<T>,
+}
+
+impl<T: Copy> UncommitLabels<T> {
+    pub(crate) fn new(mut create: impl FnMut() -> T, recommit: bool) -> Self {
+        Self {
+            leaf: create(),
+            recommit: recommit.then(&mut create),
+            step: create(),
+            recommit_oom: recommit.then(&mut create),
+        }
+    }
+}
+
 /// The Linux backend supplies rendezvous and registry leaves.
 #[derive(Clone, Copy)]
 pub(crate) struct MutatorHooks<T> {
@@ -338,6 +369,7 @@ impl<T: Copy> Labels<T> {
             map,
             heap_map: None,
             discard_payload: None,
+            uncommit: None,
             step: create(),
             tlab_page: create(),
             close_tlab: create(),
@@ -438,6 +470,9 @@ pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a young semispace)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
+pub(crate) const RECOMMIT_TEXT: &[u8] =
+    b"klassic gc: out of memory (--gc=generational could not recommit idle heap pages)
+";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
     b"klassic gc: object too large for --gc=generational (raw bytes and pointer records must fit in one Old half, other objects in one page)\n";
 
@@ -449,6 +484,8 @@ pub(crate) struct Data<D> {
     pub oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
+    /// Present with `UncommitLabels::recommit`.
+    pub recommit_text: Option<D>,
 }
 
 fn load_runtime<E: PortableAsm>(a: &mut E, runtime: E::DataLabel) {
@@ -555,6 +592,7 @@ pub(crate) fn emit<E: PortableAsm>(
     old_reuse::emit_trim_tail(a, l);
     collect::emit_collect(a, l, stress);
     reclaim::emit_reclaim(a, l);
+    uncommit::emit_step(a, l);
     old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);
     remset::emit_flush_remembered(a, l, data.runtime);
@@ -593,6 +631,12 @@ pub(crate) fn emit<E: PortableAsm>(
     ] {
         a.bind_text_label(label);
         a.plat_write_data(stderr_fd, text, len);
+        a.plat_exit(1);
+    }
+    if let Some(exit) = l.uncommit.and_then(|u| u.recommit_oom) {
+        let text = data.recommit_text.expect("a recommit leaf has its message");
+        a.bind_text_label(exit);
+        a.plat_write_data(stderr_fd, text, RECOMMIT_TEXT.len());
         a.plat_exit(1);
     }
 }

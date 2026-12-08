@@ -343,9 +343,10 @@ pub fn usage() -> String {
        --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
                           to 2147483648 (2 GiB) and default to 192 MiB\n\
-       --gc-soft-max=<bytes>, --gc-min-heap=<bytes>\n\
-                          : heap bounds for generational C/LLVM builds\n\
-       --gc-uncommit-delay-ms=<ms> : free-page uncommit delay (direct Linux supports zero)\n\
+       --gc-soft-max=<bytes> : start concurrent marking earlier to stay below this size\n\
+                          (at most the hard max)\n\
+       --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
+       --gc-min-heap=<bytes> : committed heap that uncommit keeps (at most the soft max)\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\

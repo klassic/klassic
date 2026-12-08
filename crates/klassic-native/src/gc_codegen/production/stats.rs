@@ -19,6 +19,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("pages_used", RT_PAGES_USED),
         ("pretouched_bytes", RT_PRETOUCHED_BYTES),
+        ("committed_bytes", uncommit::COMMITTED),
+        ("uncommitted_pages", uncommit::UNCOMMITTED_PAGES),
+        ("recommitted_pages", uncommit::RECOMMITTED_PAGES),
+        ("uncommit_failures", uncommit::FAILURES),
         ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
         (
             "discarded_payload_bytes",
@@ -66,6 +70,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("mark_helper_remaps", mark_help::REMAPS),
         ("old_pressure_mark_starts", mark::OLD_PRESSURE_STARTS),
+        ("young_trigger_mark_starts", mark::YOUNG_TRIGGER_STARTS),
+        ("mark_start_young_pages", mark::START_YOUNG_PAGES),
         (
             "old_marks_finished_independently",
             mark::INDEPENDENT_FINISHES,

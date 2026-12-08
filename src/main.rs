@@ -133,37 +133,23 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     let uses_canonical_gc =
         command.config.gc_generational && (command.config.c_backend || command.config.llvm_backend);
     let direct_generational_build = build && command.config.gc_generational && !uses_canonical_gc;
-    // A direct generational build sizes its heap from --gc-hard-max (the
-    // geometry validates the value); the other heap options stay C/LLVM
-    // only, except an immediate uncommit on direct Linux.
-    let direct_hard_max = if direct_generational_build {
-        command
-            .config
-            .canonical_gc_options
-            .map_or(0, |options| options.hard_max)
+    // A direct generational build takes every heap bound: --gc-hard-max
+    // sizes the heap, --gc-soft-max lowers the mark triggers, and
+    // --gc-uncommit-delay-ms / --gc-min-heap release idle pages (the
+    // backend validates the combination). On Linux with ordinary pages, a
+    // zero delay without a min heap also discards retired payload as soon
+    // as reclamation reaches it.
+    let direct_heap_options = if direct_generational_build {
+        command.config.canonical_gc_options.unwrap_or_default()
     } else {
-        0
+        GenerationalBackendConfig::default()
     };
-    let other_heap_options = command
-        .config
-        .canonical_gc_options
-        .map(|options| GenerationalBackendConfig {
-            hard_max: if direct_generational_build {
-                0
-            } else {
-                options.hard_max
-            },
-            ..options
-        })
-        .filter(|options| *options != GenerationalBackendConfig::default());
+    let direct_hard_max = direct_heap_options.hard_max;
     let discards_retired_pages = direct_generational_build
         && direct_target == Some(NativeTarget::LinuxX86_64)
         && command.config.gc_large_pages == GcLargePages::Off
-        && other_heap_options
-            == Some(GenerationalBackendConfig {
-                uncommit_delay_ns: Some(0),
-                ..Default::default()
-            });
+        && direct_heap_options.uncommit_delay_ns == Some(0)
+        && direct_heap_options.min_heap == 0;
     if command.config.gc_log_json && (!build || !command.config.gc_generational) {
         eprintln!("error: --gc-log-format=json requires a --gc=generational build");
         return Err(1);
@@ -199,16 +185,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
-    let direct_heap_options =
-        direct_generational_build && (other_heap_options.is_none() || discards_retired_pages);
     if command.config.canonical_gc_options.is_some()
-        && !(build && (uses_canonical_gc || direct_heap_options))
+        && !(build && (uses_canonical_gc || direct_generational_build))
     {
-        eprintln!("error: GC heap bounds and delayed uncommit require a generational C/LLVM build");
-        eprintln!("       --gc-hard-max also works on direct generational builds");
-        eprintln!(
-            "       --gc-uncommit-delay-ms=0 also works on direct Linux x86-64 with ordinary pages"
-        );
+        eprintln!("error: GC heap bounds and delayed uncommit require a generational build");
+        eprintln!("       (a direct --gc=generational build, or --backend c/llvm)");
         return Err(1);
     }
     match command.action {
@@ -344,6 +325,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_pre_touch: command.config.gc_pre_touch,
                 gc_epoch_stress: command.config.gc_epoch_stress,
                 gc_hard_max: direct_hard_max,
+                gc_soft_max: direct_heap_options.soft_max,
+                gc_min_heap: direct_heap_options.min_heap,
+                gc_uncommit_delay_ns: direct_heap_options.uncommit_delay_ns,
                 gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
@@ -362,7 +346,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && !command.config.gc_pause_samples
                     && !command.config.gc_pre_touch
                     && !command.config.gc_epoch_stress
-                    && direct_hard_max == 0
+                    && direct_heap_options == GenerationalBackendConfig::default()
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;

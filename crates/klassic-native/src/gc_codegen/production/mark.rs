@@ -29,10 +29,9 @@ pub(super) use super::mark_satb::{emit_satb_flush, enqueue_barrier, record_previ
 pub(super) use super::mark_trace::*;
 
 const TRIGGER_STEP: i32 = 8;
-/// The first Old occupancy that starts an Old mark.
-fn first_old_trigger(g: &HeapGeometry) -> u64 {
-    g.old_half / 4
-}
+pub(super) const START_YOUNG_PAGES: usize = offset_of!(super::Runtime, mark_start_young_pages);
+pub(super) const YOUNG_TRIGGER_STARTS: usize =
+    offset_of!(super::Runtime, young_trigger_mark_starts);
 const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
 pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
 pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
@@ -231,7 +230,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 }
 
 pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    super::store_rt_imm(a, OLD_TRIGGER_BYTES, first_old_trigger(g));
+    super::store_rt_imm(a, OLD_TRIGGER_BYTES, g.old_trigger);
     super::store_rt_imm(a, OLD_START_PENDING, 0);
 }
 
@@ -264,21 +263,34 @@ fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
     a.sub_reg_reg(used, base);
 }
 
-fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry, timing: bool) {
     let watermark = a.create_text_label();
     let store = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
     a.store_ptr_disp32(R::V3, d(STARTED_FOR_OLD), R::V0);
+    if timing {
+        // `--gc-log`: the Young occupancy a Young-triggered start saw.
+        let old = a.create_text_label();
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, old);
+        allocated_pages(a);
+        a.load_ptr_disp32(R::V1, R::V3, d(START_YOUNG_PAGES));
+        a.add_reg_reg(R::V1, R::V0);
+        a.store_ptr_disp32(R::V3, d(START_YOUNG_PAGES), R::V1);
+        bump(a, YOUNG_TRIGGER_STARTS, R::V0);
+        a.bind_text_label(old);
+        a.load_ptr_disp32(R::V0, R::V3, d(STARTED_FOR_OLD));
+    }
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, watermark);
     super::store_rt_imm(a, OLD_START_PENDING, 0);
     bump(a, OLD_PRESSURE_STARTS, R::V0);
     a.bind_text_label(watermark);
     old_usage(a, R::V0, R::V1);
-    a.add_reg_imm32(R::V0, super::imm(g.old_half / 8));
-    a.cmp_reg_imm32(R::V0, super::imm(first_old_trigger(g)));
+    a.add_reg_imm32(R::V0, super::imm(g.old_trigger_step));
+    a.cmp_reg_imm32(R::V0, super::imm(g.old_trigger));
     a.jcc_label(C::AboveOrEqual, store);
-    a.mov_imm64(R::V0, first_old_trigger(g));
+    a.mov_imm64(R::V0, g.old_trigger);
     a.bind_text_label(store);
     a.store_ptr_disp32(R::V3, d(OLD_TRIGGER_BYTES), R::V0);
 }
@@ -390,7 +402,7 @@ fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.sub_reg_imm32(R::V1, TRIGGER_STEP);
     a.jmp_label(update);
     a.bind_text_label(later);
-    a.cmp_reg_imm32(R::V1, g.half as i32 / 2);
+    a.cmp_reg_imm32(R::V1, super::imm(g.mark_trigger_cap));
     a.jcc_label(C::AboveOrEqual, done);
     a.add_reg_imm32(R::V1, TRIGGER_STEP);
     a.bind_text_label(update);
@@ -638,7 +650,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
     super::old_assist::record_start(a);
-    record_start_pressure(a, g);
+    record_start_pressure(a, g, l.timing);
     // The root snapshot is not taken here: the cells live now, [1,
     // cell_sp], are marked by `mark_loop` while the mutator runs, and until
     // it has visited them all a cell that loses a reference marks it first
