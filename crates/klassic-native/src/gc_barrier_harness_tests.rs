@@ -496,6 +496,7 @@ fn leased_young_payload_delays_page_retirement() {
     }
 }
 
+mod mark_help;
 mod remset;
 mod roots;
 mod satb;
