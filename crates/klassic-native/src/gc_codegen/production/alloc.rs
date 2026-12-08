@@ -39,7 +39,12 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.jcc_label(C::NotEqual, slow);
             a.jmp_label(fits);
             a.bind_text_label(idle);
-            for field in [RT_RC_STAGE, RT_MARK_DONE, sparse_old::READY] {
+            for field in [
+                RT_RC_STAGE,
+                RT_MARK_DONE,
+                sparse_old::READY,
+                mark::OLD_START_PENDING,
+            ] {
                 a.load_ptr_disp32(R::V0, R::V3, d(field));
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, slow);
@@ -444,6 +449,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     }
     super::starts::publish(a, l.worker.is_some());
     mark::alloc_black(a, l);
+    mark::latch_old_pressure(a, l);
     decode(a, R::V0, R::V1);
     a.ret();
     // Old is full: force one full collection, then the object must fit.

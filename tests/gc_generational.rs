@@ -733,10 +733,11 @@ println(length(pad1) + length(pad2))
     }
 
     // Age the seed before creating the Old tail so a later promotion
-    // cannot append it after the dead extent.
+    // cannot append it after the dead extent. Leave enough dead tail that
+    // early reuse of intermediate strings still leaves the join short.
     let tail = format!(
         r#"{definitions}
-def abandonTail(): Weak<Holder> = weakRef(Text(dbl("ddddd", 20)))
+def abandonTail(): Weak<Holder> = weakRef(Text(dbl("ddddddd", 20)))
 val seed = dbl("s", 15)
 println(churn(seed))
 val keep = dbl("ppppppp", 21)
@@ -874,6 +875,84 @@ println(length(strong match { case Text(value) => value }))
     assert!(gc["old_objects"] >= 2, "{gc:?}");
     assert_eq!(gc["weak_cleared"], 1, "{gc:?}");
     assert!(gc["weak_mark_yields"] > 0, "{gc:?}");
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn native_old_pressure_restarts_marks_below_young_trigger() {
+    let source = r#"
+enum Wrapped { case Text(value: String) }
+def doubles(input: String, n: Int): String =
+  if (n == 0) input else doubles(input + input, n - 1)
+def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
+def makeWeak(): Weak<String> = watch(Text(doubles("d", 19)))
+def spendOld(input: String, n: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < n) {
+    val chunk = doubles(input, 22)
+    bytes += length(chunk)
+    i += 1
+  }
+  bytes
+}
+def stillAlive(w: Weak<String>, input: String): Bool = {
+  mutable polls = 0
+  while (weakAlive(w) && polls < 100) {
+    sleep(2)
+    val tick = doubles(input, 7)
+    assert(length(tick) == 128)
+    polls += 1
+  }
+  weakAlive(w)
+}
+val strong = Text(doubles("s", 19))
+val live = watch(strong)
+val first = makeWeak()
+println(weakAlive(first))
+println(spendOld("o", 3))
+println(stillAlive(first, "y"))
+val second = makeWeak()
+println(weakAlive(second))
+println(spendOld("o", 2))
+println(stillAlive(second, "y"))
+println(length(weakGet(live, "")))
+println(length(strong match { case Text(value) => value }))
+"#;
+    let input = write_source("old_pressure_marks", source);
+    let output = temp_path(
+        "old_pressure_marks",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let built = build(&["--gc-log-format=json", "--gc-verify"], &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(
+        run.stdout, b"true\n12582912\nfalse\ntrue\n8388608\nfalse\n524288\n524288\n",
+        "{stderr}"
+    );
+    let gc = json_gc_summary(&stderr);
+    assert_eq!(gc["collections"], 0, "{gc:?}");
+    assert_eq!(gc["old_only_collections"], 0, "{gc:?}");
+    assert!(gc["pages_used"] < gc["mark_trigger_pages"], "{gc:?}");
+    assert!(gc["allocated_bytes"] >= 32 * 1024 * 1024, "{gc:?}");
+    assert!(gc["old_pressure_mark_starts"] >= 2, "{gc:?}");
+    assert!(gc["old_marks_finished_independently"] >= 2, "{gc:?}");
+    assert_eq!(gc["weak_cleared"], 2, "{gc:?}");
 }
 
 #[cfg(all(
@@ -1981,6 +2060,7 @@ mod linux_x86_64 {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"18000\n");
+        assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
     }
 
     #[test]
@@ -2044,10 +2124,10 @@ mod linux_x86_64 {
     }
 
     #[test]
-    fn generational_collects_old_when_large_strings_fill_it() {
+    fn generational_reclaims_old_during_large_string_churn() {
         // A 4 MiB string stays live while sixty 1 MiB temporaries are
-        // allocated in Old: Old (one 64 MiB half) fills, a full collection
-        // is forced, and the live string moves with its bytes intact.
+        // allocated in Old alongside their intermediate results. The
+        // allocator must recover space and preserve the live string.
         let source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
                       val keep = dbl(\"0123456789abcdef\", 18)\n\
                       mutable i = 0\n\
@@ -2073,7 +2153,11 @@ mod linux_x86_64 {
                 "{flags:?}"
             );
             let stats = gc_stats(&stderr);
-            assert!(stats["full_collections"] >= 1, "{flags:?}: {stats:?}");
+            assert!(stats["allocated_bytes"] > 64 * 1024 * 1024, "{stats:?}");
+            assert!(
+                stats["full_collections"] > 0 || stats["old_reused_allocations"] > 0,
+                "{flags:?}: {stats:?}"
+            );
             let discarded = stats["discarded_payload_bytes"];
             if flags.contains(&"--gc-uncommit-delay-ms=0") {
                 assert!(

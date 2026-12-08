@@ -143,6 +143,17 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// dead Young edges. Only relocation may retire their object starts.
 pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E) {
     open_old_page_scan(a);
+    open_mark_ranges(a);
+}
+
+/// Drop a swept snapshot so Old pressure can schedule another mark.
+/// The bitmap is cleared a quantum at a time while the mutators run.
+pub(super) fn open_mark_reset_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    open_mark_ranges(a);
+    open_mark_bitmap_range(a, l);
+}
+
+fn open_mark_ranges<E: PortableAsm>(a: &mut E) {
     super::old_reuse::stop_preparing(a);
     a.mov_imm64(R::V0, 0);
     for index in MARK_BITMAP_STAGE as usize - 1..STAGES as usize {

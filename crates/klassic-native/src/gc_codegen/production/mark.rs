@@ -28,6 +28,12 @@ const TRIGGER_STEP: i32 = 8;
 const EARLIEST_TRIGGER: i32 = HALF as i32 / 16;
 const LATEST_TRIGGER: i32 = HALF as i32 / 2;
 const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection);
+const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
+pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
+const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
+const FIRST_OLD_TRIGGER: u64 = super::OLD_HALF / 4;
+const OLD_GROWTH: u64 = super::OLD_HALF / 8;
+pub(super) const OLD_PRESSURE_STARTS: usize = offset_of!(super::Runtime, old_pressure_mark_starts);
 pub(super) const CUT: usize = offset_of!(super::Runtime, mark_cut);
 pub(super) const CUT_SWEEP_PENDING: i8 = 1;
 const CUT_SWEPT: u64 = 2;
@@ -356,23 +362,28 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(skip);
 }
 
-/// In `alloc` (V3 = runtime): start a mark cycle once enough of the
-/// semispace is in use and no phase or cycle is open.
+/// In `alloc` (V3 = runtime): start a mark cycle when either generation
+/// reaches its allocation watermark and no phase or trace is open.
 pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let Some(w) = &l.worker else {
         return;
     };
     let skip = a.create_text_label();
+    let young = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, skip);
+    // Keep an Old request pending even while a short-lived blocker owns
+    // the bitmap. The next allocation can then start the trace.
+    latch_old_pressure(a, l);
     // The reclamation job clears the mark bitmap: wait for it to end.
     // A certified page consumes the previous mark before another cycle.
     for flag in [
         RT_PHASE_OPEN,
-        RT_MARK_ACTIVE,
         RT_MARK_VALID,
-        CUT,
         super::RT_RC_STAGE,
         super::sparse_old::READY,
     ] {
@@ -380,11 +391,78 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
     }
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, skip);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, young);
+    a.call_label(w.mark_start);
+    a.jmp_label(skip);
+
+    a.bind_text_label(young);
+    // A Young trigger can reuse the previous snapshot at the next flip.
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, skip);
     compare_trigger(a);
     a.jcc_label(C::Below, skip);
     skip_if_already_started(a, skip);
     a.call_label(w.mark_start);
     a.bind_text_label(skip);
+}
+
+pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E) {
+    super::store_rt_imm(a, OLD_TRIGGER_BYTES, FIRST_OLD_TRIGGER);
+    super::store_rt_imm(a, OLD_START_PENDING, 0);
+}
+
+/// Latch pressure on the committed bump frontier. A direct Old allocation
+/// does this after publication so the next TLAB allocation can start the
+/// trace. The registry gate serializes requests. Preserves V0.
+pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.worker.is_none() {
+        return;
+    }
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, done);
+    old_usage(a, R::V1, R::V2);
+    a.load_ptr_disp32(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, done);
+    a.mov_imm64(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(OLD_START_PENDING), R::V1);
+    a.bind_text_label(done);
+}
+
+fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
+    a.load_ptr_disp32(used, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(base, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(used, base);
+}
+
+fn record_start_pressure<E: PortableAsm>(a: &mut E) {
+    let watermark = a.create_text_label();
+    let store = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
+    a.store_ptr_disp32(R::V3, d(STARTED_FOR_OLD), R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, watermark);
+    super::store_rt_imm(a, OLD_START_PENDING, 0);
+    bump(a, OLD_PRESSURE_STARTS, R::V0);
+    a.bind_text_label(watermark);
+    old_usage(a, R::V0, R::V1);
+    a.add_reg_imm32(R::V0, super::imm(OLD_GROWTH));
+    a.cmp_reg_imm32(R::V0, super::imm(FIRST_OLD_TRIGGER));
+    a.jcc_label(C::AboveOrEqual, store);
+    a.mov_imm64(R::V0, FIRST_OLD_TRIGGER);
+    a.bind_text_label(store);
+    a.store_ptr_disp32(R::V3, d(OLD_TRIGGER_BYTES), R::V0);
 }
 
 fn allocated_pages<E: PortableAsm>(a: &mut E) {
@@ -470,6 +548,10 @@ fn tune_trigger<E: PortableAsm>(a: &mut E) {
     let later = a.create_text_label();
     let update = a.create_text_label();
     let done = a.create_text_label();
+    // An Old-triggered trace did not start at the Young watermark.
+    a.load_ptr_disp32(R::V1, R::V3, d(STARTED_FOR_OLD));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, done);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
@@ -826,6 +908,8 @@ fn emit_mark_loop<E: PortableAsm>(a: &mut E, entry: E::TextLabel, mark_ref: E::T
 /// mark_start (mutator, from `alloc`): the snapshot pause.
 fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::TextLabel) {
     let busy = a.create_text_label();
+    let clean = a.create_text_label();
+    let release = a.create_text_label();
     a.bind_text_label(entry);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
@@ -834,6 +918,18 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     super::worker::try_lock(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, busy);
+    a.load_ptr_disp32(R::V0, R::V3, d(CUT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, clean);
+    a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, release);
+    // All weak slices have closed. Stop black allocation before clearing
+    // the previous bitmap. Keep the Old start pending until that job ends.
+    super::store_rt_imm(a, CUT, 0);
+    super::reclaim::open_mark_reset_job(a, l);
+    super::worker::request_work(a);
+    a.jmp_label(release);
+    a.bind_text_label(clean);
     // The bitmap is already clear: fresh from the mapping, or zeroed by
     // the reclamation job of the phase that used it.
     a.mov_imm64(R::V0, 0);
@@ -859,6 +955,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
+    record_start_pressure(a);
     // The root snapshot is not taken here: the cells live now, [1,
     // cell_sp], are marked by `mark_loop` while the mutator runs, and until
     // it has visited them all a cell that loses a reference marks it first
@@ -878,6 +975,7 @@ fn emit_mark_start<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     super::worker::request_work(a);
+    a.bind_text_label(release);
     super::worker::unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);

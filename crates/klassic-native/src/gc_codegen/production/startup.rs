@@ -113,6 +113,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_SURVIVOR_TWICE + offset_of!(MarkRecord, age), 2);
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, MARK_TRIGGER_PAGES);
+    super::mark::reset_old_trigger(a);
     store_rt_imm(
         a,
         RT_FIELD_COLOR,

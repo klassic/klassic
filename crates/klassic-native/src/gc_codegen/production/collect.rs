@@ -161,6 +161,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
+    if l.worker.is_some() {
+        super::mark::reset_old_trigger(a);
+    }
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
     // Old holders move, invalidating both remembered sets. Cheney
     // registers surviving Old-to-Young edges at their new slot addresses.

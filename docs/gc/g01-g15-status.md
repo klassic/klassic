@@ -117,6 +117,17 @@ edges. See `native_old_mark_retires_weak_handles_without_a_young_flip` and
 The `old_page_candidates` counter records completed candidate selections
 even if a later mark has already begun at process exit.
 
+Old allocation also schedules tracing below the Young threshold. The first
+Old watermark is a quarter of its arena. Each mark start sets the next one
+at an eighth of the arena above the current Old frontier, with the same
+minimum. A direct Old allocation latches the request after publication
+based on the actual frontier.
+The request waits through relocation, weak sweeping, and reclamation.
+When another Old mark supersedes a swept snapshot, a rendezvous stops black
+allocation into that bitmap and a background job clears it before the next
+trace. `native_old_pressure_restarts_marks_below_young_trigger` exercises
+repeated starts and weak retirement with zero Young flips.
+
 After a Young relocation closes, the second GC worker claims payload
 from the end of each retired Young range while the primary processes
 pages from the beginning. A claim reserves only payload and excludes the
