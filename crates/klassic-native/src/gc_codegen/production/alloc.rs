@@ -216,7 +216,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.add_reg_imm32(R::V0, d(size_of::<ObjectHeader>()));
     a.sub_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, color());
+    a.mov_imm64(R::V1, ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
     let copying = a.create_text_label();
@@ -449,7 +449,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, d(size_of::<ObjectHeader>()));
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, color());
+    a.mov_imm64(R::V1, ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     super::threads::LAST_REF.store(a, R::V0);
     super::old_reuse::record(a);

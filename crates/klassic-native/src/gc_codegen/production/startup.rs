@@ -114,11 +114,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, MARK_TRIGGER_PAGES);
     super::mark_bits::initialize(a);
     super::mark::reset_old_trigger(a);
-    store_rt_imm(
-        a,
-        RT_FIELD_COLOR,
-        color() | u64::from(crate::gc_abi::REMEMBERED_MASK),
-    );
+    store_rt_imm(a, RT_FIELD_COLOR, super::fields::initial_field_color());
     // Builtin descriptors; raw bytes (id 1) is the only one M-G1 allocates.
     lea_rt(a, R::V7, RT_BUILTINS);
     a.call_label(l.builtin_prepare);

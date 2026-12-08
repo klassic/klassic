@@ -202,7 +202,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.push_reg(R::V10);
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, super::color());
+    a.mov_imm64(R::V1, super::ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(l.forward);
     a.shr_reg_imm8(R::V0, 16);
@@ -259,7 +259,7 @@ pub(super) fn scan_cells<E: PortableAsm>(
     heap_offset(a, R::V0, R::V1, next);
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, super::color());
+    a.mov_imm64(R::V1, super::ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(fwd);
     a.shr_reg_imm8(R::V0, 16);

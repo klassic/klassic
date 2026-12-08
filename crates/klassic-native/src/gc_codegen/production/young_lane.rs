@@ -5,8 +5,9 @@
 //!
 //! - **Start** (`emit_start`, from `mark::trigger` at the Young allocation
 //!   watermark): a short stop with the collector lock held. It gives the
-//!   Young semispaces fresh bitmap epochs, records every thread's top root
-//!   cell (`TH_YSNAP`), marks the literal cells, and records the end of the
+//!   Young semispaces fresh bitmap epochs, flips the Young mark parity of
+//!   the field color, records every thread's top root cell (`TH_YSNAP`),
+//!   marks the literal cells, and records the end of the
 //!   current remembered set. Every mutator published its remembered-set
 //!   buffer before parking, so the entries `[0, end)` are written. Nothing
 //!   proportional to the heap or to the roots' referents runs in the stop.
@@ -116,6 +117,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         a.jcc_label(C::NotEqual, release);
     }
     super::mark_bits::advance_trace_epochs(a, l, &YOUNG);
+    super::fields::flip_mark_color(a, &YOUNG);
     a.mov_imm64(R::V0, 0);
     let (cursor, end) = YOUNG
         .remset_roots

@@ -97,8 +97,13 @@ const ROOT_FLUSH: i32 = 3;
 const SOURCE_ENTER: u64 = 0;
 const SOURCE_EXIT: u64 = 1;
 
-/// Color bits of every reference while the adopted phase stays initial.
-pub(super) fn color() -> u64 {
+/// Low 16 bits of the collector's internal reference bits: `encode` /
+/// `decode`, `LAST_REF`, the copier's `forward` interface and forwarding
+/// targets. A constant tag that tells a reference from a forwarding word
+/// (`copy::FWD16`) or an external pointer, not a phase color. It is never
+/// stored in a heap field: field words carry the published `field_color`
+/// (`fields.rs`), and every path from these bits to a field re-encodes them.
+pub(super) fn ref_tag() -> u64 {
     u64::from(PhaseSnapshot::initial().color())
 }
 
@@ -611,7 +616,7 @@ fn encode<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
     a.cmp_reg_reg(value, scratch);
     a.jcc_label(C::AboveOrEqual, external);
     a.shl_reg_imm8(value, 16);
-    a.mov_imm64(scratch, color());
+    a.mov_imm64(scratch, ref_tag());
     a.or_reg_reg(value, scratch);
     a.jmp_label(null);
     a.bind_text_label(external);
@@ -728,8 +733,8 @@ mod tests {
 
     #[test]
     fn initial_color_encodes_valid_references() {
-        let reference = crate::gc_abi::encode_ref(HEAP_PAGE_BYTES + 32, color() as u16)
+        let reference = crate::gc_abi::encode_ref(HEAP_PAGE_BYTES + 32, ref_tag() as u16)
             .expect("initial-phase color is valid reference metadata");
-        assert_eq!(reference.bits(), ((HEAP_PAGE_BYTES + 32) << 16) | color());
+        assert_eq!(reference.bits(), ((HEAP_PAGE_BYTES + 32) << 16) | ref_tag());
     }
 }

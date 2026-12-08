@@ -115,7 +115,7 @@ pub(super) fn remap_pending<E: PortableAsm>(
     a.push_reg(R::V2);
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.shl_reg_imm8(R::V0, 16);
-    a.mov_imm64(R::V1, super::color());
+    a.mov_imm64(R::V1, super::ref_tag());
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(fwd);
     a.shr_reg_imm8(R::V0, 16);
