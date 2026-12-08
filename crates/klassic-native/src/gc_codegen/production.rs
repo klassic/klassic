@@ -29,6 +29,7 @@ mod enums;
 mod fields;
 mod identity;
 mod mark;
+mod mark_help;
 mod offsets;
 mod old_inbound;
 mod old_reuse;
@@ -325,6 +326,16 @@ struct Runtime {
     m_obj: u64,
     m_field: u64,
     m_count: u64,
+    /// The second worker's tracing cursor and its out-of-lock field batch.
+    mark_helper_obj: u64,
+    mark_helper_field: u64,
+    mark_helper_count: u64,
+    mark_helper_paused: u64,
+    mark_helper_inflight: u64,
+    mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
+    mark_helper_fields: u64,
+    mark_helper_marked: u64,
+    mark_helper_remaps: u64,
     mark_cycles: u64,
     old_pressure_mark_starts: u64,
     old_marks_finished_independently: u64,

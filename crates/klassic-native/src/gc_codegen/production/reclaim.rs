@@ -688,7 +688,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     runtime: E::DataLabel,
 ) {
     let top = a.create_text_label();
-    let idle = a.create_text_label();
+    let mark = a.create_text_label();
     let unlock = a.create_text_label();
     let clear = a.create_text_label();
     let complete = a.create_text_label();
@@ -703,7 +703,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.atomic_load_acquire(R::V0, R::V1);
     a.sub_reg_imm8(R::V0, 1);
     a.cmp_reg_imm8(R::V0, YOUNG_RANGES as i8);
-    a.jcc_label(C::AboveOrEqual, idle);
+    a.jcc_label(C::AboveOrEqual, mark);
     a.call_label(w.lock);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RC_STAGE));
     a.sub_reg_imm8(R::V2, 1);
@@ -714,7 +714,13 @@ pub(super) fn emit_worker<E: PortableAsm>(
     }
     a.bind_text_label(unlock);
     a.call_label(w.unlock);
-    a.bind_text_label(idle);
+    a.bind_text_label(mark);
+    a.push_reg(R::V6);
+    a.call_label(w.mark_help);
+    a.pop_reg(R::V6);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, top);
+    lea_rt(a, R::V7, super::RT_WORK_SEQ);
     a.call_label(w.hooks.park_reclaimer);
     load_runtime(a, runtime);
     a.jmp_label(top);

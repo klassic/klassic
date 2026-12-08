@@ -65,7 +65,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.push_reg(R::V0);
     // Work the previous cycle left is done before the pause, as a stall.
     trim_for_promotion_reserve(a, l);
-    super::stall::emit(a, l);
+    super::stall::emit(a, l, true);
     trim_for_promotion_reserve(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
@@ -215,6 +215,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
     super::sparse_old::open(a, l, true);
     start_relocation(a, l);
+    if l.worker.is_some() {
+        super::store_rt_imm(a, super::mark_help::PAUSED, 0);
+    }
 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);

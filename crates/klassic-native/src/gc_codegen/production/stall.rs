@@ -55,8 +55,19 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
 
 /// Jump to `target` when the flip can proceed without waiting. The allocator
 /// holds the registry gate, and the worker cannot open a new phase.
-fn unless_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, target: E::TextLabel) {
+fn unless_pending<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    before_flip: bool,
+    target: E::TextLabel,
+) {
     let pending = a.create_text_label();
+    if before_flip && l.worker.is_some() {
+        super::lea_rt(a, R::V1, super::mark_help::INFLIGHT);
+        a.atomic_load_acquire(R::V0, R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, pending);
+    }
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
@@ -79,14 +90,20 @@ fn unless_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, target: E
 /// In `collect`, before the relocation pause opens. V3 = runtime; clobbers
 /// the caller-saved registers and the allocation request fields (the
 /// caller saved them).
-pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, before_flip: bool) {
     let done = a.create_text_label();
     let step = a.create_text_label();
     let finished = a.create_text_label();
-    unless_pending(a, l, done);
+    if before_flip {
+        super::mark_help::pause_claims(a, l);
+    }
+    unless_pending(a, l, before_flip, done);
     if l.timing {
         a.plat_read_monotonic_ns();
         a.store_ptr_disp32(R::V3, d(RT_STALL_START), R::V0);
+    }
+    if before_flip {
+        super::mark_help::wait_for_batch(a, l);
     }
     a.bind_text_label(step);
     super::worker::lock(a, l);

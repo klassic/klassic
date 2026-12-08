@@ -63,6 +63,7 @@ pub(super) struct WorkerLabels<T> {
     /// and the mark-start pause.
     pub(super) mark_ref: T,
     pub(super) mark_loop: T,
+    pub(super) mark_help: T,
     pub(super) mark_start: T,
     pub(super) mark_finish: T,
 }
@@ -80,6 +81,7 @@ impl<T: Copy> WorkerLabels<T> {
             wcheney: create(),
             mark_ref: create(),
             mark_loop: create(),
+            mark_help: create(),
             mark_start: create(),
             mark_finish: create(),
         }

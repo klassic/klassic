@@ -1266,6 +1266,52 @@ fn a_mark_quantum_can_resume_inside_a_large_object() {
 }
 
 #[test]
+fn the_second_mark_worker_resumes_its_cursor_after_young_promotion() {
+    fn probe(g: &mut NativeCodeGenerator, primary_takes_over: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 8192, A);
+        h.alloc(2, 16, B);
+        h.alloc(2, 16, C);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.store(Src::Raw(A), 1000, Src::Raw(C), true);
+        h.root(A);
+        h.mark_start();
+        h.mark_step(1); // queue A without starting its field scan
+        h.g.call_label(h.l.mark_help);
+        h.report_counter("first_batch", Counter::MarkHelperFields);
+        h.report("marked_near", |h| h.marked(Src::Raw(B)));
+        h.report("marked_far_before_move", |h| h.marked(Src::Raw(C)));
+
+        for _ in 0..2 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
+        h.report_counter("helper_remaps", Counter::MarkHelperRemaps);
+        h.report("promoted", |h| h.is_old(Src::Root(A)));
+        if primary_takes_over != 0 {
+            h.drain_marks();
+        } else {
+            h.repeat(15, |h| h.g.call_label(h.l.mark_help));
+        }
+        h.report_counter("fields_after_resume", Counter::MarkHelperFields);
+        h.report("marked_far_after_resume", |h| {
+            h.load_address(Src::Root(A), 1000);
+            emit_marked(h.g);
+        });
+    }
+    for (primary_takes_over, fields) in [(0, 1024), (1, 64)] {
+        let output = run(probe, primary_takes_over, false);
+        assert_eq!(output.get("first_batch"), 64);
+        assert_eq!(output.get("marked_near"), 1);
+        assert_eq!(output.get("marked_far_before_move"), 0);
+        assert_eq!(output.get("helper_remaps"), 2);
+        assert_eq!(output.get("promoted"), 1);
+        assert_eq!(output.get("fields_after_resume"), fields);
+        assert_eq!(output.get("marked_far_after_resume"), 1);
+    }
+}
+
+#[test]
 fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

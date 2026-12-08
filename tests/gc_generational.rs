@@ -1072,6 +1072,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     let _ = fs::remove_file(output);
 
     let mut reclaimed_by_helper = 0;
+    let mut marked_by_helper = 0;
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
@@ -1087,6 +1088,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             "{mutators} mutators: {stats:?}"
         );
         reclaimed_by_helper += stats["reclaim_worker_pages"];
+        marked_by_helper += stats["mark_helper_marked"];
         assert_eq!(
             stats["remset_epoch"],
             stats["collections"] + stats["old_only_collections"],
@@ -1122,6 +1124,10 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     assert!(
         reclaimed_by_helper > 0,
         "no payload cleared by the second GC worker"
+    );
+    assert!(
+        marked_by_helper > 0,
+        "no referents discovered by the second GC worker"
     );
 }
 
