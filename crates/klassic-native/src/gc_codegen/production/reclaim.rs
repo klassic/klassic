@@ -720,6 +720,9 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     let tried = a.create_text_label();
     a.jcc_label(C::NotEqual, tried);
+    a.call_label(w.young_help);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, tried);
     a.call_label(w.mark_help);
     a.bind_text_label(tried);
     a.pop_reg(R::V6);

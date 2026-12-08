@@ -81,6 +81,7 @@ def main():
             "old_only_collections": summary.get("old_only_collections", 0),
             "old_pressure_mark_starts": summary["old_pressure_mark_starts"],
             "mark_helper_marked": summary["mark_helper_marked"],
+            "young_helper_survivors": summary["young_helper_survivors"],
             "old_marks_finished_independently": summary["old_marks_finished_independently"],
             "mark_young_overlaps": summary["mark_young_overlaps"],
             "reclaim_worker_started": summary["reclaim_worker_started"],

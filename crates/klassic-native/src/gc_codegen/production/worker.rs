@@ -12,8 +12,9 @@
 //! the word it read, so a racing mutator store always wins. The worker sets
 //! `worker_done` and the mutator finishes the phase at its next allocation.
 //! A second worker traces mark batches, copies indexed Old targets and
-//! clears retired Young payload outside the lock. Without a worker,
-//! allocation quanta drive relocation and reclamation.
+//! remembered Young referents, and clears retired Young payload outside
+//! the lock. Without a worker, allocation quanta drive relocation and
+//! reclamation.
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN,
     RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt, load_runtime,
@@ -61,6 +62,9 @@ pub(super) struct WorkerLabels<T> {
     pub(super) wcheney: T,
     pub(super) old_help: T,
     pub(super) old_help_forward: T,
+    pub(super) young_help: T,
+    pub(super) young_help_copy: T,
+    pub(super) young_help_forward: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -83,6 +87,9 @@ impl<T: Copy> WorkerLabels<T> {
             wcheney: create(),
             old_help: create(),
             old_help_forward: create(),
+            young_help: create(),
+            young_help_copy: create(),
+            young_help_forward: create(),
             mark_ref: create(),
             mark_loop: create(),
             mark_help: create(),
@@ -157,7 +164,7 @@ pub(super) fn open_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// free pages are left between the mutator's pages and the worker's.
 /// Clobbers V0, V1.
 fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V1, pages);
@@ -178,7 +185,7 @@ fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CB_PAGE));
     a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V2);
     a.sub_reg_reg(R::V0, R::V2);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_SCAN));
@@ -187,7 +194,7 @@ fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.add_reg_reg(R::V0, R::V1);
     a.add_reg_reg(R::V0, R::V0);
     a.add_reg_imm32(R::V0, ASSIST_MARGIN_PAGES);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_reg(R::V1, R::V0);
@@ -339,14 +346,23 @@ pub(super) fn remember_read<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
 /// mutator store that landed in between wins, and the scan moves on to
 /// `lost` (that store's own barrier already ran). Preserves V1 and V2.
 pub(super) fn heal<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lost: E::TextLabel) {
+    heal_saved(a, l, super::RT_CS_OLD, lost);
+}
+
+pub(super) fn heal_saved<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    saved: usize,
+    lost: E::TextLabel,
+) {
     if l.worker_entry().is_none() {
         a.store_ptr_disp32(R::V2, 0, R::V0);
         return;
     }
     a.mov_reg_reg(R::V6, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_CS_OLD));
+    a.load_ptr_disp32(R::V0, R::V3, d(saved));
     a.atomic_compare_exchange(R::V2, R::V6);
-    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_CS_OLD));
+    a.load_ptr_disp32(R::V7, R::V3, d(saved));
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, lost);
 }
@@ -517,5 +533,6 @@ pub(super) fn emit_worker<E: PortableAsm>(
     load_runtime(a, runtime);
     a.jmp_label(top);
     super::old_inbound::emit_helper(a, l);
+    super::remset::emit_helper(a, l);
     super::reclaim::emit_worker(a, l, w, runtime);
 }

@@ -2452,6 +2452,16 @@ mod linux_x86_64 {
 #[path = "gc_generational/aarch64_macho.rs"]
 mod aarch64_macho;
 
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[path = "gc_generational/young_copy.rs"]
+mod young_copy;
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_generational/remset_log.rs"]
 mod remset_log;

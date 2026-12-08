@@ -31,13 +31,20 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.sub_reg_reg(R::V0, R::V1);
     // Closed pages have exact sizes. Each registered mutator can still
     // contribute at most one open page. Allow for the bootstrap mutator and
-    // the worker even when there is no parallel mutator registry.
+    // the primary worker even when there is no parallel mutator registry.
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_THREAD_HIGH));
     a.add_reg_imm32(R::V1, 2);
+    let no_helper_page = a.create_text_label();
+    a.load_ptr_disp32(R::V2, R::V3, d(super::copy::HELPER_PAGE));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, no_helper_page);
+    a.add_reg_imm32(R::V1, 1);
+    a.bind_text_label(no_helper_page);
     a.shl_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
     for field in [
         super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
         super::RT_YOUNG_WORKER_CLOSED_BYTES,
+        super::copy::HELPER_CLOSED_BYTES,
     ] {
         a.load_ptr_disp32(R::V2, R::V3, d(field));
         a.add_reg_reg(R::V1, R::V2);

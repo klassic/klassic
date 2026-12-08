@@ -113,7 +113,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_COPY_LOW));
+    copy::load_copy_low(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, 2);

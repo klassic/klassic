@@ -49,6 +49,7 @@ pub(crate) enum Counter {
     OldSparseIndexedSlots,
     OldOnlyCollections,
     OldHelperCopies,
+    YoungHelperSurvivors,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -92,6 +93,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         }
         Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
         Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
+        Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
     })
 }
 
@@ -113,6 +115,8 @@ pub(crate) struct HarnessLabels<T> {
     pub mark_loop: T,
     pub mark_help: T,
     pub old_help: T,
+    pub young_help: T,
+    pub young_help_copy: T,
     pub mark_finish: T,
     pub lock: T,
     pub unlock: T,
@@ -143,6 +147,8 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         mark_loop: w.mark_loop,
         mark_help: w.mark_help,
         old_help: w.old_help,
+        young_help: w.young_help,
+        young_help_copy: w.young_help_copy,
         mark_finish: w.mark_finish,
         lock: w.lock,
         unlock: w.unlock,
@@ -153,6 +159,19 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         collect: l.collect,
         finish: l.finish,
     }
+}
+
+/// Claim the next Young slot and let the primary scan run before the
+/// helper resumes it. The immutable slot index is returned in V0.
+pub(crate) fn emit_delayed_young_claim<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::remset::SCAN_END));
+    super::remset::claim_helper(a);
+    a.push_reg(R::V0);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(l.worker_cheney);
+    a.call_label(l.finish);
+    a.pop_reg(R::V0);
 }
 
 /// Simulate the interval while the second copier has the row's last slot.
@@ -173,15 +192,29 @@ pub(crate) fn emit_old_copy_lease_probe<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(lease), R::V1);
 }
 
-/// Model the interval after a concurrent promotion reserved Old space but
-/// before it published a descriptor. V0 reports the scan's completion bit.
+/// Model a concurrent promotion before its forwarding claim has
+/// resolved. V0 reports the scan's completion bit.
 pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
     a: &mut E,
     l: &HarnessLabels<E::TextLabel>,
+    descriptor_written: bool,
 ) {
     let top = d(super::RT_OLD_TOP);
     a.load_ptr_disp32(R::V1, R::V3, top);
     a.push_reg(R::V1);
+    if descriptor_written {
+        use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
+        use std::mem::offset_of;
+
+        a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V6, R::V1);
+        a.mov_imm64(R::V0, 64);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+        a.mov_imm64(R::V0, OBJECT_INITIALIZING);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
+        a.mov_imm64(R::V0, 2);
+        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
+    }
     a.add_reg_imm32(R::V1, super::copy::HEADER + 64);
     a.store_ptr_disp32(R::V3, top, R::V1);
     a.mov_imm64(R::V1, u64::MAX);

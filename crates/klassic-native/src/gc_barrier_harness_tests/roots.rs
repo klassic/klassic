@@ -139,13 +139,16 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
 }
 
 #[test]
-fn mutator_scan_waits_for_the_promotion_descriptor() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn mutator_scan_waits_for_a_resolved_promotion() {
+    fn probe(g: &mut NativeCodeGenerator, descriptor_written: u64) {
         let mut h = H::begin(g);
         h.gc_until(1);
-        h.report("scan_done", |h| emit_unpublished_promotion_probe(h.g, &h.l));
+        h.report("scan_done", |h| {
+            emit_unpublished_promotion_probe(h.g, &h.l, descriptor_written != 0)
+        });
     }
     assert_eq!(run(probe, 0, false).get("scan_done"), 0);
+    assert_eq!(run(probe, 1, false).get("scan_done"), 0);
 }
 
 #[test]

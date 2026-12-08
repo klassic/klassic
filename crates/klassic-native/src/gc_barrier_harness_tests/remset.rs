@@ -3,7 +3,9 @@
 //! `field_store` writes into them.
 use super::{H, Src, run};
 use crate::NativeCodeGenerator;
-use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_full_collection};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_delayed_young_claim, emit_full_collection,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const X: u32 = 0;
@@ -60,6 +62,59 @@ fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_sl
         assert_eq!(output.get(stage), MAGIC_Y as i64, "{stage}");
     }
     assert_eq!(output.get("unmarked_copied"), 0);
+}
+
+#[test]
+fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
+    const DELAYED: u32 = 6;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, crate::gc_abi::HEAP_PAGE_BYTES + 16, X);
+        h.root(X);
+        young(&mut h, NODE, MAGIC_Y);
+        h.value(Src::Raw(NODE));
+        h.g.call_label(h.l.weak_new);
+        h.keep(W);
+        young(&mut h, Y, MAGIC_A);
+        h.store(Src::Raw(Y), 0, Src::Raw(NODE), true);
+        young(&mut h, HEAD, MAGIC_B);
+        young(&mut h, HOLD, MAGIC_B);
+        h.store(Src::Root(X), 0, Src::Raw(HEAD), true);
+        h.store(Src::Root(X), 1, Src::Raw(Y), true);
+        h.store(Src::Root(X), 2, Src::Raw(HOLD), true);
+
+        emit_collection(h.g, &h.l);
+        h.report("assisted", |h| h.g.call_label(h.l.young_help));
+        emit_delayed_young_claim(h.g, &h.l);
+        h.keep(DELAYED);
+        h.report_counter("open_with_lease", Counter::PhaseOpen);
+        h.value(Src::Raw(DELAYED));
+        h.g.call_label(h.l.young_help_copy);
+        h.report_counter("young_survivors", Counter::YoungHelperSurvivors);
+        h.settle();
+        for (field, label) in ["primary_page", "late_page", "helper_page"]
+            .into_iter()
+            .enumerate()
+        {
+            h.report(label, |h| {
+                h.load_address(Src::Root(X), field as u32);
+                h.g.shr_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+            });
+        }
+        h.report("parent", |h| h.deref_field(Src::Root(X), 1, 1));
+        h.report("child_alive", |h| {
+            h.value(Src::Raw(W));
+            h.g.call_label(h.l.weak_alive);
+        });
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("assisted"), 1, "{}", output.text());
+    assert_eq!(output.get("open_with_lease"), 1, "{}", output.text());
+    assert_eq!(output.get("young_survivors"), 2);
+    assert!(output.get("primary_page") < output.get("helper_page"));
+    assert_eq!(output.get("late_page"), output.get("helper_page"));
+    assert_eq!(output.get("parent"), MAGIC_A as i64);
+    assert_eq!(output.get("child_alive"), 1);
 }
 
 #[test]

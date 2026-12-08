@@ -7,10 +7,10 @@
 //! while a mark cycle is taking its root snapshot) and the scope entry and
 //! exit. The collector recognises a reference by the heap range.
 use super::{
-    HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_COPY_LOW,
-    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS,
-    RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI,
-    RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_FRAME_ROOT,
+    RT_HEALED, RT_HEAP_BASE, RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED,
+    RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO,
+    RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
@@ -328,7 +328,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.sub_reg_reg(R::V0, R::V9);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
     a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V1);
     a.sub_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(RT_PAGES_USED), R::V0);
     a.mov_imm64(R::V10, 0); // objects
@@ -344,7 +344,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::Below, walk);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V0);
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, walk);
     a.mov_reg_reg(R::V9, R::V0);

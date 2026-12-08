@@ -90,7 +90,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_FROM_BASE), R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
     a.store_ptr_disp32(R::V3, d(RT_FROM_END), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_COPY_LOW));
+    super::copy::load_copy_low(a, R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_FROM_COPY_LOW), R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_MARKS + offset_of!(MarkArena, used)));
     a.store_ptr_disp32(R::V3, d(RT_FROM_MARKS), R::V1);
@@ -102,15 +102,15 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, records)), R::V2);
     a.add_reg_imm32(R::V1, imm(HALF));
     a.store_ptr_disp32(R::V3, d(RT_SPACE_END), R::V1);
-    a.store_ptr_disp32(R::V3, d(super::RT_COPY_LOW), R::V1);
+    // bounds = next_page | copy_low << 32.
+    a.shl_reg_imm8(R::V1, 32);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.or_reg_reg(R::V1, R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_BOUNDS), R::V1);
     if l.worker.is_some() {
-        // bounds = next_page | copy_low << 32; the worker takes a fresh page.
-        a.shl_reg_imm8(R::V1, 32);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
-        a.or_reg_reg(R::V1, R::V0);
-        a.store_ptr_disp32(R::V3, d(super::RT_BOUNDS), R::V1);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
+        a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
@@ -301,6 +301,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // The relocation scan consumes the previous remembered set from its start.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
+    super::remset::open_scan(a);
     // Legacy shadow-stack targets still have raw slots to repair here.
     a.call_label(l.literals);
     // The pause ends here: to-space and promoted objects are scanned by the
@@ -327,19 +328,36 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
 
 fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_some() {
-        let done = a.create_text_label();
-        a.load_ptr_disp32(R::V6, R::V3, d(super::RT_W_PAGE));
-        a.test_reg_reg(R::V6, R::V6);
-        a.jcc_label(C::Equal, done);
-        super::alloc::account_closed_young_page(a, R::V6, super::RT_YOUNG_WORKER_CLOSED_BYTES);
-        a.bind_text_label(done);
+        for (page, closed_bytes) in [
+            (super::RT_W_PAGE, super::RT_YOUNG_WORKER_CLOSED_BYTES),
+            (super::copy::HELPER_PAGE, super::copy::HELPER_CLOSED_BYTES),
+        ] {
+            let unbound = a.create_text_label();
+            a.load_ptr_disp32(R::V6, R::V3, d(page));
+            a.test_reg_reg(R::V6, R::V6);
+            a.jcc_label(C::Equal, unbound);
+            super::alloc::account_closed_young_page(a, R::V6, closed_bytes);
+            a.bind_text_label(unbound);
+        }
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_YOUNG_WORKER_CLOSED_BYTES));
-    a.add_reg_reg(R::V0, R::V1);
+    let closed: &[usize] = if l.worker.is_some() {
+        &[
+            super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
+            super::RT_YOUNG_WORKER_CLOSED_BYTES,
+            super::copy::HELPER_CLOSED_BYTES,
+        ]
+    } else {
+        &[super::RT_YOUNG_MUTATOR_CLOSED_BYTES]
+    };
+    a.mov_imm64(R::V0, 0);
+    for &field in closed {
+        a.load_ptr_disp32(R::V1, R::V3, d(field));
+        a.add_reg_reg(R::V0, R::V1);
+    }
     a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_FROM_BYTES), R::V0);
-    super::store_rt_imm(a, super::RT_YOUNG_MUTATOR_CLOSED_BYTES, 0);
-    super::store_rt_imm(a, super::RT_YOUNG_WORKER_CLOSED_BYTES, 0);
+    for &field in closed {
+        super::store_rt_imm(a, field, 0);
+    }
 }
 
 /// `finish`: close an open relocation phase with all mutators stopped;
@@ -447,8 +465,11 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         // Fold the worker's private counters (it is stopped).
         for (total, part) in [
             (super::RT_PROMOTED, super::RT_W_PROMOTED),
-            (super::RT_PROMOTED, super::copy::OLD_HELPER_PROMOTED),
+            (super::RT_PROMOTED, super::copy::HELPER_PROMOTED),
             (super::RT_UNMARKED, super::RT_W_UNMARKED),
+            (super::RT_UNMARKED, super::copy::HELPER_UNMARKED),
+            (super::RT_REMSET_KEPT, super::remset::HELPER_KEPT),
+            (super::RT_REMSET_DROPPED, super::remset::HELPER_DROPPED),
         ] {
             a.load_ptr_disp32(R::V1, R::V3, d(total));
             a.load_ptr_disp32(R::V2, R::V3, d(part));
