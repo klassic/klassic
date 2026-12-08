@@ -2048,9 +2048,10 @@ mod linux_x86_64 {
 
     #[test]
     fn generational_full_collection_uses_young_and_old_destination_space() {
-        // About 81 MB of live payload fits the two active generations.
+        // Keep all prefixes live and fill Old. The next flip uses the
+        // capacity of both active generations.
         let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
-                      println(churn(\"\", 9000))\n";
+                      println(churn(\"\", 9300))\n";
         let run = build_and_run_with_timeout(
             "combined_headroom",
             &["--gc=generational", "--gc-log"],
@@ -2059,7 +2060,7 @@ mod linux_x86_64 {
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"18000\n");
+        assert_eq!(run.stdout, b"18600\n");
         assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
     }
 
