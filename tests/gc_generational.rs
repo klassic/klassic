@@ -1066,24 +1066,34 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
         val input = seed
         thread(() => { println(count(fill(input, 160, End))) })
     ";
-    let source_path = write_source("native_child_oom", source);
-    let executable = temp_path(
-        "native_child_oom",
-        if cfg!(windows) { "exe" } else { "bin" },
-    );
-    let result = build(&["--gc=generational"], &source_path, &executable);
-    let _ = fs::remove_file(source_path);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
-    let _ = fs::remove_file(executable);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(1), "{stderr}");
-    assert!(run.stdout.is_empty(), "{:?}", run.stdout);
-    assert!(stderr.contains("out of memory"), "{stderr}");
+    // Allocation exhaustion: each 1 MiB string allocates in Old directly.
+    // Past the accounted capacity (the relocation reserve stays free), the
+    // allocation stalls, forces one full collection, and only then fails.
+    for hard_max in [None, Some("--gc-hard-max=33554432")] {
+        let source_path = write_source("native_child_oom", source);
+        let executable = temp_path(
+            "native_child_oom",
+            if cfg!(windows) { "exe" } else { "bin" },
+        );
+        let mut flags = vec!["--gc=generational"];
+        flags.extend(hard_max);
+        let result = build(&flags, &source_path, &executable);
+        let _ = fs::remove_file(source_path);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let _ = fs::remove_file(executable);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{flags:?}: {stderr}");
+        assert!(run.stdout.is_empty(), "{:?}", run.stdout);
+        assert!(
+            stderr.contains("out of memory (--gc=generational live data exceeds an Old semispace)"),
+            "{flags:?}: {stderr}"
+        );
+    }
 }
 
 #[cfg(any(
@@ -2002,24 +2012,36 @@ mod linux_x86_64 {
     #[test]
     fn generational_live_data_beyond_old_is_an_honest_oom() {
         // About 144 MB of live strings exceed both active generations.
+        // Relocation exhaustion: the strings are small, so they reach Old
+        // by promotion, and the full collection that copies them past the
+        // end of the Old half (its relocation reserve included) fails. The
+        // 32 MiB heap reaches that point after a fraction of the work.
         let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                       mutable k = 0\n\
                       while(k < 1) {\n\
                         println(churn(\"\", k + 12000))\n\
                         k += 1\n\
                       }\n";
-        let run = build_and_run_with_timeout(
-            "oom",
-            &["--gc=generational"],
-            source,
-            Some(std::time::Duration::from_secs(45)),
-        );
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.code(), Some(1), "stderr:\n{stderr}");
-        assert!(
-            stderr.contains("out of memory (--gc=generational live data exceeds an Old semispace)"),
-            "stderr:\n{stderr}"
-        );
+        for flags in [
+            &["--gc=generational"][..],
+            &["--gc=generational", "--gc-hard-max=33554432"],
+        ] {
+            let run = build_and_run_with_timeout(
+                "oom",
+                flags,
+                source,
+                Some(std::time::Duration::from_secs(45)),
+            );
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(1), "{flags:?} stderr:\n{stderr}");
+            assert!(run.stdout.is_empty(), "{flags:?}");
+            assert!(
+                stderr.contains(
+                    "out of memory (--gc=generational live data exceeds an Old semispace)"
+                ),
+                "{flags:?} stderr:\n{stderr}"
+            );
+        }
     }
 
     #[test]
@@ -2390,6 +2412,16 @@ mod heap_geometry;
 ))]
 #[path = "gc_generational/heap_bounds.rs"]
 mod heap_bounds;
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[path = "gc_generational/reserve.rs"]
+mod reserve;
 
 #[cfg(any(
     all(

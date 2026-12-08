@@ -25,6 +25,14 @@
 //! The used heap (two Young semispaces plus two Old halves) is therefore at
 //! most the hard max, and equal to it whenever the hard max is 6 x 2^k MiB
 //! or a power of two from 32 MiB to 1 GiB.
+//!
+//! The last `reserve_bytes` of each Old half are the relocation reserve
+//! (step 3.5, `reserve.rs`): a thirty-second of the half rounded up to whole
+//! heap pages, and never less than two pages, so it holds the largest
+//! relocation set (`reloc_set::budget`). Mutator allocation in Old and the
+//! Young flip's promotion reservation stop at `old_capacity`; only
+//! relocation copies use the reserve. 32 MiB: 384 KiB of a 12 MiB half;
+//! 192 MiB (default): 2 MiB of 64 MiB; 2 GiB: about 28 MiB of 894 MiB.
 use super::*;
 
 /// The heap a build uses without `--gc-hard-max`: 64 MiB of Young and two
@@ -60,6 +68,10 @@ pub(crate) struct HeapGeometry {
     /// into the other half.
     pub(super) old_half: u64,
     pub(super) old_bytes: u64,
+    /// The relocation reserve at the end of each Old half, and the part of
+    /// the half before it that allocation and promotion reservations use.
+    pub(super) reserve_bytes: u64,
+    pub(super) old_capacity: u64,
     /// Old pages, both halves (one mark summary per page).
     pub(super) old_pages: u64,
     pub(crate) heap_bytes: u64,
@@ -89,7 +101,8 @@ pub(crate) struct HeapGeometry {
     /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
     /// idle pages stay committed.
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
-    /// Largest payload of an object allocated in Old directly.
+    /// Largest payload of an object allocated in Old directly: it must fit
+    /// the accounted capacity, before the relocation reserve.
     pub(crate) max_large_payload: u64,
     /// Byte offsets inside the metadata mapping.
     pub(super) layout: Layout,
@@ -171,6 +184,7 @@ impl HeapGeometry {
         let old_bytes = 2 * old_half;
         let heap_bytes = young_end + old_bytes;
         let old_pages = old_bytes / HEAP_PAGE_BYTES;
+        let reserve_bytes = round_up((old_half / 32).max(2 * HEAP_PAGE_BYTES), HEAP_PAGE_BYTES);
         let mut geometry = Self {
             pages,
             half,
@@ -178,6 +192,8 @@ impl HeapGeometry {
             young_end,
             old_half,
             old_bytes,
+            reserve_bytes,
+            old_capacity: old_half - reserve_bytes,
             old_pages,
             heap_bytes,
             remset_entries: (old_bytes / 128).max(MIN_REMSET_ENTRIES),
@@ -191,7 +207,8 @@ impl HeapGeometry {
             old_trigger_step: old_half / 8,
             hard_max: 0,
             uncommit: None,
-            max_large_payload: old_half - 4096,
+            // A larger object could never be allocated below the reserve.
+            max_large_payload: old_half - reserve_bytes - 4096,
             layout: Layout::EMPTY,
         };
         geometry.layout = layout(&geometry);
@@ -210,6 +227,11 @@ impl HeapGeometry {
             (
                 self.old_half >= 2 * self.young_semi_bytes,
                 "an Old half holds two Young semispaces",
+            ),
+            (
+                self.old_capacity > self.young_semi_bytes
+                    && self.reserve_bytes >= reloc_set::budget(self) as u64,
+                "the relocation reserve holds a relocation set and leaves room to promote",
             ),
             (
                 self.old_half.is_multiple_of(OLD_GRANULE),
@@ -261,6 +283,18 @@ impl HeapGeometry {
     /// tests a value against this range.
     pub(crate) fn young_payloads(&self) -> std::ops::Range<i32> {
         fields::YOUNG_LOW..self.young_end as i32
+    }
+
+    /// The Old bytes allocation and promotion reservations may use.
+    #[cfg(test)]
+    pub(crate) fn old_capacity(&self) -> u64 {
+        self.old_capacity
+    }
+
+    /// The relocation reserve at the end of each Old half.
+    #[cfg(test)]
+    pub(crate) fn reserve_bytes(&self) -> u64 {
+        self.reserve_bytes
     }
 }
 
@@ -403,6 +437,8 @@ mod tests {
         assert_eq!((g.pages, g.half), (512, 256));
         assert_eq!(g.young_semi_bytes, 32 * MIB);
         assert_eq!(g.old_half, 64 * MIB);
+        assert_eq!(g.reserve_bytes, 2 * MIB);
+        assert_eq!(g.old_capacity, 62 * MIB);
         assert_eq!(g.heap_bytes, 192 * MIB + HEAP_PAGE_BYTES);
         assert_eq!(g.remset_entries, 1 << 20);
         assert_eq!(g.mark_trigger_pages, 64);
@@ -431,6 +467,22 @@ mod tests {
             assert_eq!((g.young_semi_bytes, g.old_half), (young_semi, old_half));
             assert!(g.heap_bytes - HEAP_PAGE_BYTES <= hard_max, "{hard_max}");
             assert!(g.heap_bytes < 1 << 31);
+        }
+    }
+
+    #[test]
+    fn the_relocation_reserve_follows_the_old_half() {
+        for (hard_max, reserve) in [
+            (32 * MIB, 384 * 1024),
+            (DEFAULT_HARD_MAX, 2 * MIB),
+            (256 * MIB, 3 * MIB),
+            (2 << 30, 28 * MIB),
+        ] {
+            let g = HeapGeometry::new(hard_max).unwrap();
+            assert_eq!(g.reserve_bytes, reserve, "{hard_max}");
+            assert_eq!(g.old_capacity + g.reserve_bytes, g.old_half);
+            assert!(g.reserve_bytes >= reloc_set::budget(&g) as u64);
+            assert!(g.reserve_bytes.is_multiple_of(HEAP_PAGE_BYTES));
         }
     }
 

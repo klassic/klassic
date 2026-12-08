@@ -482,4 +482,6 @@ pub(super) struct Runtime {
     /// caused, and their count (`mark::record_start_pressure`).
     pub(super) mark_start_young_pages: u64,
     pub(super) young_trigger_mark_starts: u64,
+    /// The relocation reserve's size and use (`reserve.rs`).
+    pub(super) reserve: reserve::State,
 }

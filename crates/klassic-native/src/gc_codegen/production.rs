@@ -51,6 +51,7 @@ mod reloc_set;
 mod remset;
 mod remset_lease;
 mod remset_remap;
+mod reserve;
 mod roots;
 mod runtime;
 mod scan;
@@ -282,6 +283,8 @@ pub(crate) struct Labels<T> {
     oom: T,
     too_large: T,
     old_full: T,
+    /// A remembered set is full (`remset::remember`).
+    remset_full: T,
     /// Recursive body of `deep_equal`.
     deep_equal_body: T,
     /// One bounded step of the open reclamation job: V0 = 1 when none is
@@ -414,6 +417,7 @@ impl<T: Copy> Labels<T> {
             oom: create(),
             too_large: create(),
             old_full: create(),
+            remset_full: create(),
             deep_equal_body: create(),
             reclaim_step: create(),
             reclaim_all: create(),
@@ -474,11 +478,14 @@ pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a young semispace)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
+pub(crate) const REMSET_FULL_TEXT: &[u8] =
+    b"klassic gc: out of memory (--gc=generational remembered set is full: too many Old slots refer to Young objects)
+";
 pub(crate) const RECOMMIT_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational could not recommit idle heap pages)
 ";
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
-    b"klassic gc: object too large for --gc=generational (raw bytes, pointer records and pointer lists must fit in one Old half)\n";
+    b"klassic gc: object too large for --gc=generational (raw bytes, pointer records and pointer lists must fit in one Old half, less its relocation reserve)\n";
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.
@@ -488,6 +495,7 @@ pub(crate) struct Data<D> {
     pub oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
+    pub remset_full_text: D,
     /// Present with `UncommitLabels::recommit`.
     pub recommit_text: Option<D>,
 }
@@ -632,6 +640,7 @@ pub(crate) fn emit<E: PortableAsm>(
         (l.oom, data.oom_text, OOM_TEXT.len()),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),
+        (l.remset_full, data.remset_full_text, REMSET_FULL_TEXT.len()),
     ] {
         a.bind_text_label(label);
         a.plat_write_data(stderr_fd, text, len);

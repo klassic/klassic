@@ -541,8 +541,8 @@ fn worker_young_copy<E: PortableAsm>(
     c.new.store(a, R::V6);
 }
 
-/// Promotion: reserve Old space (CAS with a worker) and initialize the
-/// header and the payload. The winner or filler becomes scannable after
+/// Promotion: reserve Old space up to the half's end, relocation reserve
+/// included (CAS with a worker), and initialize the header and payload. The winner or filler becomes scannable after
 /// the claim. V0 = source payload address.
 fn promote_copy<E: PortableAsm>(
     a: &mut E,
