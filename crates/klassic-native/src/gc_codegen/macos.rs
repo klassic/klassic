@@ -25,7 +25,7 @@ pub(super) struct ParkEvent {
     notified: u64,
     initialized: u64,
 }
-const COND: u32 = 64;
+pub(super) const COND: u32 = 64;
 const NOTIFIED: u32 = 112;
 const INITIALIZED: u32 = 120;
 
@@ -40,7 +40,7 @@ fn epilogue(a: &mut Assembler) {
     a.pop_frame_record();
     a.ret();
 }
-fn call_int(a: &mut Assembler, symbol: I) {
+pub(super) fn call_int(a: &mut Assembler, symbol: I) {
     a.call_import(symbol);
     a.word(0x2a00_03e0); // mov w0, w0: int return, unspecified high half
 }
@@ -246,7 +246,6 @@ pub(super) fn emit_key_delete(a: &mut Assembler) {
 /// `(zero_initialized_event*) -> errno_or_0`. On failure, `initialized` says
 /// which resources remain owned; destroy can retry their cleanup. Never publish
 /// an event until initialization succeeded (mask == 3).
-#[allow(dead_code)]
 pub(super) fn emit_event_init(a: &mut Assembler) {
     let invalid = a.new_label();
     let done = a.new_label();

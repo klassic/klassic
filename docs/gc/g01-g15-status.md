@@ -206,6 +206,9 @@ before publication. Blocking reads, sleep and chunked heap-string output
 release the mutator's running state. Temporaries and bindings emitted by the
 match, foreach, and inline-lambda helpers still use the stop-time shadow scan.
 The GC log reports its total entry visits under `shadow_roots_visited`.
+Mutators that reach a safepoint wait on a pthread condition variable. The
+outermost rendezvous releases the pause and then broadcasts under the event
+mutex.
 
 `aarch64_captured_mutable_boxes_survive_relocation` runs in the emulator
 and on Apple Silicon. The full native fixture also runs in Apple Silicon
@@ -228,6 +231,10 @@ of it on the three larger latency workloads since 2026-12-07 (same
 document). The spec's final completion report
 (section 12) cannot be filed until every row is met with a named test and a
 measurement.
+
+The CI workflow accepts `gc_baseline` together with `gc_performance` to build
+two revisions and alternate the same workload on a single Apple Silicon
+runner. Each revision emits its own pause and park trace.
 
 ## SATB coverage
 

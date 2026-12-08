@@ -1,4 +1,5 @@
 //! Pthread mutator entry points for the direct generational collector.
+use super::super::{DataLabel, gc_macos};
 use super::{Assembler, BranchKind, Cond, Label, PortDataAddr, Reg};
 use crate::gc_codegen::production::{Labels, MAX_THREADS, MutatorHooks, thread_offsets};
 use crate::macho::ImportSymbol;
@@ -13,6 +14,11 @@ pub(super) struct Mutators {
     pub heap_write: Label,
     child: Label,
     yield_cpu: Label,
+    resume_event: DataLabel,
+    init_resume_event: Label,
+    wait_for_resume: Label,
+    broadcast_resume: Label,
+    resume_error: Label,
     pub hooks: MutatorHooks<Label>,
 }
 
@@ -26,6 +32,11 @@ impl Mutators {
             heap_write: a.new_label(),
             child: a.new_label(),
             yield_cpu: a.new_label(),
+            resume_event: a.reserve_data_cells(size_of::<gc_macos::ParkEvent>() / 8),
+            init_resume_event: a.new_label(),
+            wait_for_resume: a.new_label(),
+            broadcast_resume: a.new_label(),
+            resume_error: a.new_label(),
             hooks: MutatorHooks {
                 enter_gate: a.new_label(),
                 leave_gate: a.new_label(),
@@ -34,6 +45,12 @@ impl Mutators {
                 poll: a.new_label(),
             },
         }
+    }
+
+    pub(super) fn initialize_resume_event(self, a: &mut Assembler) {
+        a.load_data_address(Reg::X0, self.resume_event);
+        call(a, self.init_resume_event);
+        a.branch(self.resume_error, BranchKind::CompareNonZero(Reg::X0));
     }
 }
 
@@ -198,8 +215,60 @@ fn publish(a: &mut Assembler, base: Reg, offset: i32, value: Reg) {
     a.atomic_fence();
 }
 
+fn emit_resume_event(a: &mut Assembler, t: Mutators) {
+    a.bind(t.init_resume_event);
+    gc_macos::emit_event_init(a);
+    a.bind(t.resume_error);
+    a.cmp_imm(Reg::X0, 1);
+    a.emit_abort_if_syscall_failed(b"klassic gc: pthread rendezvous failed\n");
+
+    let checked_call = |a: &mut Assembler, symbol| {
+        gc_macos::call_int(a, symbol);
+        a.branch(t.resume_error, BranchKind::CompareNonZero(Reg::X0));
+    };
+    for (entry, wait) in [(t.wait_for_resume, true), (t.broadcast_resume, false)] {
+        a.bind(entry);
+        push(a, &CALLER);
+        a.push(Reg::X19);
+        if wait {
+            a.push(Reg::X20);
+            a.mov_reg(Reg::X20, Reg::X2); // pause_requested
+        }
+        a.load_data_address(Reg::X19, t.resume_event);
+        a.mov_reg(Reg::X0, Reg::X19);
+        checked_call(a, ImportSymbol::PthreadMutexLock);
+        if wait {
+            // Recheck under the mutex. A resume that happened before
+            // this lock needs no wakeup and a spurious wake resumes the
+            // wait if there is still a pause.
+            let check = a.new_label();
+            let ready = a.new_label();
+            a.bind(check);
+            a.mov_reg(Reg::X2, Reg::X20);
+            PortableAsm::atomic_load_acquire(a, P::V0, P::V2);
+            a.branch(ready, BranchKind::CompareZero(Reg::X0));
+            a.add_reg_imm(Reg::X0, Reg::X19, gc_macos::COND);
+            a.mov_reg(Reg::X1, Reg::X19);
+            checked_call(a, ImportSymbol::PthreadCondWait);
+            a.branch(check, BranchKind::Unconditional);
+            a.bind(ready);
+        } else {
+            a.add_reg_imm(Reg::X0, Reg::X19, gc_macos::COND);
+            checked_call(a, ImportSymbol::PthreadCondBroadcast);
+        }
+        a.mov_reg(Reg::X0, Reg::X19);
+        checked_call(a, ImportSymbol::PthreadMutexUnlock);
+        if wait {
+            a.pop(Reg::X20);
+        }
+        a.pop(Reg::X19);
+        ret(a, &CALLER);
+    }
+}
+
 pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data: PortDataAddr) {
     let o = thread_offsets();
+    emit_resume_event(a, t);
     a.bind(t.yield_cpu);
     push(a, &CALLER);
     a.call_import(ImportSymbol::SchedYield);
@@ -218,7 +287,6 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     runtime(a, Reg::X1, data);
     address(a, Reg::X2, Reg::X1, o.pause_requested);
     let arm = a.new_label();
-    let wait = a.new_label();
     let running = a.new_label();
     a.bind(arm);
     a.mov_imm64(Reg::X0, 1);
@@ -227,10 +295,7 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.branch(running, BranchKind::CompareZero(Reg::X0));
     a.mov_imm64(Reg::X0, 0);
     publish(a, Reg::X28, o.running, Reg::X0);
-    a.bind(wait);
-    call(a, t.yield_cpu);
-    PortableAsm::atomic_load_acquire(a, P::V0, P::V2);
-    a.branch(wait, BranchKind::CompareNonZero(Reg::X0));
+    call(a, t.wait_for_resume);
     a.branch(arm, BranchKind::Unconditional);
     a.bind(running);
     ret(a, &CALLER[..3]);
@@ -333,6 +398,12 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.ldr_imm(Reg::X0, Reg::X1, 0);
     a.sub_reg_imm(Reg::X0, Reg::X0, 1);
     PortableAsm::atomic_store_release(a, P::V1, P::V0);
+    let nested = a.new_label();
+    a.branch(nested, BranchKind::CompareNonZero(Reg::X0));
+    // A waiter holds the same mutex while checking the predicate and
+    // releases it atomically when it goes to sleep.
+    call(a, t.broadcast_resume);
+    a.bind(nested);
     ret(a, &CALLER[..2]);
 
     a.bind(t.join);

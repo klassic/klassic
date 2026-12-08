@@ -106,6 +106,9 @@ impl Emitter {
         let startup = self.gen_labels().startup;
         PortableAsm::call_label(&mut self.asm, startup);
         let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
+        if let Some(threads) = runtime.mutators {
+            threads.initialize_resume_event(&mut self.asm);
+        }
         let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
             unreachable!("generational runtime pointer lives in __bss");
         };

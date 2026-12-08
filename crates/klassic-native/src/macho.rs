@@ -36,6 +36,7 @@ pub(crate) enum ImportSymbol {
     PthreadCondDestroy,
     PthreadCondWait,
     PthreadCondSignal,
+    PthreadCondBroadcast,
 }
 
 impl ImportSymbol {
@@ -64,6 +65,7 @@ impl ImportSymbol {
             Self::PthreadCondDestroy => "_pthread_cond_destroy",
             Self::PthreadCondWait => "_pthread_cond_wait",
             Self::PthreadCondSignal => "_pthread_cond_signal",
+            Self::PthreadCondBroadcast => "_pthread_cond_broadcast",
         }
     }
 }

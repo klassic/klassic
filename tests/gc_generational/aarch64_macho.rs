@@ -435,6 +435,35 @@ fn aarch64_captured_mutable_boxes_survive_relocation() {
 }
 
 #[test]
+fn aarch64_safepoints_use_native_park_and_broadcast() {
+    let source = write_source("a64_safepoint_wait", "thread(() => { println(1) })");
+    let image = temp_path("a64_safepoint_wait", "macho");
+    let built = build(
+        &["--target", "aarch64-apple-darwin", "--gc=generational"],
+        &source,
+        &image,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let bytes = fs::read(&image).expect("read Mach-O imports");
+    let _ = fs::remove_file(image);
+    for name in [
+        b"_pthread_cond_wait\0".as_slice(),
+        b"_pthread_cond_broadcast\0",
+    ] {
+        assert!(
+            bytes.windows(name.len()).any(|window| window == name),
+            "missing import {}",
+            String::from_utf8_lossy(name)
+        );
+    }
+}
+
+#[test]
 fn aarch64_weak_handles_follow_live_objects_and_clear_dead_ones() {
     let source = "record Sample { value: Int }\n\
                   def value(s: Sample): Int = s.value\n\

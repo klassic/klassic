@@ -20,11 +20,9 @@ program whose answer depends on the host being macOS.
 
 Imported functions are bound the way dyld would: the eager binding opcodes
 (LC_DYLD_INFO_ONLY) name a symbol and a GOT slot, and each slot receives the
-address of a `ret` in a trap page whose execution is emulated here. Only
-`_clock_gettime` is implemented (a deterministic clock that advances by a
-microsecond per read), which is what `--gc-log` pause timing calls; an
-unbound slot used to hold zero, and calling it ended the emulation silently
-with status 0."""
+address of a `ret` in a trap page whose execution is emulated here.
+The clock and the pthread operations used by the collector are modeled
+cooperatively."""
 import struct, sys, os
 from unicorn import *
 from unicorn.arm64_const import *
@@ -135,13 +133,20 @@ def run(path, argv=None, trace=False):
     # pthreads share memory and take turns at scheduler and sleep calls.
     thread_exit = TRAP_BASE + 0xffc
     suspended = []
+    mutexes = set()
+    locked = set()
+    waiters = {}
     next_thread = 1
 
     def resume(keep_current):
         if keep_current:
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
-            suspended.append(uc.context_save())
-        uc.context_restore(suspended.pop(0))
+            suspended.append((uc.context_save(), None))
+        context, mutex = suspended.pop(0)
+        if mutex is not None:
+            assert mutex not in locked
+            locked.add(mutex)
+        uc.context_restore(context)
 
     def imported(uc, address, size, user):
         nonlocal next_thread
@@ -182,8 +187,38 @@ def run(path, argv=None, trace=False):
             uc.reg_write(UC_ARM64_REG_X0, argument)
             uc.reg_write(UC_ARM64_REG_LR, thread_exit)
             uc.reg_write(UC_ARM64_REG_PC, entry)
-            suspended.append(uc.context_save())
+            suspended.append((uc.context_save(), None))
             uc.context_restore(parent)
+        elif symbol in ('_pthread_mutex_init', '_pthread_mutex_destroy',
+                        '_pthread_mutex_lock', '_pthread_mutex_unlock'):
+            mutex = uc.reg_read(UC_ARM64_REG_X0)
+            if symbol == '_pthread_mutex_init':
+                mutexes.add(mutex)
+            elif symbol == '_pthread_mutex_destroy':
+                assert mutex not in locked
+                mutexes.remove(mutex)
+            elif symbol == '_pthread_mutex_lock':
+                assert mutex in mutexes and mutex not in locked
+                locked.add(mutex)
+            else:
+                locked.remove(mutex)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_cond_init':
+            waiters[uc.reg_read(UC_ARM64_REG_X0)] = []
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+        elif symbol == '_pthread_cond_wait':
+            condition = uc.reg_read(UC_ARM64_REG_X0)
+            mutex = uc.reg_read(UC_ARM64_REG_X1)
+            locked.remove(mutex)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+            waiters[condition].append((uc.context_save(), mutex))
+            resume(False)
+        elif symbol == '_pthread_cond_broadcast':
+            parked = waiters[uc.reg_read(UC_ARM64_REG_X0)]
+            suspended.extend(parked)
+            parked.clear()
+            uc.reg_write(UC_ARM64_REG_X0, 0)
         elif symbol in ('_sched_yield', '_usleep'):
             if symbol == '_usleep':
                 state['clock'] += 1000 * uc.reg_read(UC_ARM64_REG_X0)
