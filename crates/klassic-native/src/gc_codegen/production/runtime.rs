@@ -178,6 +178,9 @@ pub(super) struct Runtime {
     /// and the field word a Cheney heal expects (CAS).
     pub(super) lock_next: u64,
     pub(super) lock_serving: u64,
+    /// Waiters parked on `lock_serving` (atomic; a fence orders it
+    /// against the serving word on both sides).
+    pub(super) lock_waiters: u64,
     pub(super) work_seq: u64,
     pub(super) worker_alive: u64,
     pub(super) worker_done: u64,
@@ -342,6 +345,9 @@ pub(super) struct Runtime {
     /// Native bounce buffer: heap-string bytes are copied here before a
     /// blocking `write`, so no managed address reaches the kernel.
     pub(super) copy_out: [u8; COPY_OUT_BYTES as usize],
+    /// Registry gate wake words: the waiter holding ticket `t` sleeps on
+    /// slot `t % GATE_SLOTS`, so a release wakes only the next holder.
+    pub(super) gate_slots: [u64; threads::GATE_SLOTS as usize],
     /// The weak table, last: it is large and a program without weak
     /// handles never touches it.
     pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
