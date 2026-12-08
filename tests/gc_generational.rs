@@ -1363,7 +1363,81 @@ fn blocked_literal_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "printlnError(\"fill the pipe\")", true);
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_double_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output("mutable d = 0.5", "println(d + 1.0)", false);
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_boolean_and_unit_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output("", "println(writes > 0)", false);
+    assert_collection_completes_with_full_output("", "println(())", false);
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_heap_string_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output(
+        "val message = grow(\"managed\", 20)",
+        "println(message)",
+        false,
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_interpolated_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output("", "println(\"n=#{writes} done\")", false);
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn blocked_collection_output_does_not_hold_up_a_collection() {
+    assert_collection_completes_with_full_output("", "println([1, 2, writes])", false);
+    assert_collection_completes_with_full_output("", "println([1, 2, 3])", false);
+    assert_collection_completes_with_full_output("", "println(%[\"a\": writes])", false);
+    assert_collection_completes_with_full_output("", "println(record { x: writes; y: 2 })", false);
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn blocked_stderr_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output(
@@ -1449,7 +1523,8 @@ SIGNAL
         reader.read_to_end(&mut remainder).unwrap();
         remainder
     });
-    let result = rx.recv_timeout(Duration::from_secs(15));
+    // Generous: a slow runner may build and run several of these at once.
+    let result = rx.recv_timeout(Duration::from_secs(60));
     if result.is_err() {
         child.kill().expect("stop timed-out child");
     }

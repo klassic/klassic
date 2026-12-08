@@ -3682,9 +3682,7 @@ impl Emitter {
         }
         // Falling past every arm is the evaluator's match error.
         if !exhaustive {
-            self.asm
-                .emit_write_rodata(STDERR_FD, b"klassic: no match\n");
-            self.asm.emit_exit(1);
+            self.emit_fatal_output(b"klassic: no match\n");
         }
         self.asm.bind(end);
         self.close_temp_roots(mark);
@@ -4757,9 +4755,7 @@ impl Emitter {
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, ENOENT);
         self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
-        self.asm
-            .emit_write_rodata(STDERR_FD, b"klassic: FileOutput#delete failed\n");
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(b"klassic: FileOutput#delete failed\n");
         self.asm.bind(ok);
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
@@ -4793,9 +4789,7 @@ impl Emitter {
         self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
         self.asm.cmp_imm(Reg::X0, EEXIST);
         self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
-        self.asm
-            .emit_write_rodata(STDERR_FD, b"klassic: Dir#mkdirs failed\n");
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(b"klassic: Dir#mkdirs failed\n");
         self.asm.bind(ok);
     }
 
@@ -5214,9 +5208,7 @@ impl Emitter {
                         let ok_label = self.asm.new_label();
                         self.asm
                             .branch(ok_label, BranchKind::CompareNonZero(Reg::X1));
-                        self.asm
-                            .emit_write_rodata(STDERR_FD, b"klassic: division by zero\n");
-                        self.asm.emit_exit(1);
+                        self.emit_fatal_output(b"klassic: division by zero\n");
                         self.asm.bind(ok_label);
                         self.asm.sdiv_reg(Reg::X0, Reg::X0, Reg::X1);
                     }
@@ -5310,9 +5302,7 @@ impl Emitter {
         }
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::CompareNonZero(Reg::X0));
-        self.asm
-            .emit_write_rodata(STDERR_FD, b"klassic: assertResult failed\n");
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(b"klassic: assertResult failed\n");
         self.asm.bind(ok);
         Ok(ValueType::Unit)
     }
@@ -5366,21 +5356,15 @@ impl Emitter {
         self.asm.cmp_x0_zero();
         self.asm
             .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-        self.asm.emit_write_rodata(
-            STDERR_FD,
+        self.emit_fatal_output(
             format!("klassic: {name} expects a non-negative integer index\n").as_bytes(),
         );
-        self.asm.emit_exit(1);
         self.asm.bind(non_negative);
         let valid = self.asm.new_label();
         self.asm.mov_imm64(Reg::X4, maximum);
         self.asm.cmp_reg(Reg::X0, Reg::X4);
         self.asm.branch(valid, BranchKind::Conditional(Cond::Ls));
-        self.asm.emit_write_rodata(
-            STDERR_FD,
-            format!("klassic: {name} allocation size overflow\n").as_bytes(),
-        );
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(format!("klassic: {name} allocation size overflow\n").as_bytes());
         self.asm.bind(valid);
     }
 
@@ -5811,9 +5795,7 @@ impl Emitter {
         self.emit_gen_native_import(macho::ImportSymbol::Getcwd);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
-        self.asm
-            .emit_write_rodata(STDERR_FD, b"klassic: Dir#current failed\n");
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(b"klassic: Dir#current failed\n");
         self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
@@ -6599,11 +6581,7 @@ impl Emitter {
         let pattern_ok = self.asm.new_label();
         self.asm
             .branch(pattern_ok, BranchKind::CompareNonZero(Reg::X3));
-        self.asm.emit_write_rodata(
-            STDERR_FD,
-            b"klassic: replaceAll pattern must not be empty\n",
-        );
-        self.asm.emit_exit(1);
+        self.emit_fatal_output(b"klassic: replaceAll pattern must not be empty\n");
         self.asm.bind(pattern_ok);
 
         // The scratch struct lives on the machine stack rather than the GC
@@ -7093,7 +7071,7 @@ impl Emitter {
         self.emit_runtime_double_ascii(Reg::X12);
         self.asm.mov_imm64(Reg::X0, STDOUT_FD);
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.asm.svc_0x80();
+        self.emit_gen_native_syscall();
         self.asm.add_sp_imm(DOUBLE_BUFFER_BYTES);
         Ok(())
     }
@@ -7327,13 +7305,11 @@ impl Emitter {
     /// stops would be a silent disagreement between two builds of one
     /// program, which is worse than either answer.
     fn emit_double_format_error(&mut self) {
-        self.asm.emit_write_rodata(
-            STDERR_FD,
+        self.emit_fatal_output(
             b"klassic: native Double formatting supports only whole numbers (e.g. 3.0) \
 and exact binary fractions with a short decimal expansion (e.g. 2.5); this value's \
 exact decimal expansion is too long, or it is NaN/Infinity\n",
         );
-        self.asm.emit_exit(1);
     }
 
     /// The signed integer in `value`, written backwards from `cursor` (which
@@ -7820,7 +7796,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         span: Span,
     ) -> Result<(), Diagnostic> {
         self.emit_print_map(key, value, span)?;
-        self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+        self.emit_native_output(STDOUT_FD, b"\n");
         Ok(())
     }
 
@@ -7835,7 +7811,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
         self.push_rooted(Reg::X0); // cursor
-        self.asm.emit_write_rodata(STDOUT_FD, b"%[");
+        self.emit_native_output(STDOUT_FD, b"%[");
         self.pop_rooted(Reg::X3);
         self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
@@ -7849,7 +7825,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_unbox_scalar();
         }
         self.emit_print_elem(key, span)?;
-        self.asm.emit_write_rodata(STDOUT_FD, b": ");
+        self.emit_native_output(STDOUT_FD, b": ");
         self.pop_rooted(Reg::X3); // the entry
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = value
         if is_boxed_scalar(elem_value_type(value)) {
@@ -7861,11 +7837,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.asm.mov_reg(Reg::X3, Reg::X0);
         self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.emit_write_rodata(STDOUT_FD, b", ");
+        self.emit_native_output(STDOUT_FD, b", ");
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(close);
         self.pop_rooted(Reg::X3); // discard the cursor
-        self.asm.emit_write_rodata(STDOUT_FD, b"]");
+        self.emit_native_output(STDOUT_FD, b"]");
         Ok(())
     }
 
@@ -7874,7 +7850,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
         self.push_rooted(Reg::X0);
-        self.asm.emit_write_rodata(STDOUT_FD, b"%(");
+        self.emit_native_output(STDOUT_FD, b"%(");
         self.pop_rooted(Reg::X3);
         self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
@@ -7893,11 +7869,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.asm.mov_reg(Reg::X3, Reg::X0);
         self.push_rooted(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.emit_write_rodata(STDOUT_FD, b", ");
+        self.emit_native_output(STDOUT_FD, b", ");
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(close);
         self.pop_rooted(Reg::X3);
-        self.asm.emit_write_rodata(STDOUT_FD, b")\n");
+        self.emit_native_output(STDOUT_FD, b")\n");
         Ok(())
     }
 
@@ -8089,7 +8065,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
                 self.asm.mov_imm64(Reg::X0, STDOUT_FD);
                 self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.asm.svc_0x80();
+                self.emit_gen_native_syscall();
                 self.asm.add_sp_imm(32);
             }
             ListElem::Str => {
@@ -8100,10 +8076,10 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let end_label = self.asm.new_label();
                 self.asm
                     .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                self.asm.emit_write_rodata(STDOUT_FD, b"true");
+                self.emit_native_output(STDOUT_FD, b"true");
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(false_label);
-                self.asm.emit_write_rodata(STDOUT_FD, b"false");
+                self.emit_native_output(STDOUT_FD, b"false");
                 self.asm.bind(end_label);
             }
         }
@@ -8115,7 +8091,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// structural shapes. Scalar and string fields only for now.
     fn emit_println_record(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
         self.emit_print_record_inline(index, span)?;
-        self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+        self.emit_native_output(STDOUT_FD, b"\n");
         Ok(())
     }
 
@@ -8143,10 +8119,10 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
         }
         self.push_rooted(Reg::X0); // the object survives the writes
-        self.asm.emit_write_rodata(STDOUT_FD, opener.as_bytes());
+        self.emit_native_output(STDOUT_FD, opener.as_bytes());
         for (position, (_, ty)) in fields.iter().enumerate() {
             if position > 0 {
-                self.asm.emit_write_rodata(STDOUT_FD, b", ");
+                self.emit_native_output(STDOUT_FD, b", ");
             }
             self.pop_rooted(Reg::X0);
             self.push_rooted(Reg::X0);
@@ -8165,7 +8141,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.emit_print_elem(elem, span)?;
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(null_label);
-                self.asm.emit_write_rodata(STDOUT_FD, b"null");
+                self.emit_native_output(STDOUT_FD, b"null");
                 self.asm.bind(end_label);
                 continue;
             }
@@ -8177,7 +8153,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_print_elem(list_elem_of(*ty).expect("checked above"), span)?;
         }
         self.pop_rooted(Reg::X0); // discard the saved object
-        self.asm.emit_write_rodata(STDOUT_FD, b")");
+        self.emit_native_output(STDOUT_FD, b")");
         Ok(())
     }
 
@@ -8213,13 +8189,13 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_unbox_scalar();
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.asm.emit_write_rodata(STDOUT_FD, variant.as_bytes());
+            self.emit_native_output(STDOUT_FD, variant.as_bytes());
             if *arity > 0 {
-                self.asm.emit_write_rodata(STDOUT_FD, b"(");
+                self.emit_native_output(STDOUT_FD, b"(");
                 let fields = payloads[tag].clone();
                 for (position, field_ty) in fields.iter().copied().take(*arity).enumerate() {
                     if position > 0 {
-                        self.asm.emit_write_rodata(STDOUT_FD, b", ");
+                        self.emit_native_output(STDOUT_FD, b", ");
                     }
                     self.pop_rooted(Reg::X0);
                     self.push_rooted(Reg::X0);
@@ -8246,7 +8222,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         }
                     }
                 }
-                self.asm.emit_write_rodata(STDOUT_FD, b")");
+                self.emit_native_output(STDOUT_FD, b")");
             }
             self.asm.branch(end, BranchKind::Unconditional);
             self.asm.bind(next);
@@ -8300,12 +8276,12 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_unbox_scalar();
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.asm.emit_write_rodata(STDOUT_FD, name.as_bytes());
+            self.emit_native_output(STDOUT_FD, name.as_bytes());
             if !fields.is_empty() {
-                self.asm.emit_write_rodata(STDOUT_FD, b"(");
+                self.emit_native_output(STDOUT_FD, b"(");
                 for (position, repr) in fields.iter().enumerate() {
                     if position > 0 {
-                        self.asm.emit_write_rodata(STDOUT_FD, b", ");
+                        self.emit_native_output(STDOUT_FD, b", ");
                     }
                     self.pop_rooted(Reg::X0);
                     self.push_rooted(Reg::X0);
@@ -8335,7 +8311,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         }
                     }
                 }
-                self.asm.emit_write_rodata(STDOUT_FD, b")");
+                self.emit_native_output(STDOUT_FD, b")");
             }
             self.asm.branch(end, BranchKind::Unconditional);
             self.asm.bind(next);
@@ -8358,7 +8334,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             let cursor = self.reserve_locals(8);
             self.store_slot(Reg::X0, cursor);
             self.emit_root_frame_slot(cursor);
-            self.asm.emit_write_rodata(STDOUT_FD, b"[");
+            self.emit_native_output(STDOUT_FD, b"[");
             self.load_slot(Reg::X3, cursor);
             self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
             self.asm.bind(loop_start);
@@ -8372,15 +8348,15 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
             self.store_slot(Reg::X0, cursor);
             self.asm.branch(close, BranchKind::CompareZero(Reg::X0));
-            self.asm.emit_write_rodata(STDOUT_FD, b", ");
+            self.emit_native_output(STDOUT_FD, b", ");
             self.asm.branch(loop_start, BranchKind::Unconditional);
             self.asm.bind(close);
             self.close_temp_roots(mark);
-            self.asm.emit_write_rodata(STDOUT_FD, b"]\n");
+            self.emit_native_output(STDOUT_FD, b"]\n");
             return Ok(());
         }
         self.asm.push(Reg::X0); // cursor survives the writes below
-        self.asm.emit_write_rodata(STDOUT_FD, b"[");
+        self.emit_native_output(STDOUT_FD, b"[");
         self.asm.pop(Reg::X3);
         self.asm.push(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
@@ -8399,11 +8375,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.asm.mov_reg(Reg::X3, Reg::X0);
         self.asm.push(Reg::X3);
         self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.emit_write_rodata(STDOUT_FD, b", ");
+        self.emit_native_output(STDOUT_FD, b", ");
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(close);
         self.asm.pop(Reg::X3); // discard the cursor slot
-        self.asm.emit_write_rodata(STDOUT_FD, b"]\n");
+        self.emit_native_output(STDOUT_FD, b"]\n");
         Ok(())
     }
 
@@ -8421,6 +8397,13 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
         self.emit_gen_native_syscall();
+    }
+
+    /// A program-level fatal diagnostic: written like any other program
+    /// output (blocked when mutators can spawn), then the process exits.
+    fn emit_fatal_output(&mut self, message: &[u8]) {
+        self.emit_native_output(STDERR_FD, message);
+        self.asm.emit_exit(1);
     }
 
     fn emit_print_str_fragment(&mut self) {
@@ -8598,9 +8581,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 }
                 let ok = self.asm.new_label();
                 self.asm.branch(ok, BranchKind::CompareNonZero(Reg::X0));
-                self.asm
-                    .emit_write_rodata(STDERR_FD, b"klassic: assertion failed\n");
-                self.asm.emit_exit(1);
+                self.emit_fatal_output(b"klassic: assertion failed\n");
                 self.asm.bind(ok);
                 Ok(Some(ValueType::Unit))
             }
@@ -8973,9 +8954,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let non_empty = self.asm.new_label();
                 self.asm
                     .branch(non_empty, BranchKind::CompareNonZero(Reg::X0));
-                self.asm
-                    .emit_write_rodata(STDERR_FD, b"klassic: head expects a non-empty list\n");
-                self.asm.emit_exit(1);
+                self.emit_fatal_output(b"klassic: head expects a non-empty list\n");
                 self.asm.bind(non_empty);
                 self.emit_gc_load_ptr(Reg::X0, 0); // barriered: head is a pointer
                 // Scalar heads are boxed in the cell; unbox before use
@@ -9528,11 +9507,9 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.sub_reg(Reg::X0, Reg::X3, Reg::X0);
                 self.asm.branch(done, BranchKind::Unconditional);
                 self.asm.bind(fail);
-                self.asm.emit_write_rodata(
-                    STDERR_FD,
+                self.emit_fatal_output(
                     b"klassic: String#parseInt failed to parse a decimal integer\n",
                 );
-                self.asm.emit_exit(1);
                 self.asm.bind(done);
                 Ok(Some(ValueType::Int))
             }
@@ -9635,9 +9612,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.asm
-                    .emit_write_rodata(STDERR_FD, b"klassic: sleep expects a non-negative Int\n");
-                self.asm.emit_exit(1);
+                self.emit_fatal_output(b"klassic: sleep expects a non-negative Int\n");
                 self.asm.bind(non_negative);
                 self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1); // deadline
                 self.asm.push(Reg::X1);
@@ -10173,9 +10148,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 }
             }
             ("__match_fail", 0) => {
-                self.asm
-                    .emit_write_rodata(STDERR_FD, b"klassic: match: no pattern matched\n");
-                self.asm.emit_exit(1);
+                self.emit_fatal_output(b"klassic: match: no pattern matched\n");
                 Ok(Some(ValueType::Never))
             }
             // `access(path, F_OK)`: the carry flag (Cond::Cc = success)
@@ -10406,11 +10379,9 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.asm.emit_write_rodata(
-                    STDERR_FD,
+                self.emit_fatal_output(
                     b"klassic: failed to get home dir: environment variable HOME is not set\n",
                 );
-                self.asm.emit_exit(1);
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
                 Ok(Some(ValueType::Str))
@@ -10447,11 +10418,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.asm.emit_write_rodata(
-                    STDERR_FD,
-                    b"klassic: failed to read environment variable\n",
-                );
-                self.asm.emit_exit(1);
+                self.emit_fatal_output(b"klassic: failed to read environment variable\n");
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
                 Ok(Some(ValueType::Str))
@@ -13413,7 +13380,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         }
         if let Some(number) = self.static_double_of(argument) {
             let line = format!("{}\n", format_double(number));
-            self.asm.emit_write_rodata(STDOUT_FD, line.as_bytes());
+            self.emit_native_output(STDOUT_FD, line.as_bytes());
             return Ok(());
         }
         match self.expression(argument)? {
@@ -13423,7 +13390,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             }
             ValueType::Double => {
                 self.emit_print_double(argument.span())?;
-                self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+                self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
             ValueType::Str => {
@@ -13435,7 +13402,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 Ok(())
             }
             ValueType::EmptyList => {
-                self.asm.emit_write_rodata(STDOUT_FD, b"[]\n");
+                self.emit_native_output(STDOUT_FD, b"[]\n");
                 Ok(())
             }
             ValueType::Set(elem) => {
@@ -13443,7 +13410,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 Ok(())
             }
             ValueType::EmptySet => {
-                self.asm.emit_write_rodata(STDOUT_FD, b"%()\n");
+                self.emit_native_output(STDOUT_FD, b"%()\n");
                 Ok(())
             }
             ValueType::Map(key, value) => {
@@ -13451,7 +13418,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 Ok(())
             }
             ValueType::EmptyMap => {
-                self.asm.emit_write_rodata(STDOUT_FD, b"%[]\n");
+                self.emit_native_output(STDOUT_FD, b"%[]\n");
                 Ok(())
             }
             ValueType::Record(index) => {
@@ -13463,21 +13430,21 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let end_label = self.asm.new_label();
                 self.asm
                     .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                self.asm.emit_write_rodata(STDOUT_FD, b"true\n");
+                self.emit_native_output(STDOUT_FD, b"true\n");
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(false_label);
-                self.asm.emit_write_rodata(STDOUT_FD, b"false\n");
+                self.emit_native_output(STDOUT_FD, b"false\n");
                 self.asm.bind(end_label);
                 Ok(())
             }
             ValueType::Null => {
-                self.asm.emit_write_rodata(STDOUT_FD, b"null\n");
+                self.emit_native_output(STDOUT_FD, b"null\n");
                 Ok(())
             }
             // The evaluator prints unit as `()`, and an assignment is a unit
             // now, so a program can reach here by printing one.
             ValueType::Unit => {
-                self.asm.emit_write_rodata(STDOUT_FD, b"()\n");
+                self.emit_native_output(STDOUT_FD, b"()\n");
                 Ok(())
             }
             // `null` or a value: the evaluator prints the word `null` for the
@@ -13502,10 +13469,10 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         let bool_end = self.asm.new_label();
                         self.asm
                             .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                        self.asm.emit_write_rodata(STDOUT_FD, b"true\n");
+                        self.emit_native_output(STDOUT_FD, b"true\n");
                         self.asm.branch(bool_end, BranchKind::Unconditional);
                         self.asm.bind(false_label);
-                        self.asm.emit_write_rodata(STDOUT_FD, b"false\n");
+                        self.emit_native_output(STDOUT_FD, b"false\n");
                         self.asm.bind(bool_end);
                     }
                     // Everything `emit_print_elem` can already render: a
@@ -13517,28 +13484,28 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     | ListElem::LoweredEnum(_)
                     | ListElem::Nested { .. } => {
                         self.emit_print_elem(elem, argument.span())?;
-                        self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+                        self.emit_native_output(STDOUT_FD, b"\n");
                         self.asm.branch(end_label, BranchKind::Unconditional);
                         self.asm.bind(null_label);
-                        self.asm.emit_write_rodata(STDOUT_FD, b"null\n");
+                        self.emit_native_output(STDOUT_FD, b"null\n");
                         self.asm.bind(end_label);
                         return Ok(());
                     }
                 }
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(null_label);
-                self.asm.emit_write_rodata(STDOUT_FD, b"null\n");
+                self.emit_native_output(STDOUT_FD, b"null\n");
                 self.asm.bind(end_label);
                 Ok(())
             }
             ValueType::LoweredEnum(index) => {
                 self.emit_print_lowered_enum(index, argument.span())?;
-                self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+                self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
             ValueType::Enum(shape) => {
                 self.emit_print_enum_inline(shape, argument.span())?;
-                self.asm.emit_write_rodata(STDOUT_FD, b"\n");
+                self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
             other => Err(unsupported(

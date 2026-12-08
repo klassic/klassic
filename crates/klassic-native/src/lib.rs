@@ -33343,7 +33343,7 @@ impl NativeCodeGenerator {
 
     fn emit_print_expr_line(&mut self, fd: u64, expr: &Expr, span: Span) -> Result<(), Diagnostic> {
         if !self.emit_print_expr(fd, expr, span, true)? {
-            self.emit_write_data_with(fd, self.newline, 1, self.can_spawn_mutators);
+            self.emit_write_data(fd, self.newline, 1);
         }
         Ok(())
     }
@@ -33523,7 +33523,7 @@ impl NativeCodeGenerator {
             return Ok(true);
         }
         if line && let NativeValue::StaticString { label, len } = value {
-            self.emit_write_data_with(fd, label, len, self.can_spawn_mutators);
+            self.emit_write_data(fd, label, len);
             return Ok(false);
         }
         self.emit_print_value_fragment(fd, value, span);
@@ -34260,7 +34260,7 @@ impl NativeCodeGenerator {
                 .load_ptr_disp32(Reg::Rax, Reg::Rax, (index * 8) as i32);
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
             self.asm.mov_imm64(Reg::Rsi, fd);
-            self.asm.mov_imm64(Reg::Rdx, 0);
+            self.asm.mov_imm64(Reg::Rdx, self.print_i64_mode(false));
             self.asm.call_label(self.print_i64);
         }
         self.emit_write_data(fd, self.list_close, 1);
@@ -34329,10 +34329,34 @@ impl NativeCodeGenerator {
     }
 
     fn emit_print_runtime_line_segment(&mut self, fd: u64, input: NativeStringRef) {
+        // The scan cursors live in r8/r9 across both writes. A blocked
+        // write may wait out a pause in the unblock leaf, so keep them on
+        // the stack; r10 (a separator is due) is always 1 afterwards.
+        let saved = [Reg::R8, Reg::R9];
+        if self.can_spawn_mutators {
+            for reg in saved {
+                self.asm.push_reg(reg);
+            }
+        }
+        self.emit_print_runtime_line_segment_writes(fd, input);
+        if self.can_spawn_mutators {
+            for reg in saved.into_iter().rev() {
+                self.asm.pop_reg(reg);
+            }
+            self.asm.mov_imm64(Reg::R10, 1);
+        }
+    }
+
+    fn emit_print_runtime_line_segment_writes(&mut self, fd: u64, input: NativeStringRef) {
         let no_separator = self.asm.create_text_label();
         self.asm.cmp_reg_imm8(Reg::R10, 0);
         self.asm.jcc_label(Condition::Equal, no_separator);
         self.emit_write_data(fd, self.comma_space, 2);
+        if self.can_spawn_mutators {
+            // Reload the cursors the caller saved: [rsp] = r9, [rsp+8] = r8.
+            self.asm.load_ptr_disp32(Reg::R9, Reg::Rsp, 0);
+            self.asm.load_ptr_disp32(Reg::R8, Reg::Rsp, 8);
+        }
         self.asm.bind_text_label(no_separator);
         self.asm.mov_imm64(Reg::R10, 1);
 
@@ -34344,11 +34368,7 @@ impl NativeCodeGenerator {
         self.asm.mov_imm64(Reg::Rdi, fd);
         self.asm.mov_data_addr(Reg::Rsi, input.data);
         self.asm.add_reg_reg(Reg::Rsi, Reg::R9);
-        if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write);
-        } else {
-            self.asm.syscall();
-        }
+        self.emit_output_write_call();
     }
 
     fn emit_runtime_lines_list_to_runtime_string(
@@ -35670,7 +35690,19 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(end_label);
     }
 
+    /// Program output from native data. When mutators can spawn, the write
+    /// runs in the blocked state, so a full pipe or a slow terminal never
+    /// holds up a collection rendezvous; the bytes live outside the heap.
     fn emit_write_data(&mut self, fd: u64, label: DataLabel, len: usize) {
+        self.emit_write_data_with(fd, label, len, self.can_spawn_mutators);
+    }
+
+    /// Runtime-internal diagnostics: startup and collector failures, the
+    /// stack-overflow handler, thread-registry failures and the exit-time
+    /// GC report. These run outside an ordinary mutator state (before the
+    /// thread record exists, on a worker, inside a pause, or after every
+    /// other mutator ended), so they must not publish a blocked state.
+    fn emit_write_data_raw(&mut self, fd: u64, label: DataLabel, len: usize) {
         self.emit_write_data_with(fd, label, len, false);
     }
 
@@ -35703,8 +35735,23 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, data);
         self.asm.mov_data_addr(Reg::Rdx, len);
         self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rdx, 0);
+        self.emit_output_write_call();
+    }
+
+    /// The write call itself once fd, buffer and length are in place (and,
+    /// on Linux, the syscall number in rax). Program output only refers to
+    /// native buffers here, so it runs in the blocked state when mutators
+    /// can spawn; otherwise it is the plain call.
+    fn emit_output_write_call(&mut self) {
         if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write);
+            let write = self.windows_runtime().win_write;
+            if self.can_spawn_mutators {
+                self.emit_blocking_win_call(write);
+            } else {
+                self.asm.call_label(write);
+            }
+        } else if self.can_spawn_mutators {
+            self.emit_blocking_syscall();
         } else {
             self.asm.syscall();
         }
@@ -37787,11 +37834,7 @@ impl NativeCodeGenerator {
         }
         self.asm.mov_imm64(Reg::Rdi, fd);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rcx);
-        if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_write);
-        } else {
-            self.asm.syscall();
-        }
+        self.emit_output_write_call();
     }
 
     fn emit_bool_rax_to_runtime_string_ref(
@@ -38543,9 +38586,30 @@ impl NativeCodeGenerator {
         );
         let prefix = self.asm.data_label_with_bytes(prefix_text.as_bytes());
         let middle = self.asm.data_label_with_bytes(b" but got ");
+        let stderr = self.platform.stderr_fd();
+        if self.can_spawn_mutators
+            && matches!(value, NativeValue::HeapString | NativeValue::HeapPointer)
+        {
+            // Each write below may wait out a pause that moves both values,
+            // so they live in rooted slots rather than raw stack words.
+            self.push_scope();
+            let actual = self.allocate_anonymous_slot(value);
+            let expected = self.allocate_anonymous_slot(value);
+            self.store_var_slot(actual, Reg::Rax);
+            self.store_var_slot(expected, Reg::Rcx);
+            self.emit_write_data(stderr, prefix, prefix_text.len());
+            self.load_var_slot(Reg::Rax, expected);
+            self.emit_print_value_fragment(stderr, value, span);
+            self.emit_write_data(stderr, middle, " but got ".len());
+            self.load_var_slot(Reg::Rax, actual);
+            self.emit_print_value_fragment(stderr, value, span);
+            self.emit_write_data(stderr, self.newline, 1);
+            self.emit_exit_code(1);
+            self.pop_scope();
+            return;
+        }
         self.asm.push_reg(Reg::Rax);
         self.asm.push_reg(Reg::Rcx);
-        let stderr = self.platform.stderr_fd();
         self.emit_write_data(stderr, prefix, prefix_text.len());
         self.asm.pop_reg(Reg::Rax);
         self.emit_print_value_fragment(stderr, value, span);
@@ -38855,8 +38919,19 @@ impl NativeCodeGenerator {
         // so another mutator cannot write between its digits and newline.
         self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
         self.asm.mov_imm64(Reg::Rsi, fd);
-        self.asm.mov_imm64(Reg::Rdx, u64::from(line));
+        self.asm.mov_imm64(Reg::Rdx, self.print_i64_mode(line));
         self.asm.call_label(self.print_i64);
+    }
+
+    /// `print_i64`'s rdx: 0 = a raw fragment (the exit-time GC report),
+    /// 1 = a line, 2 = program output without a newline. Lines and program
+    /// fragments write in the blocked state when mutators can spawn.
+    fn print_i64_mode(&self, line: bool) -> u64 {
+        match (line, self.can_spawn_mutators) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 0,
+        }
     }
 
     fn emit_print_i64_runtime(&mut self) {
@@ -38872,8 +38947,13 @@ impl NativeCodeGenerator {
         let after_newline = self.asm.create_text_label();
         self.asm.lea_reg_rbp_disp8(Reg::Rsi, 0);
         self.asm.mov_imm64(Reg::Rcx, 0);
-        self.asm.cmp_reg_imm8(Reg::Rdx, 0);
-        self.asm.jcc_label(Condition::Equal, after_newline);
+        if self.can_spawn_mutators {
+            self.asm.cmp_reg_imm8(Reg::Rdx, 1);
+            self.asm.jcc_label(Condition::NotEqual, after_newline);
+        } else {
+            self.asm.cmp_reg_imm8(Reg::Rdx, 0);
+            self.asm.jcc_label(Condition::Equal, after_newline);
+        }
         self.asm.lea_reg_rbp_disp8(Reg::Rsi, -1);
         self.asm.mov_byte_ptr_reg_imm8(Reg::Rsi, b'\n');
         self.asm.mov_imm64(Reg::Rcx, 1);
@@ -38922,8 +39002,9 @@ impl NativeCodeGenerator {
             self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rbp, -48);
             self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
             self.asm.jcc_label(Condition::Equal, fragment);
-            // A standalone line refers only to the native stack buffer
-            // while the pipe or terminal is blocked.
+            // Program output refers only to the native stack buffer while
+            // the pipe or terminal is blocked; mode 0 (the exit-time GC
+            // report) stays a raw write.
             if self.is_windows {
                 self.emit_blocking_win_call(self.windows_runtime().win_write);
             } else {
@@ -39389,7 +39470,11 @@ impl NativeCodeGenerator {
         self.asm.call_label(leaf);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, ok);
-        self.emit_runtime_error_text("GC monotonic clock failed\n");
+        // The collector's clock: a worker can reach it, so stay raw.
+        let text = b"GC monotonic clock failed\n";
+        let label = self.asm.data_label_with_bytes(text);
+        self.emit_write_data_raw(self.platform.stderr_fd(), label, text.len());
+        self.emit_exit_code(1);
         self.asm.bind_text_label(ok);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
         self.emit_win_shim_epilogue();
@@ -40055,7 +40140,7 @@ impl NativeCodeGenerator {
     /// SIGSEGV.
     fn emit_stack_overflow_abort_runtime(&mut self) {
         self.asm.bind_text_label(self.stack_overflow_abort);
-        self.emit_write_data(
+        self.emit_write_data_raw(
             self.platform.stderr_fd(),
             self.stack_overflow_text,
             b"klassic: stack overflow\n".len(),
@@ -40177,7 +40262,7 @@ impl NativeCodeGenerator {
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::GreaterEqual, mmap_ok);
         let label = self.asm.data_label_with_bytes(b"klassic gc: mmap failed\n");
-        self.emit_write_data(
+        self.emit_write_data_raw(
             self.platform.stderr_fd(),
             label,
             b"klassic gc: mmap failed\n".len(),
@@ -40238,7 +40323,7 @@ impl NativeCodeGenerator {
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::GreaterEqual, tables_ok);
         let tables_failed = self.asm.data_label_with_bytes(b"klassic gc: mmap failed\n");
-        self.emit_write_data(
+        self.emit_write_data_raw(
             self.platform.stderr_fd(),
             tables_failed,
             b"klassic gc: mmap failed\n".len(),
@@ -40288,7 +40373,7 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::Equal, available);
         let message = b"klassic gc: monotonic clock failed\n";
         let diagnostic = self.asm.data_label_with_bytes(message);
-        self.emit_write_data(self.platform.stderr_fd(), diagnostic, message.len());
+        self.emit_write_data_raw(self.platform.stderr_fd(), diagnostic, message.len());
         self.emit_exit_code(1);
         self.asm.bind_text_label(available);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0); // tv_sec
@@ -40535,7 +40620,7 @@ impl NativeCodeGenerator {
         if self.gc_large_pages == GcLargePages::Required {
             let text = b"klassic gc: required Linux 2 MiB huge pages are unavailable\n";
             let data = self.asm.data_label_with_bytes(text);
-            self.emit_write_data(self.platform.stderr_fd(), data, text.len());
+            self.emit_write_data_raw(self.platform.stderr_fd(), data, text.len());
             self.emit_exit_code(1);
         } else {
             self.asm.mov_imm64(Reg::Rdi, heap_bytes);
@@ -41216,7 +41301,7 @@ impl NativeCodeGenerator {
             self.emit_win_shim_epilogue();
         }
         self.asm.bind_text_label(too_many);
-        self.emit_write_data(
+        self.emit_write_data_raw(
             self.platform.stderr_fd(),
             t.too_many_text,
             TOO_MANY_THREADS_TEXT.len(),
@@ -41225,7 +41310,7 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(too_many_roots);
         const TOO_MANY_ROOTS: &[u8] = b"generational GC: too many native thread roots\n";
         let message = self.asm.data_label_with_bytes(TOO_MANY_ROOTS);
-        self.emit_write_data(self.platform.stderr_fd(), message, TOO_MANY_ROOTS.len());
+        self.emit_write_data_raw(self.platform.stderr_fd(), message, TOO_MANY_ROOTS.len());
         self.asm.bind_text_label(failed);
         self.emit_exit_code(1);
 
@@ -41593,10 +41678,10 @@ impl NativeCodeGenerator {
         self.asm.call_label(runtime.labels.summarize_old_mark);
         let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
         let label = self.asm.data_label_with_bytes(start);
-        self.emit_write_data(self.platform.stderr_fd(), label, start.len());
+        self.emit_write_data_raw(self.platform.stderr_fd(), label, start.len());
         for (name, offset, invert) in gc_codegen::production::log_fields(self.gc_log_json) {
             let label = self.asm.data_label_with_bytes(name.as_bytes());
-            self.emit_write_data(self.platform.stderr_fd(), label, name.len());
+            self.emit_write_data_raw(self.platform.stderr_fd(), label, name.len());
             self.asm.mov_data_addr(Reg::Rdi, cell);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, offset);
@@ -41615,7 +41700,7 @@ impl NativeCodeGenerator {
             self.asm.call_label(self.print_i64);
         }
         let label = self.asm.data_label_with_bytes(end);
-        self.emit_write_data(self.platform.stderr_fd(), label, end.len());
+        self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
         if self.gc_pause_samples {
             use gc_codegen::production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
@@ -41656,14 +41741,14 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::Equal, done);
         for (offset, prefix) in [0, 8].into_iter().zip(fields) {
             let label = self.asm.data_label_with_bytes(prefix);
-            self.emit_write_data(fd, label, prefix.len());
+            self.emit_write_data_raw(fd, label, prefix.len());
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);
             self.asm.mov_imm64(Reg::Rsi, fd);
             self.asm.mov_imm64(Reg::Rdx, 0);
             self.asm.call_label(self.print_i64);
         }
         let suffix = self.asm.data_label_with_bytes(PAUSE_SAMPLE_END);
-        self.emit_write_data(fd, suffix, PAUSE_SAMPLE_END.len());
+        self.emit_write_data_raw(fd, suffix, PAUSE_SAMPLE_END.len());
         self.asm.add_reg_imm32(Reg::R12, PAUSE_SAMPLE_BYTES as i32);
         self.asm.sub_reg_imm8(Reg::R13, 1);
         self.asm.jmp_label(next);
@@ -41674,7 +41759,7 @@ impl NativeCodeGenerator {
 
     fn emit_gc_log_field(&mut self, label: &[u8], cell: DataLabel) {
         let text = self.asm.data_label_with_bytes(label);
-        self.emit_write_data(self.platform.stderr_fd(), text, label.len());
+        self.emit_write_data_raw(self.platform.stderr_fd(), text, label.len());
         self.asm.mov_data_addr(Reg::Rdi, cell);
         self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
         self.asm.mov_imm64(Reg::Rsi, self.platform.stderr_fd());
@@ -41697,7 +41782,7 @@ impl NativeCodeGenerator {
         self.emit_gc_log_field(b" committed=", self.gc_committed_count);
         self.emit_gc_log_field(b" relocated=", self.gc_relocated_count);
         let newline = self.asm.data_label_with_bytes(b"\n");
-        self.emit_write_data(self.platform.stderr_fd(), newline, 1);
+        self.emit_write_data_raw(self.platform.stderr_fd(), newline, 1);
     }
 
     /// Capture the monotonic clock into gc_pause_start_ns on Linux/Windows.
