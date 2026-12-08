@@ -249,6 +249,17 @@ pub trait PortableAsm {
     /// rather than a syscall op plus portable arithmetic. Clobbers scratch
     /// registers (V0/V1/V8 on x86-64) like any subroutine-free helper.
     fn plat_read_monotonic_ns(&mut self);
+    /// Read the architectural cycle counter into `V0` (x86-64 `rdtsc`,
+    /// AArch64 `mrs cntvct_el0`): a few cycles, no system call. Only the
+    /// pacing deadlines read it (`production/pace.rs`). Clobbers V2 on
+    /// x86-64.
+    fn read_cycle_counter(&mut self);
+    /// `V0` = the counter's rate in Hz when the architecture states it
+    /// (AArch64 `cntfrq_el0`), 1 when it is invariant but its rate must be
+    /// calibrated (x86-64 `cpuid` 0x80000007 EDX bit 8, invariant TSC), or
+    /// 0 when it cannot pace (x86-64 without an invariant TSC). Clobbers V1
+    /// and V2.
+    fn cycle_counter_rate(&mut self);
 }
 
 pub(crate) fn check_atomic_registers(registers: &[Reg]) {
@@ -600,6 +611,33 @@ impl PortableAsm for crate::NativeCodeGenerator {
     }
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_read_monotonic_ns_to_rax();
+    }
+    fn read_cycle_counter(&mut self) {
+        self.asm.bytes(&[0x0f, 0x31]); // rdtsc -> edx:eax
+        self.asm.shl_reg_imm8(crate::Reg::Rdx, 32);
+        self.asm.or_reg_reg(crate::Reg::Rax, crate::Reg::Rdx);
+    }
+    fn cycle_counter_rate(&mut self) {
+        use crate::Reg as X;
+        let none = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        // cpuid overwrites ebx, which holds V3.
+        self.asm.push_reg(X::Rbx);
+        self.asm.mov_imm64(X::Rax, 0x8000_0000);
+        self.asm.bytes(&[0x0f, 0xa2]); // cpuid: eax = highest extended leaf
+        self.asm.mov_imm64(X::Rcx, 0x8000_0007);
+        self.asm.cmp_reg_reg(X::Rax, X::Rcx);
+        self.asm.jcc_label(crate::Condition::Below, none);
+        self.asm.mov_imm64(X::Rax, 0x8000_0007);
+        self.asm.bytes(&[0x0f, 0xa2]); // cpuid: edx bit 8 = invariant TSC
+        self.asm.mov_reg_reg(X::Rax, X::Rdx);
+        self.asm.shr_reg_imm8(X::Rax, 8);
+        self.asm.and_reg_imm32(X::Rax, 1);
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(none);
+        self.asm.mov_imm64(X::Rax, 0);
+        self.asm.bind_text_label(done);
+        self.asm.pop_reg(X::Rbx);
     }
 }
 

@@ -83,6 +83,8 @@ def measure_run(binary, log, position):
         "allocation_stalls": summary["stalls"],
         "max_stall_ns": summary["max_stall_ns"],
         "max_mark_finish_ns": summary["max_mark_finish_ns"],
+        "assist_max_ns": summary.get("assist_max_ns"),
+        "retire_latency_ns": summary.get("retire_latency_ns"),
     }
 
 

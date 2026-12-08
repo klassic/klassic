@@ -24,11 +24,12 @@
 //!
 //! The work stacks hold only discovered work (a tree traced depth-first
 //! keeps them short), so the previous mark's size stands in for the part
-//! not yet discovered. The stall spends the quantum in `STEP_OBJECTS`
-//! chunks, releasing the collector lock between them, so the workers and
-//! the other mutators' locked paths interleave. `OVERDUE_CAP` bounds the
-//! work of one stall: it never becomes an unbounded stop, and the flip
-//! stop itself never traces.
+//! not yet discovered. The stall spends the quantum in lock holds of one
+//! time budget each (step 3.6, `pace.rs`; at most `pace::STALL_CAP` units),
+//! releasing the collector lock between them, so the workers and the other
+//! mutators' locked paths interleave; units a hold did not spend go back
+//! to the quantum. `OVERDUE_CAP` bounds the work of one stall: it never
+//! becomes an unbounded stop, and the flip stop itself never traces.
 use super::{RT_BUDGET, RT_MARKED, Runtime, copy::bump, d, lane};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -91,10 +92,10 @@ pub(super) fn unless_due<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
     a.jcc_label(C::Below, skip);
 }
 
-/// Store the next chunk of this stall's Old quantum, at most `step` units,
-/// in `RT_BUDGET`; jump to `spent` once the quantum is used up. The first
-/// call of a stall sizes the quantum. V3 = runtime, collector lock held,
-/// an active, unfinished Old mark. Clobbers V0, V1, V2 and V6.
+/// Give the next `pace::run` the next chunk of this stall's Old quantum,
+/// at most `step` units; jump to `spent` once the quantum is used up. The
+/// first call of a stall sizes the quantum. V3 = runtime, collector lock
+/// held, an active, unfinished Old mark. Clobbers V0, V1, V2 and V6.
 pub(super) fn take_chunk<E: PortableAsm>(a: &mut E, step: u64, spent: E::TextLabel) {
     let sized = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LEFT));
@@ -114,9 +115,18 @@ pub(super) fn take_chunk<E: PortableAsm>(a: &mut E, step: u64, spent: E::TextLab
     a.jcc_label(C::Below, chunk);
     a.mov_imm64(R::V1, step);
     a.bind_text_label(chunk);
-    a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V1);
+    super::pace::set_left(a, R::V1);
     a.sub_reg_reg(R::V0, R::V1);
     a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
+}
+
+/// After a chunk's `pace::run` ended early: return the units it did not
+/// spend to the quantum. Clobbers V0 and V1.
+pub(super) fn refund<E: PortableAsm>(a: &mut E) {
+    super::pace::unspent(a, RT_BUDGET, R::V0, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(LEFT));
+    a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
 }
 

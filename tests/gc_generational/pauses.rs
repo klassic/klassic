@@ -101,7 +101,14 @@ fn every_pause_is_timed_and_the_histogram_accounts_for_all_of_them() {
         stats["max_pause_ns"] <= stats["total_pause_ns"],
         "{stats:?}"
     );
-    for kind in ["max_mark_start_ns", "max_relocate_ns", "max_finish_ns"] {
+    // Each pause falls in exactly one kind (`production/pause.rs`).
+    for kind in [
+        "max_mark_start_ns",
+        "max_relocate_ns",
+        "max_finish_ns",
+        "max_mark_finish_ns",
+        "max_quantum_ns",
+    ] {
         assert!(stats[kind] <= stats["max_pause_ns"], "{kind}: {stats:?}");
     }
     assert!(stats["max_relocate_ns"] > 0, "stats: {stats:?}");
@@ -220,4 +227,77 @@ fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
     assert_eq!(stats["mark_drains"], 0, "stats: {stats:?}");
     assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
     assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+}
+
+/// Step 3.6: every mutator quantum of collector work ends at its time
+/// budget (`production/pace.rs`). The bound is a tripwire at four budgets:
+/// a quantum overruns by at most one chunk of work, but a thread preempted
+/// while it holds the lock overruns by its whole time off the CPU. So every
+/// run must keep the mean below one budget and overruns (`assist_overruns`,
+/// holds over four budgets) to a small fraction of the assists, and
+/// `assist_max_ns` must be within four budgets in one of a few runs unless
+/// every run was preempted (on a loaded machine; the full suite running
+/// beside this test is enough to cause that). The live burst promotes into
+/// Old pages no program touched before, and a first-touch page fault inside
+/// a copy is the operating system's time (up to a few hundred microseconds
+/// each under WSL2), so that workload runs with `--gc-pre-touch`.
+#[test]
+fn assist_quanta_stay_within_four_time_budgets_under_the_latency_workloads() {
+    for (name, flags, source, expected) in [
+        (
+            "latency-live-burst",
+            &["--gc=generational", "--gc-log", "--gc-pre-touch"][..],
+            include_str!("../../docs/gc/repro/latency-live-burst.kl"),
+            include_str!("../../docs/gc/repro/latency-live-burst.expected"),
+        ),
+        (
+            "latency-churn",
+            &["--gc=generational", "--gc-log"][..],
+            include_str!("../../docs/gc/repro/latency-churn.kl"),
+            include_str!("../../docs/gc/repro/latency-churn.expected"),
+        ),
+    ] {
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let (stdout, stats) = run_logged("pace_assist", flags, source);
+            assert_eq!(stdout, expected, "{name}");
+            let budget = stats["pace_budget_ns"];
+            assert_eq!(budget, 50_000, "{name}: {stats:?}");
+            assert!(stats["pace_budget_ticks"] > 0, "{name}: {stats:?}");
+            let assists = stats["assists"];
+            assert!(assists > 0, "{name}: {stats:?}");
+            assert!(
+                stats["assist_total_ns"] >= stats["assist_max_ns"],
+                "{name}: {stats:?}"
+            );
+            assert!(
+                stats["assist_total_ns"] / assists < budget,
+                "{name}: {stats:?}"
+            );
+            assert!(
+                stats["assist_overruns"] <= assists / 50 + 2,
+                "{name}: {stats:?}"
+            );
+            assert_eq!(
+                stats["assist_overruns"] == 0,
+                stats["assist_max_ns"] <= 4 * budget,
+                "{name}: {stats:?}"
+            );
+            // Every relocation phase's space is ready for reuse before the
+            // next flip needs it, and each retirement is timed.
+            assert!(stats["retired_phases"] >= 1, "{name}: {stats:?}");
+            assert!(stats["retire_latency_ns"] > 0, "{name}: {stats:?}");
+            assert!(
+                stats["retire_latency_total_ns"] >= stats["retire_latency_ns"],
+                "{name}: {stats:?}"
+            );
+            assert_eq!(stats["unmarked_copied"], 0, "{name}: {stats:?}");
+            assert_eq!(stats["objects"], stats["published"], "{name}: {stats:?}");
+            seen.push((stats["assist_max_ns"], stats["assist_overruns"], assists));
+            if stats["assist_max_ns"] <= 4 * budget {
+                break;
+            }
+        }
+        eprintln!("{name}: (assist_max_ns, assist_overruns, assists) per run: {seen:?}");
+    }
 }

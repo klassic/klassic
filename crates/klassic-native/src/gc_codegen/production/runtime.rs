@@ -484,4 +484,6 @@ pub(super) struct Runtime {
     pub(super) young_trigger_mark_starts: u64,
     /// The relocation reserve's size and use (`reserve.rs`).
     pub(super) reserve: reserve::State,
+    /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
+    pub(super) pace: pace::State,
 }
