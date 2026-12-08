@@ -196,7 +196,6 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let not_ref = a.create_text_label();
     let heap = a.create_text_label();
     let moving = a.create_text_label();
-    let old = a.create_text_label();
     a.mov_reg_reg(R::V1, R::V0);
     a.and_reg_imm32(R::V1, 0xffff);
     a.cmp_reg_imm32(R::V1, ref_tag() as i32);
@@ -211,8 +210,9 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(not_ref);
     a.ret();
     a.bind_text_label(heap);
-    // Only objects in this collection's from-space ranges move.
-    for (lo, hi, hit) in [(RT_RY_LO, RT_RY_HI, moving), (RT_RO_LO, RT_RO_HI, old)] {
+    // Only objects in this collection's from-space ranges move: Young
+    // from-space and, in a full collection, the Old from-half.
+    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
         a.mov_reg_reg(R::V2, R::V1);
         a.push_reg(R::V1);
         a.load_ptr_disp32(R::V1, R::V3, d(lo));
@@ -224,14 +224,14 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.pop_reg(R::V0);
         a.cmp_reg_reg(R::V2, R::V1);
         a.pop_reg(R::V1);
-        a.jcc_label(C::Below, hit);
+        a.jcc_label(C::Below, moving);
     }
-    a.jmp_label(not_ref);
-    a.bind_text_label(old);
+    // A sparse move: only the pages of the relocation set move, and only
+    // the objects the selecting mark saved as sources.
     a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, moving);
-    super::sparse_old::source_offset(a, l.fail);
+    a.jcc_label(C::Equal, not_ref);
+    super::sparse_old::source_offset(a, &l.geo, not_ref);
     super::sparse_old::require_source(a, l.fail);
     a.bind_text_label(moving);
 }

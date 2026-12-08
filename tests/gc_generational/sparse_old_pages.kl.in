@@ -1,0 +1,42 @@
+@HOLDER@
+enum Held { case Text(value: String) }
+def unwrap(item: Held): String = item match { case Text(value) => value }
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+// Each stage ages one seed, one small string and one filler into its own
+// integral Old page. Every filler stays live until all three pages exist,
+// so no page becomes sparse (and none is relocated or reused) early.
+def age(seed: String): OldHolder = {
+  val keep = unwrap(Text("keep"))
+  val filler = unwrap(Text("@FILLER@"))
+  println(churn(seed, 12000))
+  val seedMore = unwrap(Text("@SEED_MORE@"))
+  val more = unwrap(Text("more"))
+  val fillerMore = unwrap(Text("@FILLER_MORE@"))
+  println(churn(seedMore, 12000))
+  val seedLast = unwrap(Text("@SEED_LAST@"))
+  val last = unwrap(Text("last"))
+  val fillerLast = unwrap(Text("@FILLER_LAST@"))
+  println(churn(seedLast, 12000))
+  println(length(filler) + length(fillerMore) + length(fillerLast))
+  hold(keep, more, last, seedMore, seedLast)
+}
+val seed = unwrap(Text("@SEED@"))
+val holder = age(seed)
+val retained = seed + seed
+mutable result = 0
+thread(() => { result = churn(seed, 8000) })
+val count = churn(seed, 19000)
+while (result == 0) { sleep(1) }
+sleep(100)
+println(count + result + length(kept0(holder)) + length(kept1(holder)) + length(kept2(holder)))
+println(kept0(holder) + kept1(holder) + kept2(holder))
+println(length(retained) + length(kept3(holder)) + length(kept4(holder)))

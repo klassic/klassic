@@ -268,18 +268,8 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, old_done);
-    let old_holder = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LIMIT));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, old_holder);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_LO));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::NotEqual, old_holder);
-    // The selected page's live holders are scanned at their destinations.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RO_HI));
-    a.store_ptr_disp32(R::V3, d(RT_OLD_SCAN), R::V0);
-    a.jmp_label(old_object);
-    a.bind_text_label(old_holder);
+    // The scan starts at the Old frontier of the opening rendezvous, above
+    // every page of a sparse relocation set (`reloc_set.rs`).
     if let Some(relax) = relax {
         let old_ready = a.create_text_label();
         let old_pending = a.create_text_label();
@@ -330,16 +320,6 @@ fn emit_cheney<E: PortableAsm>(
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, old_next_field);
     let old_lost = a.create_text_label();
-    let old_appended = a.create_text_label();
-    a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::LIMIT));
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_OLD_SCAN));
-    a.cmp_reg_reg(R::V7, R::V6);
-    a.jcc_label(C::AboveOrEqual, old_appended);
-    // An existing Old holder can carry an obsolete Young word. Only
-    // examine Old refs into the selected page here. The remset handles
-    // Old-to-Young edges independently.
-    super::old_inbound::repair(a, l, fwd, old_next_field);
-    a.bind_text_label(old_appended);
     forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -445,7 +425,11 @@ fn scan_young_object<E: PortableAsm>(
     a.bind_text_label(young_flip);
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, forward);
+    // Old referents move in a full collection or a sparse move.
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, forward);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, next_field);
     a.bind_text_label(forward);

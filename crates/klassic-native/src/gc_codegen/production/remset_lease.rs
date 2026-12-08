@@ -61,8 +61,8 @@
 use super::HeapGeometry;
 use super::threads::{TH_REMEMBERED_SLOTS, TH_SELF};
 use super::{
-    Labels, RT_FIELD_COLOR, RT_FULL, RT_HEAP_BASE, RT_REMSET_EPOCH, RT_RO_LO, Runtime, copy::bump,
-    d, fields::young_field_offset, remset::remember,
+    Labels, RT_FIELD_COLOR, RT_FULL, RT_HEAP_BASE, RT_REMSET_EPOCH, Runtime, copy::bump, d,
+    fields::young_field_offset, remset::remember,
 };
 use crate::gc_abi::{HEAP_PAGE_SHIFT, REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -75,7 +75,8 @@ const FULL_MOVED: usize = offset_of!(Runtime, remset_full_moved_epoch);
 /// After the remembered epoch advanced in a pause that may move Old
 /// holders (V3 = runtime, every mutator parked; clobbers V0, V1): stamp
 /// the new epoch on a full collection (`full_flip`: this pause decided
-/// `RT_FULL`) and on the source page of a sparse Old move that opened.
+/// `RT_FULL`) and on every source page of a sparse Old move that opened.
+/// Clobbers V0, V1, V7..V9 as well.
 pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_flip: bool) {
     let sparse = a.create_text_label();
     let done = a.create_text_label();
@@ -92,13 +93,15 @@ pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_f
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RO_LO));
-    a.sub_reg_imm32(R::V0, g.young_end as i32);
-    a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
-    a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
-    a.store_ptr_disp32(R::V0, d(g.layout.remset_page_moved), R::V1);
+    super::reloc_set::each_set_page(a, |a| {
+        a.mov_reg_reg(R::V7, R::V8);
+        a.sub_reg_imm32(R::V7, g.young_end as i32);
+        a.shr_reg_imm8(R::V7, HEAP_PAGE_SHIFT);
+        a.shl_reg_imm8(R::V7, 3);
+        a.add_reg_reg(R::V7, R::V3);
+        a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+        a.store_ptr_disp32(R::V7, d(g.layout.remset_page_moved), R::V1);
+    });
     a.bind_text_label(done);
 }
 

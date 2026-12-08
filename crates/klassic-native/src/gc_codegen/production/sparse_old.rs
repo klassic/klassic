@@ -1,14 +1,23 @@
-//! Same-half Old evacuation of a page bounded by published headers.
+//! Same-half Old evacuation of pages bounded by published headers.
 //!
 //! The previous validated mark supplies admission. The Young relocation
 //! also visits inbound Old slots, and uses the normal concurrent copier
-//! for selected Old sources. Its closing rendezvous replaces the evacuated
-//! page with one filler. Background reclamation prepares it for promotion.
+//! for selected Old sources. The relocation set holds up to `RELOC_PAGES`
+//! pages (`reloc_set.rs`). Its closing rendezvous replaces each evacuated
+//! page with one filler. Background reclamation prepares them in turn for
+//! promotion, and they are reused in selection order.
+//!
+//! The retired and free pages share one list (`old_sparse_pages`, `LEN`
+//! entries). `RETIRED` counts the pages reclamation has yet to clear, from
+//! index `LEN - RETIRED`; `FREE` counts the pages still offered to RawBytes,
+//! from index `LEN - FREE`. At most one of the two is non-zero. Both change
+//! in the closing rendezvous, under the reclamation job's collector lock,
+//! or under the exclusion `old_reuse::take_extent` already holds.
 use super::{
     HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID,
-    RT_OLD_BASE, RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
+    RT_OLD_BASE, RT_OLD_TOP, RT_YOUNG_FROM_BYTES, Runtime,
     copy::{self, HEADER},
-    d, lea_rt, reclaim, starts, store_rt_imm,
+    d, lea_rt, reclaim, reloc_set, starts, store_rt_imm,
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -21,6 +30,10 @@ pub(super) const OLD_ONLY: usize = offset_of!(Runtime, old_only_phase);
 pub(super) const OLD_ONLY_COLLECTIONS: usize = offset_of!(Runtime, old_only_collections);
 pub(super) const RETIRED: usize = offset_of!(Runtime, old_sparse_retired);
 pub(super) const FREE: usize = offset_of!(Runtime, old_sparse_free);
+pub(super) const LEN: usize = offset_of!(Runtime, old_sparse_len);
+const PAGES: usize = offset_of!(Runtime, old_sparse_pages);
+pub(super) const PAGES_MOVED: usize = offset_of!(Runtime, old_sparse_pages_moved);
+pub(super) const PAGES_MOVED_MAX: usize = offset_of!(Runtime, old_sparse_pages_moved_max);
 pub(super) const CYCLES: usize = offset_of!(Runtime, old_sparse_cycles);
 pub(super) const MOVED: usize = offset_of!(Runtime, old_sparse_moved_objects);
 pub(super) const REUSES: usize = offset_of!(Runtime, old_sparse_reuses);
@@ -55,7 +68,8 @@ pub(super) fn recyclable<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 }
 
 /// Under the relocation rendezvous, reserve space for the selected bytes
-/// and any concurrent Young promotion. Copying stays lazy.
+/// and any concurrent Young promotion, and open the relocation set.
+/// Copying stays lazy.
 pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_flip: bool) {
     let g = &l.geo;
     if l.worker.is_none() {
@@ -84,16 +98,10 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
         a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_FROM_BYTES));
         a.add_reg_reg(R::V2, R::V1);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(reclaim::OLD_CANDIDATE_LIVE_BYTES));
-    a.add_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, g.old_half as i32);
-    a.jcc_label(C::Above, done);
+    reloc_set::open(a, g, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(reclaim::OLD_CANDIDATE_PAGE));
-    a.store_ptr_disp32(R::V3, d(RT_RO_LO), R::V0);
-    a.add_reg_imm32(R::V0, PAGE);
-    a.store_ptr_disp32(R::V3, d(RT_RO_HI), R::V0);
-    super::old_inbound::open(a, g);
+    super::old_inbound::open(a);
     a.bind_text_label(done);
 }
 
@@ -123,18 +131,13 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(done);
 }
 
-/// Convert a heap offset in V1 to the source page's local offset in V6.
-/// Branch if the address lies outside the selected page.
-pub(super) fn source_offset<E: PortableAsm>(a: &mut E, outside: E::TextLabel) {
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_RO_LO));
-    a.mov_reg_reg(R::V7, R::V1);
-    a.sub_reg_reg(R::V7, R::V6);
-    a.cmp_reg_imm32(R::V7, PAGE);
-    a.jcc_label(C::AboveOrEqual, outside);
-    a.mov_reg_reg(R::V6, R::V7);
+/// Convert a heap offset in V1 to its relocation-set offset in V6.
+/// Branch if the address lies outside every selected page. Clobbers V7.
+pub(super) fn source_offset<E: PortableAsm>(a: &mut E, g: &HeapGeometry, outside: E::TextLabel) {
+    reloc_set::source_offset(a, g, outside);
 }
 
-/// Test the saved mark bit of the page-relative payload offset in V6.
+/// Test the saved mark bit of the set offset in V6.
 /// Preserves V0 and V1, clobbers V2, V7 and the shift count temporarily.
 pub(super) fn require_source<E: PortableAsm>(a: &mut E, absent: E::TextLabel) {
     a.push_reg(R::V1);
@@ -171,29 +174,63 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 }
 
 /// All inbound slots and weak handles have been resolved. Preserve the
-/// linear allocation walk while background reclamation zeroes the page.
+/// linear allocation walk while background reclamation zeroes the pages.
 pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
+    let larger = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_RO_LO));
+    store_rt_imm(a, LEN, 0);
+    reloc_set::each_set_page(a, |a| {
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V2, R::V8);
+        a.mov_imm64(R::V0, MAX_PAYLOAD);
+        a.store_ptr_disp32(R::V2, BYTES, R::V0);
+        a.mov_imm64(R::V0, u64::from(super::old_reuse::RAW_BYTES as u8));
+        a.store_ptr_disp32(R::V2, DESC, R::V0);
+        a.mov_imm64(R::V0, 0);
+        a.store_ptr_disp32(R::V2, offset_of!(ObjectHeader, mark_record) as i32, R::V0);
+        a.mov_imm64(R::V0, OBJECT_PUBLISHED);
+        a.store_ptr_disp32(R::V2, super::identity::STATE, R::V0);
+        reloc_set::leave(a, g);
+        a.load_ptr_disp32(R::V0, R::V3, d(LEN));
+        a.mov_reg_reg(R::V7, R::V0);
+        a.shl_reg_imm8(R::V7, 3);
+        a.add_reg_reg(R::V7, R::V3);
+        a.store_ptr_disp32(R::V7, d(PAGES), R::V8);
+        a.add_reg_imm32(R::V0, 1);
+        a.store_ptr_disp32(R::V3, d(LEN), R::V0);
+        super::old_inbound::retire(a, g);
+    });
+    super::old_inbound::close(a);
+    store_rt_imm(a, LIMIT, 0);
+    store_rt_imm(a, reloc_set::SET_COUNT, 0);
+    a.load_ptr_disp32(R::V1, R::V3, d(LEN));
     a.store_ptr_disp32(R::V3, d(RETIRED), R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V2, R::V1);
-    a.mov_imm64(R::V0, MAX_PAYLOAD);
-    a.store_ptr_disp32(R::V2, BYTES, R::V0);
-    a.mov_imm64(R::V0, u64::from(super::old_reuse::RAW_BYTES as u8));
-    a.store_ptr_disp32(R::V2, DESC, R::V0);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V2, offset_of!(ObjectHeader, mark_record) as i32, R::V0);
-    a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
-    a.mov_imm64(R::V0, OBJECT_PUBLISHED);
-    a.store_ptr_disp32(R::V2, super::identity::STATE, R::V0);
-    super::old_inbound::retire(a, g);
+    a.add_shared_word(R::V3, d(PAGES_MOVED), R::V1, R::V2);
+    a.load_ptr_disp32(R::V0, R::V3, d(PAGES_MOVED_MAX));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, larger);
+    a.store_ptr_disp32(R::V3, d(PAGES_MOVED_MAX), R::V1);
+    a.bind_text_label(larger);
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, CYCLES, R::V0);
     a.bind_text_label(done);
+}
+
+/// The page reclamation is clearing: `dst` = the list entry at
+/// `LEN - RETIRED`, or branch to `none` when no page is retired.
+/// Clobbers `scratch`.
+pub(super) fn retired_page<E: PortableAsm>(a: &mut E, dst: R, scratch: R, none: E::TextLabel) {
+    a.load_ptr_disp32(scratch, R::V3, d(RETIRED));
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::Equal, none);
+    a.load_ptr_disp32(dst, R::V3, d(LEN));
+    a.sub_reg_reg(dst, scratch);
+    a.shl_reg_imm8(dst, 3);
+    a.add_reg_reg(dst, R::V3);
+    a.load_ptr_disp32(dst, dst, d(PAGES));
 }
 
 /// A prepared page is only offered to RawBytes, which introduces no Old
@@ -206,6 +243,12 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.load_ptr_disp32(R::V6, R::V3, d(FREE));
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, miss);
+    // The oldest free page: index LEN - FREE.
+    a.load_ptr_disp32(R::V7, R::V3, d(LEN));
+    a.sub_reg_reg(R::V7, R::V6);
+    a.shl_reg_imm8(R::V7, 3);
+    a.add_reg_reg(R::V7, R::V3);
+    a.load_ptr_disp32(R::V6, R::V7, d(PAGES));
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
     a.load_ptr_disp32(R::V0, R::V7, BYTES);
@@ -221,7 +264,9 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.store_ptr_disp32(R::V7, BYTES, R::V0);
     a.jmp_label(reused);
     a.bind_text_label(exact);
-    store_rt_imm(a, FREE, 0);
+    a.load_ptr_disp32(R::V0, R::V3, d(FREE));
+    a.sub_reg_imm8(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(FREE), R::V0);
     a.bind_text_label(reused);
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, REUSES, R::V0);

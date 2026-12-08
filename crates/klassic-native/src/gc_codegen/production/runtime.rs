@@ -138,12 +138,27 @@ pub(super) struct Runtime {
     pub(super) old_mark_covered_pages: u64,
     pub(super) old_mark_footprint_bytes: u64,
     pub(super) old_mark_limit: u64,
-    pub(super) old_candidate_page: u64,
-    pub(super) old_candidate_live_bytes: u64,
+    /// Relocation candidates of the last Old page walk, ascending by live
+    /// bytes (`reloc_set.rs`). Entry 0 is the reported candidate. Written
+    /// by the walk under the collector lock and read in its rendezvous.
+    pub(super) old_candidate_pages: [u64; RELOC_PAGES],
+    pub(super) old_candidate_live: [u64; RELOC_PAGES],
+    pub(super) old_candidate_count: u64,
     pub(super) old_page_candidates: u64,
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
-    pub(super) old_candidate_starts: [u64; STARTS_WORDS as usize],
+    /// Each candidate's saved mark bitmap, one page of starts per entry.
+    pub(super) old_candidate_starts: [u64; STARTS_WORDS as usize * RELOC_PAGES],
+    /// The open relocation set by candidate index (0: excluded), written
+    /// only in the opening and closing rendezvous.
+    pub(super) old_reloc_pages: [u64; RELOC_PAGES],
+    pub(super) old_reloc_count: u64,
+    /// Retired then free sparse pages, in selection order
+    /// (`sparse_old.rs` names their exclusion), and moved-page statistics.
+    pub(super) old_sparse_pages: [u64; RELOC_PAGES],
+    pub(super) old_sparse_len: u64,
+    pub(super) old_sparse_pages_moved: u64,
+    pub(super) old_sparse_pages_moved_max: u64,
     pub(super) old_candidate_report_page: u64,
     pub(super) old_candidate_report_live_bytes: u64,
     pub(super) old_sparse_limit: u64,

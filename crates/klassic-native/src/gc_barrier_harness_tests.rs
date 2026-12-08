@@ -570,6 +570,7 @@ mod colors;
 mod epochs;
 mod mark_help;
 mod masks;
+mod reloc_set;
 mod remset;
 mod remset_lease;
 mod roots;

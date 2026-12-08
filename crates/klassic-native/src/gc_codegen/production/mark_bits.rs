@@ -193,15 +193,16 @@ pub(super) fn set<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, addr: R, 
 
 /// Copy one Old page's marks into an ordinary bitmap for relocation.
 /// Offsets in the saved bitmap do not depend on further epoch changes.
-/// V0 is the page offset. Clobbers V0, V1, V2, V6..V9.
-pub(super) fn snapshot_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, destination: usize) {
+/// V0 is the page offset, V8 the destination address. Clobbers V0, V1,
+/// V2, V6..V9.
+pub(super) fn snapshot_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let next_pair = a.create_text_label();
     let low_stale = a.create_text_label();
     let high_stale = a.create_text_label();
     word_address(a, g, R::V0, R::V6);
     tag(a, g, R::V0, R::V7);
-    lea_rt(a, R::V8, destination);
-    lea_rt(a, R::V9, destination + STARTS_WORDS as usize * 8);
+    a.mov_reg_reg(R::V9, R::V8);
+    a.add_reg_imm32(R::V9, (STARTS_WORDS * 8) as i32);
     a.bind_text_label(next_pair);
     a.mov_imm64(R::V2, 0);
     for (high, stale) in [(false, low_stale), (true, high_stale)] {

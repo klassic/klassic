@@ -407,11 +407,7 @@ fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, done);
     a.mov_reg_reg(R::V0, R::V6);
     heap_offset(a, g, R::V0, R::V1, done);
-    a.mov_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RO_LO));
-    a.sub_reg_reg(R::V2, R::V0);
-    a.cmp_reg_imm32(R::V2, super::sparse_old::PAGE);
-    a.jcc_label(C::AboveOrEqual, done);
+    super::reloc_set::member(a, g, R::V1, R::V2, done);
     let saved = [R::V7, R::V8, R::V9, R::V10, R::V11];
     for reg in saved {
         a.push_reg(reg);
