@@ -3227,3 +3227,5 @@ On Apple Silicon, the direct generational collector can launch a worker
 through libSystem's pthread API. The Mach-O emulator returns a pthread
 creation error and exercises the synchronous fallback. Native CI measures
 worker activity while the program sleeps.
+
+The production collector's oversized modules were split without behavior changes: `production/mark.rs` keeps the mark start, trigger, finish and drain and re-exports `mark_trace.rs` (marking, the mark loop and the work stacks) and `mark_satb.rs` (the SATB pre-barrier and buffer flush); `reclaim_old.rs` holds the Old page selection of background reclamation; and the `Runtime` block moved to `production/runtime.rs`.
