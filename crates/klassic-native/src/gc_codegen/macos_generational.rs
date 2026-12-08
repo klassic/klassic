@@ -7,12 +7,14 @@
 //! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
 //!
-//! Heap-reference parameters, local declarations, and captured arguments of
-//! returned lambdas use the shared RootCell barriers and each mutator's
-//! concurrent root scan. Spawned mutators copy those bindings into private
-//! cells. Temporaries and bindings emitted by match, foreach, and inline-call
-//! helpers still use shadow slots, which the `literals` hook visits through
-//! `forward_cell_entry` while paused.
+//! Heap-reference parameters, local declarations, captured arguments of
+//! returned lambdas, and every temporary the code generator roots (frame
+//! slots of match, foreach, fold and inline-call helpers, machine-stack
+//! operands, string-routine scratch slots, a blocked write's buffer) use the
+//! shared RootCell barriers and each mutator's concurrent root scan. Spawned
+//! mutators copy the frame's cells into private cells. No raw shadow slot is
+//! left, so the `literals` hook has nothing to visit and no pause does work
+//! proportional to stack depth.
 //! Heap fields use the shared load and store barriers.
 use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
 use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
@@ -44,10 +46,6 @@ impl Emitter {
             FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
         };
         let map = self.asm.new_label();
-        if self.box_mutable_captures {
-            self.shadow_push_routine_label();
-            self.shadow_pop_routine_label();
-        }
         let legacy = [
             self.gc_alloc_entry_label(),
             self.gc_store_pointer_entry(),
@@ -115,7 +113,8 @@ impl Emitter {
         });
     }
 
-    /// Startup under the flag: map the runtime and the mutator's shadow stack.
+    /// Startup under the flag: map the runtime and find the main mutator's
+    /// record (x28). Roots live in RootCells, so no shadow stack is mapped.
     pub(super) fn emit_generational_startup(&mut self) {
         let startup = self.gen_labels().startup;
         PortableAsm::call_label(&mut self.asm, startup);
@@ -131,22 +130,6 @@ impl Emitter {
         self.asm
             .mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
         self.asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
-        let bytes = (crate::gc_layout::GC_SHADOW_STACK_LEN * 8) as u64;
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.mov_imm64(Reg::X1, bytes);
-        self.asm.mov_imm64(Reg::X2, super::PROT_READ_WRITE);
-        self.asm.mov_imm64(Reg::X3, super::MMAP_ANON_PRIVATE);
-        self.asm.mov_imm64(Reg::X4, u64::MAX);
-        self.asm.mov_imm64(Reg::X5, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_MMAP));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
-        self.asm.str_imm(
-            Reg::X0,
-            Reg::X28,
-            production::thread_offsets().shadow as u32,
-        );
     }
 
     pub(super) fn gen_labels(&self) -> &Labels<Label> {
@@ -486,22 +469,9 @@ impl Emitter {
         if let Some(threads) = runtime.mutators {
             mutators::emit_protocol(&mut self.asm, threads, l, runtime.data.runtime);
             mutators::emit_spawn(&mut self.asm, threads, l, runtime.data.runtime);
-            mutators::emit_roots(&mut self.asm, l);
-            mutators::emit_heap_write(
-                &mut self.asm,
-                threads,
-                self.shadow_push_label.expect("mutator shadow push"),
-                self.shadow_pop_label.expect("mutator shadow pop"),
-            );
-        } else {
-            let offsets = production::thread_offsets();
-            emit_root_hook(
-                &mut self.asm,
-                l,
-                PortDataAddr::Mutator(offsets.shadow as u32),
-                PortDataAddr::Mutator(offsets.shadow_top as u32),
-            );
+            mutators::emit_heap_write(&mut self.asm, threads, l);
         }
+        emit_root_hook(&mut self.asm, l);
         let mut flags = FlagAsm(&mut self.asm);
         production::emit(
             &mut flags,
@@ -675,48 +645,12 @@ fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
     asm.ret();
 }
 
-/// Count entries walked by the stop-time shadow hook. X3 is the runtime.
-fn count_shadow_roots(a: &mut Assembler, roots: Reg) {
-    let offset = production::shadow_roots_visited_offset();
-    a.ldr_imm(Reg::X2, Reg::X3, offset);
-    a.add_reg(Reg::X2, Reg::X2, roots);
-    a.str_imm(Reg::X2, Reg::X3, offset);
-}
-
-/// `literals`: process each raw shadow slot in place, with X3 = runtime.
-fn emit_root_hook(
-    asm: &mut Assembler,
-    l: &Labels<Label>,
-    shadow_stack: PortDataAddr,
-    shadow_top: PortDataAddr,
-) {
-    let a = asm;
-    let lp = a.create_text_label();
-    let done = a.create_text_label();
-    a.bind_text_label(l.literals);
-    if l.timing_enabled() {
-        a.mov_data_addr(P::V1, shadow_top);
-        a.load_ptr_disp32(P::V1, P::V1, 0);
-        count_shadow_roots(a, Reg::X1);
-    }
-    PortableAsm::mov_imm64(a, P::V0, 0);
-    a.bind_text_label(lp);
-    a.mov_data_addr(P::V1, shadow_top);
-    a.load_ptr_disp32(P::V1, P::V1, 0);
-    a.cmp_reg_reg(P::V0, P::V1);
-    a.jcc_label(Condition::AboveOrEqual, done);
-    a.push_reg(P::V0);
-    a.mov_data_addr(P::V1, shadow_stack);
-    a.load_ptr_disp32(P::V1, P::V1, 0);
-    a.shl_reg_imm8(P::V0, 3);
-    a.add_reg_reg(P::V1, P::V0);
-    a.load_ptr_disp32(P::V0, P::V1, 0);
-    a.call_label(l.forward_cell_entry);
-    a.pop_reg(P::V0);
-    a.add_reg_imm32(P::V0, 1);
-    a.jmp_label(lp);
-    a.bind_text_label(done);
-    a.ret();
+/// `literals`: the Mach-O backend has no literal root cells and no raw
+/// shadow slots (every root is a RootCell, scanned concurrently), so the
+/// pause hook returns at once.
+fn emit_root_hook(asm: &mut Assembler, l: &Labels<Label>) {
+    asm.bind_text_label(l.literals);
+    PortableAsm::ret(asm);
 }
 
 /// `PortableAsm` with x86 flag semantics after arithmetic, for the

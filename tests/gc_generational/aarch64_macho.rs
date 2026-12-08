@@ -59,13 +59,10 @@ spawn(Text("abc"))
         assert!(run.status.success(), "{tag}: {stderr}");
         assert_eq!(run.stdout, b"134\n", "{tag}");
         let stats = json_gc_summary(&stderr);
-        assert!(
-            stats
-                .get("shadow_roots_visited")
-                .copied()
-                .unwrap_or(u64::MAX)
-                < 64,
-            "{tag}: expected bounded shadow-root visits, {stats:?}"
+        assert_eq!(
+            stats.get("shadow_roots_visited").copied(),
+            Some(0),
+            "{tag}: every root is a RootCell, {stats:?}"
         );
     }
 }
@@ -117,7 +114,7 @@ spawn(Text("abc"))
         assert!(run.status.success(), "{tag}: {stderr}");
         assert_eq!(run.stdout, expected.as_bytes(), "{tag}");
         let stats = json_gc_summary(&stderr);
-        assert!(stats["shadow_roots_visited"] < 64, "{tag}: {stats:?}");
+        assert_eq!(stats["shadow_roots_visited"], 0, "{tag}: {stats:?}");
     }
 }
 
@@ -228,6 +225,105 @@ println(combine(remember("abc"), churn()))
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(run.stdout, b"3\n");
+}
+
+/// Every frame of a `depth`-deep recursion holds rooted temporaries across
+/// the recursive call -- a match scrutinee and its binding, a `foreach`
+/// cursor and element -- while the innermost frame allocates.
+fn deep_temporaries_program(depth: u64, rounds: u64) -> String {
+    format!(
+        r#"enum Wrapped {{ case Text(bytes: String) }}
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+def churn(rounds: Int): Int = {{
+  mutable i = 0
+  mutable acc = 0
+  while(i < rounds) {{
+    acc += length(describe("abcdefghij", 20))
+    i += 1
+  }}
+  acc
+}}
+def deep(n: Int, w: Wrapped): Int = w match {{
+  case Text(bytes) =>
+    if (n <= 0) churn({rounds}) + length(bytes) else {{
+      mutable total = 0
+      foreach(item in [bytes]) {{
+        total += deep(n - 1, Text("t")) + length(item)
+      }}
+      total
+    }}
+}}
+println(deep({depth}, Text("t")))
+"#
+    )
+}
+
+/// Step 4.1: the temporaries of a deep recursion are RootCells, so they
+/// survive a collection at every allocation (checked by `--gc-verify`)
+/// without any pause walking a shadow stack.
+#[test]
+fn aarch64_deep_recursion_temporaries_are_root_cells() {
+    let source = deep_temporaries_program(500, 20);
+    let expected = evaluate("a64_deep_temps_eval", &source);
+    assert_eq!(expected, "1101\n");
+    let Some(run) = build_and_emulate(
+        "a64_deep_temps",
+        &["--gc-stress", "--gc-verify", "--gc-log-format=json"],
+        &source,
+    ) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    let stats = json_gc_summary(&stderr);
+    assert!(stats["collections"] > 0, "{stats:?}");
+    assert_eq!(stats["shadow_roots_visited"], 0, "{stats:?}");
+}
+
+/// Step 4.1 (G08): the longest pause does not grow with the stack. The
+/// same program at recursion depth 100 and 5000 (two rooted temporaries per
+/// frame) pauses at most twice as long, plus a fixed allowance for clock
+/// granularity. The 32 MiB hard max shrinks Young to 4 MiB, so the churn at
+/// the bottom of the recursion (about 48 MiB) collects many times while the
+/// whole stack is live. Wall-clock pauses need the real hardware, so this
+/// runs on arm64 macOS only.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn aarch64_deep_recursion_pause_is_independent_of_depth() {
+    /// Absorbs timer granularity when both pauses are a few microseconds.
+    const SLACK_NS: u64 = 100_000;
+    let max_pause = |depth: u64| -> u64 {
+        let source = deep_temporaries_program(depth, 20_000);
+        // The quietest of three runs: scheduler noise only ever adds time.
+        (0..3)
+            .map(|round| {
+                let run = build_and_emulate(
+                    &format!("a64_pause_depth_{depth}_{round}"),
+                    &["--gc-hard-max=33554432", "--gc-log-format=json"],
+                    &source,
+                )
+                .expect("arm64 macOS runs the image natively");
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                assert!(run.status.success(), "{stderr}");
+                assert_eq!(
+                    String::from_utf8_lossy(&run.stdout),
+                    format!("{}\n", 20_000 * 30 + 1 + depth)
+                );
+                let stats = json_gc_summary(&stderr);
+                assert!(stats["collections"] >= 3, "{stats:?}");
+                assert_eq!(stats["shadow_roots_visited"], 0, "{stats:?}");
+                stats["max_pause_ns"]
+            })
+            .min()
+            .expect("three runs")
+    };
+    let shallow = max_pause(100);
+    let deep = max_pause(5000);
+    assert!(
+        deep <= 2 * shallow + SLACK_NS,
+        "max pause at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)"
+    );
 }
 
 /// A Python interpreter that can import `unicorn`: `$KLASSIC_UNICORN_PYTHON`,

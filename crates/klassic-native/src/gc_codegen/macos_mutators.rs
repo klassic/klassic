@@ -54,15 +54,11 @@ impl Mutators {
     }
 }
 
-/// Write a string through a native stack buffer. The shadow slot keeps the
-/// owner live and lets the collector rewrite its address while write blocks.
+/// Write a string through a native stack buffer. A RootCell keeps the owner
+/// live while write blocks; the collector heals the cell concurrently and
+/// each chunk reads the owner back through the root load barrier.
 /// x0 = owner, x1 = fd. Returns x0 = errno with carry set on failure.
-pub(super) fn emit_heap_write(
-    a: &mut Assembler,
-    t: Mutators,
-    shadow_push: Label,
-    shadow_pop: Label,
-) {
+pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>) {
     const CHUNK: u32 = 2048;
     let saved = [Reg::X19, Reg::X20, Reg::X24, Reg::X25];
     let chunk = a.new_label();
@@ -84,12 +80,14 @@ pub(super) fn emit_heap_write(
     a.mov_imm64(Reg::X25, 0);
     a.push(Reg::X0);
     a.add_reg_sp_imm(Reg::X0, 0);
-    call(a, shadow_push);
+    call(a, l.root_adopt); // [sp] = the owner's cell
     a.sub_sp_imm(CHUNK);
     a.bind(chunk);
     a.branch(done, BranchKind::CompareZero(Reg::X20));
-    a.add_reg_sp_imm(Reg::X6, CHUNK);
-    a.ldr_imm(Reg::X6, Reg::X6, 0);
+    a.add_reg_sp_imm(Reg::X0, CHUNK);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    call(a, l.root_load);
+    a.mov_reg(Reg::X6, Reg::X0);
     a.add_reg(Reg::X6, Reg::X6, Reg::X19);
     a.add_reg_sp_imm(Reg::X5, 0);
     a.mov_imm64(Reg::X4, u64::from(CHUNK));
@@ -128,7 +126,7 @@ pub(super) fn emit_heap_write(
     a.bind(error);
     a.mov_reg(Reg::X25, Reg::X0);
     a.bind(done);
-    call(a, shadow_pop);
+    call(a, l.root_pop);
     a.add_sp_imm(CHUNK + 16);
     a.mov_reg(Reg::X0, Reg::X25);
     for &reg in saved.iter().rev() {
@@ -433,48 +431,6 @@ fn mapped(a: &mut Assembler, field: i32, bytes: u64, map: Label, failed: Label) 
     a.bind(ready);
 }
 
-/// The raw shadow slots are updated while every mutator is parked.
-pub(super) fn emit_roots(a: &mut Assembler, l: &Labels<Label>) {
-    let o = thread_offsets();
-    let record = a.new_label();
-    let slot = a.new_label();
-    let next = a.new_label();
-    let done = a.new_label();
-    a.bind(l.literals);
-    a.push_frame_record();
-    address(a, Reg::X4, Reg::X3, o.threads);
-    load(a, Reg::X5, Reg::X3, o.high);
-    a.bind(record);
-    a.branch(done, BranchKind::CompareZero(Reg::X5));
-    a.ldr_imm(Reg::X0, Reg::X4, o.state as u32);
-    a.branch(next, BranchKind::CompareZero(Reg::X0));
-    a.ldr_imm(Reg::X6, Reg::X4, o.shadow as u32);
-    a.ldr_imm(Reg::X7, Reg::X4, o.shadow_top as u32);
-    if l.timing_enabled() {
-        super::count_shadow_roots(a, Reg::X7);
-    }
-    a.bind(slot);
-    a.branch(next, BranchKind::CompareZero(Reg::X7));
-    for reg in [Reg::X4, Reg::X5, Reg::X6, Reg::X7] {
-        a.push(reg);
-    }
-    a.ldr_imm(Reg::X0, Reg::X6, 0);
-    call(a, l.forward_cell_entry);
-    for reg in [Reg::X7, Reg::X6, Reg::X5, Reg::X4] {
-        a.pop(reg);
-    }
-    a.add_reg_imm(Reg::X6, Reg::X6, 8);
-    a.sub_reg_imm(Reg::X7, Reg::X7, 1);
-    a.branch(slot, BranchKind::Unconditional);
-    a.bind(next);
-    a.add_reg_imm(Reg::X4, Reg::X4, o.record_bytes as u32);
-    a.sub_reg_imm(Reg::X5, Reg::X5, 1);
-    a.branch(record, BranchKind::Unconditional);
-    a.bind(done);
-    a.pop_frame_record();
-    a.ret();
-}
-
 /// x0 = parent frame, x1 = used bytes, x2 = child entry, x3 = the frame's
 /// RootCell offset table (terminated by all ones, or null for no cells).
 pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data: PortDataAddr) {
@@ -532,13 +488,6 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
         load(a, Reg::X0, Reg::X19, current);
         a.str_imm(Reg::X0, Reg::X20, field as u32);
     }
-    mapped(
-        a,
-        o.shadow,
-        (crate::gc_layout::GC_SHADOW_STACK_LEN * 8) as u64,
-        l.map,
-        failed,
-    );
 
     // The child uses this private mapping for its copied frame. Its
     // machine stack is still the one owned by pthreads.
@@ -583,32 +532,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.str_imm(Reg::X8, Reg::X20, o.top as u32);
     a.bind(cells_ready);
 
-    a.ldr_imm(Reg::X8, Reg::X20, o.shadow as u32);
-    a.mov_imm64(Reg::X9, 0);
-    a.ldr_imm(Reg::X4, Reg::X28, o.shadow as u32);
-    a.ldr_imm(Reg::X5, Reg::X28, o.shadow_top as u32);
-    let root = a.new_label();
-    let next_root = a.new_label();
-    let rooted = a.new_label();
-    a.bind(root);
-    a.branch(rooted, BranchKind::CompareZero(Reg::X5));
-    a.ldr_imm(Reg::X0, Reg::X4, 0);
-    a.cmp_reg(Reg::X0, Reg::X24);
-    a.branch(next_root, BranchKind::Conditional(Cond::Cc));
-    a.cmp_reg(Reg::X0, Reg::X6);
-    a.branch(next_root, BranchKind::Conditional(Cond::Hs));
-    a.sub_reg(Reg::X0, Reg::X0, Reg::X24);
-    a.add_reg(Reg::X0, Reg::X0, Reg::X7);
-    a.str_imm(Reg::X0, Reg::X8, 0);
-    a.add_reg_imm(Reg::X8, Reg::X8, 8);
-    a.add_reg_imm(Reg::X9, Reg::X9, 1);
-    a.bind(next_root);
-    a.add_reg_imm(Reg::X4, Reg::X4, 8);
-    a.sub_reg_imm(Reg::X5, Reg::X5, 1);
-    a.branch(root, BranchKind::Unconditional);
-    a.bind(rooted);
     for (field, reg) in [
-        (o.shadow_top, Reg::X9),
         (o.arm_entry, Reg::X26),
         (o.arm_argc, Reg::X21),
         (o.arm_argv, Reg::X22),

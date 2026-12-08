@@ -56,8 +56,8 @@ pub(super) const TH_SNAP: i32 = 32;
 pub(super) const TH_MSNAP: i32 = 40;
 /// Its machine stack mapping.
 const TH_STACK: i32 = 48;
-/// Raw shadow-stack storage used by the direct AArch64 compiler.
-const TH_SHADOW: i32 = 56;
+// Offset 56 is unused: it held the direct AArch64 compiler's raw
+// shadow stack, which RootCells replaced.
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
 /// Its private data base, used by managed code through FS.
@@ -89,6 +89,8 @@ struct Scratch {
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
 pub(super) const TH_REMEMBERED_EPOCH: i32 = 208;
+/// Unused (formerly the AArch64 shadow-stack top); kept so the record
+/// layout does not move.
 const TH_SHADOW_TOP: i32 = 216;
 const TH_ARM_ENTRY: i32 = 224;
 const TH_ARM_ARGC: i32 = 232;
@@ -267,8 +269,6 @@ pub(crate) struct ThreadOffsets {
     pub heap_base: i32,
     pub runtime_heap_base: i32,
     pub stack: i32,
-    pub shadow: i32,
-    pub shadow_top: i32,
     pub arm_entry: i32,
     pub arm_argc: i32,
     pub arm_argv: i32,
@@ -310,8 +310,6 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         heap_base: TH_HEAP_BASE,
         runtime_heap_base: d(super::RT_HEAP_BASE),
         stack: TH_STACK,
-        shadow: TH_SHADOW,
-        shadow_top: TH_SHADOW_TOP,
         arm_entry: TH_ARM_ENTRY,
         arm_argc: TH_ARM_ARGC,
         arm_argv: TH_ARM_ARGV,
