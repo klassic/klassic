@@ -93,3 +93,48 @@ fn a_large_old_string_held_only_by_a_young_box_is_not_reclaimed() {
     assert!(gc["old_boundary_objects"] > 0, "{gc:?}");
     assert!(gc["old_reused_allocations"] > 0, "{gc:?}");
 }
+
+/// Step 1.6: an Old mark finishes within a bounded number of Young cycles
+/// while mutators keep storing fresh Young objects into a promoted shared
+/// box. Three threads and the main mutator churn Young strings over a
+/// 262,143-node Old tree, and a writer thread stores a new Young tree into
+/// the shared box on every iteration. Without the backlog-sized stall quanta
+/// (`old_assist.rs`) one Old mark spanned about 21 Young flips here.
+#[test]
+fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
+    let source = include_str!("../../docs/gc/repro/mark-young-overlap.kl");
+    let expected = evaluate("old_mark_bound_eval", source);
+    assert_eq!(expected, "786432000\n3342336\n42\n");
+    let input = write_source("old_mark_bound", source);
+    let executable = temp_path("old_mark_bound", "bin");
+    let built = build(
+        &["--gc-log-format=json", "--gc-verify"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    let gc = json_gc_summary(&stderr);
+    eprintln!("{gc:?}");
+    // Old marks ran across Young cycles and the writes were remembered.
+    assert!(gc["old_marks_completed"] > 0, "{gc:?}");
+    assert!(gc["mark_young_overlaps"] > 0, "{gc:?}");
+    assert!(gc["remset_flipped"] > 0, "{gc:?}");
+    // A host fast enough to finish every Old mark within the background
+    // flips never needs the backlog-sized quanta; a mark that crossed a
+    // fifth flip was overdue at the stall before it.
+    if gc["old_mark_young_cycles_max"] >= 5 {
+        assert!(gc["old_mark_overdue_assists"] > 0, "{gc:?}");
+    }
+    assert!(gc["old_mark_young_cycles_max"] <= 8, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+}

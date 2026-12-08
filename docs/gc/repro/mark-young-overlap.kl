@@ -25,10 +25,28 @@ val input = seed
 mutable a = 0
 mutable b = 0
 mutable c = 0
+// A shared box that outlives the first Young cycles and is promoted. The
+// writer stores a fresh Young tree into it until the churn ends: a constant
+// stream of Old->Young stores during every Old mark.
+mutable latest = Leaf(0)
+mutable churning = true
+mutable written = false
+thread(() => {
+  mutable k = 0
+  while (churning) {
+    latest = Branch(Leaf(k), Leaf(k + 1))
+    k += 1
+  }
+  latest = Branch(Leaf(20), Leaf(22))
+  written = true
+})
 thread(() => { a = churn(input, 3000) })
 thread(() => { b = churn(input, 3000) })
 thread(() => { c = churn(input, 3000) })
 val d = churn(input, 3000)
 while (a == 0 || b == 0 || c == 0) { sleep(1) }
+churning = false
+while (!written) { sleep(1) }
 println(a + b + c + d)
 println(total(held))
+println(total(latest))

@@ -332,6 +332,17 @@ pub(super) struct Runtime {
     pub(super) mark_young_overlaps: u64,
     pub(super) mark_max_young_overlaps: u64,
     pub(super) mark_flip_assists: u64,
+    /// Step 1.6 pacing (`old_assist.rs`). Written under the collector
+    /// lock: flip assists sized by the Old backlog, validated Old marks,
+    /// `marked` at the Old mark start, and the objects the latest
+    /// validated Old mark marked.
+    pub(super) old_mark_overdue_assists: u64,
+    pub(super) old_marks_completed: u64,
+    pub(super) old_mark_marked_base: u64,
+    pub(super) old_mark_previous_work: u64,
+    /// The open stall's remaining Old quantum plus one; written only by
+    /// the stalling allocator, which holds the registry gate.
+    pub(super) old_assist_left: u64,
     pub(super) marked: u64,
     pub(super) mark_drains: u64,
     pub(super) unmarked: u64,
@@ -360,6 +371,8 @@ pub(super) struct Runtime {
     pub(super) stall_start: u64,
     pub(super) stall_total: u64,
     pub(super) stall_max: u64,
+    /// The longest Young-exhausted stall (registry gate holder).
+    pub(super) young_stall_max: u64,
     /// Shared, read-only age records for Young copies.
     pub(super) survivor: MarkRecord,
     pub(super) survivor_twice: MarkRecord,

@@ -51,7 +51,7 @@ def measure_run(binary, log, position):
     start = perf_counter()
     stdout = execute(binary, log)
     elapsed = perf_counter() - start
-    if stdout.splitlines() != [b"47185920000", b"3342336"]:
+    if stdout.splitlines() != [b"47185920000", b"3342336", b"42"]:
         raise RuntimeError(f"{log}: unexpected workload output: {stdout!r}")
     with log.open(encoding="utf-8") as stderr:
         summary = json.loads(next(stderr))
@@ -99,7 +99,7 @@ def write_report(here, output, runs):
         "environment": os.environ.get("RUNNER_ENVIRONMENT", "local"),
         "platform": platform.platform(),
         "logical_cpus": os.cpu_count(),
-        "mutators": 4,
+        "mutators": 5,
         "runs": runs,
         "timing": json.loads(analysis.stdout),
     }
