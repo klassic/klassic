@@ -9,10 +9,14 @@ on:
         description: Collect long GC traces on GitHub-hosted runners
         type: boolean
         default: false
+      gc_baseline:
+        description: With gc_performance, compare this commit SHA on the same macOS runner
+        type: string
+        default: ''
 
 jobs:
   gc-performance:
-    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +51,43 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/*.kl
             ${{ runner.temp }}/klassic-gc-performance/*.sample.txt
+
+  gc-performance-comparison:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
+    runs-on: macos-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both compilers
+        env:
+          GC_BASELINE: ${{ inputs.gc_baseline }}
+        run: |
+          if [[ ! "$GC_BASELINE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "gc_baseline must be a full commit SHA" >&2
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "$GC_BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/klassic-gc-baseline" "$GC_BASELINE"
+          cargo build --release --manifest-path "$RUNNER_TEMP/klassic-gc-baseline/Cargo.toml"
+          cargo build --release
+      - name: Compare native collectors on this runner
+        run: |
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/klassic-gc-baseline" rev-parse HEAD
+          python3 docs/gc/repro/hosted-gc-report.py target/release/klassic \
+            "$RUNNER_TEMP/klassic-gc-comparison" \
+            --baseline "$RUNNER_TEMP/klassic-gc-baseline/target/release/klassic"
+      - name: Upload GC comparison traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-performance-comparison-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.json
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.kl
+            ${{ runner.temp }}/klassic-gc-comparison/**/*.sample.txt
 
   test:
     if: ${{ !inputs.gc_performance }}
