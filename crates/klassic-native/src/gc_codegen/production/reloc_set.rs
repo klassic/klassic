@@ -3,7 +3,8 @@
 //! The Old page walk after a validated mark (`reclaim_old.rs`) keeps up to
 //! `RELOC_PAGES` recyclable pages in a candidate table ordered by live
 //! bytes, the lowest first; equal pages keep address order. A page joins
-//! only if its own inbound row (`old_inbound.rs`) is not saturated. When
+//! only if its own inbound row (`old_inbound.rs`) is not saturated; a
+//! saturated page is treated like any other unrecyclable one. When
 //! the walk ends the table keeps the lowest prefix that fits a byte budget
 //! derived from the Old half, and each entry's mark bitmap page is saved
 //! into its own slice of `old_candidate_starts`. A walk that finds no
@@ -140,16 +141,27 @@ pub(super) fn each_set_page<E: PortableAsm>(a: &mut E, mut body: impl FnMut(&mut
 }
 
 /// In the page walk, V8 = a sparse page with V1 marked bytes, V0 = 1 if
-/// its storage can be retired. Recyclable pages fill the table
+/// its storage can be retired. Recyclable pages with an unsaturated
+/// inbound row fill the table
 /// (`READY = 1`). Until one is found the table keeps the single sparsest
 /// other page for the exit log (`READY = 0`, never opened). Clobbers V0,
 /// V7, V9.
 pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     let recyclable = a.create_text_label();
+    let unopenable = a.create_text_label();
     let keep = a.create_text_label();
     let ready = super::sparse_old::READY;
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, recyclable);
+    a.jcc_label(C::Equal, unopenable);
+    // A saturated row cannot index the page's inbound slots; such a page
+    // waits for a full collection instead of rewinding the Old scan, and
+    // until then it can only be the exit log's entry.
+    a.mov_reg_reg(R::V7, R::V8);
+    old_inbound::row_address(a, g, R::V7);
+    a.atomic_load_acquire(R::V0, R::V7);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, recyclable);
+    a.bind_text_label(unopenable);
     a.load_ptr_disp32(R::V0, R::V3, d(ready));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, next);
@@ -172,23 +184,16 @@ pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::Tex
     a.jcc_label(C::NotEqual, insert_page);
     store_rt_imm(a, COUNT, 0);
     a.bind_text_label(insert_page);
-    insert(a, g, next);
+    insert(a, next);
 }
 
-/// Offer the recyclable page V8 with V1 live bytes.
+/// Offer the recyclable page V8 with V1 live bytes and an unsaturated row.
 /// Insert it after every entry with no more live bytes, dropping the
 /// last entry of a full table. Clobbers V0, V7, V9.
-fn insert<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
+fn insert<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     let shift = a.create_text_label();
     let place = a.create_text_label();
     let full = a.create_text_label();
-    // A saturated row cannot index the page's inbound slots; such a page
-    // waits for a full collection instead of rewinding the Old scan.
-    a.mov_reg_reg(R::V7, R::V8);
-    old_inbound::row_address(a, g, R::V7);
-    a.atomic_load_acquire(R::V0, R::V7);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, next);
     a.load_ptr_disp32(R::V9, R::V3, d(COUNT));
     a.cmp_reg_imm32(R::V9, RELOC_PAGES as i32);
     a.jcc_label(C::Below, shift);
