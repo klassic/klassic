@@ -548,6 +548,7 @@ mod colors;
 mod mark_help;
 mod masks;
 mod remset;
+mod remset_lease;
 mod roots;
 mod satb;
 mod store_fast;

@@ -73,7 +73,12 @@
 //! overwritten by a store (which misses on the stale remap color and
 //! writes through `field_store`), or the Young cut proved its holder dead,
 //! after which nothing can store into it. Within the phase the old word's
-//! remap color is stale and every store misses.
+//! remap color is stale and every store misses. A batch held past the
+//! flip that ends its epoch (`remset_lease.rs`) is not published as it
+//! stands: each slot is healed through `field_load`, registered at the
+//! current epoch, and only then certified for the current parity, so a
+//! certification left over from the held epoch is replaced by one that
+//! names an epoch in which the slot was recorded.
 //!
 //! A hit loads the old word and stores without a lock and with no
 //! safepoint in between, so the epoch, the masks and the lane flags
