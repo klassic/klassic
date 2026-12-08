@@ -815,16 +815,23 @@ def doubles(input: String, n: Int): String =
   if (n == 0) input else doubles(input + input, n - 1)
 def watch(w: Wrapped): Weak<String> = w match { case Text(value) => weakRef(value) }
 def makeWeak(): Weak<String> = watch(Text(doubles("d", 19)))
-def churn(input: String, count: Int): Unit = {
+def churn(input: String, count: Int): Int = {
   mutable i = 0
-  while (i < count) { val part = input + input; i += length(part) / 16384 }
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
 }
 val strong = Text(doubles("s", 19))
 val live = watch(strong)
 mutable entries = 0
 while (entries < 140) {
   val handle = watch(strong)
-  if (weakAlive(handle)) { entries += 1 } else { () }
+  assert(weakAlive(handle))
+  entries += 1
 }
 val dead = makeWeak()
 println(weakAlive(dead))
