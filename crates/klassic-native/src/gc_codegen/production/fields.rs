@@ -19,7 +19,7 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 /// Lowest heap offset of a Young payload (first page + one header).
-const YOUNG_LOW: i32 = HEAP_PAGE as i32 + HEADER;
+pub(super) const YOUNG_LOW: i32 = HEAP_PAGE as i32 + HEADER;
 
 /// Both mark parity fields of a color.
 const MARK_MASKS: u16 = YOUNG_MARK_MASK | OLD_MARK_MASK;
@@ -291,10 +291,12 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.mov_reg_reg(R::V1, R::V0);
     a.pop_reg(R::V0);
     // Heal only a moved referent or a stale remap color. A mark parity
-    // that changed since the store alone does not need a heal.
+    // that changed since the store alone does not need a heal, nor does a
+    // certified remembered bit (`forward_field` publishes both bits):
+    // rewriting it would only send the next store to the slow path.
     a.mov_reg_reg(R::V2, R::V0);
     a.xor_reg_reg(R::V2, R::V1);
-    a.and_reg_imm32(R::V2, !i32::from(MARK_MASKS));
+    a.and_reg_imm32(R::V2, !i32::from(MARK_MASKS | REMEMBERED_MASK));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, decode);
     if l.worker.is_some() {
@@ -409,7 +411,9 @@ fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
 /// field_store: the SATB pre-barrier records an overwritten reference
 /// during marking, then stores and applies the generational write barrier:
-/// an Old field joins the Young remset or the Old inbound index.
+/// an Old field joins the Young remset or the Old inbound index. Backend
+/// store sites call it only when the inline fast path misses
+/// (`store_fast.rs`); `--gc-log` and `--gc-verify` builds count the calls.
 pub(super) fn emit_field_store<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -422,6 +426,9 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.push_reg(R::V2);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
+    if l.timing || l.verify_heap {
+        a.increment_shared_word(R::V3, d(super::store_fast::SLOW_STORES), R::V1);
+    }
     resolve_sparse_store(a, l);
     encode_field(a, R::V6, R::V0, R::V1);
     if let Some(w) = &l.worker {

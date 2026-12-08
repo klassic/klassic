@@ -8,6 +8,8 @@ mod gc_codegen;
 mod gc_load_fast_tests;
 mod gc_model;
 #[cfg(test)]
+mod gc_store_fast_tests;
+#[cfg(test)]
 mod gc_windows_tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -15418,7 +15420,7 @@ impl NativeCodeGenerator {
         if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rcx);
             self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
-            self.asm.call_label(self.gc_store_pointer);
+            self.emit_gc_store_pointer_call();
         } else {
             self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
         }
@@ -42515,7 +42517,7 @@ impl NativeCodeGenerator {
         if heap {
             self.load_value_slot(Reg::Rsi, slot.offset, slot.value);
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
-            self.asm.call_label(self.gc_store_pointer);
+            self.emit_gc_store_pointer_call();
         } else {
             self.asm.pop_reg(Reg::Rcx);
             self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
@@ -42538,7 +42540,7 @@ impl NativeCodeGenerator {
                 self.asm.push_reg(Reg::Rsi);
                 self.asm.mov_reg_reg(Reg::Rsi, src);
                 self.load_value_slot(Reg::Rdi, slot.offset, NativeValue::HeapPointer);
-                self.asm.call_label(self.gc_store_pointer);
+                self.emit_gc_store_pointer_call();
                 self.asm.pop_reg(Reg::Rsi);
                 self.asm.pop_reg(Reg::Rdi);
             } else {
@@ -42579,6 +42581,41 @@ impl NativeCodeGenerator {
                 .labels
                 .verify_heap
                 .then_some(runtime.labels.field_load_check),
+        }
+    }
+
+    /// `field_store` at a site: Rdi = field address, Rsi = value. The
+    /// generational runtime inlines the store fast path first
+    /// (`Assembler::emit_field_store_fast`); the legacy runtime calls its
+    /// barrier.
+    fn emit_gc_store_pointer_call(&mut self) {
+        if self.gc_gen.is_none() {
+            self.asm.call_label(self.gc_store_pointer);
+            return;
+        }
+        let fast = self.store_fast();
+        self.asm.emit_field_store_fast(&fast);
+    }
+
+    fn store_fast(&self) -> StoreFast {
+        let runtime = self.gc_gen.as_ref().expect("generational runtime");
+        let o = gc_codegen::production::thread_offsets();
+        let record = match (self.is_windows, runtime.windows_tls) {
+            (false, _) => LoadRecord::Fs,
+            (true, Some(tls)) => LoadRecord::WindowsTeb(tls.index),
+            (true, None) => LoadRecord::Runtime(runtime.data.runtime),
+        };
+        StoreFast {
+            record,
+            store_bad: o.store_bad,
+            heap_base: o.heap_base,
+            threads: o.threads,
+            young: gc_codegen::production::YOUNG_PAYLOADS,
+            field_store: self.gc_store_pointer,
+            check: runtime
+                .labels
+                .verify_heap
+                .then_some(runtime.labels.field_store_check),
         }
     }
 
@@ -45240,6 +45277,22 @@ struct LoadFast {
     check: Option<TextLabel>,
 }
 
+/// What `Assembler::emit_field_store_fast` needs.
+#[derive(Clone, Debug)]
+struct StoreFast {
+    record: LoadRecord,
+    /// Record offsets of `TH_STORE_BAD` and `TH_HEAP_BASE`, and the
+    /// runtime block offset of record 0.
+    store_bad: i32,
+    heap_base: i32,
+    threads: i32,
+    /// Heap offsets of Young payloads (`production::YOUNG_PAYLOADS`).
+    young: std::ops::Range<i32>,
+    field_store: TextLabel,
+    /// `--gc-verify`: `field_store_check`, called on every hit.
+    check: Option<TextLabel>,
+}
+
 /// `TEB.TlsSlots` on x86-64 Windows.
 const WINDOWS_TEB_TLS_SLOTS: i32 = 0x1480;
 /// `TlsSlots` entries; a higher index lives in the expansion slots.
@@ -45747,6 +45800,132 @@ impl Assembler {
         self.call_label(fast.field_load);
         self.bind_text_label(done);
         hit
+    }
+
+    /// The generational heap-field store at an x86 site (completion plan
+    /// step 2.4): Rdi = the field address, Rsi = the payload address or
+    /// null (the `field_store` ABI). Preserves every other register; Rsi
+    /// is the stored value on a hit and `field_store`'s result on a miss.
+    /// The old word is tested against this thread's `TH_STORE_BAD`; a hit
+    /// (a non-null old word that tests zero, and a null or Young value)
+    /// stores inline, anything else calls `field_store`
+    /// (`production/store_fast.rs` documents why a hit needs no slow
+    /// path). On Linux the hit path is
+    ///
+    /// ```text
+    ///   push rax ; push rcx
+    ///   mov  rax, [rdi]
+    ///   test rax, fs:[TH_STORE_BAD]
+    ///   jnz  miss
+    ///   test rax, rax
+    ///   jz   miss                 ; null carries no certification
+    ///   mov  rcx, rsi
+    ///   test rcx, rcx
+    ///   jz   hit                  ; null value
+    ///   sub  rcx, fs:[TH_HEAP_BASE]
+    ///   cmp  rcx, YOUNG_LOW ; jb miss
+    ///   cmp  rcx, YOUNG_END ; jae miss
+    /// hit:
+    ///   test rcx, rcx
+    ///   jz   store
+    ///   shl  rcx, 16
+    ///   and  rax, 0xffff          ; the old word's (certified) color
+    ///   or   rcx, rax
+    /// store:
+    ///   mov  [rdi], rcx
+    ///   pop  rcx ; pop rax
+    ///   jmp  done
+    /// miss:
+    ///   pop  rcx ; pop rax
+    ///   call field_store
+    /// done:
+    /// ```
+    ///
+    /// and on Windows the record pointer is loaded into R11 first, saved
+    /// around the sequence, as for the load fast path. Returns the byte
+    /// range of the hit path, `[start, miss)`.
+    fn emit_field_store_fast(&mut self, fast: &StoreFast) -> std::ops::Range<usize> {
+        const RECORD: Reg = Reg::R11;
+        let start = self.text.len();
+        let miss = self.create_text_label();
+        let hit = self.create_text_label();
+        let store = self.create_text_label();
+        let done = self.create_text_label();
+        let (store_bad, heap_base) = match fast.record {
+            LoadRecord::Runtime(_) => {
+                (fast.threads + fast.store_bad, fast.threads + fast.heap_base)
+            }
+            _ => (fast.store_bad, fast.heap_base),
+        };
+        let in_register = !matches!(fast.record, LoadRecord::Fs);
+        self.push_reg(Reg::Rax);
+        self.push_reg(Reg::Rcx);
+        match fast.record {
+            LoadRecord::Fs => {}
+            LoadRecord::WindowsTeb(index) => {
+                self.push_reg(RECORD);
+                self.mov_data_addr(RECORD, index);
+                self.load_u32_ptr_disp32(RECORD, RECORD, 0);
+                self.load_windows_tls_slot(RECORD);
+            }
+            LoadRecord::Runtime(runtime) => {
+                self.push_reg(RECORD);
+                self.mov_data_addr(RECORD, runtime);
+                self.load_ptr_disp32(RECORD, RECORD, 0);
+            }
+        }
+        self.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        if in_register {
+            self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, store_bad);
+        } else {
+            self.fs_u64(0x85, Reg::Rax, store_bad);
+        }
+        self.jcc_label(Condition::NotEqual, miss);
+        self.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.jcc_label(Condition::Equal, miss);
+        self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
+        self.test_reg_reg(Reg::Rcx, Reg::Rcx);
+        self.jcc_label(Condition::Equal, hit);
+        if in_register {
+            self.alu_reg_mem_disp32(0x2b, Reg::Rcx, RECORD, heap_base);
+        } else {
+            self.fs_u64(0x2b, Reg::Rcx, heap_base);
+        }
+        self.cmp_reg_imm32(Reg::Rcx, fast.young.start);
+        self.jcc_label(Condition::Below, miss);
+        self.cmp_reg_imm32(Reg::Rcx, fast.young.end);
+        self.jcc_label(Condition::AboveOrEqual, miss);
+        self.bind_text_label(hit);
+        if let Some(check) = fast.check {
+            // field_store_check: V0 = the old word, V6 = the value, V7 =
+            // the slot; it preserves every register.
+            self.call_label(check);
+        }
+        self.test_reg_reg(Reg::Rcx, Reg::Rcx);
+        self.jcc_label(Condition::Equal, store);
+        self.shl_reg_imm8(Reg::Rcx, 16);
+        self.and_reg_imm32(Reg::Rax, 0xffff);
+        self.or_reg_reg(Reg::Rcx, Reg::Rax);
+        self.bind_text_label(store);
+        // A plain store, as `field_store` outside marking: a hit holds no
+        // lock and needs none (`store_fast.rs`).
+        self.store_ptr_disp32(Reg::Rdi, 0, Reg::Rcx);
+        if in_register {
+            self.pop_reg(RECORD);
+        }
+        self.pop_reg(Reg::Rcx);
+        self.pop_reg(Reg::Rax);
+        self.jmp_label(done);
+        let hit_range = start..self.text.len();
+        self.bind_text_label(miss);
+        if in_register {
+            self.pop_reg(RECORD);
+        }
+        self.pop_reg(Reg::Rcx);
+        self.pop_reg(Reg::Rax);
+        self.call_label(fast.field_store);
+        self.bind_text_label(done);
+        hit_range
     }
 
     fn call_reg(&mut self, target: Reg) {

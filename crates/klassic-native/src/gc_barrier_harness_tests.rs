@@ -128,6 +128,26 @@ impl<'a> H<'a> {
         }
     }
 
+    /// `obj.field[index] = val` through the backend's store site: the
+    /// inline fast path of step 2.4, which calls `field_store` on a miss.
+    pub(super) fn store_fast(&mut self, obj: Src, index: u32, val: Src) {
+        self.value(val);
+        self.g.mov_reg_reg(R::V6, R::V0);
+        self.value(obj);
+        self.g.add_reg_imm32(R::V0, (index * 8) as i32);
+        self.g.mov_reg_reg(R::V7, R::V0);
+        self.g.emit_gc_store_pointer_call();
+    }
+
+    /// Store `obj.field[index]` (read through the load barrier) back into
+    /// the same field through the store fast path.
+    pub(super) fn restore_fast(&mut self, obj: Src, index: u32) {
+        self.load_barriered(obj, index);
+        self.g.mov_reg_reg(R::V6, R::V0);
+        self.g.mov_reg_reg(R::V7, R::V10);
+        self.g.emit_gc_store_pointer_call();
+    }
+
     /// V0 = `obj.field[index]`, read raw (no phase may be open).
     pub(super) fn load(&mut self, obj: Src, index: u32) {
         self.value(obj);
@@ -530,4 +550,5 @@ mod masks;
 mod remset;
 mod roots;
 mod satb;
+mod store_fast;
 mod young_lane;

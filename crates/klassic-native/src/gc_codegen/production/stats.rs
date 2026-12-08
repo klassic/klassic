@@ -11,6 +11,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("healed", RT_HEALED),
         ("load_recolored", fields::RECOLORED),
         ("slow_loads", fields::SLOW_LOADS),
+        ("slow_stores", store_fast::SLOW_STORES),
         ("promoted_bytes", RT_PROMOTED),
         (
             "allocated_bytes",

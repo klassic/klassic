@@ -131,7 +131,9 @@ enum Reg {
     /// Darwin syscall number register.
     X16 = 16,
     /// Intra-procedure scratch: the `--gc-verify` load fast path keeps the
-    /// loaded word here (`emit_field_load_fast`). Never live elsewhere.
+    /// loaded word here (`emit_field_load_fast`), and the store fast path
+    /// builds the new word here (`emit_field_store_fast`). Never live
+    /// elsewhere.
     X17 = 17,
     /// Reserved (formerly the bump allocator's next/end pointers, which
     /// the garbage collector's `gc_alloc` and its `__DATA` cells replaced).
@@ -1187,6 +1189,115 @@ impl Assembler {
         self.pop_frame_record();
         self.bind(done);
         hit
+    }
+
+    /// The generational heap-field store (completion plan step 2.4): x5 =
+    /// field address, x4 = payload address or null (the `field_store`
+    /// ABI). x28 is the current mutator's thread record; `store_bad` and
+    /// `heap_base` are its `TH_STORE_BAD` and `TH_HEAP_BASE` offsets and
+    /// `young_pages` the heap pages of Young payloads. Clobbers x16 and
+    /// x17; x4 is the stored value on a hit and `field_store`'s result on
+    /// a miss. A non-null old word that tests zero against the mask, with
+    /// a null or Young value, is stored inline; anything else calls `slow`
+    /// (`production/store_fast.rs` documents why a hit needs no slow path):
+    ///
+    /// ```text
+    ///   ldr  x16, [x5]
+    ///   ldr  x17, [x28, #TH_STORE_BAD]
+    ///   tst  x16, x17
+    ///   b.ne miss
+    ///   cbz  x16, miss            ; null carries no certification
+    ///   mov  x17, x4
+    ///   cbz  x17, hit             ; null value
+    ///   ldr  x17, [x28, #TH_HEAP_BASE]
+    ///   sub  x17, x4, x17
+    ///   lsr  x17, x17, #PAGE_SHIFT
+    ///   sub  x17, x17, #first
+    ///   cmp  x17, #pages
+    ///   b.hs miss                 ; not a Young payload
+    ///   ldr  x17, [x28, #TH_HEAP_BASE]
+    ///   sub  x17, x4, x17
+    /// hit:
+    ///   cbz  x17, store
+    ///   lsl  x17, x17, #16
+    ///   lsl  x16, x16, #48
+    ///   lsr  x16, x16, #48        ; the old word's (certified) color
+    ///   orr  x17, x17, x16
+    /// store:
+    ///   str  x17, [x5]
+    ///   b    done
+    /// miss:
+    ///   stp x29, x30, [sp, #-16]! ; bl slow ; ldp x29, x30, [sp], #16
+    /// done:
+    /// ```
+    ///
+    /// The Young test is page-granular: it also admits the first
+    /// `HEADER` bytes of the first Young page, which hold an object
+    /// header and are never a payload address (`field_store` would treat
+    /// such a word as external; `--gc-verify` checks every hit exactly).
+    /// `check` (`--gc-verify`) is the wrapper around `field_store_check`,
+    /// called on every hit with x0 = the old word.
+    /// Returns the byte range of the hit path, `[start, miss)`.
+    fn emit_field_store_fast(
+        &mut self,
+        store_bad: u32,
+        heap_base: u32,
+        young_pages: std::ops::Range<u32>,
+        slow: Label,
+        check: Option<Label>,
+    ) -> std::ops::Range<usize> {
+        let start = self.code.len();
+        let miss = self.new_label();
+        let hit = self.new_label();
+        let store = self.new_label();
+        let done = self.new_label();
+        let page_shift = u32::from(crate::gc_abi::HEAP_PAGE_SHIFT);
+        self.ldr_imm(Reg::X16, Reg::X5, 0);
+        self.ldr_imm(Reg::X17, Reg::X28, store_bad);
+        self.tst_reg(Reg::X16, Reg::X17);
+        self.branch(miss, BranchKind::Conditional(Cond::Ne));
+        self.branch(miss, BranchKind::CompareZero(Reg::X16));
+        self.mov_reg(Reg::X17, Reg::X4);
+        self.branch(hit, BranchKind::CompareZero(Reg::X17));
+        self.ldr_imm(Reg::X17, Reg::X28, heap_base);
+        self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
+        self.lsr_imm(Reg::X17, Reg::X17, page_shift);
+        self.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
+        self.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
+        self.branch(miss, BranchKind::Conditional(Cond::Hs));
+        self.ldr_imm(Reg::X17, Reg::X28, heap_base);
+        self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
+        self.bind(hit);
+        if let Some(check) = check {
+            // field_store_check: x0 = the old word, x4 = the value, x5 =
+            // the slot.
+            self.push(Reg::X16);
+            self.push(Reg::X17);
+            self.push(Reg::X0);
+            self.mov_reg(Reg::X0, Reg::X16);
+            self.push_frame_record();
+            self.branch(check, BranchKind::Link);
+            self.pop_frame_record();
+            self.pop(Reg::X0);
+            self.pop(Reg::X17);
+            self.pop(Reg::X16);
+        }
+        self.branch(store, BranchKind::CompareZero(Reg::X17));
+        self.lsl_imm(Reg::X17, Reg::X17, 16);
+        self.lsl_imm(Reg::X16, Reg::X16, 48);
+        self.lsr_imm(Reg::X16, Reg::X16, 48);
+        self.orr_reg(Reg::X17, Reg::X17, Reg::X16);
+        self.bind(store);
+        // A plain store, as `field_store` outside marking.
+        self.str_imm(Reg::X17, Reg::X5, 0);
+        self.branch(done, BranchKind::Unconditional);
+        let hit_range = start..self.code.len();
+        self.bind(miss);
+        self.push_frame_record();
+        self.branch(slow, BranchKind::Link);
+        self.pop_frame_record();
+        self.bind(done);
+        hit_range
     }
 }
 
@@ -2531,6 +2642,9 @@ struct Emitter {
     /// `--gc-verify`: the same wrapper around `field_load_check`, called
     /// on every load fast-path hit.
     gc_check_trampoline_label: Option<Label>,
+    /// `--gc-verify`: the same wrapper around `field_store_check`, called
+    /// on every store fast-path hit.
+    gc_store_check_trampoline_label: Option<Label>,
     /// `__bss` cells for the GC shadow stack (base pointer, top index),
     /// shared by `reserve_gc_state` and the mutator's root pushes.
     shadow_stack_cells: Option<(DataLabel, DataLabel)>,
@@ -5306,10 +5420,31 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X5, offset as u64);
         self.asm.add_reg(Reg::X5, base, Reg::X5);
         self.asm.mov_reg(Reg::X4, value);
-        self.asm.branch(entry, BranchKind::Link);
+        self.emit_gc_store_call(entry);
         self.asm.pop(Reg::X5);
         self.asm.pop(Reg::X4);
         self.asm.pop_frame_record();
+    }
+
+    /// The field store at a site (x5 = field address, x4 = value): under
+    /// `--gc=generational` the inline fast path, whose miss calls `slow`
+    /// (`Assembler::emit_field_store_fast`); otherwise a plain call.
+    fn emit_gc_store_call(&mut self, slow: Label) {
+        if self.gc_gen.is_none() {
+            self.asm.branch(slow, BranchKind::Link);
+            return;
+        }
+        let o = crate::gc_codegen::production::thread_offsets();
+        let young = crate::gc_codegen::production::YOUNG_PAYLOADS;
+        let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
+        let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
+        debug_assert_eq!(young.end & ((1 << shift) - 1), 0);
+        let check = self
+            .gen_labels()
+            .verify_heap
+            .then(|| self.store_check_trampoline_label());
+        self.asm
+            .emit_field_store_fast(o.store_bad as u32, o.heap_base as u32, pages, slow, check);
     }
 
     /// The two shadow-stack cells, reserved on first use.
@@ -5667,6 +5802,17 @@ impl Emitter {
     }
 
     /// The same around `field_load_check` (`--gc-verify` only).
+    fn store_check_trampoline_label(&mut self) -> Label {
+        match self.gc_store_check_trampoline_label {
+            Some(label) => label,
+            None => {
+                let label = self.asm.new_label();
+                self.gc_store_check_trampoline_label = Some(label);
+                label
+            }
+        }
+    }
+
     fn check_trampoline_label(&mut self) -> Label {
         match self.gc_check_trampoline_label {
             Some(label) => label,
@@ -5743,6 +5889,22 @@ impl Emitter {
             // x0 = the word, x1 = the inline result (saved and restored
             // unchanged by the list).
             let wrapper = self.check_trampoline_label();
+            self.asm.bind(wrapper);
+            self.asm.push_frame_record();
+            for reg in BARRIER_SAVED {
+                self.asm.push(reg);
+            }
+            self.asm.branch(check, BranchKind::Link);
+            for reg in BARRIER_SAVED.into_iter().rev() {
+                self.asm.pop(reg);
+            }
+            self.asm.pop_frame_record();
+            self.asm.ret();
+
+            // x0 = the old word, x4 = the value, x5 = the slot; the check
+            // preserves every register.
+            let check = self.gen_labels().field_store_check;
+            let wrapper = self.store_check_trampoline_label();
             self.asm.bind(wrapper);
             self.asm.push_frame_record();
             for reg in BARRIER_SAVED {
@@ -9729,7 +9891,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     self.asm.add_reg(Reg::X5, Reg::X0, Reg::X1);
                     self.asm.mov_reg(Reg::X4, Reg::X2);
                     let store = self.gc_store_pointer_entry();
-                    self.asm.branch(store, BranchKind::Link);
+                    self.emit_gc_store_call(store);
                 } else {
                     self.asm.str_reg_offset(Reg::X2, Reg::X0, Reg::X1);
                 }
@@ -14821,6 +14983,37 @@ pub(super) fn gc_load_fast_test_code(
     let slow = asm.new_label();
     let check = asm.new_label();
     let hit = asm.emit_field_load_fast(load_bad, heap_base, slow, verify.then_some(check));
+    asm.ret();
+    let slow_at = asm.code.len();
+    asm.bind(slow);
+    asm.ret();
+    let check_at = asm.code.len();
+    asm.bind(check);
+    asm.ret();
+    asm.finish();
+    (asm.code, hit, slow_at, check_at)
+}
+
+/// The store fast path alone (`Assembler::emit_field_store_fast`),
+/// followed by the bodies of its two call targets: the code, the hit
+/// range, and the offsets of the slow and check targets.
+#[cfg(test)]
+pub(super) fn gc_store_fast_test_code(
+    store_bad: u32,
+    heap_base: u32,
+    young_pages: std::ops::Range<u32>,
+    verify: bool,
+) -> (Vec<u8>, std::ops::Range<usize>, usize, usize) {
+    let mut asm = Assembler::default();
+    let slow = asm.new_label();
+    let check = asm.new_label();
+    let hit = asm.emit_field_store_fast(
+        store_bad,
+        heap_base,
+        young_pages,
+        slow,
+        verify.then_some(check),
+    );
     asm.ret();
     let slow_at = asm.code.len();
     asm.bind(slow);

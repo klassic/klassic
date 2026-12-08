@@ -3,13 +3,15 @@
 //! for exactly the instruction forms the emitters use: anything else fails
 //! the test) and must contain no call, no locked or exclusive access and
 //! no branch out of the sequence. A miss is the only way to `field_load`.
+//! The store fast path (step 2.4, `gc_store_fast_tests.rs`) is checked by
+//! the same decoders.
 use crate::gc_codegen::production::thread_offsets;
 use crate::{Assembler, DataLabel, LoadFast, LoadRecord, TextLabel};
 use std::ops::Range;
 
 /// One decoded x86 instruction of the hit path.
 #[derive(Debug, PartialEq, Eq)]
-enum X86 {
+pub(crate) enum X86 {
     Plain,
     /// A rel32 branch at this end offset (its displacement is a reloc).
     Branch,
@@ -17,8 +19,8 @@ enum X86 {
 }
 
 /// Decode the x86 instruction at `at`: its length and kind. Panics on any
-/// form the load fast path does not emit, and on a lock prefix.
-fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
+/// form the fast paths do not emit, and on a lock prefix.
+pub(crate) fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
     let mut i = at;
     if matches!(text[i], 0x64 | 0x65) {
         i += 1; // FS / GS segment
@@ -50,13 +52,25 @@ fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
         }
     };
     let kind = match opcode {
-        0x85 | 0x03 | 0x8b | 0x89 => {
+        // test, add, sub, mov load, mov store, or
+        0x85 | 0x03 | 0x2b | 0x8b | 0x89 | 0x09 => {
             i += modrm(i);
             X86::Plain
         }
         0xc1 => {
-            assert_eq!((text[i] >> 3) & 7, 5, "only shr imm8");
+            assert!(
+                matches!((text[i] >> 3) & 7, 4 | 5),
+                "only shl/shr imm8 at {at:#x}"
+            );
             i += modrm(i) + 1;
+            X86::Plain
+        }
+        0x81 => {
+            assert!(
+                matches!((text[i] >> 3) & 7, 4 | 7),
+                "only and/cmp imm32 at {at:#x}"
+            );
+            i += modrm(i) + 4;
             X86::Plain
         }
         0x50..=0x5f => X86::Plain,
@@ -95,7 +109,26 @@ fn check_x86(record: LoadRecord, verify: bool) {
         field_load,
         check: verify.then_some(check),
     };
-    let Range { start, end } = asm.emit_field_load_fast(&fast);
+    let hit = asm.emit_field_load_fast(&fast);
+    check_x86_hit(
+        &asm,
+        hit,
+        field_load,
+        verify.then_some(check),
+        &format!("{record:?}"),
+    );
+}
+
+/// Check the hit path `start..end` of the x86 sequence that ends the text:
+/// every branch stays in the sequence, the only call is `check`, and the
+/// miss path (the rest) calls `slow`. Returns the decoded hit path.
+pub(crate) fn check_x86_hit(
+    asm: &Assembler,
+    Range { start, end }: Range<usize>,
+    slow_label: TextLabel,
+    check: Option<TextLabel>,
+    record: &str,
+) -> Vec<(usize, usize, X86)> {
     let sequence_end = asm.text.len();
     let bound = |label: TextLabel| asm.text_labels[label.0];
     let target = |pos: usize| {
@@ -111,6 +144,7 @@ fn check_x86(record: LoadRecord, verify: bool) {
     };
     let mut at = start;
     let mut calls = Vec::new();
+    let mut decoded = Vec::new();
     while at < end {
         let (len, kind) = decode_x86(&asm.text, at);
         match kind {
@@ -121,31 +155,32 @@ fn check_x86(record: LoadRecord, verify: bool) {
                 let to = bound(label).expect("branch target bound");
                 assert!(
                     (start..=sequence_end).contains(&to),
-                    "{record:?}: branch at {at:#x} to {to:#x}"
+                    "{record}: branch at {at:#x} to {to:#x}"
                 );
             }
             X86::Call => calls.push(target(at + len - 4)),
         }
+        decoded.push((at, len, kind));
         at += len;
     }
-    assert_eq!(at, end, "{record:?}: decoding ends at the hit path's end");
-    if verify {
-        assert_eq!(calls, [check], "{record:?}: only the verify hook");
-    } else {
-        assert!(calls.is_empty(), "{record:?}: a call on the hit path");
+    assert_eq!(at, end, "{record}: decoding ends at the hit path's end");
+    match check {
+        Some(check) => assert_eq!(calls, [check], "{record}: only the verify hook"),
+        None => assert!(calls.is_empty(), "{record}: a call on the hit path"),
     }
-    // The miss path calls field_load.
+    // The miss path calls the slow path.
     let mut at = end;
     let mut slow = false;
     while at < sequence_end {
         let (len, kind) = decode_x86(&asm.text, at);
         if kind == X86::Call {
-            assert_eq!(target(at + len - 4), field_load);
+            assert_eq!(target(at + len - 4), slow_label);
             slow = true;
         }
         at += len;
     }
-    assert!(slow, "{record:?}: the miss path calls field_load");
+    assert!(slow, "{record}: the miss path calls the slow path");
+    decoded
 }
 
 #[test]
@@ -184,10 +219,29 @@ fn load_fast_path_has_no_call_or_lock_on_hit() {
 fn check_arm(load_bad: u32, heap_base: u32, verify: bool) {
     let (code, hit, slow_at, check_at) =
         crate::aarch64::gc_load_fast_test_code(load_bad, heap_base, verify);
+    let (loads, stores) = check_arm_hit(&code, hit, slow_at, check_at, verify);
+    // The field, the mask and the heap base.
+    assert_eq!(loads, 3, "{verify}");
+    assert_eq!(stores, 0, "{verify}");
+}
+
+/// Check an AArch64 fast-path fixture (the sequence, a `ret`, then the
+/// slow and check targets): no exclusive or LSE access, no `svc`/`blr`,
+/// branches stay in the sequence, the only call on the hit path is the
+/// check, and the miss calls the slow target once. Returns the hit path's
+/// `ldr`/`str` (unsigned offset) counts, frame and spill pushes excluded.
+pub(crate) fn check_arm_hit(
+    code: &[u8],
+    hit: Range<usize>,
+    slow_at: usize,
+    check_at: usize,
+    verify: bool,
+) -> (usize, usize) {
     let word = |at: usize| u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
     let sequence_end = slow_at - 4; // the trailing `ret` of the fixture
     let mut calls = Vec::new();
     let mut loads = 0;
+    let mut stores = 0;
     for at in hit.clone().step_by(4) {
         let w = word(at);
         let target = |imm_bits: u32, shift: u32| {
@@ -215,9 +269,10 @@ fn check_arm(load_bad: u32, heap_base: u32, verify: bool) {
         if w & 0xffc0_0000 == 0xf940_0000 {
             loads += 1;
         }
+        if w & 0xffc0_0000 == 0xf900_0000 {
+            stores += 1;
+        }
     }
-    // The field, the mask and the heap base.
-    assert_eq!(loads, 3, "{verify}");
     if verify {
         assert_eq!(calls, [check_at]);
     } else {
@@ -233,4 +288,5 @@ fn check_arm(load_bad: u32, heap_base: u32, verify: bool) {
     let raw = word(at) & 0x03ff_ffff;
     let signed = ((raw << 6) as i32) >> 6;
     assert_eq!((at as i64 + i64::from(signed) * 4) as usize, slow_at);
+    (loads, stores)
 }
