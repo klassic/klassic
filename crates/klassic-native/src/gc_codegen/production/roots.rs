@@ -284,14 +284,15 @@ pub(super) fn emit_verify<E: PortableAsm>(
     load_runtime(a, runtime);
     a.call_label(l.flush_remembered);
     a.call_label(l.flush_satb);
-    super::worker::lock(a, l);
     let finish = a.create_text_label();
     let settled = a.create_text_label();
     a.bind_text_label(finish);
+    super::worker::lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, settled);
     super::worker::finish_with_rendezvous(a, l);
+    super::worker::unlock(a, l);
     a.jmp_label(finish);
     a.bind_text_label(settled);
     a.call_label(l.publish_pending);

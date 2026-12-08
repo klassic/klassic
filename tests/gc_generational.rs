@@ -961,9 +961,25 @@ println(length(strong match { case Text(value) => value }))
 ))]
 #[test]
 fn native_moves_sparse_old_objects_while_two_mutators_churn() {
+    use std::fmt::Write;
+
+    // The record is allocated directly in Old and provides an indexed
+    // inbound edge to the small string after the producing frame returns.
+    let extra_fields = 16_385;
+    let mut holder = String::from("enum OldHolder { case Wide(link: String");
+    for field in 0..extra_fields {
+        write!(holder, ", f{field}: Int").unwrap();
+    }
+    holder.push_str(") }\ndef hold(link: String): OldHolder = Wide(link");
+    holder.push_str(&", 1".repeat(extra_fields));
+    holder.push_str(")\ndef kept(holder: OldHolder): String = holder match { case Wide(link");
+    holder.push_str(&", _".repeat(extra_fields));
+    holder.push_str(") => link }");
+
     // The seed, live string, filler and temporary boxes age into an
     // integral Old page before the filler scope ends.
     let source = include_str!("gc_generational/sparse_old_move.kl.in")
+        .replace("@HOLDER@", &holder)
         .replace("@SEED@", &"s".repeat(8192))
         .replace("@FILLER@", &"f".repeat(122644));
     let input = write_source("sparse_old_move", &source);
@@ -993,6 +1009,13 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     assert!(gc["old_only_collections"] > 0, "{gc:?}");
     assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
     assert!(gc["old_sparse_indexed_cycles"] > 0, "{gc:?}");
+    assert!(gc["old_sparse_indexed_slots"] > 0, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+    if let Some(dir) = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from) {
+        fs::create_dir_all(&dir).expect("create GC acceptance artifact directory");
+        fs::write(dir.join("sparse-old-move.jsonl"), stderr.as_bytes())
+            .expect("write Old relocation summary");
+    }
 }
 
 #[cfg(any(

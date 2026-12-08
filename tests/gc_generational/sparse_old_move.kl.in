@@ -1,3 +1,4 @@
+@HOLDER@
 enum Held { case Text(value: String) }
 def unwrap(item: Held): String = item match { case Text(value) => value }
 def churn(input: String, count: Int): Int = {
@@ -18,15 +19,15 @@ def age(seed: String): String = {
   keep
 }
 val seed = unwrap(Text("@SEED@"))
-val keep = age(seed)
-val weak = weakRef(keep)
+val holder = hold(age(seed))
+val weak = weakRef(kept(holder))
 val retained = seed + seed
 mutable result = 0
-thread(() => { result = churn(seed, 8000) + length(keep) })
+thread(() => { result = churn(seed, 8000) })
 val count = churn(seed, 19000)
 while (result == 0) { sleep(1) }
 sleep(100)
-println(count + result)
+println(count + result + length(kept(holder)))
 println(weakAlive(weak))
-println(keep)
+println(kept(holder))
 println(length(retained))

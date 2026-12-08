@@ -33,6 +33,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_only_collections", sparse_old::OLD_ONLY_COLLECTIONS),
         ("old_page_candidates", reclaim::OLD_PAGE_CANDIDATES),
         ("old_sparse_moved_objects", sparse_old::MOVED),
+        ("old_helper_copies", super::copy::OLD_HELPER_COPIES),
         ("old_sparse_reuses", sparse_old::REUSES),
         ("old_sparse_indexed_cycles", old_inbound::INDEXED),
         ("old_sparse_indexed_slots", old_inbound::SLOTS),

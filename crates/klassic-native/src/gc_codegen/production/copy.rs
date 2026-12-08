@@ -1,7 +1,6 @@
 //! M-G6 step 5: copying one from-space object, claimed by a CAS.
 //!
-//! Both copiers (the mutator, through the load barrier, the pause and its
-//! own scans; the worker, through `wcheney`) copy first and then claim the
+//! The mutators and GC workers copy first and then claim the
 //! object by a compare-and-swap of the source header's descriptor word
 //! from its original id to a forwarding word (the copy's reference bits
 //! with `FWD16` in the color bits). The winner's copy is the object; a loser
@@ -11,7 +10,8 @@
 //! pages taken from the top of the semispace (`bounds` CAS) and publishes
 //! each header itself. Promotions reserve Old space with a CAS on
 //! `old_top` and write the descriptor last, so a scanner of the promoted
-//! range never parses a half-written header.
+//! range never parses a half-written header. The helper copies only
+//! selected Old targets and reserves space from the same Old frontier.
 use super::identity;
 use super::threads::{self, Word};
 use super::{
@@ -69,7 +69,7 @@ pub(super) fn footprint<E: PortableAsm>(a: &mut E, dst: R, payload: R) {
 /// One copier's entry and private scratch/counter slots.
 struct Copier<T> {
     entry: T,
-    worker: bool,
+    kind: CopierKind,
     src: Word,
     new: Word,
     desc: Word,
@@ -79,13 +79,23 @@ struct Copier<T> {
     lost: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopierKind {
+    Mutator,
+    Worker,
+    OldHelper,
+}
+
+pub(super) const OLD_HELPER_COPIES: usize = offset_of!(super::Runtime, old_helper_copies);
+pub(super) const OLD_HELPER_PROMOTED: usize = offset_of!(super::Runtime, old_helper_promoted);
+
 pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     emit_forward(
         a,
         l,
         &Copier {
             entry: l.forward,
-            worker: false,
+            kind: CopierKind::Mutator,
             src: threads::COPY_SOURCE,
             new: threads::COPY_TARGET,
             // alloc_raw reads the shape tag here; descriptor ids equal tags.
@@ -102,7 +112,7 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
             l,
             &Copier {
                 entry: w.wforward,
-                worker: true,
+                kind: CopierKind::Worker,
                 src: Word::shared(RT_W_SRC),
                 new: Word::shared(RT_W_NEW),
                 desc: Word::shared(RT_W_DESC),
@@ -112,14 +122,26 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
                 lost: RT_WORKER_LOST,
             },
         );
+        emit_forward(
+            a,
+            l,
+            &Copier {
+                entry: w.old_help_forward,
+                kind: CopierKind::OldHelper,
+                src: Word::shared(offset_of!(super::Runtime, old_helper_source)),
+                new: Word::shared(offset_of!(super::Runtime, old_helper_target)),
+                desc: Word::shared(offset_of!(super::Runtime, old_helper_descriptor)),
+                promoted: OLD_HELPER_PROMOTED,
+                unmarked: RT_UNMARKED,
+                copies: OLD_HELPER_COPIES,
+                lost: RT_WORKER_LOST,
+            },
+        );
     }
 }
 
-/// forward: V3 = runtime, V0 = non-null bits -> V0 = to-space bits.
-/// Clobbers every other caller-saved register.
-fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<E::TextLabel>) {
-    let concurrent = l.worker.is_some();
-    a.bind_text_label(c.entry);
+/// Return an unmoved reference, or fall through with its offset in V1.
+fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Only words that are references move: the phase color in the low 16
     // bits and an offset inside the heap. External tagged pointers and
     // scalars stored in reference slots stay as they are.
@@ -164,6 +186,21 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     super::sparse_old::source_offset(a, l.fail);
     super::sparse_old::require_source(a, l.fail);
     a.bind_text_label(moving);
+}
+
+/// forward: V3 = runtime, V0 = non-null bits -> V0 = to-space bits.
+/// Clobbers every other caller-saved register.
+fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<E::TextLabel>) {
+    let concurrent = l.worker.is_some();
+    a.bind_text_label(c.entry);
+    if c.kind == CopierKind::OldHelper {
+        // The lease holder already checked the selected page and its
+        // saved live starts. It never uses a Young or TLS allocator.
+        a.mov_reg_reg(R::V1, R::V0);
+        a.shr_reg_imm8(R::V1, 16);
+    } else {
+        require_moving(a, l);
+    }
     super::starts::require(a, R::V1, R::V2, R::V7, l.fail);
     let copy = a.create_text_label();
     a.shr_reg_imm8(R::V0, 16);
@@ -179,6 +216,10 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     c.desc.store(a, R::V1);
     if concurrent {
         unmarked_check(a, c.unmarked);
+    }
+    if c.kind == CopierKind::OldHelper {
+        emit_promotion(a, l, c, concurrent);
+        return;
     }
     let promote = a.create_text_label();
     let claim = a.create_text_label();
@@ -229,10 +270,10 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.cmp_reg_imm32(R::V2, (super::HALF / 2) as i32);
     a.jcc_label(C::Less, overflow);
     a.bind_text_label(copy_young);
-    if c.worker {
-        worker_young_copy(a, c, overflow);
-    } else {
-        mutator_young_copy(a, l, c, overflow);
+    match c.kind {
+        CopierKind::Worker => worker_young_copy(a, c, overflow),
+        CopierKind::Mutator => mutator_young_copy(a, l, c, overflow),
+        CopierKind::OldHelper => unreachable!("Old helper has no Young destination"),
     }
     a.jmp_label(claim);
     a.bind_text_label(overflow);
@@ -241,6 +282,15 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     emit_claim(a, c, concurrent, false);
 
     a.bind_text_label(promote);
+    emit_promotion(a, l, c, concurrent);
+}
+
+fn emit_promotion<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    c: &Copier<E::TextLabel>,
+    concurrent: bool,
+) {
     if let Some(w) = &l.worker {
         let retry = a.create_text_label();
         let held = a.create_text_label();
@@ -451,7 +501,7 @@ fn promote_copy<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V0, PAYLOAD);
     footprint(a, R::V2, R::V1);
     let reserved = a.create_text_label();
-    if c.worker {
+    if c.kind == CopierKind::Worker {
         let bump_allocate = a.create_text_label();
         let reused = a.create_text_label();
         c.desc.load(a, R::V0);
@@ -609,7 +659,7 @@ fn emit_claim<E: PortableAsm>(
 /// Publish a mutator's completed Young copy (or filler) to the page scan.
 /// A zero or one means it reserved no bytes in the TLAB.
 fn copy_done<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
-    if c.worker {
+    if c.kind != CopierKind::Mutator {
         return;
     }
     let done = a.create_text_label();

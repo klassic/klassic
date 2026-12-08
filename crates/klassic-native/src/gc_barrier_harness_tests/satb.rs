@@ -772,7 +772,9 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
 
 #[test]
 fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
-    use crate::gc_codegen::production::test_support::emit_object_identity;
+    use crate::gc_codegen::production::test_support::{
+        emit_object_identity, emit_old_copy_lease_probe,
+    };
     use crate::portable_asm::Reg as R;
 
     const PAGE: u64 = HEAP_PAGE_BYTES;
@@ -886,6 +888,13 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
         if mode == 4 {
             h.g.call_label(h.l.collect_old);
+            h.report("old_helper_work", |h| h.g.call_label(h.l.old_help));
+            h.repeat(2, |h| h.g.call_label(h.l.old_help));
+            h.report_counter("old_helper_copies", Counter::OldHelperCopies);
+            h.report("scan_with_old_lease", |h| {
+                emit_old_copy_lease_probe(h.g, &h.l)
+            });
+            h.report_counter("phase_with_old_lease", Counter::PhaseOpen);
         } else {
             emit_collection(h.g, &h.l);
         }
@@ -1023,6 +1032,10 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 assert_eq!(output.get("full_edge"), 1);
             }
             if mode == 4 {
+                assert_eq!(output.get("old_helper_work"), 1, "{}", output.text());
+                assert_eq!(output.get("old_helper_copies"), 1, "{}", output.text());
+                assert_eq!(output.get("scan_with_old_lease"), 0, "{}", output.text());
+                assert_eq!(output.get("phase_with_old_lease"), 1, "{}", output.text());
                 assert_eq!(output.get("young_before"), output.get("young_after"));
                 assert_eq!(
                     output.get("young_cycles_before"),

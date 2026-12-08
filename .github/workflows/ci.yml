@@ -308,6 +308,8 @@ jobs:
           from pathlib import Path
 
           template = Path("tests/gc_generational/sparse_old_move.kl.in").read_text()
+          template = template.replace("@HOLDER@", "def hold(link: String): String = link\n"
+                                                   "def kept(holder: String): String = holder")
           with tempfile.TemporaryDirectory() as directory:
               source = Path(directory) / "sparse-old-move.kl"
               # Temporary enum boxes can occupy different amounts of Old on

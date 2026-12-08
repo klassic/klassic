@@ -8,7 +8,7 @@ use super::{
     Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID, RT_OLD_BASE,
     RT_OLD_TOP, RT_RO_HI, RT_RO_LO, RT_YOUNG_FROM_BYTES, Runtime,
     copy::{self, HEADER},
-    d, reclaim, starts, store_rt_imm,
+    d, lea_rt, reclaim, starts, store_rt_imm,
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -154,7 +154,18 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E) {
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, super::YOUNG_END as i32);
     a.jcc_label(C::Below, done);
-    copy::bump(a, MOVED, R::V1);
+    // This counter is shared by copiers on different stripes even when
+    // the program has only one mutator.
+    let retry = a.create_text_label();
+    lea_rt(a, R::V1, MOVED);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.bind_text_label(retry);
+    a.mov_reg_reg(R::V6, R::V0);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.add_reg_imm32(R::V7, 1);
+    a.atomic_compare_exchange(R::V1, R::V7);
+    a.cmp_reg_reg(R::V0, R::V6);
+    a.jcc_label(C::NotEqual, retry);
     a.bind_text_label(done);
 }
 

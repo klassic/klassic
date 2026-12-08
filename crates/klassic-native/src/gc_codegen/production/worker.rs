@@ -11,9 +11,9 @@
 //! and on the SATB slow path. A worker heal of a heap field is a CAS against
 //! the word it read, so a racing mutator store always wins. The worker sets
 //! `worker_done` and the mutator finishes the phase at its next allocation.
-//! A second worker clears retired Young payload outside the lock, using
-//! page leases issued by reclamation. Without a worker, allocation quanta
-//! drive relocation and reclamation.
+//! A second worker traces mark batches, copies indexed Old targets and
+//! clears retired Young payload outside the lock. Without a worker,
+//! allocation quanta drive relocation and reclamation.
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_MARK_ACTIVE, RT_MARK_DONE, RT_PHASE_OPEN,
     RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt, load_runtime,
@@ -59,6 +59,8 @@ pub(super) struct WorkerLabels<T> {
     /// Worker-side copy (private to-space pages) and scan.
     pub(super) wforward: T,
     pub(super) wcheney: T,
+    pub(super) old_help: T,
+    pub(super) old_help_forward: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -79,6 +81,8 @@ impl<T: Copy> WorkerLabels<T> {
             unlock: create(),
             wforward: create(),
             wcheney: create(),
+            old_help: create(),
+            old_help_forward: create(),
             mark_ref: create(),
             mark_loop: create(),
             mark_help: create(),
@@ -512,5 +516,6 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.hooks.park);
     load_runtime(a, runtime);
     a.jmp_label(top);
+    super::old_inbound::emit_helper(a, l);
     super::reclaim::emit_worker(a, l, w, runtime);
 }

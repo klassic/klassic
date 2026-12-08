@@ -48,6 +48,7 @@ pub(crate) enum Counter {
     OldSparseIndexedCycles,
     OldSparseIndexedSlots,
     OldOnlyCollections,
+    OldHelperCopies,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -90,6 +91,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
             std::mem::offset_of!(super::Runtime, old_sparse_indexed_slots)
         }
         Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
+        Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
     })
 }
 
@@ -110,6 +112,7 @@ pub(crate) struct HarnessLabels<T> {
     pub mark_start: T,
     pub mark_loop: T,
     pub mark_help: T,
+    pub old_help: T,
     pub mark_finish: T,
     pub lock: T,
     pub unlock: T,
@@ -118,6 +121,7 @@ pub(crate) struct HarnessLabels<T> {
     pub reclaim_all: T,
     pub collect_old: T,
     collect: T,
+    finish: T,
 }
 
 pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
@@ -138,6 +142,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         mark_start: w.mark_start,
         mark_loop: w.mark_loop,
         mark_help: w.mark_help,
+        old_help: w.old_help,
         mark_finish: w.mark_finish,
         lock: w.lock,
         unlock: w.unlock,
@@ -146,7 +151,26 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
         reclaim_all: l.reclaim_all,
         collect_old: l.collect_old,
         collect: l.collect,
+        finish: l.finish,
     }
+}
+
+/// Simulate the interval while the second copier has the row's last slot.
+/// Return the primary's completion bit without retiring the Old page.
+pub(crate) fn emit_old_copy_lease_probe<E: PortableAsm>(
+    a: &mut E,
+    l: &HarnessLabels<E::TextLabel>,
+) {
+    let lease = super::old_inbound::INFLIGHT;
+    super::store_rt_imm(a, lease, 1);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.call_label(l.worker_cheney);
+    a.push_reg(R::V0);
+    a.call_label(l.finish);
+    a.pop_reg(R::V0);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(R::V3, d(lease), R::V1);
 }
 
 /// Model the interval after a concurrent promotion reserved Old space but

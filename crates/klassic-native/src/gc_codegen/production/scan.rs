@@ -354,6 +354,7 @@ fn emit_cheney<E: PortableAsm>(
     a.jmp_label(paused);
 
     a.bind_text_label(old_done);
+    super::old_inbound::join_helper(a, l, paused, old_object);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PROGRESS));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, pass);
