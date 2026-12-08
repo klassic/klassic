@@ -1,45 +1,103 @@
-# Handoff: parallel mutators for `--gc=generational` (2026-12-07)
+# Claude Code handoff: Generational ZGC (2026-12-08 JST)
 
-This document hands the generational ZGC work over to the next agent. Read
-it together with `AGENTS.md` / `CLAUDE.md` (repository rules),
-`HANDOFF-GENERATIONAL-ZGC.md` (the long-running GC handoff),
-`docs/gc/g01-g15-status.md` (the capability scoreboard) and
-`docs/gc/pause-latency-2026-12-06.md` (pause measurements).
+Start from `main` after the merge of `gc/generational-pause-latency`.
+The runtime described here is commit `56ecc2796cd4870c544f13f6671fd421ed87b88b`.
+Read [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md), the
+[capability contract](klassic-generational-zgc-instructions.md), and the
+[G01-G15 status](docs/gc/g01-g15-status.md). The older notes below record
+historical context. Use the current source and CI as the baseline.
 
-## Current implementation
+## Goal and verified behavior
 
-Linux x86-64 direct ELF now uses parallel mutators under `--gc=generational`.
-Each mutator owns its RootCells, machine stack, TLAB, and per-site data.
-Mutable qword and string captures use shared GC boxes, including across
-recursive activations and after the spawning frame returns. The registry
-gate serializes lifecycle operations and collector slow paths. Allocation
-from an owned page and managed execution proceed independently between
-safepoints.
+Finish the Generational ZGC capability contract for normal `klassic build`.
+Linux x86-64 is the first acceptance target. Run the same actual executable
+with 1, 2, and 8 executing mutators. Verify parallel mutator progress, Young
+and Old reclamation, Young reclamation during an Old mark, shared captures,
+weak references, and a controlled OOM. Windows x86-64, Apple Silicon,
+default-path parity, and performance qualification remain in scope.
+The owner has GitHub-hosted runners available for verification.
 
-Loop and function polls, allocation, and native blocking brackets feed
-the pause rendezvous. Linux mutators waiting for a pause to end sleep on
-its futex. A mutator copy advances its page frontier after
-finishing the copy or filler, and the collector tracks progress per page.
-Linux mutators buffer SATB referents and remembered slots privately. See the
-capability scoreboard for remaining work, including Windows and Mach-O
-mutators, multiple GC workers, and relocation policy.
-The direct allocator now preserves object identity through promotion and
-full collection. Old occupancy can defer promotion from the second to
-the third Young collection. Mach-O starts its GC worker on a pthread.
-Apple Silicon CI verified relocation during mutator sleep; Unicorn
-exercises the worker startup failure path.
-An unfinished mark can now survive Young relocation with its pending
-objects remapped before tracing resumes. `--gc-log` reports
-`mark_young_overlaps`. `--gc-pre-touch` touches the direct heap at startup
-and reports the bytes covered when logging is enabled.
-Large pointer records now allocate directly in Old and register their
-initial Young edges. The Linux direct heap supports explicit 2 MiB HugeTLB
-mappings. `--gc-log-format=json` enables machine-readable GC data for the
-direct and canonical C/LLVM builds.
-Direct heap pointer fields hold relative offsets with a one-hot color for
-the active Young and Old halves. Copy healing updates the offset and color.
-`--gc-verify` validates headers in both generations at exit.
-Sections 1-6 below describe the original handoff and pre-change baseline.
+Ordinary direct builds on Linux x86-64, Windows x86-64, and Apple Silicon
+select the generational collector by default. The targets share the emitted
+runtime in `crates/klassic-native/src/gc_codegen/production/`. Managed
+threads run on separate OS threads with their own RootCells, stacks, and
+TLABs. The registry gate covers lifecycle operations and allocator slow
+paths. Shared mutable captures are GC-managed boxes. Linux parks at
+safepoints on a futex, and Apple Silicon uses a pthread condition variable.
+
+The primary worker and helper can relocate Young referents and indexed
+Old referents. Old can move a sparse page while Young TLABs stay active.
+Young relocation remaps the Young work of an active Old trace. The
+helper can keep scanning Old and publish cross-generation discoveries;
+phase close waits for its outstanding batch. After two Young flips in
+one trace, a subsequent Young exhaustion with promotion headroom runs a
+bounded Old-priority assist before stopping mutators. Ordinary background
+marking retains its queue order. Stress-only flips skip that assist.
+
+`production/mark_bits.rs` tags each bitmap word with its semispace's epoch.
+A Young flip advances the destination epoch and retains the source and
+Old marks. After weak processing, a swept mark can restart in one
+rendezvous. The current worker graph trace still shares a SATB snapshot.
+An independent Young mark start, termination, and weak cut are open.
+
+## Reproduce and verify
+
+```sh
+cargo build
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test --test gc_generational native_mutator_acceptance_runs_one_two_and_eight
+cargo test --test gc_generational native_moves_sparse_old_objects_while_two_mutators_churn
+cargo test --test gc_generational a_live_old_tree_is_traced_during_parallel_young_relocation
+cargo test --test gc_generational native_allocating_child_reports_oom_for_live_old_data
+cargo test -p klassic-native --lib gc_barrier_harness_tests
+```
+
+- [CI for the runtime commit](https://github.com/klassic/klassic/actions/runs/47997011671)
+  passed all six jobs. Local workspace tests passed 1,027 cases. CI's
+  `gc-acceptance-*` artifacts contain the 1/2/8 logs and the focused
+  sparse Old and Young helper logs. A separate Linux combined executable
+  matched output at all three counts, with one Old-only collection per
+  run and zero unmarked copies. The checked-in CI currently exercises
+  the isolated Old-only collection in a separate fixture.
+- [Linux, Windows, and Apple Silicon load run](https://github.com/klassic/klassic/actions/runs/47997025708)
+  passed. Every run completed 2,813 Young collections with zero unmarked
+  copies. Inspect `mark_young_overlaps`, `old_fields_traced_during_young`,
+  `mark_flip_assists`, and `old_marks_finished_independently`.
+- [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
+  compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
+  before and 44.7 us after; wall times were about 11 seconds per trial.
+  The shared runner measurements do not qualify dedicated-host performance.
+
+Dispatch `.github/workflows/ci.yml` with `gc_performance=true` for the
+three-platform workload. Supply a full `gc_baseline` SHA for the interleaved
+macOS comparison. On Linux, `docs/gc/repro/mutator-scaling.sh` checks the
+managed compute result and reports CPU utilization. Use `--gc-log-format=json`
+with `--gc-verify` for an executable's collector summary, and add
+`--gc-pause-samples` when individual stops and parks are needed.
+
+## Next implementation
+
+1. Add a separate Young mark lane with its own bitmap, work queue, root
+   snapshot, and remembered-slot scan before relocation. Keep Old's
+   Young visitation metadata alive during that lane. Walk bounded root
+   and field batches, preserve overwritten Young references through
+   SATB, and publish a complete Young cut only after draining producers
+   and in-flight work. Reuse the canonical C driver's phase and test
+   contracts in `runtime/gc/gc_native_driver.c` and
+   `runtime/gc/klassic_gen_old_young_test.c` as references.
+2. Validate the new lane on a generated Linux executable with Young
+   reachability from Old slots, shared overwrites, promotion, and weak
+   lookups during an active Old trace. Keep the live-Young overlap
+   fixture in `tests/gc_generational/old_mark_with_live_young.kl` to
+   exercise an actual relocation backlog.
+3. Continue the contract audit in G01-G15. In particular, the direct
+   backend still needs dynamic mark-good colors, broader Old relocation
+   sets, bounded Mach-O shadow-root processing, direct heap bounds and
+   delayed uncommit, native handles and pins, and the full runtime
+   acceptance matrix. The hosted results give a repeatable baseline for
+   continuing the performance work.
 
 ## 1. The decision that sets the direction
 
