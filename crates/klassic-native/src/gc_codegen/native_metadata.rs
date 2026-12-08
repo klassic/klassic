@@ -97,6 +97,88 @@ pub(crate) fn emit_linux_discard_payload(out: &mut NativeCodeGenerator) {
     a.ret();
 }
 
+/// Delayed heap uncommit (`production/uncommit.rs`): `(rdi = page-aligned
+/// address, rcx = bytes) -> rax = 1` when `madvise(MADV_DONTNEED)` dropped
+/// the pages (they read as zero again on the next touch), else 0.
+/// Preserves every other register.
+pub(crate) fn emit_linux_heap_uncommit(out: &mut NativeCodeGenerator) {
+    let a = &mut out.asm;
+    let fail = a.create_text_label();
+    let done = a.create_text_label();
+    let saved = [Reg::Rcx, Reg::Rsi, Reg::Rdx, Reg::R11];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(Reg::Rsi, Reg::Rcx);
+    a.mov_imm64(Reg::Rdx, 4); // MADV_DONTNEED
+    a.mov_imm64(Reg::Rax, 28); // madvise
+    a.syscall();
+    a.test_reg_reg(Reg::Rax, Reg::Rax);
+    a.jcc_label(Condition::NotEqual, fail);
+    a.mov_imm64(Reg::Rax, 1);
+    a.jmp_label(done);
+    a.bind_text_label(fail);
+    a.mov_imm64(Reg::Rax, 0);
+    a.bind_text_label(done);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.ret();
+}
+
+/// Win64 delayed heap uncommit: `(rdi = address, rcx = bytes) -> rax = 1`
+/// when `VirtualFree(MEM_DECOMMIT)` returned the pages (the reservation
+/// stays), else 0. Preserves every other register.
+pub(crate) fn emit_windows_heap_uncommit(out: &mut NativeCodeGenerator) {
+    emit_windows_heap_commit_call(out, false);
+}
+
+/// Win64: `(rdi = address, rcx = bytes) -> rax = 1` when
+/// `VirtualAlloc(MEM_COMMIT)` made decommitted pages usable (and zero)
+/// again, else 0. Preserves every other register.
+pub(crate) fn emit_windows_heap_recommit(out: &mut NativeCodeGenerator) {
+    emit_windows_heap_commit_call(out, true);
+}
+
+fn emit_windows_heap_commit_call(out: &mut NativeCodeGenerator, commit: bool) {
+    const SAVED: [Reg; 6] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9, Reg::R10, Reg::R11];
+    let a = &mut out.asm;
+    let fail = a.create_text_label();
+    let done = a.create_text_label();
+    a.push_reg(Reg::Rbp);
+    a.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+    for reg in SAVED {
+        a.push_reg(reg);
+    }
+    a.and_reg_imm32(Reg::Rsp, -16);
+    a.sub_reg_imm32(Reg::Rsp, 32); // Win64 shadow space
+    a.mov_reg_reg(Reg::Rdx, Reg::Rcx);
+    a.mov_reg_reg(Reg::Rcx, Reg::Rdi);
+    if commit {
+        a.mov_imm64(Reg::R8, 0x1000); // MEM_COMMIT
+        a.mov_imm64(Reg::R9, 4); // PAGE_READWRITE
+        a.call_import(crate::ImportSymbol::VirtualAlloc);
+    } else {
+        a.mov_imm64(Reg::R8, 0x4000); // MEM_DECOMMIT
+        a.call_import(crate::ImportSymbol::VirtualFree);
+        a.mov_u32_reg_reg(Reg::Rax, Reg::Rax); // BOOL's upper bits are unspecified
+    }
+    a.test_reg_reg(Reg::Rax, Reg::Rax);
+    a.jcc_label(Condition::Equal, fail);
+    a.mov_imm64(Reg::Rax, 1);
+    a.jmp_label(done);
+    a.bind_text_label(fail);
+    a.mov_imm64(Reg::Rax, 0);
+    a.bind_text_label(done);
+    a.mov_reg_reg(Reg::Rsp, Reg::Rbp);
+    a.sub_reg_imm32(Reg::Rsp, 8 * SAVED.len() as i32);
+    for reg in SAVED.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.pop_reg(Reg::Rbp);
+    a.ret();
+}
+
 /// `(base, bytes) -> bool`; failed release preserves the owner's charge.
 #[allow(dead_code)]
 pub(crate) fn emit_linux_unmap(out: &mut NativeCodeGenerator) {

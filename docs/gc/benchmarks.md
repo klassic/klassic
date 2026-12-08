@@ -164,14 +164,42 @@ the hard max (`production/geometry.rs`). At 2 GiB the Old halves are 894
 MiB, which keeps every heap offset below 2^31. The page tables, bitmaps,
 remembered sets and work stacks are sized from the same geometry. Windows
 commits the heap and its metadata at startup, so a large hard max needs
-that much commit charge there. `--gc-soft-max`, `--gc-min-heap` and
-positive uncommit delays remain C/LLVM options.
+that much commit charge there.
 
-On the direct Linux x86-64 build, `--gc-uncommit-delay-ms=0` returns whole
-OS pages from retired ordinary heap mappings to the OS. The collector keeps
-the virtual reservation so those pages fault in zero-filled on reuse.
-`discarded_payload_bytes` counts successful physical discards. Positive
-delays are available on the canonical target. After a completed mark and
+Direct builds on every target also take the other heap bounds
+(`production/bounds.rs`, `production/uncommit.rs`):
+
+- `--gc-soft-max=<bytes>` (at most the hard max) scales the concurrent-mark
+  triggers by soft max / hard max: the first Young trigger, the cap of its
+  adaptive tuning, and the Old trigger and its headroom after each start.
+  Marking starts at a smaller footprint; the hard max still bounds the heap.
+- `--gc-uncommit-delay-ms=<ms>` lets the reclamation worker return idle free
+  pages to the OS: the Young semispace that is not allocated from and the
+  Old half that is not in use, once relocation has left them and the
+  reclamation job has zeroed them, after they stayed idle that long. It
+  releases at most 8 pages (1 MiB) per collector-lock hold, with
+  `madvise(MADV_DONTNEED)` on Linux, `VirtualFree(MEM_DECOMMIT)` on Windows
+  and `madvise(MADV_FREE_REUSABLE)` on macOS. The flip that makes such a
+  space the allocation space again recommits its pages first
+  (`VirtualAlloc(MEM_COMMIT)` on Windows, `MADV_FREE_REUSE` on macOS) and
+  exits with an out-of-memory message if Windows refuses.
+- `--gc-min-heap=<bytes>` (at most the soft max, or the hard max) is the
+  committed size uncommit never goes below.
+- `--gc-pre-touch` writes every heap page before the program starts, on
+  ELF, PE and Mach-O alike (`pretouched_bytes`).
+
+The `--gc-log` summary reports `committed_bytes` (the heap less the pages
+currently released), `uncommitted_pages` and `recommitted_pages` (running
+totals), `uncommit_failures`, and, for marks the Young trigger started,
+`young_trigger_mark_starts` with the Young pages in use at those starts
+(`mark_start_young_pages`). Large pages and a positive uncommit delay are
+not combined.
+
+On the direct Linux x86-64 build, `--gc-uncommit-delay-ms=0` without a min
+heap also returns whole OS pages of retired payload as soon as reclamation
+reaches them. The collector keeps the virtual reservation so those pages
+fault in zero-filled on reuse. `discarded_payload_bytes` counts successful
+physical discards. After a completed mark and
 Young collection, the same option can return pages in the active Old half
 that contain only dead continuation payload. The bounded reclamation job
 checks live spans and preserves object headers. `discarded_dead_old_bytes`

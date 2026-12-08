@@ -92,6 +92,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
     close_young_footprint(a, l);
+    // The idle semispace becomes to-space: recommit what was released.
+    super::uncommit::at_young_flip(a, l);
 
     // Flip: remember from-space, allocate from the other half. Pages
     // [space_base, next_page) were bound by the TLAB, [copy_low,
@@ -164,6 +166,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM_END), R::V0);
+    super::uncommit::at_old_flip(a, l);
     let second = a.create_text_label();
     let flipped = a.create_text_label();
     a.cmp_reg_imm32(R::V1, imm(g.young_end));

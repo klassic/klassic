@@ -58,6 +58,14 @@ pub struct NativeCompilerConfig {
     /// the default 192 MiB). Validated against the supported range
     /// (`gc_codegen::production::HeapGeometry`).
     pub gc_hard_max: u64,
+    /// `--gc-soft-max` (0: unset): lowers the direct generational mark
+    /// triggers (`gc_codegen::production::HeapBounds`).
+    pub gc_soft_max: u64,
+    /// `--gc-min-heap` (0: unset): committed bytes delayed uncommit keeps.
+    pub gc_min_heap: u64,
+    /// `--gc-uncommit-delay-ms` in nanoseconds: release idle free heap
+    /// pages after this long (None: keep them committed).
+    pub gc_uncommit_delay_ns: Option<u64>,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
@@ -761,8 +769,18 @@ fn compile_internal(
             ),
         ));
     }
+    if config.gc_uncommit_delay_ns.is_some() && config.gc_large_pages != GcLargePages::Off {
+        return Err(NativeCompileError::with_view(
+            source,
+            user_view,
+            Diagnostic::compile(
+                Span::new(0, 0),
+                "delayed GC uncommit requires a direct generational heap with ordinary pages",
+            ),
+        ));
+    }
     let geometry =
-        gc_codegen::production::HeapGeometry::new(config.gc_hard_max).map_err(|message| {
+        gc_codegen::production::HeapGeometry::for_config(&config).map_err(|message| {
             NativeCompileError::with_view(
                 source.clone(),
                 user_view.clone(),
@@ -40287,7 +40305,8 @@ impl NativeCodeGenerator {
     /// Create the M-G1 labels and data (`--gc=generational`).
     fn prepare_generational_runtime(&mut self) {
         use gc_codegen::production::{
-            Backend, Data, FAIL_TEXT, Labels, OLD_FULL_TEXT, OOM_TEXT, TOO_LARGE_TEXT,
+            Backend, Data, FAIL_TEXT, Labels, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT,
+            TOO_LARGE_TEXT,
         };
         let map = self.asm.create_text_label();
         // Every allocation site calls `gc_alloc`; M-G1 binds its allocator
@@ -40311,6 +40330,12 @@ impl NativeCodeGenerator {
         }
         if self.gc_discard_retired {
             labels.discard_payload = Some(self.asm.create_text_label());
+        }
+        if self.gc_geometry.uncommit.is_some() {
+            labels.uncommit = Some(gc_codegen::production::UncommitLabels::new(
+                || self.asm.create_text_label(),
+                self.is_windows,
+            ));
         }
         if self.can_spawn_mutators {
             labels.mutators = Some(gc_codegen::production::MutatorHooks {
@@ -40349,6 +40374,10 @@ impl NativeCodeGenerator {
             oom_text: self.asm.data_label_with_bytes(OOM_TEXT),
             too_large_text: self.asm.data_label_with_bytes(TOO_LARGE_TEXT),
             old_full_text: self.asm.data_label_with_bytes(OLD_FULL_TEXT),
+            recommit_text: labels
+                .uncommit
+                .and_then(|u| u.recommit)
+                .map(|_| self.asm.data_label_with_bytes(RECOMMIT_TEXT)),
         };
         let write_heap_string = self.asm.create_text_label();
         let windows_tls = (self.is_windows && self.can_spawn_mutators).then(|| WindowsMutatorTls {
@@ -40403,6 +40432,18 @@ impl NativeCodeGenerator {
         if let Some(discard) = runtime.labels.discard_payload {
             self.asm.bind_text_label(discard);
             gc_codegen::native_metadata::emit_linux_discard_payload(self);
+        }
+        if let Some(uncommit) = runtime.labels.uncommit {
+            self.asm.bind_text_label(uncommit.leaf);
+            if self.is_windows {
+                gc_codegen::native_metadata::emit_windows_heap_uncommit(self);
+            } else {
+                gc_codegen::native_metadata::emit_linux_heap_uncommit(self);
+            }
+            if let Some(recommit) = uncommit.recommit {
+                self.asm.bind_text_label(recommit);
+                gc_codegen::native_metadata::emit_windows_heap_recommit(self);
+            }
         }
         if let Some(hooks) = runtime.labels.worker_hooks() {
             let entries = [

@@ -40,7 +40,7 @@ impl Emitter {
     /// Create the labels and data. `alloc`, `field_store`, `deep_equal` are
     /// the legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
-        use production::{FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, TOO_LARGE_TEXT};
+        use production::{FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, TOO_LARGE_TEXT};
         let map = self.asm.new_label();
         if self.box_mutable_captures {
             self.shadow_push_routine_label();
@@ -81,6 +81,9 @@ impl Emitter {
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
         labels.geo = self.gc_geometry;
+        if labels.geo.uncommit.is_some() {
+            labels.uncommit = Some(production::UncommitLabels::new(|| asm.new_label(), true));
+        }
         let mutators = self
             .box_mutable_captures
             .then(|| mutators::Mutators::new(asm));
@@ -95,6 +98,10 @@ impl Emitter {
             oom_text: text(OOM_TEXT),
             too_large_text: text(TOO_LARGE_TEXT),
             old_full_text: text(OLD_FULL_TEXT),
+            recommit_text: labels
+                .uncommit
+                .and_then(|u| u.recommit)
+                .map(|_| text(RECOMMIT_TEXT)),
         };
         let wrapped = [0, 1, 2].map(|i| (legacy[i], inner[i]));
         self.gc_gen = Some(GenRuntime {
@@ -455,6 +462,12 @@ impl Emitter {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let l = &runtime.labels;
         emit_map(&mut self.asm, l.map);
+        if let Some(uncommit) = l.uncommit {
+            emit_madvise(&mut self.asm, uncommit.leaf, MADV_FREE_REUSABLE, false);
+            if let Some(recommit) = uncommit.recommit {
+                emit_madvise(&mut self.asm, recommit, MADV_FREE_REUSE, true);
+            }
+        }
         if let Some(hooks) = l.worker_hooks() {
             emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap());
             emit_worker_spawn(
@@ -625,6 +638,37 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.mov_imm64(Reg::X0, 0);
     asm.bind(ok);
     asm.pop(Reg::X3);
+    asm.ret();
+}
+
+const SYS_MADVISE: u64 = 75;
+/// Darwin `MADV_FREE_REUSABLE` / `MADV_FREE_REUSE`: release the pages from
+/// the process footprint, and account them again before reuse.
+const MADV_FREE_REUSABLE: u64 = 7;
+const MADV_FREE_REUSE: u64 = 8;
+
+/// Delayed heap uncommit (`production/uncommit.rs`): `(x5 = page-aligned
+/// address, x1 = bytes) -> x0 = 1` when `madvise(advice)` succeeded, else
+/// 0. A released region is all zero pages, so whether Darwin drops them or
+/// keeps their contents, they read as zero. The recommit form reports
+/// success either way: `MADV_FREE_REUSE` only restores accounting, and the
+/// pages are usable without it.
+fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
+    let ok = asm.new_label();
+    let done = asm.new_label();
+    asm.bind(entry);
+    asm.mov_reg(Reg::X0, Reg::X5);
+    asm.mov_imm64(Reg::X2, advice);
+    asm.mov_imm64(Reg::X16, SYS_MADVISE);
+    asm.svc_0x80();
+    if !always {
+        asm.branch(ok, super::BranchKind::Conditional(super::Cond::Cc));
+        asm.mov_imm64(Reg::X0, 0);
+        asm.branch(done, super::BranchKind::Unconditional);
+    }
+    asm.bind(ok);
+    asm.mov_imm64(Reg::X0, 1);
+    asm.bind(done);
     asm.ret();
 }
 
