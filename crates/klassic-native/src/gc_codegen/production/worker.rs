@@ -1,7 +1,7 @@
 //! M-G6 steps 4-5: the GC worker thread for `--gc=generational`.
 //!
 //! The worker marks concurrently (from the root snapshot a short pause
-//! takes) and, after a relocation pause, runs the resumable Cheney scan
+//! takes, alternating quanta between the Old and Young lanes) and, after a relocation pause, runs the resumable Cheney scan
 //! (`wcheney`, copying through `wforward` into worker-private to-space
 //! pages) while the mutator keeps running. Copies are claimed by a CAS on
 //! the source header, so the mutator's load barrier and the worker never
@@ -84,6 +84,11 @@ pub(super) struct WorkerLabels<T> {
     pub(super) mark_help: T,
     pub(super) mark_start: T,
     pub(super) mark_finish: T,
+    /// The Young lane's trace (`young_lane.rs`) and its start pause.
+    pub(super) young_mark_ref: T,
+    pub(super) young_mark_loop: T,
+    pub(super) young_mark_assist_loop: T,
+    pub(super) young_mark_start: T,
 }
 
 impl<T: Copy> WorkerLabels<T> {
@@ -109,6 +114,10 @@ impl<T: Copy> WorkerLabels<T> {
             mark_help: create(),
             mark_start: create(),
             mark_finish: create(),
+            young_mark_ref: create(),
+            young_mark_loop: create(),
+            young_mark_assist_loop: create(),
+            young_mark_start: create(),
         }
     }
 }
@@ -511,6 +520,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, relocate);
+    // Quanta alternate between the two mark lanes while both have work.
+    super::young_lane::worker_turn(a, w, WORKER_QUANTUM, release);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, relocate);

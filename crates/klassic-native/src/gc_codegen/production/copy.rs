@@ -14,10 +14,10 @@
 use super::identity;
 use super::threads::{self, Word};
 use super::{
-    HEAP_BYTES, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MARK_VALID,
-    RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO,
-    RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
-    RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
+    HEAP_BYTES, Labels, OLD_HALF, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES,
+    RT_MUTATOR_LOST, RT_OLD_BASE, RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO,
+    RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC,
+    RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, color, d,
 };
 use crate::gc_abi::{
     AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
@@ -389,22 +389,26 @@ fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     a.atomic_store_release(R::V7, R::V8);
 }
 
-/// With a valid mark: count a copied object the mark did not reach (an
-/// invariant violation; it is still copied). The Old lane does not mark
-/// Young, so only an Old source is checked. V0 = source payload address
-/// (preserved).
+/// With a valid cut of the source's generation: count a copied object the
+/// lane did not reach (an invariant violation; it is still copied). A
+/// Young source is checked against the Young lane's cut, an Old one
+/// against the Old lane's. V0 = source payload address (preserved).
 fn unmarked_check<E: PortableAsm>(a: &mut E, counter: usize) {
     let checked = a.create_text_label();
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_VALID));
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, checked);
+    let young = a.create_text_label();
+    let gated = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    if super::lane::OLD.ignores_young {
-        a.cmp_reg_imm32(R::V2, d(super::YOUNG_END as usize));
-        a.jcc_label(C::Below, checked);
-    }
+    a.cmp_reg_imm32(R::V2, d(super::YOUNG_END as usize));
+    a.jcc_label(C::Below, young);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::OLD.valid));
+    a.jmp_label(gated);
+    a.bind_text_label(young);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
+    a.bind_text_label(gated);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, checked);
     super::mark_bits::test(a, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, checked);
     bump(a, counter, R::V2);

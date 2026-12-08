@@ -174,6 +174,26 @@ impl<'a> H<'a> {
         self.g.call_label(self.l.unlock);
     }
 
+    /// Start the Young lane (`young_lane.rs`) as its trigger would.
+    pub(super) fn young_mark_start(&mut self) {
+        self.g.call_label(self.l.reclaim_all);
+        self.g.call_label(self.l.young_mark_start);
+    }
+
+    /// One budgeted quantum of the Young lane.
+    pub(super) fn young_mark_step(&mut self, budget: u64) {
+        self.g.call_label(self.l.lock);
+        emit_scan_budget(self.g, budget);
+        self.g.call_label(self.l.young_mark_loop);
+        self.g.call_label(self.l.unlock);
+    }
+
+    /// Publish this mutator's buffer and finish the Young lane's work.
+    pub(super) fn drain_young(&mut self) {
+        self.g.call_label(self.l.flush_satb);
+        self.young_mark_step(u64::MAX);
+    }
+
     /// One step of the Old lane's Young boundary walk.
     pub(super) fn boundary_step(&mut self, budget: u64) {
         self.g.call_label(self.l.lock);
@@ -507,3 +527,4 @@ fn leased_young_payload_delays_page_retirement() {
 mod remset;
 mod roots;
 mod satb;
+mod young_lane;

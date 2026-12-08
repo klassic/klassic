@@ -25,9 +25,9 @@ use super::threads::{
     REMEMBERED_CAPACITY, TH_REMEMBERED_EPOCH, TH_REMEMBERED_SLOTS, TH_REMEMBERED_TOP, TH_SELF,
 };
 use super::{
-    L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_MARK_VALID, RT_PHASE_OPEN, RT_REMSET_BASE,
-    RT_REMSET_DROPPED, RT_REMSET_EPOCH, RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT,
-    RT_REMSET_LEN, RT_REMSET_PREV_LEN, RT_RS_INDEX, RT_RS_SLOT, RT_RY_HI, Runtime, YOUNG_END,
+    L, Labels, REMSET_ENTRIES, RT_HEAP_BASE, RT_PHASE_OPEN, RT_REMSET_BASE, RT_REMSET_DROPPED,
+    RT_REMSET_EPOCH, RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN,
+    RT_REMSET_PREV_LEN, RT_RS_INDEX, RT_RS_SLOT, RT_RY_HI, Runtime, YOUNG_END,
     copy::bump,
     d,
     fields::{forward_field, young_field_offset},
@@ -369,14 +369,14 @@ fn scan_entry<E: PortableAsm>(
     a.sub_reg_reg(R::V6, R::V2);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::AboveOrEqual, keep);
-    // The Old lane leaves Young unmarked, so its cut cannot prove a Young
-    // referent dead: keep the entry until a Young lane supplies that cut
-    // (completion-plan step 1.4).
-    if l.worker.is_some() && !super::lane::OLD.ignores_young {
-        // After a complete mark, an unmarked referent is garbage and so is
-        // every Old holder of it: drop the entry instead of copying it.
+    if l.worker.is_some() {
+        // After a valid Young cut (`young_lane.rs`), an unmarked from-space
+        // referent was unreachable at the flip, and so is every Old holder
+        // of it: the cut's roots include every remembered slot, and SATB
+        // kept every referent overwritten since. Drop the entry instead of
+        // copying the referent.
         let live = a.create_text_label();
-        a.load_ptr_disp32(R::V2, R::V3, d(RT_MARK_VALID));
+        a.load_ptr_disp32(R::V2, R::V3, d(super::lane::YOUNG.valid));
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, live);
         a.mov_reg_reg(R::V2, R::V1);

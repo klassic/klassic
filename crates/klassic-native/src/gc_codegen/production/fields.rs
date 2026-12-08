@@ -3,8 +3,8 @@
 //! outside the managed mapping is encoded as an address shifted by one with
 //! bit zero set, so even an odd external address can round-trip.
 use super::{
-    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_OLD_BASE, RT_REMSET_EPOCH,
-    RT_SPACE_BASE, YOUNG_END, copy::HEADER, d, load_runtime,
+    HEAP_BYTES, Labels, RT_FIELD_COLOR, RT_HEAP_BASE, RT_OLD_BASE, RT_REMSET_EPOCH, RT_SPACE_BASE,
+    YOUNG_END, copy::HEADER, d, load_runtime,
 };
 use crate::gc_abi::{REMAP_MASK, REMEMBERED_MASK};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -286,7 +286,10 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         let restore = a.create_text_label();
         let unlock = a.create_text_label();
         let stored = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+        // The SATB barrier runs while either mark lane is active.
+        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.active));
+        a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
+        a.or_reg_reg(R::V0, R::V1);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, direct);
         // A successful null replacement has no SATB referent. The CAS
@@ -317,7 +320,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.bind_text_label(store);
         let replace = a.create_text_label();
         field_offset(a, R::V0, R::V2, replace);
-        super::mark::record_previous(a, l, w.mark_ref);
+        super::mark::record_previous(a, l);
         a.bind_text_label(replace);
         a.mov_imm64(R::V0, 1);
         a.bind_text_label(restore);

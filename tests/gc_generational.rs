@@ -1081,6 +1081,11 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["mark_young_overlaps"] > 0,
             "{mutators} mutators: {stats:?}"
         );
+        // The Young lane validates cuts that the relocations consume.
+        assert!(
+            stats["young_marks_completed"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
         assert_eq!(
             stats["unmarked_copied"], 0,
             "{mutators} mutators: {stats:?}"

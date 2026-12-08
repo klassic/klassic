@@ -55,6 +55,7 @@ pub(crate) mod test_support;
 mod threads;
 mod weak;
 mod worker;
+mod young_lane;
 
 use offsets::*;
 use runtime::Runtime;
@@ -124,6 +125,7 @@ struct Layout {
     rbits: u64,
     mbits: u64,
     mstack: u64,
+    ystack: u64,
     old_mark_pages: u64,
     old_mark_span_ends: u64,
     old_discards: u64,
@@ -156,7 +158,8 @@ const fn layout() -> Layout {
     let rbits = round_up(remset2 + REMSET_ENTRIES * 8, 64);
     let mbits = round_up(rbits + RBITS_WORDS * 8, 64);
     let mstack = round_up(mbits + mark_bits::WORDS * 8, 64);
-    let old_mark_pages = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let old_mark_pages = round_up(ystack + YSTACK_ENTRIES * 8, 64);
     let old_mark_span_ends = old_mark_pages + OLD_MARK_PAGE_COUNT * 8;
     let old_discards = old_mark_span_ends + OLD_MARK_PAGE_COUNT * 8;
     let old_headers = old_discards + OLD_MARK_PAGE_COUNT * 8;
@@ -184,6 +187,7 @@ const fn layout() -> Layout {
         rbits,
         mbits,
         mstack,
+        ystack,
         old_mark_pages,
         old_mark_span_ends,
         old_discards,
@@ -249,6 +253,11 @@ pub(super) const RBITS_WORDS: u64 = HEAP_BYTES / 8 / 64;
 pub(super) const OBJECT_START_WORDS: u64 = HEAP_BYTES / 16 / 64;
 /// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
+/// The Young lane's work stack (`young_lane.rs`): a mark bit admits each
+/// Young object once per trace, and the smallest object (header plus the
+/// minimum payload) takes 32 bytes of a Young semispace.
+pub(super) const YSTACK_ENTRIES: u64 = YOUNG_SEMI_BYTES / 32;
+const _: () = assert!(size_of::<crate::gc_abi::ObjectHeader>() + 16 >= 32);
 /// Concurrent marking starts once this many Young pages are in use.
 pub(super) const MARK_TRIGGER_PAGES: u64 = HALF / 4;
 const _: () = assert!(L.total < i32::MAX as u64);
@@ -281,9 +290,9 @@ const SEGMENT_SCOPE: u64 = 1;
 /// Offsets (in the runtime block) of the two flags the backend's inline
 /// frame-root fast paths test: a relocation phase is open (a root load
 /// must take the barrier), and a mark cycle is still taking its root
-/// snapshot (a root store must take the SATB barrier).
+/// snapshot (a root store must take the SATB barrier): either lane.
 pub(crate) fn root_flag_offsets() -> (i32, i32) {
-    (d(RT_PHASE_OPEN), d(RT_MROOTS_PENDING))
+    (d(RT_PHASE_OPEN), d(lane::ROOTS_ANY_PENDING))
 }
 
 /// Offset of the copy-out buffer inside the runtime block.
@@ -652,6 +661,7 @@ pub(crate) fn emit<E: PortableAsm>(
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);
     mark::emit_mark(a, l, &lane::OLD);
+    mark::emit_mark(a, l, &lane::YOUNG);
     mark::emit_summary(a, l, data.runtime);
     mark::emit_satb_flush(a, l, data.runtime);
     alloc::emit_publish_pending(a, l);

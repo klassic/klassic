@@ -8,9 +8,9 @@
 //! exit. The collector recognises a reference by the heap range.
 use super::{
     HANDLE_CELL, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_FRAME_ROOT,
-    RT_HEALED, RT_HEAP_BASE, RT_MROOTS_PENDING, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED,
-    RT_PHASE_OPEN, RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO,
-    RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_RO_HI,
+    RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE, RT_SPACE_END,
+    RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
@@ -53,9 +53,9 @@ fn rest(saved: &[R]) -> Vec<R> {
         .collect()
 }
 
-/// Snapshot-at-the-beginning for frame roots (worker builds): while a mark
-/// cycle is still taking its root snapshot, the reference a cell is about
-/// to lose is recorded before the overwrite, as in `field_store`.
+/// Snapshot-at-the-beginning for frame roots (worker builds): while either
+/// mark lane is still taking its root snapshot, the reference a cell is
+/// about to lose is recorded before the overwrite, as in `field_store`.
 /// The common case is one load and a branch (`scratch` is clobbered); the
 /// slow path keeps `cell` and the registers in `live`.
 fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scratch: R, live: &[R]) {
@@ -64,7 +64,7 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     };
     let skip = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(scratch, R::V3, d(RT_MROOTS_PENDING));
+    a.load_ptr_disp32(scratch, R::V3, d(super::lane::ROOTS_ANY_PENDING));
     a.test_reg_reg(scratch, scratch);
     a.jcc_label(C::Equal, skip);
     push_all(a, live);
@@ -72,7 +72,7 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     a.atomic_load_acquire(R::V0, cell);
     heap_offset(a, R::V0, R::V2, done);
     a.call_label(w.lock);
-    super::mark::record_previous(a, l, w.mark_ref);
+    super::mark::record_previous(a, l);
     a.call_label(w.unlock);
     a.bind_text_label(done);
     a.pop_reg(cell);

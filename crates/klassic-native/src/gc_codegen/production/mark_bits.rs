@@ -1,6 +1,7 @@
 //! The tracing bitmap stores a 32-bit epoch alongside 32 mark bits.
 //! The four semispaces have separate epochs. Reusing a Young semispace
 //! invalidates its marks without changing the Old or Young source epochs.
+//! The Old lane owns the Old epochs and the Young lane the Young ones.
 //! Epoch changes hold the collector lock and either stop mutators or
 //! retire a snapshot that no reader or writer can still use.
 use super::{
@@ -23,15 +24,24 @@ pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
     }
 }
 
-pub(super) fn advance_trace_epochs<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    for space in 0..4 {
+/// Start a lane's trace with fresh marks in its own generation: spaces 0
+/// and 1 are the Young semispaces, 2 and 3 the Old halves. The other lane's
+/// marks are untouched.
+pub(super) fn advance_trace_epochs<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    lane: &super::lane::Lane,
+) {
+    let spaces = if lane.ignores_old { 0..2 } else { 2..4 };
+    for space in spaces {
         lea_rt(a, R::V2, EPOCHS + space * 8);
         advance(a, l.fail);
     }
 }
 
-/// Reclamation has consumed the mark and weak sweep has finished. A
+/// Reclamation has consumed the Old mark and weak sweep has finished. A
 /// standalone cut or a continuing trace still has readers and writers.
+/// Only the Old epochs advance: the Young lane may be tracing.
 pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
     for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::lane::OLD.cut] {
@@ -44,7 +54,7 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, done);
     a.store_ptr_disp32(R::V3, RETIRED_CYCLE, R::V0);
-    advance_trace_epochs(a, l);
+    advance_trace_epochs(a, l, &super::lane::OLD);
     a.bind_text_label(done);
 }
 
