@@ -40,7 +40,9 @@ impl Emitter {
     /// Create the labels and data. `alloc`, `field_store`, `deep_equal` are
     /// the legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
-        use production::{FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, TOO_LARGE_TEXT};
+        use production::{
+            FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
+        };
         let map = self.asm.new_label();
         if self.box_mutable_captures {
             self.shadow_push_routine_label();
@@ -98,6 +100,7 @@ impl Emitter {
             oom_text: text(OOM_TEXT),
             too_large_text: text(TOO_LARGE_TEXT),
             old_full_text: text(OLD_FULL_TEXT),
+            remset_full_text: text(REMSET_FULL_TEXT),
             recommit_text: labels
                 .uncommit
                 .and_then(|u| u.recommit)

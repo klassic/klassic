@@ -574,6 +574,7 @@ mod masks;
 mod reloc_set;
 mod remset;
 mod remset_lease;
+mod reserve;
 mod roots;
 mod satb;
 mod store_fast;

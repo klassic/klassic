@@ -1,0 +1,173 @@
+//! G11 / completion plan step 3.5: the relocation reserve, observed on the
+//! real emitted runtime.
+use super::{H, Src};
+use crate::NativeCodeGenerator;
+use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_codegen::production::HeapGeometry;
+use crate::gc_codegen::production::test_support::{Counter, emit_collection};
+use crate::portable_asm::{PortableAsm, Reg as R};
+
+const PAGE: u64 = HEAP_PAGE_BYTES;
+const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+/// Odd, so the exit verifier reads it as a scalar, not a reference.
+const SCALAR: u64 = 101;
+const SOURCES: u32 = 3;
+/// Each source is a pointer record this large; with its filler it fills
+/// one integral Old page.
+const SOURCE_BYTES: u64 = 4096;
+/// How far below the Old capacity the ballast leaves the bump frontier:
+/// more than the dead Young footprint of a flip, less than the set's copies.
+const SLACK: u64 = 4096;
+const HOLDER: u32 = 4;
+const BALLAST: u32 = 5;
+const FIRST_SOURCE: u32 = 6;
+const FIRST_FILLER: u32 = 10;
+const LATE: u32 = 14;
+
+fn collect(h: &mut H) {
+    emit_collection(h.g, &h.l);
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+}
+
+/// Three sparse Old pages as in `reloc_set.rs`, then a live ballast fills
+/// Old to `SLACK` bytes below its capacity. The flip that opens the set
+/// still fits its promotion reservation, and the three copies end past the
+/// capacity, inside the reserve. A later large allocation that needs bump
+/// room finds Old past its capacity and forces one full collection.
+fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    let geometry = HeapGeometry::default();
+    let mut h = H::begin(g);
+    h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+    h.root(HOLDER);
+    for i in 0..SOURCES {
+        h.alloc(2, SOURCE_BYTES, FIRST_SOURCE + i);
+        h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
+        h.root(FIRST_SOURCE + i);
+        h.alloc(1, PAGE - 2 * HEADER - SOURCE_BYTES, FIRST_FILLER + i);
+        h.root(FIRST_FILLER + i);
+    }
+    collect(&mut h);
+    collect(&mut h);
+    for i in 0..SOURCES {
+        h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
+    }
+    for _ in 0..2 * SOURCES {
+        h.pop_root();
+    }
+    // Holder (two pages) and three source pages precede the ballast.
+    let used = (2 + u64::from(SOURCES)) * PAGE;
+    h.alloc(1, geometry.old_capacity() - used - HEADER - SLACK, BALLAST);
+    h.root(BALLAST);
+    h.report("ballast", |h| h.value(Src::Root(BALLAST)));
+    h.mark_start();
+    h.drain_marks();
+    collect(&mut h);
+    h.report_counter("candidate", Counter::OldCandidatePage);
+    h.report_counter("phases_before", Counter::ReservePhases);
+    // The next flip opens the set together with a Young relocation.
+    emit_collection(h.g, &h.l);
+    h.report_counter("limit_open", Counter::SparseLimit);
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+    h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+    h.report_counter("phases", Counter::ReservePhases);
+    h.report_counter("used_max", Counter::ReserveUsedMax);
+    h.report_counter("full_after_move", Counter::FullCollections);
+    h.report_counter("unmarked", Counter::Unmarked);
+    for i in 0..SOURCES {
+        h.report(&format!("value{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+    }
+    // Two pages of RawBytes fit no single cleared page: the bump frontier
+    // is past the capacity, so the allocation forces a full collection.
+    h.pop_root();
+    h.alloc(1, 2 * PAGE, LATE);
+    h.root(LATE);
+    h.settle();
+    h.report_counter("full_after_large", Counter::FullCollections);
+    for i in 0..SOURCES {
+        h.report(&format!("kept{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+    }
+}
+
+#[test]
+fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
+    let g = HeapGeometry::default();
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        assert_ne!(output.get("candidate"), 0, "{text}");
+        assert_eq!(output.get("phases_before"), 0, "{text}");
+        assert_ne!(output.get("limit_open"), 0, "{text}");
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("phases"), 1, "{text}");
+        // The three copies overrun the capacity by all but SLACK bytes.
+        // Without the reserve the opening pause would have dropped them.
+        let copies = i64::from(SOURCES) * (SOURCE_BYTES + HEADER) as i64;
+        let used = output.get("used_max");
+        assert_eq!(used, copies - SLACK as i64, "{text}");
+        assert!(used <= g.reserve_bytes() as i64, "{text}");
+        assert_eq!(output.get("full_after_move"), 0, "{text}");
+        assert_eq!(output.get("unmarked"), 0, "{text}");
+        assert_eq!(output.get("full_after_large"), 1, "{text}");
+        for i in 0..SOURCES {
+            let expected = SCALAR as i64 + 2 * i64::from(i);
+            assert_eq!(output.get(&format!("value{i}")), expected, "{text}");
+            assert_eq!(output.get(&format!("kept{i}")), expected, "{text}");
+        }
+    }
+}
+
+/// More distinct Old slots than the default remembered set holds, with
+/// room for the slots a mutator buffers before it publishes them.
+const REMEMBERED_SLOTS: u64 = (1 << 20) + 4096;
+const WIDE: u32 = 4;
+const YOUNG: u32 = 5;
+
+/// An Old pointer record wider than the remembered set receives the same
+/// Young record in every field through the real store barrier. No
+/// allocation intervenes, so no flip can retire an entry.
+fn remembered_overflow(g: &mut NativeCodeGenerator, _: u64) {
+    let mut h = H::begin(g);
+    h.alloc(2, REMEMBERED_SLOTS * 8, WIDE);
+    h.root(WIDE);
+    h.alloc(2, 16, YOUNG);
+    h.set_scalar(Src::Raw(YOUNG), 1, SCALAR);
+    h.root(YOUNG);
+    h.report("stores", |h| h.g.mov_imm64(R::V0, REMEMBERED_SLOTS));
+    h.repeat(REMEMBERED_SLOTS, |h| {
+        h.value(Src::Root(YOUNG));
+        h.g.mov_reg_reg(R::V6, R::V0);
+        h.value(Src::Root(WIDE));
+        // Field `count - 1` of the countdown in the loop slot.
+        h.g.load_rbp_slot(R::V1, super::slot_offset(super::LOOP_SLOT));
+        h.g.shl_reg_imm8(R::V1, 3);
+        h.g.add_reg_reg(R::V0, R::V1);
+        h.g.sub_reg_imm8(R::V0, 8);
+        h.g.mov_reg_reg(R::V7, R::V0);
+        h.g.call_label(h.l.field_store);
+    });
+    h.report("survived", |h| h.g.mov_imm64(R::V0, 1));
+}
+
+#[test]
+fn a_full_remembered_set_is_an_honest_metadata_oom() {
+    let output = super::run_configured(remembered_overflow, 0, false, false, false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("stores="), "{stdout}");
+    assert!(!stdout.contains("survived="), "{stdout}");
+    assert!(
+        stderr.contains(
+            "out of memory (--gc=generational remembered set is full: too many Old slots refer to Young objects)"
+        ),
+        "{stderr}"
+    );
+}

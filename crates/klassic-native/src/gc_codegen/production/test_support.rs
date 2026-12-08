@@ -81,6 +81,8 @@ pub(crate) enum Counter {
     EpochWraps,
     MarkTag,
     YoungScanEpoch,
+    ReservePhases,
+    ReserveUsedMax,
 }
 
 pub(crate) fn counter_offset(counter: Counter) -> i32 {
@@ -156,6 +158,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::EpochWraps => super::epoch_wrap::WRAPS,
         Counter::MarkTag => super::epoch_wrap::MARK_TAG,
         Counter::YoungScanEpoch => super::RT_YOUNG_SCAN_EPOCH,
+        Counter::ReservePhases => super::reserve::PHASES,
+        Counter::ReserveUsedMax => super::reserve::USED_MAX,
     })
 }
 
@@ -382,7 +386,7 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
 pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
-    let promotion_limit = g.old_half - g.young_semi_bytes;
+    let promotion_limit = g.old_capacity - g.young_semi_bytes;
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);

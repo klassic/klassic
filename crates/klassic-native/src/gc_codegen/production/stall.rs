@@ -64,7 +64,8 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     a.mov_imm64(R::V1, g.young_semi_bytes);
     a.bind_text_label(sized);
     a.add_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, super::imm(g.old_half));
+    // As the flip decides: against the capacity, not the reserve.
+    a.cmp_reg_imm32(R::V0, super::imm(g.old_capacity));
     a.jcc_label(C::Below, target);
     a.bind_text_label(full);
 }

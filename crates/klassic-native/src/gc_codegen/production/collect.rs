@@ -150,7 +150,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
     a.add_reg_reg(R::V2, R::V0);
-    a.cmp_reg_imm32(R::V2, imm(g.old_half));
+    // Promotions are reserved against the accounted capacity; the
+    // relocation reserve beyond it is left to evacuation copies.
+    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
     a.jcc_label(C::Below, young_only);
     a.bind_text_label(forced);
     if l.worker.is_some() {
@@ -481,6 +483,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, g, resume.filter(|_| bounded));
     super::sparse_old::retire(a, g);
+    // Every copy of the phase is placed: note any that used the reserve.
+    super::reserve::record_use(a, g);
     // The scan consumed the previous remembered set.
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_REMSET_PREV_LEN), R::V0);
@@ -552,7 +556,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// for one more cycle when ordinary promotion approaches the full-collection
 /// trigger. To-space overflow still promotes regardless of age.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    let limit = g.old_half - g.young_semi_bytes;
+    let limit = g.old_capacity - g.young_semi_bytes;
     let raise = a.create_text_label();
     let done = a.create_text_label();
     a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));

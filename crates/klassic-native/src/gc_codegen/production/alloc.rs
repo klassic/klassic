@@ -306,6 +306,15 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, attempt);
+    // Survivors still fill Young: one full collection makes both
+    // generations destinations before the honest out-of-memory error.
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
+    a.call_label(l.collect);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
+    a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, l.oom);
     a.jmp_label(attempt);
     a.bind_text_label(have_page);
@@ -425,8 +434,8 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.load_ptr_disp32(R::V6, R::V3, d(RT_OLD_TOP));
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
-    a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
-    a.add_reg_imm32(R::V9, g.old_half as i32);
+    // Allocation stops at the capacity: the reserve is for copies.
+    super::reserve::load_capacity_end(a, g, R::V9);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, collect);
     if l.worker.is_some() {

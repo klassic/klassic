@@ -40306,7 +40306,7 @@ impl NativeCodeGenerator {
     fn prepare_generational_runtime(&mut self) {
         use gc_codegen::production::{
             Backend, Data, FAIL_TEXT, Labels, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT,
-            TOO_LARGE_TEXT,
+            REMSET_FULL_TEXT, TOO_LARGE_TEXT,
         };
         let map = self.asm.create_text_label();
         // Every allocation site calls `gc_alloc`; M-G1 binds its allocator
@@ -40374,6 +40374,7 @@ impl NativeCodeGenerator {
             oom_text: self.asm.data_label_with_bytes(OOM_TEXT),
             too_large_text: self.asm.data_label_with_bytes(TOO_LARGE_TEXT),
             old_full_text: self.asm.data_label_with_bytes(OLD_FULL_TEXT),
+            remset_full_text: self.asm.data_label_with_bytes(REMSET_FULL_TEXT),
             recommit_text: labels
                 .uncommit
                 .and_then(|u| u.recommit)

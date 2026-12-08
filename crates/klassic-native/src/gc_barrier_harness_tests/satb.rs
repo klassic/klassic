@@ -427,7 +427,8 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
         h.g.call_label(h.l.reclaim_all);
 
         if mode == 0 {
-            // Young's footprint exceeds the original 8 MiB Old headroom.
+            // Young's footprint exceeds the original 6 MiB Old headroom
+            // (64 MiB less 2 MiB of relocation reserve, less 56 MiB).
             h.repeat(100, |h| h.alloc(1, 96 * 1024, C));
             emit_collection(h.g, &h.l);
             h.settle();
@@ -441,7 +442,7 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
         }
         // This request fits neither the original tail room nor the cleared
         // extent by itself. Bumping from their combined start can fit it.
-        h.alloc(1, 30 * MIB, C);
+        h.alloc(1, 29 * MIB, C);
         h.report("new_allocation", |h| h.value(Src::Raw(C)));
         h.report("initial_word", |h| h.load(Src::Raw(C), 0));
         h.root(C);

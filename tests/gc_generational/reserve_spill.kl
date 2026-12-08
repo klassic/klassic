@@ -1,0 +1,36 @@
+// Relocation reserve fixture (step 3.5): forty live 256 KiB strings fill
+// most of a 32 MiB heap's 12 MiB Old half; then a balanced tree of 15,300
+// small strings outgrows Young. Every flip is then a full collection, and
+// the Young survivors that do not fit to-space are promoted into Old past
+// its accounted capacity, into the relocation reserve.
+enum Chain { case End; case Link(text: String, prev: Chain) }
+enum Node { case Leaf(text: String); case Pair(head: Node, tail: Node) }
+def dbl(s: String, n: Int): String = {
+    mutable value = s
+    mutable remaining = n
+    while (remaining > 0) {
+        value = value + value
+        remaining -= 1
+    }
+    value
+}
+def chainWeight(c: Chain): Int = c match {
+    case End => 0
+    case Link(text, prev) => length(text) + chainWeight(prev)
+}
+def build(lo: Int, hi: Int): Node =
+    if (hi - lo == 1) Leaf(dbl("s#{lo}", 4)) else Pair(build(lo, (lo + hi) / 2), build((lo + hi) / 2, hi))
+def weight(node: Node): Int = node match {
+    case Leaf(text) => length(text)
+    case Pair(head, tail) => weight(head) + weight(tail)
+}
+val seed = dbl("abcdefgh", 15)
+mutable big = End
+mutable i = 0
+while (i < 40) {
+    big = Link(seed + "#{i}", big)
+    i += 1
+}
+val small = build(0, 15300)
+println(chainWeight(big))
+println(weight(small))

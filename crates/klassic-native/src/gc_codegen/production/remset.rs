@@ -213,7 +213,8 @@ fn forget<E: PortableAsm>(a: &mut E, g: &HeapGeometry, slot: R) {
 /// so a loop that keeps storing Young values into Old slots cannot grow the
 /// set. `scratch` must be V1; clobbers V0 and `scratch`/`index`; preserves
 /// the rest. With a worker both threads append, so the entry is reserved by
-/// a CAS on the length.
+/// a CAS on the length. More distinct slots than `remset_entries` is the
+/// honest metadata out-of-memory exit (`l.remset_full`).
 pub(super) fn remember<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -234,7 +235,7 @@ pub(super) fn remember<E: PortableAsm>(
     if l.worker.is_none() {
         a.load_ptr_disp32(index, R::V3, d(RT_REMSET_LEN));
         a.cmp_reg_imm32(index, g.remset_entries as i32);
-        a.jcc_label(C::AboveOrEqual, l.old_full);
+        a.jcc_label(C::AboveOrEqual, l.remset_full);
         a.mov_reg_reg(scratch, index);
         a.add_reg_imm32(scratch, 1);
         a.store_ptr_disp32(R::V3, d(RT_REMSET_LEN), scratch);
@@ -245,7 +246,7 @@ pub(super) fn remember<E: PortableAsm>(
         a.bind_text_label(retry);
         a.load_ptr_disp32(R::V0, scratch, 0);
         a.cmp_reg_imm32(R::V0, g.remset_entries as i32);
-        a.jcc_label(C::AboveOrEqual, l.old_full);
+        a.jcc_label(C::AboveOrEqual, l.remset_full);
         a.mov_reg_reg(index, R::V0);
         a.add_reg_imm32(index, 1);
         a.atomic_compare_exchange(scratch, index);
