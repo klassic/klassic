@@ -216,6 +216,7 @@ struct Runtime {
     old_mark_limit: u64,
     old_candidate_page: u64,
     old_candidate_live_bytes: u64,
+    old_page_candidates: u64,
     old_candidate_blocked: u64,
     old_candidate_ready: u64,
     old_candidate_starts: [u64; STARTS_WORDS as usize],

@@ -114,6 +114,8 @@ Old-only evacuation consumes the page's saved starts and retires the
 snapshot. Coalescing Old extents still waits for relocation to resolve dead
 edges. See `native_old_mark_retires_weak_handles_without_a_young_flip` and
 `young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping`.
+The `old_page_candidates` counter records completed candidate selections
+even if a later mark has already begun at process exit.
 
 After a Young relocation closes, the second GC worker claims payload
 from the end of each retired Young range while the primary processes

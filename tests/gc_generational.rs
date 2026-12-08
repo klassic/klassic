@@ -792,8 +792,12 @@ fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     let page = gc["old_candidate_page"];
     let live_bytes = gc["old_candidate_live_bytes"];
+    assert!(gc["old_mark_footprint_bytes"] <= 2 * page_size, "{gc:?}");
     if page == 0 {
-        assert!(gc["old_sparse_moved_objects"] > 0, "{gc:?}");
+        assert!(
+            gc["old_page_candidates"] > 0 || gc["old_sparse_moved_objects"] > 0,
+            "{gc:?}"
+        );
     } else {
         assert!(page.is_multiple_of(page_size), "{gc:?}");
         assert!((1..=page_size / 4).contains(&live_bytes), "{gc:?}");

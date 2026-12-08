@@ -61,11 +61,16 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
         return;
     }
     let done = a.create_text_label();
+    // A Young flip can adopt the same standalone mark that selected this
+    // page. Keep the plan available for Old-only after that flip closes.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_VALID));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
     a.load_ptr_disp32(R::V1, R::V3, d(READY));
     store_rt_imm(a, READY, 0);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    for flag in [RT_FULL, RT_MARK_ACTIVE, RT_MARK_VALID, FREE] {
+    for flag in [RT_FULL, RT_MARK_ACTIVE, FREE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);

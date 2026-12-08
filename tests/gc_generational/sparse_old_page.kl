@@ -27,5 +27,12 @@ def prime(input: String): Tree = {
 val input = doubles("s", 13)
 val keep = prime(input)
 println(churn(input, 21000))
-sleep(100)
+// Let the worker finish its trace and let allocating code advance the
+// mark-finish rendezvous and any Old-only evacuation it schedules.
+mutable poll = 0
+while (poll < 12) {
+  sleep(25)
+  churn(input, 4)
+  poll += 1
+}
 println(nodes(keep))

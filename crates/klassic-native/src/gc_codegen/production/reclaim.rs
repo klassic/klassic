@@ -49,6 +49,7 @@ const OLD_LIVE_END: usize = offset_of!(super::Runtime, rc_old_live_end);
 pub(super) const OLD_CANDIDATE_PAGE: usize = offset_of!(super::Runtime, old_candidate_page);
 pub(super) const OLD_CANDIDATE_LIVE_BYTES: usize =
     offset_of!(super::Runtime, old_candidate_live_bytes);
+pub(super) const OLD_PAGE_CANDIDATES: usize = offset_of!(super::Runtime, old_page_candidates);
 const OLD_CANDIDATE_BLOCKED: usize = offset_of!(super::Runtime, old_candidate_blocked);
 pub(super) const OLD_CANDIDATE_STARTS: usize = offset_of!(super::Runtime, old_candidate_starts);
 const MAX_CANDIDATE_BYTES: i32 = (HEAP_PAGE_BYTES / 4) as i32;
@@ -363,6 +364,7 @@ fn save_old_candidate_starts<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V1, STARTS_WORDS * 8);
     a.rep_movsb();
     a.pop_reg(R::V6);
+    super::copy::bump(a, OLD_PAGE_CANDIDATES, R::V0);
     a.bind_text_label(done);
 }
 
