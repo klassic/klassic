@@ -28,6 +28,7 @@ mod copy;
 mod enums;
 mod fields;
 mod identity;
+mod lane;
 mod mark;
 mod mark_bits;
 mod mark_help;
@@ -649,7 +650,7 @@ pub(crate) fn emit<E: PortableAsm>(
     remset::emit_flush_remembered(a, l, data.runtime);
     copy::emit_forwards(a, l);
     scan::emit_cheneys(a, l);
-    mark::emit_mark(a, l);
+    mark::emit_mark(a, l, &lane::OLD);
     mark::emit_summary(a, l, data.runtime);
     mark::emit_satb_flush(a, l, data.runtime);
     alloc::emit_publish_pending(a, l);

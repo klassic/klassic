@@ -121,7 +121,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
     super::mark_bits::reuse_young_half(a, l);
     if l.worker.is_some() {
-        super::mark::adopt_cut(a);
+        super::mark::adopt_cut(a, &super::lane::OLD);
     }
     // Flip Old too if it cannot absorb the footprint of every occupied
     // source block in Young. Closing pages accounts their used bytes, so
@@ -146,7 +146,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.worker.is_some() {
         // A full flip can recycle Old addresses as well. Finish or
         // abandon the marker before changing the Old mapping.
-        super::mark::drain(a, true);
+        super::mark::drain(a, &super::lane::OLD, true);
         a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     }
     super::reclaim::reset_old_candidate(a, true);
@@ -184,7 +184,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.bind_text_label(young_only);
     adjust_promotion_age(a);
     if l.worker.is_some() {
-        super::mark::after_young_flip(a);
+        super::mark::after_young_flip(a, &super::lane::OLD);
     }
     // G07: the current remembered set becomes the previous one.
     super::remset::emit_flip(a);
@@ -277,7 +277,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Equal, done);
     // The sparse page moves before Young can use this snapshot. Its saved
     // starts govern the move, and reclamation will retire the old epoch.
-    super::store_rt_imm(a, super::mark::CUT, 0);
+    super::store_rt_imm(a, super::lane::OLD.cut, 0);
     super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 1);
     a.call_label(l.flush_remembered);
     // Old holders can move even though all their Young referents stay.
@@ -417,7 +417,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         // The helper may still hold encoded field words from Young
         // from-space. It needs the lock to publish them into the mark
         // queues. Keep the phase open and let the next pass remap them.
-        a.load_ptr_disp32(R::V0, R::V3, d(super::mark_help::INFLIGHT));
+        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, closed);
     }

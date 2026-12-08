@@ -3,18 +3,16 @@
 //! queue and both cursors. A bounded batch reads fields outside the lock
 //! and publishes its referents under the lock before releasing its lease.
 use super::{
-    Labels, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARKED, RT_MSTACK_LEN, RT_PHASE_OPEN, Runtime, d,
-    lea_rt, mark, store_rt_imm, worker::WorkerLabels,
+    Labels, RT_HEAP_BASE, RT_MARKED, RT_PHASE_OPEN, Runtime, d,
+    lane::{self, Lane},
+    lea_rt, mark, store_rt_imm,
+    worker::WorkerLabels,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 pub(super) const BATCH_FIELDS: i32 = 64;
-pub(super) const OBJECT: usize = offset_of!(Runtime, mark_helper_obj);
-pub(super) const FIELD: usize = offset_of!(Runtime, mark_helper_field);
-pub(super) const COUNT: usize = offset_of!(Runtime, mark_helper_count);
 pub(super) const PAUSED: usize = offset_of!(Runtime, mark_helper_paused);
-pub(super) const INFLIGHT: usize = offset_of!(Runtime, mark_helper_inflight);
 const BATCH: usize = offset_of!(Runtime, mark_helper_batch);
 pub(super) const FIELDS: usize = offset_of!(Runtime, mark_helper_fields);
 pub(super) const MARKED: usize = offset_of!(Runtime, mark_helper_marked);
@@ -28,7 +26,7 @@ pub(super) fn pause_claims<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         return;
     };
     let done = a.create_text_label();
-    for flag in [RT_MARK_ACTIVE, super::reclaim::WORKER_ALIVE] {
+    for flag in [lane::OLD.active, super::reclaim::WORKER_ALIVE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, done);
@@ -47,7 +45,7 @@ pub(super) fn wait_for_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
     };
     let wait = a.create_text_label();
     let done = a.create_text_label();
-    lea_rt(a, R::V1, INFLIGHT);
+    lea_rt(a, R::V1, lane::OLD.helper_inflight);
     a.bind_text_label(wait);
     a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
@@ -59,7 +57,7 @@ pub(super) fn wait_for_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
 /// V3 = runtime. Return one if this worker made progress. The caller
 /// holds no lock. Clobbers caller-saved registers.
-pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
+pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>, lane: &Lane) {
     let idle = a.create_text_label();
     let unlock_idle = a.create_text_label();
     let unlock_progress = a.create_text_label();
@@ -77,45 +75,45 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     let count_fields = a.create_text_label();
 
     a.bind_text_label(w.mark_help);
-    check_trace(a, idle);
+    check_trace(a, lane, idle);
     // The unlocked check is only a hint, so the reclaimer can park
     // without competing for the lock on every idle poll.
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
-    a.load_ptr_disp32(R::V1, R::V3, d(mark::OLD_STACK_LEN));
+    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
+    a.load_ptr_disp32(R::V1, R::V3, d(lane.old_stack_len));
     a.or_reg_reg(R::V0, R::V1);
     let ready = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, ready);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_MSTACK_LEN));
+    a.load_ptr_disp32(R::V1, R::V3, d(lane.young_stack_len));
     a.or_reg_reg(R::V0, R::V1);
     a.bind_text_label(ready);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
     a.call_label(w.lock);
-    check_trace(a, unlock_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(INFLIGHT));
+    check_trace(a, lane, unlock_idle);
+    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_inflight));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, unlock_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, claim);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, take_old);
-    mark::pop_young(a, take_old);
+    mark::pop_young(a, lane, take_old);
     a.jmp_label(take_object);
     a.bind_text_label(take_old);
-    mark::pop_old(a, unlock_idle);
+    mark::pop_old(a, lane, unlock_idle);
     a.bind_text_label(take_object);
     mark::object_fields(a, unlock_progress);
-    a.store_ptr_disp32(R::V3, d(OBJECT), R::V2);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
-    a.store_ptr_disp32(R::V3, d(COUNT), R::V6);
+    a.store_ptr_disp32(R::V3, d(lane.helper_object), R::V2);
+    a.store_ptr_disp32(R::V3, d(lane.helper_field), R::V7);
+    a.store_ptr_disp32(R::V3, d(lane.helper_count), R::V6);
 
     a.bind_text_label(claim);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
-    a.load_ptr_disp32(R::V6, R::V3, d(COUNT));
+    a.load_ptr_disp32(R::V7, R::V3, d(lane.helper_field));
+    a.load_ptr_disp32(R::V6, R::V3, d(lane.helper_count));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, close_cursor);
     a.sub_reg_reg(R::V6, R::V7);
@@ -125,11 +123,11 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.bind_text_label(bounded);
     a.mov_reg_reg(R::V1, R::V7);
     a.add_reg_reg(R::V1, R::V6);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V1);
+    a.store_ptr_disp32(R::V3, d(lane.helper_field), R::V1);
 
     // V7 = next field address. V10 and V11 bound the private batch.
     a.shl_reg_imm8(R::V7, 3);
-    a.load_ptr_disp32(R::V1, R::V3, d(OBJECT));
+    a.load_ptr_disp32(R::V1, R::V3, d(lane.helper_object));
     a.add_reg_reg(R::V7, R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);
@@ -138,7 +136,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.shl_reg_imm8(R::V11, 3);
     a.add_reg_reg(R::V11, R::V10);
     a.mov_reg_reg(R::V9, R::V10);
-    store_rt_imm(a, INFLIGHT, 1);
+    store_rt_imm(a, lane.helper_inflight, 1);
     a.call_label(w.unlock);
 
     a.bind_text_label(scan);
@@ -164,7 +162,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, count_fields);
-    a.load_ptr_disp32(R::V1, R::V3, d(OBJECT));
+    a.load_ptr_disp32(R::V1, R::V3, d(lane.helper_object));
     a.cmp_reg_imm32(R::V1, super::YOUNG_END as i32);
     a.jcc_label(C::Below, count_fields);
     a.add_shared_word(R::V3, d(OLD_FIELDS_DURING_YOUNG), R::V0, R::V1);
@@ -184,19 +182,19 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));
     a.sub_reg_reg(R::V0, R::V1);
     a.add_shared_word(R::V3, d(MARKED), R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(FIELD));
-    a.load_ptr_disp32(R::V1, R::V3, d(COUNT));
+    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_field));
+    a.load_ptr_disp32(R::V1, R::V3, d(lane.helper_count));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, release);
-    store_rt_imm(a, COUNT, 0);
+    store_rt_imm(a, lane.helper_count, 0);
     a.bind_text_label(release);
-    lea_rt(a, R::V1, INFLIGHT);
+    lea_rt(a, R::V1, lane.helper_inflight);
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
     a.jmp_label(unlock_progress);
 
     a.bind_text_label(close_cursor);
-    store_rt_imm(a, COUNT, 0);
+    store_rt_imm(a, lane.helper_count, 0);
     a.bind_text_label(unlock_progress);
     a.call_label(w.unlock);
     a.mov_imm64(R::V0, 1);
@@ -208,9 +206,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     a.ret();
 }
 
-fn check_trace<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
+fn check_trace<E: PortableAsm>(a: &mut E, lane: &Lane, idle: E::TextLabel) {
     let ready = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
     a.load_ptr_disp32(R::V0, R::V3, d(PAUSED));

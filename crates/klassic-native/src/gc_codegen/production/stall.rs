@@ -78,7 +78,7 @@ fn unless_pending<E: PortableAsm>(
 ) {
     let pending = a.create_text_label();
     if cause != Cause::LargeAllocation && l.worker.is_some() {
-        super::lea_rt(a, R::V1, super::mark_help::INFLIGHT);
+        super::lea_rt(a, R::V1, super::lane::OLD.helper_inflight);
         a.atomic_load_acquire(R::V0, R::V1);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, pending);
@@ -186,7 +186,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         let unfinished = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, unfinished);
-        super::mark::complete(a);
+        super::mark::complete(a, &super::lane::OLD);
         a.jmp_label(finished);
         a.bind_text_label(unfinished);
         if cause == Cause::YoungExhausted {

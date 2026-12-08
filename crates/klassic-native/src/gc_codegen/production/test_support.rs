@@ -71,7 +71,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::MarkActive => RT_MARK_ACTIVE,
         Counter::MarkDrains => super::RT_MARK_DRAINS,
         Counter::MarkValid => super::RT_MARK_VALID,
-        Counter::MarkCut => super::mark::CUT,
+        Counter::MarkCut => super::lane::OLD.cut,
         Counter::WeakMarkYields => super::weak::MARK_SWEEP_YIELDS,
         Counter::MarkTriggerPages => super::RT_MARK_TRIGGER_PAGES,
         Counter::MarkLockTickets => super::RT_LOCK_NEXT,
@@ -108,9 +108,9 @@ pub(crate) fn emit_finish_with_mark_lease<E: PortableAsm>(
     a: &mut E,
     l: &HarnessLabels<E::TextLabel>,
 ) {
-    super::store_rt_imm(a, super::mark_help::INFLIGHT, 1);
+    super::store_rt_imm(a, super::lane::OLD.helper_inflight, 1);
     a.call_label(l.finish);
-    super::store_rt_imm(a, super::mark_help::INFLIGHT, 0);
+    super::store_rt_imm(a, super::lane::OLD.helper_inflight, 0);
 }
 
 /// The labels a harness program calls.
@@ -379,7 +379,7 @@ pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
 }
 
 pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
-    mark::drain(a, true);
+    mark::drain(a, &super::lane::OLD, true);
 }
 
 /// V0 = raw payload address, returns 1 if selected from the Old page.

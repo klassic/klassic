@@ -310,7 +310,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
-    a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, miss);
     super::sparse_old::take(a, found);
@@ -397,7 +397,7 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, miss);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(mark::CUT));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, miss);
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
