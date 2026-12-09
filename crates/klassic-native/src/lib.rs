@@ -15275,6 +15275,9 @@ impl NativeCodeGenerator {
         };
         self.push_scope();
         if let Some(offset) = literal_offset {
+            // The base's enum shape describes the base, not the field read
+            // through it (compiling the offset used to clear it).
+            self.pending_enum_shape = None;
             self.asm.add_reg_imm32(Reg::Rax, offset); // rax = base + offset
         } else {
             let base_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
