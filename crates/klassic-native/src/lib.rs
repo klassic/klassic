@@ -41195,6 +41195,7 @@ impl NativeCodeGenerator {
         for (field, current) in [
             (o.load_bad, o.runtime_load_bad),
             (o.store_bad, o.runtime_store_bad),
+            (o.field_color, o.runtime_field_color),
             (o.heap_base, o.runtime_heap_base),
         ] {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
@@ -42762,6 +42763,7 @@ impl NativeCodeGenerator {
             record,
             store_bad: o.store_bad,
             heap_base: o.heap_base,
+            field_color: o.field_color,
             threads: o.threads,
             young: self.gc_geometry.young_payloads(),
             field_store: self.gc_store_pointer,
@@ -45438,6 +45440,8 @@ struct StoreFast {
     /// runtime block offset of record 0.
     store_bad: i32,
     heap_base: i32,
+    /// Record offset of `TH_FIELD_COLOR` (the null-slot path).
+    field_color: i32,
     threads: i32,
     /// Heap offsets of Young payloads (`HeapGeometry::young_payloads`).
     young: std::ops::Range<i32>,
@@ -46004,11 +46008,14 @@ impl Assembler {
         let hit = self.create_text_label();
         let store = self.create_text_label();
         let done = self.create_text_label();
-        let (store_bad, heap_base) = match fast.record {
-            LoadRecord::Runtime(_) => {
-                (fast.threads + fast.store_bad, fast.threads + fast.heap_base)
-            }
-            _ => (fast.store_bad, fast.heap_base),
+        let null_old = self.create_text_label();
+        let (store_bad, heap_base, field_color) = match fast.record {
+            LoadRecord::Runtime(_) => (
+                fast.threads + fast.store_bad,
+                fast.threads + fast.heap_base,
+                fast.threads + fast.field_color,
+            ),
+            _ => (fast.store_bad, fast.heap_base, fast.field_color),
         };
         let in_register = !matches!(fast.record, LoadRecord::Fs);
         self.push_reg(Reg::Rax);
@@ -46035,7 +46042,7 @@ impl Assembler {
         }
         self.jcc_label(Condition::NotEqual, miss);
         self.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.jcc_label(Condition::Equal, miss);
+        self.jcc_label(Condition::Equal, null_old);
         self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
         self.test_reg_reg(Reg::Rcx, Reg::Rcx);
         self.jcc_label(Condition::Equal, hit);
@@ -46077,6 +46084,46 @@ impl Assembler {
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
         self.call_label(fast.field_store);
+        self.jmp_label(done);
+        // A null slot of a Young holder (an initializing store, mostly):
+        // no referent to record, no remembered set or Old edge to keep, so
+        // a null or Young value is encoded with the record's field color
+        // and installed by CAS against null, as `field_store` does. A lost
+        // race (another writer filled the slot) takes the slow path.
+        // Outside the hit range: the CAS is a locked access.
+        let cas = self.create_text_label();
+        let young = |asm: &mut Self, target: Reg| {
+            if in_register {
+                asm.alu_reg_mem_disp32(0x2b, target, RECORD, heap_base);
+            } else {
+                asm.fs_u64(0x2b, target, heap_base);
+            }
+            asm.cmp_reg_imm32(target, fast.young.start);
+            asm.jcc_label(Condition::Below, miss);
+            asm.cmp_reg_imm32(target, fast.young.end);
+            asm.jcc_label(Condition::AboveOrEqual, miss);
+        };
+        self.bind_text_label(null_old);
+        self.mov_reg_reg(Reg::Rcx, Reg::Rdi);
+        young(self, Reg::Rcx);
+        self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
+        self.test_reg_reg(Reg::Rcx, Reg::Rcx);
+        self.jcc_label(Condition::Equal, cas);
+        young(self, Reg::Rcx);
+        self.shl_reg_imm8(Reg::Rcx, 16);
+        if in_register {
+            self.alu_reg_mem_disp32(0x0b, Reg::Rcx, RECORD, field_color);
+        } else {
+            self.fs_u64(0x0b, Reg::Rcx, field_color);
+        }
+        self.bind_text_label(cas);
+        self.lock_cmpxchg(Reg::Rdi, Reg::Rcx);
+        self.jcc_label(Condition::NotEqual, miss);
+        if in_register {
+            self.pop_reg(RECORD);
+        }
+        self.pop_reg(Reg::Rcx);
+        self.pop_reg(Reg::Rax);
         self.bind_text_label(done);
         hit_range
     }

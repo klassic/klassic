@@ -18,6 +18,7 @@ fn check_x86(record: LoadRecord, verify: bool) {
         record,
         store_bad: o.store_bad,
         heap_base: o.heap_base,
+        field_color: o.field_color,
         threads: o.threads,
         young: HeapGeometry::default().young_payloads(),
         field_store,
@@ -74,6 +75,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         record: LoadRecord::Fs,
         store_bad: o.store_bad,
         heap_base: o.heap_base,
+        field_color: o.field_color,
         threads: o.threads,
         young: HeapGeometry::default().young_payloads(),
         field_store,
@@ -94,6 +96,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         let (code, hit, slow_at, check_at) = crate::aarch64::gc_store_fast_test_code(
             o.store_bad as u32,
             o.heap_base as u32,
+            o.field_color as u32,
             pages.clone(),
             verify,
         );

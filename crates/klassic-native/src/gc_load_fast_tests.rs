@@ -21,9 +21,18 @@ pub(crate) enum X86 {
 /// Decode the x86 instruction at `at`: its length and kind. Panics on any
 /// form the fast paths do not emit, and on a lock prefix.
 pub(crate) fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
+    decode_x86_in(text, at, false)
+}
+
+/// `decode_x86`, also accepting `lock cmpxchg` when `locked` (the store
+/// fast path's null-slot CAS, outside its hit path).
+fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
     let mut i = at;
     if matches!(text[i], 0x64 | 0x65) {
         i += 1; // FS / GS segment
+    }
+    if locked && text[i] == 0xf0 {
+        i += 1;
     }
     assert_ne!(text[i], 0xf0, "lock prefix at {at:#x}");
     let mut rex_w = false;
@@ -52,8 +61,8 @@ pub(crate) fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
         }
     };
     let kind = match opcode {
-        // test, add, sub, mov load, mov store, or
-        0x85 | 0x03 | 0x2b | 0x8b | 0x89 | 0x09 => {
+        // test, add, sub, mov load, mov store, or (both directions)
+        0x85 | 0x03 | 0x2b | 0x8b | 0x89 | 0x09 | 0x0b => {
             i += modrm(i);
             X86::Plain
         }
@@ -76,6 +85,10 @@ pub(crate) fn decode_x86(text: &[u8], at: usize) -> (usize, X86) {
         0x50..=0x5f => X86::Plain,
         0xb8..=0xbf => {
             i += if rex_w { 8 } else { 4 };
+            X86::Plain
+        }
+        0x0f if locked && text[i] == 0xb1 => {
+            i += 1 + modrm(i + 1);
             X86::Plain
         }
         0x0f if (0x80..=0x8f).contains(&text[i]) => {
@@ -172,7 +185,7 @@ pub(crate) fn check_x86_hit(
     let mut at = end;
     let mut slow = false;
     while at < sequence_end {
-        let (len, kind) = decode_x86(&asm.text, at);
+        let (len, kind) = decode_x86_in(&asm.text, at, true);
         if kind == X86::Call {
             assert_eq!(target(at + len - 4), slow_label);
             slow = true;

@@ -122,12 +122,16 @@ pub(super) const TH_HEAP_BASE: i32 = TH_STORE_BAD + 8;
 /// recorded. `snapshot` sets it just above the snapshotted top; a pop of a
 /// cell below it records that cell's value and lowers it to the cell.
 pub(super) const TH_ROOT_WMARK: i32 = TH_HEAP_BASE + 8;
+/// A copy of `Runtime::field_color`, written with the bad masks
+/// (`masks::publish`), so the inline store fast path can encode a word
+/// for a null slot of a Young holder from the record alone.
+pub(super) const TH_FIELD_COLOR: i32 = TH_ROOT_WMARK + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_ROOT_WMARK + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_FIELD_COLOR + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -270,6 +274,9 @@ pub(crate) struct ThreadOffsets {
     pub store_bad: i32,
     pub runtime_load_bad: i32,
     pub runtime_store_bad: i32,
+    /// The record's field color copy, and the runtime block's value.
+    pub field_color: i32,
+    pub runtime_field_color: i32,
     /// The record's heap base copy, and the runtime block's value.
     pub heap_base: i32,
     pub runtime_heap_base: i32,
@@ -312,6 +319,8 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         store_bad: TH_STORE_BAD,
         runtime_load_bad: d(super::masks::RT_LOAD_BAD),
         runtime_store_bad: d(super::masks::RT_STORE_BAD),
+        field_color: TH_FIELD_COLOR,
+        runtime_field_color: d(super::RT_FIELD_COLOR),
         heap_base: TH_HEAP_BASE,
         runtime_heap_base: d(super::RT_HEAP_BASE),
         stack: TH_STACK,
