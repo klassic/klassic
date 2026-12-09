@@ -340,8 +340,17 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let clear_stage = a.create_text_label();
     a.cmp_reg_imm8(R::V0, OLD_SCAN_STAGE);
     a.jcc_label(C::NotEqual, clear_stage);
-    super::old_reuse::step(a, l, top);
-    walk_old_page(a, l, top);
+    // The page walk forms dead runs (`old_runs.rs`) before the extent
+    // preparation reads the directory. With physical discard no run is
+    // formed, and the preparation comes first: an extent it faults in is
+    // discarded again by the walk and stage 8.
+    if l.discard_payload.is_some() {
+        super::old_reuse::step(a, l, top);
+        walk_old_page(a, l, top);
+    } else {
+        walk_old_page(a, l, top);
+        super::old_reuse::step(a, l, top);
+    }
     super::mark_bits::retire_trace(a, g);
     a.jmp_label(next_stage);
     a.bind_text_label(clear_stage);

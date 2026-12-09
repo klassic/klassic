@@ -45,6 +45,8 @@ mod old_holes;
 mod old_inbound;
 mod old_lab;
 mod old_reuse;
+mod old_runs;
+mod old_window;
 mod pace;
 mod page_help;
 mod pause;

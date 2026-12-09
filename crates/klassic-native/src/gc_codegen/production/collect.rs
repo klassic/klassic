@@ -159,6 +159,15 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     super::reclaim::reset_old_candidate(a, true);
     super::store_rt_imm(a, super::sparse_old::FREE, 0);
+    // The sparse list names pages of the half this flip leaves. Forget it
+    // unless reclamation still indexes it: the page walk treats a listed
+    // page as owned by the list (`sparse_old::listed_page`).
+    let retiring = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::RETIRED));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, retiring);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::LEN), R::V0);
+    a.bind_text_label(retiring);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
@@ -348,6 +357,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V6, R::V7, R::V8, R::V9] {
         a.push_reg(reg);
     }
+    super::old_window::open(a, l);
     super::root_window::open(a, g);
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
@@ -504,6 +514,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, g, resume.filter(|_| bounded));
     super::sparse_old::retire(a, g);
+    super::old_window::close(a, l);
     // Every copy of the phase is placed: note any that used the reserve.
     super::reserve::record_use(a, g);
     // The scan consumed the previous remembered set.

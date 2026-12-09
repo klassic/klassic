@@ -676,6 +676,30 @@ One `latency-stall-burst` run with `--gc-log-format=json` reports 52 collections
 
 Avoiding these full collections therefore needs, within the two-half Old layout: an Old mark that starts early enough to finish while one round's dead tree is still a minority of the half; reuse of whole runs of dead Old pages by promotion (the bump allocator taking a run instead of the frontier, cut at object starts, with a dead object that crosses a cut truncated or covered by a filler); a scan list for those promotions below the Cheney frontier that is not bounded at 128 entries (`old_holes.rs`); and dropping the remembered slots in a run before it is reused (the slot bitmap `rbits` shows whether any remain). These are the next steps for G04, G10 and G12.
 
+## Update 2026-12-09: dead Old page runs and promotion windows
+
+The first of the steps listed above is in place for the direct backends (`old_runs.rs`, `old_window.rs`). The Old page walk of a reclamation job that rebuilds the extent pool now does three more things:
+
+- It makes every unmarked pointer object on a walked page RawBytes (`old_neutralized`), so no dead object can later read through a field into reused space.
+- It joins consecutive pages without a marked header into a run, cut at published object starts. It ends a run at an open promotion window, at a page of the sparse list or the open relocation set, and at a remembered slot (`rbits`; `old_runs_rejected`). A run made only of dead large RawBytes is left to the existing extent path.
+- It rewrites the run as a head filler, a page-aligned core and a tail filler, drops the inbound entries of the core's pages, and tags the core in the large-extent directory with a new run bit. `old_reuse::step` then zeroes it and offers it like a dead large extent (`old_runs_formed`, `old_run_bytes`).
+
+The opening pause of a plain Young relocation takes the last run-derived extent of the pool as a promotion window. The worker bump-allocates its promotions there before its Old buffer or the frontier, the Cheney pass scans the window like the promoted range, and the finish turns the unused rest into a filler, which returns to the pool when it is still wider than a page (`old_windows_opened`, `old_window_promoted_bytes`, `old_windows_returned`). A copy of a pointer object into the window is not put on the 128-entry hole list, so that bound no longer applies to these promotions.
+
+A bug found on the way: a full flip left the sparse page list (`old_sparse_pages`) in place. Its entries named pages of the half being left, and after the next flip they named live space again. The walk treated such a page as owned by the list and cut a run in the middle of a dead large string; promotions then overwrote the string's tail. The flip now empties the list unless reclamation still indexes it (`collect.rs`). `large_object_churn_reuses_runs_below_max` had failed in about 5% of runs before this fix and in none of 500 runs after it.
+
+Measured on the same 4-core host, three interleaved runs per side:
+
+| workload | | previous HEAD | runs and windows |
+|---|---|---:|---:|
+| `latency-old-pressure` | promoted into windows | 0 | 61-64 MB per run |
+| | collections / full | 95 / 0 | 93 / 0 |
+| | max pause | 58 us-3.3 ms | 77-149 us |
+| `latency-stall-burst` | full collections | 11 | 11 |
+| | total stall | 0.49-0.56 s | 0.48-0.67 s |
+
+In `latency-old-pressure` about 62 MB of each run's promotions now land in dead space below the frontier. `latency-stall-burst` does not change: its Old marks complete in mark jobs, which keep the pool of the last flip and therefore form no runs (`old_runs_formed=0`), so its full collections remain. The remaining steps are runs formed by mark jobs when the pool is empty, and an earlier Old mark start. All four latency workloads gave their expected output under `--gc-verify` (5 runs each).
+
 ## Update 2026-12-09: 1,024 promotion stripes and a third collector thread
 
 Sampling every thread's program counter during `latency-stall-burst` (gdb attaches, about 90 samples per thread) put 15-25% of each collector thread's and some of the mutator's samples in `sched_yield`, called from the retry loop of the promotion stripe lock (`copy.rs`, `promotion_lock_address`). The stripe is chosen by `(address >> 4) ^ (address >> 17)`, and with 64 stripes concurrent promoters collided often enough that each collision cost a yield. `Runtime::promote_locks` now has 1,024 stripes (`runtime::PROMOTE_LOCKS`), which halved those samples.

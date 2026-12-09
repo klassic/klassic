@@ -176,6 +176,24 @@ pub(super) struct Runtime {
     /// object (`reclaim_old.rs`).
     pub(super) old_page_walks: u64,
     pub(super) old_dead_pages: u64,
+    /// Dead Old page runs (`old_runs.rs`).
+    pub(super) old_run_first: u64,
+    pub(super) old_run_s: u64,
+    pub(super) old_run_e: u64,
+    /// A page start the next run must end at, or 0 (`old_runs::close`).
+    pub(super) old_run_clip: u64,
+    pub(super) old_runs_formed: u64,
+    pub(super) old_run_bytes: u64,
+    pub(super) old_runs_rejected: u64,
+    pub(super) old_neutralized: u64,
+    /// The promotion window (`old_window.rs`).
+    pub(super) old_window_base: u64,
+    pub(super) old_window_top: u64,
+    pub(super) old_window_end: u64,
+    pub(super) old_window_scan: u64,
+    pub(super) old_windows_opened: u64,
+    pub(super) old_window_promoted_bytes: u64,
+    pub(super) old_windows_returned: u64,
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.
