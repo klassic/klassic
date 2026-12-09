@@ -15,8 +15,8 @@
 //! a reserved slot's descriptor and the result of any forwarding claim.
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
-    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
-    RT_CS_SKIPS, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
+    RT_CS_PAGE, RT_CS_RESUME, RT_CS_SKIPS, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP,
+    RT_PAGES, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
     copy::{DESCRIPTOR, HEADER, load_copy_low},
     d,
     fields::{field_offset, forward_field, young_field_offset},
