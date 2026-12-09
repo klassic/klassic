@@ -666,3 +666,12 @@ The reclamation steps that zeroed the evacuated Young space (115-120 ms of the 0
 | wall | 2.4-2.8 s | 2.3-2.5 s |
 
 The stall falls by about 150 ms on average, the zeroing share measured above; the longest single stall does not change, because it is the open phase's Cheney scan. `docs/gc/repro/pause-bench.sh 3` gives the same output and pause counts as before for every workload. In `latency-old-pressure` two of the three runs with the change had a quantum above 1 ms (up to 5.8 ms) and the three before it none; in thirteen further runs of each build only one quantum went above 1 ms, also with the change (4.2 ms; the worst otherwise 105 us after, 222 us before). A bound page is zeroed in a few microseconds, so preemption of the assisting thread (see the previous sections) is the likelier cause, but the samples are too few to exclude the change.
+
+## Update 2026-12-09: what avoiding the full collections requires
+
+One `latency-stall-burst` run with `--gc-log-format=json` reports 52 collections, 11 of them full, 20 completed Old marks, 433 MB of promoted bytes into a 64 MiB Old half, `old_page_candidates=0` and `old_sparse_cycles=0`. Two limits make the sparse page moves irrelevant here:
+
+- The Old page walk (`reclaim_old.rs`) runs only in the reclamation job of a plain Young flip that adopted a validated Old mark. In this workload each Old mark completes shortly before Old is full, so the next flip is a full collection and the walk never starts.
+- Even when it runs, one sparse move retires at most 16 pages (2 MiB) per Old mark, against about 60 MiB of dead tree per round.
+
+Avoiding these full collections therefore needs, within the two-half Old layout: an Old mark that starts early enough to finish while one round's dead tree is still a minority of the half; reuse of whole runs of dead Old pages by promotion (the bump allocator taking a run instead of the frontier, cut at object starts, with a dead object that crosses a cut truncated or covered by a filler); a scan list for those promotions below the Cheney frontier that is not bounded at 128 entries (`old_holes.rs`); and dropping the remembered slots in a run before it is reused (the slot bitmap `rbits` shows whether any remain). These are the next steps for G04, G10 and G12.
