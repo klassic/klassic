@@ -2420,12 +2420,12 @@ fn en_build_match_shaped(
     span: Span,
     hints: &mut Vec<ConcreteEnumShape>,
 ) -> Expr {
-    let scrut = en_fresh(counter, "scrut");
+    let (scrut, decl) = en_scrutinee(counter, scrutinee, &arms, span);
     let mut chain = en_call("__match_fail", Vec::new(), span);
     for arm in arms.into_iter().rev() {
         chain = en_build_arm_shaped(shape, &scrut, arm, chain, span, hints);
     }
-    en_block(vec![en_vardecl(&scrut, scrutinee, span), chain], span)
+    en_block(decl.into_iter().chain([chain]).collect(), span)
 }
 
 fn en_build_arm_shaped(
@@ -3129,12 +3129,51 @@ fn en_build_match(
     arms: Vec<MatchArm>,
     span: Span,
 ) -> Expr {
-    let scrut = en_fresh(counter, "scrut");
+    let (scrut, decl) = en_scrutinee(counter, scrutinee, &arms, span);
     let mut chain = en_call("__match_fail", Vec::new(), span);
     for arm in arms.into_iter().rev() {
         chain = en_build_arm(variants, &scrut, arm, chain, span);
     }
-    en_block(vec![en_vardecl(&scrut, scrutinee, span), chain], span)
+    en_block(decl.into_iter().chain([chain]).collect(), span)
+}
+
+/// The name the arms test and destructure, and the binding that holds it.
+/// A scrutinee that is already a plain identifier is read in place: a
+/// fresh binding would only add a frame slot (and, for a heap value, a
+/// RootCell push, store and pop). That is only equivalent when nothing
+/// can change what the identifier denotes between the arms' reads: no arm
+/// has a guard (the only code that runs before a later arm's test), and
+/// no pattern binds the same name (the binds of one arm read the subject
+/// after earlier binds of that arm).
+fn en_scrutinee(
+    counter: &mut usize,
+    scrutinee: Expr,
+    arms: &[MatchArm],
+    span: Span,
+) -> (String, Option<Expr>) {
+    if let Expr::Identifier { name, .. } = &scrutinee
+        && arms
+            .iter()
+            .all(|arm| arm.guard.is_none() && !en_pattern_binds_name(&arm.pattern, name))
+    {
+        return (name.clone(), None);
+    }
+    let scrut = en_fresh(counter, "scrut");
+    let decl = en_vardecl(&scrut, scrutinee, span);
+    (scrut, Some(decl))
+}
+
+fn en_pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
+    match pattern {
+        Pattern::Variable { name: bound, .. } => bound == name,
+        Pattern::Constructor { args, .. } => {
+            args.iter().any(|arg| en_pattern_binds_name(arg, name))
+        }
+        Pattern::Wildcard { .. }
+        | Pattern::LiteralInt { .. }
+        | Pattern::LiteralString { .. }
+        | Pattern::LiteralBool { .. } => false,
+    }
 }
 
 fn en_build_arm(
