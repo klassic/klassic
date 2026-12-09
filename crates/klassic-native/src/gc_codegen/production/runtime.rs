@@ -155,6 +155,10 @@ pub(super) struct Runtime {
     pub(super) weak_relocation_yields: u64,
     pub(super) weak_mark_epoch: u64,
     pub(super) weak_write_lock: u64,
+    /// Entries the table's chunks hold, and each chunk's address: chunk 0
+    /// is `weak` below, later ones are mapped as the table grows.
+    pub(super) weak_capacity: u64,
+    pub(super) weak_chunks: [u64; weak::WEAK_CHUNKS],
     /// Double-buffered remembered sets (G07): byte offset (from the
     /// runtime block) of the *current* set, entries still unconsumed in
     /// the *previous* set (non-zero only inside a pause), and counters.
@@ -601,8 +605,8 @@ pub(super) struct Runtime {
     /// Registry gate wake words: the waiter holding ticket `t` sleeps on
     /// slot `t % GATE_SLOTS`, so a release wakes only the next holder.
     pub(super) gate_slots: [u64; threads::GATE_SLOTS as usize],
-    /// The weak table, last: it is large and a program without weak
-    /// handles never touches it.
+    /// The weak table's first chunk, last: it is large and a program
+    /// without weak handles never touches it.
     pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
     /// Delayed uncommit and the committed heap size (`uncommit.rs`). After
     /// the weak table, so every earlier field keeps its offset.

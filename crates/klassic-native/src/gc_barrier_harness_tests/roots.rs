@@ -183,6 +183,113 @@ fn helpers_scale_with_backlog_and_park_when_idle() {
 }
 
 #[test]
+fn the_weak_table_grows_by_chunks_and_reports_full_at_its_bound() {
+    use crate::portable_asm::Reg as R;
+    const CHUNK: u64 = 4096;
+    const CHUNKS: u64 = 64;
+    const DEAD_FIRST: u32 = 10;
+    const DEAD_LATE: u32 = 11;
+    const LATE: u32 = 12;
+
+    fn dead_handle(h: &mut H<'_>, slot: u32) {
+        h.alloc(2, 16, C);
+        h.value(Src::Raw(C));
+        h.g.call_label(h.l.weak_new);
+        h.keep(slot);
+    }
+
+    fn report_alive(h: &mut H<'_>, name: &str, slot: u32) {
+        h.report(name, |h| {
+            h.value(Src::Raw(slot));
+            h.g.call_label(h.l.weak_alive);
+        });
+    }
+
+    // Mode 0: past the first chunk, handles in both chunks keep or lose
+    // their referents across relocation. Mode 1: the table fills every
+    // chunk and then reports itself full.
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        dead_handle(&mut h, DEAD_FIRST);
+        let handles = if mode == 0 {
+            CHUNK + 10
+        } else {
+            CHUNK * CHUNKS - 1
+        };
+        h.repeat(handles, |h| {
+            h.value(Src::Root(A));
+            h.g.call_label(h.l.weak_new);
+            h.keep(LATE);
+        });
+        h.report_counter("capacity", Counter::WeakCapacity);
+        h.report("late_index", |h| {
+            h.value(Src::Raw(LATE));
+            h.g.shl_reg_imm8(R::V0, 32);
+            h.g.shr_reg_imm8(R::V0, 32);
+        });
+        if mode == 1 {
+            h.report("over_bound", |h| {
+                h.value(Src::Root(A));
+                h.g.call_label(h.l.weak_new);
+            });
+            h.report_counter("capacity_at_bound", Counter::WeakCapacity);
+            report_alive(&mut h, "last_alive", LATE);
+            return;
+        }
+        dead_handle(&mut h, DEAD_LATE);
+        h.gc_until(1);
+        h.settle();
+        h.gc_until(2);
+        h.settle();
+        report_alive(&mut h, "late_alive", LATE);
+        report_alive(&mut h, "dead_first_alive", DEAD_FIRST);
+        report_alive(&mut h, "dead_late_alive", DEAD_LATE);
+        h.report("late_get_is_root", |h| {
+            h.value(Src::Raw(LATE));
+            h.g.call_label(h.l.weak_get);
+            h.keep(B_RAW);
+            h.value(Src::Root(A));
+            h.g.mov_reg_reg(R::V1, R::V0);
+            h.value(Src::Raw(B_RAW));
+            h.g.cmp_reg_reg(R::V0, R::V1);
+            h.g.mov_imm64(R::V0, 0);
+            let differ = h.g.create_text_label();
+            h.g.jcc_label(crate::portable_asm::Condition::NotEqual, differ);
+            h.g.mov_imm64(R::V0, 1);
+            h.g.bind_text_label(differ);
+        });
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    let output = run(probe, 0, false);
+    let text = output.text();
+    assert_eq!(output.get("capacity"), 2 * CHUNK as i64, "{text}");
+    assert_eq!(output.get("late_index"), CHUNK as i64 + 10, "{text}");
+    assert_eq!(output.get("late_alive"), 1, "{text}");
+    assert_eq!(output.get("dead_first_alive"), 0, "{text}");
+    assert_eq!(output.get("dead_late_alive"), 0, "{text}");
+    assert_eq!(output.get("late_get_is_root"), 1, "{text}");
+    assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+
+    let output = run(probe, 1, false);
+    let text = output.text();
+    assert_eq!(output.get("capacity"), (CHUNK * CHUNKS) as i64, "{text}");
+    assert_eq!(
+        output.get("late_index"),
+        (CHUNK * CHUNKS - 1) as i64,
+        "{text}"
+    );
+    assert_eq!(output.get("over_bound"), -1, "{text}");
+    assert_eq!(
+        output.get("capacity_at_bound"),
+        (CHUNK * CHUNKS) as i64,
+        "{text}"
+    );
+    assert_eq!(output.get("last_alive"), 1, "{text}");
+}
+
+#[test]
 fn admission_control_reports_live_set_beyond_the_bound() {
     use crate::gc_codegen::production::HeapGeometry;
 

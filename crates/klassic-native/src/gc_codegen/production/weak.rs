@@ -1,7 +1,12 @@
 //! Runtime weak handles of `--gc=generational` (G14).
 //!
-//! `Runtime::weak` is a table of `WEAK_ENTRIES` entries, each the payload
-//! address of a heap object (0: vacant) and a generation. A handle is the
+//! The weak table is a list of chunks of `WEAK_ENTRIES` entries, each the
+//! payload address of a heap object (0: vacant) and a generation. Chunk 0
+//! is `Runtime::weak`; when every entry is in use, `weak_new` maps the
+//! next chunk under the table's write lock (G14 step 6.1), up to
+//! `WEAK_CHUNKS` chunks, and only then reports the table full. Chunks are
+//! never unmapped, so an entry's address stays valid once a handle names
+//! it. A handle is the
 //! entry's index with the generation it had when the handle was made in
 //! the upper half. Clearing an entry bumps the generation and links the
 //! vacant entry into a free list. Allocation pops that list before extending
@@ -35,8 +40,16 @@ use super::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-/// Entries of the weak table.
+/// Entries of one chunk of the weak table.
 pub(super) const WEAK_ENTRIES: usize = 4096;
+const CHUNK_SHIFT: u8 = 12;
+const _: () = assert!(WEAK_ENTRIES == 1 << CHUNK_SHIFT);
+/// Chunks at most: 262144 entries.
+pub(super) const WEAK_CHUNKS: usize = 64;
+const CHUNK_BYTES: u64 = (WEAK_ENTRIES * WEAK_WORDS * 8) as u64;
+const CAPACITY: usize = offset_of!(super::Runtime, weak_capacity);
+const CHUNKS: usize = offset_of!(super::Runtime, weak_chunks);
+pub(super) const CAPACITY_COUNTER: usize = CAPACITY;
 /// Words per entry: the referent's payload address and the generation. The
 /// high 32 bits of the generation word hold a live entry's validated mark
 /// epoch or a free entry's one-based next index.
@@ -59,12 +72,24 @@ pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, SWEEP_CURSOR, 0);
 }
 
+/// At startup (V3 = runtime): chunk 0 is the runtime's own table.
+/// Clobbers V0.
+pub(super) fn startup<E: PortableAsm>(a: &mut E) {
+    super::lea_rt(a, R::V0, RT_WEAK);
+    a.store_ptr_disp32(R::V3, d(CHUNKS), R::V0);
+    super::store_rt_imm(a, CAPACITY, WEAK_ENTRIES as u64);
+}
+
 /// `entry = address of entry `index`` (`index` is clobbered).
 fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
+    a.mov_reg_reg(entry, index);
+    a.shr_reg_imm8(entry, CHUNK_SHIFT);
+    a.shl_reg_imm8(entry, 3);
+    a.add_reg_reg(entry, R::V3);
+    a.load_ptr_disp32(entry, entry, d(CHUNKS));
+    a.and_reg_imm32(index, WEAK_ENTRIES as i32 - 1);
     a.shl_reg_imm8(index, 4);
-    a.mov_reg_reg(entry, R::V3);
     a.add_reg_reg(entry, index);
-    a.add_reg_imm32(entry, d(RT_WEAK));
 }
 
 /// The entry at `entry` (index V10) loses its referent and its handles.
@@ -306,6 +331,8 @@ pub(super) fn emit_weak<E: PortableAsm>(
     let append = a.create_text_label();
     let take = a.create_text_label();
     let full = a.create_text_label();
+    let room = a.create_text_label();
+    let unmapped = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(l.weak_new);
     push_all(a, &saved);
@@ -334,8 +361,33 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.jmp_label(take);
     a.bind_text_label(append);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_LEN));
-    a.cmp_reg_imm32(R::V1, WEAK_ENTRIES as i32);
+    a.load_ptr_disp32(R::V2, R::V3, d(CAPACITY));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, room);
+    // Every entry is in use: map the next chunk, if there is one.
+    a.cmp_reg_imm32(R::V2, (WEAK_ENTRIES * WEAK_CHUNKS) as i32);
     a.jcc_label(C::AboveOrEqual, full);
+    a.push_reg(R::V0);
+    let kept = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+    push_all(a, &kept);
+    a.mov_imm64(R::V7, CHUNK_BYTES);
+    a.call_label(l.map);
+    pop_all(a, &kept);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, unmapped);
+    a.mov_reg_reg(R::V6, R::V2);
+    a.shr_reg_imm8(R::V6, CHUNK_SHIFT);
+    a.shl_reg_imm8(R::V6, 3);
+    a.add_reg_reg(R::V6, R::V3);
+    a.store_ptr_disp32(R::V6, d(CHUNKS), R::V0);
+    a.add_reg_imm32(R::V2, WEAK_ENTRIES as i32);
+    a.store_ptr_disp32(R::V3, d(CAPACITY), R::V2);
+    a.pop_reg(R::V0);
+    a.jmp_label(room);
+    a.bind_text_label(unmapped);
+    a.pop_reg(R::V0);
+    a.jmp_label(full);
+    a.bind_text_label(room);
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, 1);
     a.store_ptr_disp32(R::V3, d(RT_WEAK_LEN), R::V2);

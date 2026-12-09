@@ -55,6 +55,7 @@ pub(crate) enum Counter {
     WorkerScanned,
     Healed,
     WeakCleared,
+    WeakCapacity,
     DiscardedDeadOldBytes,
     OldCandidatePage,
     OldCandidateLiveBytes,
@@ -126,6 +127,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::WorkerScanned => RT_WORKER_SCANNED,
         Counter::Healed => super::RT_HEALED,
         Counter::WeakCleared => super::RT_WEAK_CLEARED,
+        Counter::WeakCapacity => super::weak::CAPACITY_COUNTER,
         Counter::DiscardedDeadOldBytes => {
             std::mem::offset_of!(super::Runtime, discarded_dead_old_bytes)
         }
