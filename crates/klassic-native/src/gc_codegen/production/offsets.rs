@@ -89,6 +89,7 @@ pub(super) const RT_RC_PACE: usize = offset_of!(Runtime, rc_pace);
 pub(super) const RT_CB_PAGE: usize = offset_of!(Runtime, cb_page);
 pub(super) const RT_CB_OFF: usize = offset_of!(Runtime, cb_off);
 pub(super) const RT_PROGRESS: usize = offset_of!(Runtime, progress);
+pub(super) const RT_CS_SKIPS: usize = offset_of!(Runtime, cs_skips);
 pub(super) const RT_W_PAGE: usize = offset_of!(Runtime, w_page);
 pub(super) const RT_W_TOP: usize = offset_of!(Runtime, w_top);
 pub(super) const RT_W_LIMIT: usize = offset_of!(Runtime, w_limit);

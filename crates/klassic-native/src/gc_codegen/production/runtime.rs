@@ -374,6 +374,8 @@ pub(super) struct Runtime {
     pub(super) cb_page: u64,
     pub(super) cb_off: u64,
     pub(super) progress: u64,
+    /// Fully scanned Young pages the Cheney pass stepped over (`scan.rs`).
+    pub(super) cs_skips: u64,
     pub(super) w_page: u64,
     pub(super) w_top: u64,
     pub(super) w_limit: u64,

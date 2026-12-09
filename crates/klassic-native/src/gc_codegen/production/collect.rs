@@ -511,8 +511,11 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     a.bind_text_label(l.finish);
-    let bounded = l.mutators.is_some();
-    let resume = (bounded || l.worker.is_some()).then(|| a.create_text_label());
+    // With a worker, or with other mutators to publish copies, the closing
+    // pass is budgeted and hands any remainder back (step 8b): a single
+    // mutator with a worker no longer runs an unbounded closing pass.
+    let bounded = l.mutators.is_some() || l.worker.is_some();
+    let resume = bounded.then(|| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, closed);

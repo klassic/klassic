@@ -16,7 +16,7 @@
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
     RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
-    RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
+    RT_CS_SKIPS, RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
     copy::{DESCRIPTOR, HEADER, load_copy_low},
     d,
     fields::{field_offset, forward_field, young_field_offset},
@@ -104,6 +104,34 @@ pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
     a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V9);
     a.mov_imm64(R::V9, 1);
     a.store_ptr_disp32(R::V3, d(RT_PROGRESS), R::V9);
+}
+
+/// Fully scanned pages one budget unit covers when a pass steps over them.
+const PAGES_PER_BUDGET_UNIT: i32 = 32;
+
+/// Step over a fully scanned page: charge one budget unit for every
+/// `PAGES_PER_BUDGET_UNIT` pages, without recording progress. A pass that
+/// copies something rewinds both chains, so without this charge a budgeted
+/// closing pass could walk every to-space page once per object it copies:
+/// O(budget x pages). With it, page steps are at most
+/// `PAGES_PER_BUDGET_UNIT` times the budget. A pass that finds nothing
+/// costs at most 2 x 1024 / 32 = 64 units (a Young semispace has at most
+/// 1024 pages), well inside the closing budget, so the closing pass still
+/// completes. Clobbers V9.
+fn charge_skip<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
+    let free = a.create_text_label();
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_CS_SKIPS));
+    a.add_reg_imm32(R::V9, 1);
+    a.store_ptr_disp32(R::V3, d(RT_CS_SKIPS), R::V9);
+    a.and_reg_imm32(R::V9, PAGES_PER_BUDGET_UNIT - 1);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::NotEqual, free);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_BUDGET));
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, paused);
+    a.sub_reg_imm8(R::V9, 1);
+    a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V9);
+    a.bind_text_label(free);
 }
 
 /// Charge one unit for each block after the first. The object's initial
@@ -211,6 +239,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_CS_PAGE), R::V0);
+    charge_skip(a, paused);
     a.jmp_label(a_page);
     a.bind_text_label(a_in);
     a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
@@ -247,6 +276,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CB_PAGE));
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_CB_PAGE), R::V0);
+    charge_skip(a, paused);
     a.jmp_label(b_page);
     a.bind_text_label(b_in);
     a.store_ptr_disp32(R::V3, d(RT_CB_OFF), R::V1);
