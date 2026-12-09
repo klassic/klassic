@@ -581,6 +581,15 @@ fn promote_copy<E: PortableAsm>(
         a.jmp_label(reserved);
         a.bind_text_label(bump_allocate);
     }
+    // A GC worker fills its own Old buffer; a mutator reserves each copy.
+    let lab = match c.kind {
+        CopierKind::Worker => Some(super::old_lab::WORKER),
+        CopierKind::YoungHelper | CopierKind::OldHelper => Some(super::old_lab::AUX),
+        CopierKind::Mutator => None,
+    };
+    if let (Some(lab), true) = (lab, concurrent) {
+        super::old_lab::alloc(a, g, lab, l.discard_payload.is_some(), reserved);
+    }
     let retry = a.create_text_label();
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));

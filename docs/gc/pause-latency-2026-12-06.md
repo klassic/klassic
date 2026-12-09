@@ -636,3 +636,18 @@ Three changes that let more threads do that copy were measured with interleaved 
 With claims in full collections the helpers took only about 30% of the Old range (75-85 MB of about 275 MB per run). The stalled mutator held the collector lock for most of the phase, and the extra claimers added about 2 s of CPU per run, about 0.5 s of it on the mutator thread, without shortening the phase. The mutator exhausts its half of the 32 MiB semispace in a few milliseconds of `churn`, while a full collection needs tens of milliseconds to copy the tree, so no assist schedule can hide it.
 
 The way out within the current layout is not to copy the dead trees' pages at all. The Old page walk after a validated mark does not offer pages with no marked object as relocation candidates. Offering them (tried, not kept) does not help either: the tree's 48-byte nodes cross the 128 KiB page boundaries, so `sparse_old::recyclable` rejects nearly every dead page and the candidate stays a diagnostic entry. This is the policy limit recorded under G04 (a page whose first or last object crosses the boundary waits for a full collection) and G10 (only dead RawBytes become reusable extents). Reclaiming runs of dead pointer-object pages without a full collection, including dropping their stale remembered slots, is the step that would remove this stall.
+
+## Update 2026-12-09: Old promotion buffers let the workers help full collections
+
+A cycle-count breakdown of one worker promotion in a full collection put the stripe lock at about 58 ticks, the payload copy at 61, the object-start bit at 75, the forwarding CAS at 48, the mark preservation at 46 and the state publish at 28: most of the cost is shared metadata, which every copier wrote for neighbouring objects at the shared Old frontier. In a full collection each GC worker now fills a private 8 KiB chunk of Old (`old_lab.rs`), so the workers' copies no longer interleave. Plain Young flips keep placing each promotion at the frontier: the sparse page moves of the next Old mark select pages by that layout (the `old_lane` and sparse-move tests failed when Young flips used the buffers too).
+
+The buffers alone do not shorten the stall (0.98 / 0.96 s). They make the reverted `page_help` claims of full collections (the first row of the previous table) pay off: the claimers forward the Old from-half's referents through their own copiers into their own buffers. Interleaved A/B runs against the previous build (8 runs per side for `latency-stall-burst`, 6 for the others; max pause is the largest of the runs and varies widely between runs on both sides):
+
+| workload | stall (base / new) | wall (base / new) | max pause (base / new) |
+|---|---|---|---|
+| `latency-stall-burst` | 0.97 / 0.80 s | 3.37 / 3.39 s | 6.5 / 5.1 ms |
+| `latency-old-pressure` | 0 / 0 s | 4.34 / 4.57 s | 132 / 53 us |
+| `latency-live-burst` | 0 / 0 s | 0.49 / 0.56 s | 3.4 / 5.6 ms |
+| `latency-churn` | 0 / 0 s | 6.18 / 6.34 s | 142 / 154 us |
+
+The remaining stall is still the full collections' copy of the live tree; reclaiming the dead trees' pages without a full collection (previous update) remains the step that would remove it.

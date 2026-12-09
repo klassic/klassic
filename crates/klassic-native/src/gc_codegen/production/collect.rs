@@ -113,6 +113,11 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
         a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
+        // So are their Old buffers: a chunk left open would lie below
+        // this phase's Old scan frontier (`old_lab.rs`).
+        for lab in super::old_lab::LABS {
+            super::old_lab::close(a, g, lab, l.discard_payload.is_some());
+        }
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
@@ -468,6 +473,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.jcc_label(C::NotEqual, closed);
         // A page the second worker claimed may still be scanning.
         super::page_help::if_inflight(a, closed);
+        // Every Old buffer is closed, so its chunk is scanned whole.
+        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), closed);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).

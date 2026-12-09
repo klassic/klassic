@@ -230,6 +230,12 @@ pub(super) struct Runtime {
     pub(super) page_help_dirty: u64,
     pub(super) page_help_pages: u64,
     pub(super) pad_after_page_help: [u64; 8],
+    /// The workers' Old promotion buffers (`old_lab.rs`), each on its own
+    /// cache lines.
+    pub(super) old_lab_worker: OldLab,
+    pub(super) pad_after_worker_lab: [u64; 8],
+    pub(super) old_lab_aux: OldLab,
+    pub(super) pad_after_aux_lab: [u64; 8],
     pub(super) remset_helper_kept: u64,
     pub(super) remset_helper_dropped: u64,
     pub(super) remset_flips: u64,
@@ -534,6 +540,14 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+}
+
+/// One worker's Old promotion buffer (`old_lab.rs`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct OldLab {
+    pub(super) top: u64,
+    pub(super) end: u64,
 }
 
 /// One claimer's state in `page_help.rs`.

@@ -343,6 +343,8 @@ fn scan_old_object<E: PortableAsm>(
     if let Some(relax) = relax {
         let ready = a.create_text_label();
         let pending = a.create_text_label();
+        let check = a.create_text_label();
+        a.bind_text_label(check);
         // A reservation is not traversable until its descriptor exists
         // and an attempted promotion has resolved its forwarding race.
         a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
@@ -360,6 +362,8 @@ fn scan_old_object<E: PortableAsm>(
         a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
         a.jcc_label(C::Equal, ready);
         a.bind_text_label(pending);
+        // A worker's Old buffer tail: close it and look again (`old_lab.rs`).
+        super::old_lab::waiting_at(a, l, s.cursor, check);
         a.call_label(relax);
         a.jmp_label(paused);
         a.bind_text_label(ready);

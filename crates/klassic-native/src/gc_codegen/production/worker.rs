@@ -635,6 +635,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     // until it changes or the park times out (a bump in between makes
     // park return at once).
     a.bind_text_label(parked);
+    // Close the Old buffer before parking: nothing fills it meanwhile.
+    super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
     a.load_ptr_disp32(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
     lea_rt(a, R::V7, RT_WORK_SEQ);
