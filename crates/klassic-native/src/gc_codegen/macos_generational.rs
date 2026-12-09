@@ -587,6 +587,9 @@ fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {
     asm.ret();
 }
 
+/// `yield` hints a Mach-O lock waiter spins through before it sleeps.
+const LOCK_SPINS: u64 = 256;
+
 fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
     // park(sequence, expected): return promptly if the work sequence has
     // already changed. No wake syscall is needed on the mutator path.
@@ -619,14 +622,26 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
         Reg::X12,
         Reg::X16,
     ];
-    // Lock waiters yield on Mach-O (no address wait yet).
+    // Lock waiters on Mach-O have no address wait yet. They spin briefly
+    // with the `yield` hint, which covers an ordinary lock hold, and then
+    // sleep for a microsecond. `sched_yield` is not used: on Darwin it
+    // depresses the caller's priority for a whole scheduling quantum, so
+    // a mutator that waited for the worker's lock once lost about 10 ms.
     asm.bind(hooks.lock_wait);
     asm.bind(hooks.relax);
     asm.push_frame_record();
     for reg in caller_saved {
         asm.push(reg);
     }
-    asm.call_import(ImportSymbol::SchedYield);
+    let spin = asm.new_label();
+    asm.mov_imm64(Reg::X0, LOCK_SPINS);
+    asm.bind(spin);
+    asm.word(0xd503_203f); // yield
+    asm.sub_reg_imm(Reg::X0, Reg::X0, 1);
+    asm.cmp_imm(Reg::X0, 0);
+    asm.branch(spin, BranchKind::Conditional(Cond::Ne));
+    asm.mov_imm64(Reg::X0, 1);
+    asm.call_import(ImportSymbol::Usleep);
     for reg in caller_saved.into_iter().rev() {
         asm.pop(reg);
     }
