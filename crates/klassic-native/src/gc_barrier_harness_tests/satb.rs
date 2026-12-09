@@ -1118,13 +1118,26 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             assert_eq!(output.get("full"), 0);
             let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
             assert_eq!(output.get("indexed"), cycles, "{}", output.text());
-            assert_eq!(output.get("indexed_slots"), slots, "{}", output.text());
+            // Without payload discarding, the walk forms a dead run of the
+            // dead holder's two whole pages (`old_runs::close`), which
+            // retires them and with them the dead holder's slot.
+            let slots = if mode == 2 || discard {
+                slots
+            } else {
+                slots - 1
+            };
+            assert_eq!(
+                output.get("indexed_slots"),
+                slots,
+                "mode {mode} discard {discard}: {}",
+                output.text()
+            );
             if mode == 3 {
                 assert_ne!(output.get("second_before"), output.get("second_after"));
                 assert_eq!(output.get("second_edge"), 1);
                 assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
                 assert_eq!(output.get("second_indexed"), 2);
-                assert_eq!(output.get("second_indexed_slots"), 4);
+                assert_eq!(output.get("second_indexed_slots"), slots + 1);
                 assert_eq!(output.get("full_edge"), 1);
             }
             if mode == 4 {

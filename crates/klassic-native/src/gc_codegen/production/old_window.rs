@@ -65,6 +65,17 @@ fn find<E: PortableAsm>(
         a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
+        // A window drops the sparse plan (`reset_old_candidate`): a plan
+        // already selected, or one the walk after a completed mark is to
+        // select (`MARK_VALID`, kept like `sparse_old::open` keeps it),
+        // goes first. A flip the window keeps from becoming full opens it
+        // anyway (`collect.rs`).
+        a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_VALID));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
     }
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);

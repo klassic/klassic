@@ -47,7 +47,10 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         h.report_counter("wraps_start", Counter::EpochWraps);
         h.alloc(2, 2 * PAGE - HEADER, HOLDER);
         h.root(HOLDER);
-        h.alloc(2, 2 * PAGE - HEADER, DEAD_HOLDER);
+        // One page: two whole dead pages would form a dead run, and
+        // retiring them under the epoch stress wraps the incarnation,
+        // which saturates every inbound row, SOURCE's included.
+        h.alloc(2, PAGE - HEADER, DEAD_HOLDER);
         h.alloc(2, 16, SOURCE);
         h.root(SOURCE);
         h.store(Src::Root(HOLDER), 0, Src::Root(SOURCE), true);
