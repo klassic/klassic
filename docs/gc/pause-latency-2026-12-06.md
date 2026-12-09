@@ -608,3 +608,13 @@ The size of the heap decides the stall:
 | 512 MiB | 64 MiB | 1 | 0.21 s | 2.3 s |
 
 The live burst (a 17 MiB tree) is larger than the half of a 32 MiB semispace that the mutator keeps for allocation while the phase runs, so the mutator runs out of that half before the Cheney scan finishes. A larger Old alone does not help (256 MiB); a 64 MiB semispace does. The Young/Old split is fixed by the hard max at build time (G10, G12). Sizing Young from a shared pool by demand, as ZGC does, is the change that would remove this stall. Neither zeroing nor scan tuning would.
+
+## Update 2026-12-09: more scanners and lock-free claims do not shorten the stall
+
+On the same 4-core machine, with the stall measured by interleaved A/B runs of `latency-stall-burst` (the baseline now measures 0.9-1.05 s of stall, noisier than the earlier 0.7 s), three changes to the Cheney scan were tried and reverted:
+
+- A third scanner thread (started only with at least four CPUs) that claims pages through its own `page_help` slot: the stall went from 0.92 s to 0.96 s and the wall time from 3.06 s to 3.48 s.
+- Claiming Young scan ranges and pages with a CAS on the frontier word instead of under the collector lock: about 8% slower.
+- Claiming the promoted Old range with a CAS on a private cursor, outside the lock: 1.05 s (baseline) against 1.23 s.
+
+A cycle-count breakdown of the mutator's Cheney work in the stall puts roots at about 8M ticks, the remembered set at 9M, chain A at 200M, chain B at 300M and the promoted Old range at 1.1-1.5G (about 65%); inside the Old range, copying the forwarded children takes about 1.0G and recording Old-to-Young edges 0.18G. The workers use about 2.3 of the 4 cores and sleep 25-45% of the time. The scan is therefore bounded by the copying of one deep tree, not by lock hand-offs, and more claimants only add contention. This matches the earlier finding that the stall follows the Young semispace size.
