@@ -206,3 +206,13 @@ Every stop does O(threads) work plus a constant, except:
 Nothing in a stop grows with the live set, the stack depth or the
 remembered set. The measurements in `latency-report.md` vary the heap,
 the live size and the stack depth one at a time.
+On the 4-CPU container the stop's p99.9 stays between 27 and 75 us
+across all three, with no trend (see its "Flatness" table). The
+development-host run is still to do.
+
+## 7. Status
+
+Step 8b is not done. The completion plan asks for no open hole, and
+4.1 to 4.3 remain. Each is bounded by the 2 GiB heap cap, but not by a
+constant. The empirical tables are flat on the container, but they still
+have to be repeated on the development host.
