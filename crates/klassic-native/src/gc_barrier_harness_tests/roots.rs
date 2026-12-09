@@ -356,8 +356,19 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
         let mut h = H::begin(g);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
         rooted_record(&mut h, B, B_RAW, MAGIC_A);
+        // A record of three pages, allocated in Old: the full collection
+        // moves it as a multi-page object.
+        rooted_record_of(
+            &mut h,
+            3 * crate::gc_abi::HEAP_PAGE_BYTES,
+            C,
+            C_RAW,
+            MAGIC_A,
+        );
         report_id(&mut h, "original", A);
         report_id(&mut h, "same_bytes", B);
+        report_id(&mut h, "large_original", C);
+        h.report("large_address", |h| h.value(Src::Root(C)));
         h.gc_until(1);
         report_id(&mut h, "young_copy", A);
         h.gc_until(2);
@@ -373,6 +384,9 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
         h.report_counter("full_collections", Counter::FullCollections);
         h.report("full_address", |h| h.value(Src::Root(A)));
         report_id(&mut h, "full_copy", A);
+        h.report("large_full_address", |h| h.value(Src::Root(C)));
+        report_id(&mut h, "large_full_copy", C);
+        h.report("large_payload", |h| h.load(Src::Root(C), 1));
     }
 
     let output = run(probe, 0, false);
@@ -385,6 +399,16 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
     assert_eq!(output.get("full_collections"), 1);
     assert_ne!(output.get("promoted_address"), output.get("full_address"));
     assert_eq!(output.get("full_copy"), original);
+    let large = output.get("large_original");
+    assert!(large > 0);
+    assert_ne!(large, original);
+    assert_ne!(large, output.get("same_bytes"));
+    assert_ne!(
+        output.get("large_address"),
+        output.get("large_full_address")
+    );
+    assert_eq!(output.get("large_full_copy"), large);
+    assert_eq!(output.get("large_payload"), MAGIC_A as i64);
 }
 
 #[test]
