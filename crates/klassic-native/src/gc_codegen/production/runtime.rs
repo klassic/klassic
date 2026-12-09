@@ -532,6 +532,14 @@ pub(super) struct Runtime {
     /// The highest promotion age a Young flip may choose (4; the barrier
     /// harness lowers it to promote at the second flip).
     pub(super) promotion_age_cap: u64,
+    /// The relocation director (`director.rs`): the last phase opening,
+    /// the averaged interval between openings and phase duration (ns),
+    /// whether the open phase was predicted late, and how many were.
+    pub(super) director_last_open: u64,
+    pub(super) director_interval: u64,
+    pub(super) director_phase: u64,
+    pub(super) director_late: u64,
+    pub(super) director_late_phases: u64,
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.

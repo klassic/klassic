@@ -232,8 +232,11 @@ fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
 /// pages and promoted bytes) plus a margin. Every scanned page can fill up
 /// to one page with copies while the mutator fills another, hence twice.
 /// The words are read without the lock; a torn reading costs one assist
-/// too many or too few. Clobbers V0, V1, V2.
+/// too many or too few. A phase the director predicted late
+/// (`director.rs`) is behind from its opening. Clobbers V0, V1, V2.
 fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    let behind = a.create_text_label();
+    super::director::assist_if_late(a, behind);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_NEXT_PAGE));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CS_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
@@ -253,6 +256,7 @@ fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::GreaterEqual, target);
+    a.bind_text_label(behind);
 }
 
 /// In `quantum`, no phase open but a reclamation job is: with a live worker

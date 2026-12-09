@@ -21,6 +21,8 @@ pub(crate) enum Counter {
     Collections,
     PromotionAge,
     YoungSurvivedAgeOne,
+    DirectorLate,
+    DirectorLatePhases,
     FullCollections,
     YoungFromBytes,
     Marked,
@@ -125,6 +127,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         }
         Counter::OldCandidatePage => super::reclaim::OLD_CANDIDATE_PAGE,
         Counter::PromotionAge => super::RT_PROMOTION_AGE,
+        Counter::DirectorLate => super::director::LATE,
+        Counter::DirectorLatePhases => super::director::LATE_PHASES,
         Counter::YoungSurvivedAgeOne => super::RT_YOUNG_SURVIVED,
         Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
         Counter::OldSparseIndexedCycles => {
@@ -396,6 +400,18 @@ pub(crate) fn emit_young_survived_age_one<E: PortableAsm>(a: &mut E) {
     // The barrier harness builds at the default geometry.
     a.mov_imm64(R::V0, HeapGeometry::default().young_semi_bytes);
     a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_SURVIVED), R::V0);
+}
+
+/// Give the relocation director averages (ns) as if earlier cycles had
+/// measured them (step 5.2).
+pub(crate) fn emit_director_averages<E: PortableAsm>(a: &mut E, interval: u64, phase: u64) {
+    for (field, value) in [
+        (super::director::INTERVAL, interval),
+        (super::director::PHASE, phase),
+    ] {
+        a.mov_imm64(R::V0, value);
+        a.store_ptr_disp32(R::V3, d(field), R::V0);
+    }
 }
 
 /// Bound the promotion age the next Young flips choose (step 5.1).

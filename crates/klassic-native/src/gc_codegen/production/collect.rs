@@ -63,6 +63,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     } else {
         super::stall::Cause::YoungExhausted
     };
+    if l.worker.is_some() {
+        super::director::exhausted(a);
+    }
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
     super::pause::begin(a, l);
@@ -383,6 +386,9 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
     }
+    if l.worker.is_some() {
+        super::director::open(a);
+    }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
     super::worker::open_phase(a, l);
@@ -567,6 +573,9 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::root_window::close(a, g);
     for reg in [R::V7, R::V6] {
         a.pop_reg(reg);
+    }
+    if l.worker_entry().is_some() {
+        super::director::close(a);
     }
     a.mov_imm64(R::V0, 0);
     for field in [

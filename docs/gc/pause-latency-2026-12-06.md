@@ -773,3 +773,18 @@ Three changes were measured and reverted:
 - Promotion age 0 or always 1 at plain Young flips, and keeping three quarters instead of half of to-space for the mutator's allocation: no shorter stall (0.56-0.75 s), and age 0 brought back 10-11 full collections.
 
 The stall therefore follows the copying throughput of the burst: each plain Young flip relocates the 17 MiB tree while the mutator's half of the 32 MiB semispace lasts only a few milliseconds of `churn`, as the earlier section on the semispace size found.
+
+## Update 2026-12-09: survival-driven tenuring and the relocation director
+
+Step 5.1 replaced the 50%/75% Old occupancy rule with survival-driven tenuring (ages 1-4, `collect::choose_promotion_age`). Step 5.2 added the relocation director (`director.rs`). Three to eight runs per workload on the same 4-core host, before (`base`), with tenuring, and with both:
+
+| workload | measure | base | tenuring | tenuring + director |
+|---|---|---:|---:|---:|
+| `latency-old-pressure` | promoted bytes per run | about 22.7 MB | 0-5 KB | 0-5 KB |
+| `promote-long-lived` | promoted bytes per run | about 50 KB | 0 | 0 |
+| `latency-stall-burst` | full collections per run | 0-8 | 8-10 | 9-10 |
+| `latency-stall-burst` | total stall per run | 0.67-1.18 s | 0.71-0.97 s | 0.73-0.79 s |
+| `latency-stall-burst` | longest stall | 84-100 ms | 88-147 ms | 83-116 ms |
+| `latency-stall-burst` | phases predicted late | - | - | 7-9 |
+
+Tenuring keeps data that dies within four Young cycles out of Old. On the burst it raises the full collections, because survivors kept Young enlarge the Young footprint that the collection decision reserves for promotion. The director predicts the burst's phases late (average phase about 15-22 ms against an average time to exhaustion of about 42-48 ms, with single phases far longer), and the assists of those phases start at the opening. The stall does not shrink: the mutator's room after a flip is fixed by the semispace, so the same copying work is only moved earlier, as the sections above on the semispace size found.

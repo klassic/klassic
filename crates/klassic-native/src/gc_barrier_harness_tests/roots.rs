@@ -5,9 +5,9 @@
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
-    emit_promotion_age_cap, emit_scan_budget, emit_unpublished_promotion_probe,
-    emit_young_survived_age_one,
+    Counter, emit_collection, emit_director_averages, emit_full_collection, emit_is_old,
+    emit_object_identity, emit_promotion_age_cap, emit_scan_budget,
+    emit_unpublished_promotion_probe, emit_young_survived_age_one,
 };
 use crate::portable_asm::PortableAsm;
 use crate::{NativeCodeGenerator, Reg};
@@ -115,6 +115,38 @@ fn tenuring_age_follows_survival_rate() {
     assert_eq!(shifted.get("age_three"), 1, "{text}");
     assert_eq!(shifted.get("old_after_three"), 1, "{text}");
     assert_eq!(shifted.get("payload"), MAGIC_A as i64, "{text}");
+}
+
+/// Step 5.2: a phase opens predicted late when the average phase outlasts
+/// the average time to exhaustion, and the prediction ends with the phase.
+#[test]
+fn the_director_predicts_a_phase_late_when_phases_outlast_exhaustion() {
+    fn probe(g: &mut NativeCodeGenerator, late: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        // A first opening, so the next request measures an interval.
+        h.gc_until(1);
+        h.settle();
+        if late != 0 {
+            // Phases of a minute: no measured interval is that long.
+            emit_director_averages(h.g, 0, 60_000_000_000);
+        }
+        h.gc_until(2);
+        h.report_counter("late_open", Counter::DirectorLate);
+        h.report_counter("late_phases", Counter::DirectorLatePhases);
+        h.settle();
+        h.report_counter("late_closed", Counter::DirectorLate);
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    for late in [0, 1] {
+        let output = run(probe, late, false);
+        let text = output.text();
+        assert_eq!(output.get("late_open"), late as i64, "{text}");
+        assert_eq!(output.get("late_phases"), late as i64, "{text}");
+        assert_eq!(output.get("late_closed"), 0, "{text}");
+        assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+    }
 }
 
 #[test]
