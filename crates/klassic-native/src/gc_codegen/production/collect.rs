@@ -38,29 +38,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
 
     // zero: V7 = exclusive range, V1 = qwords. The caller owns this range
     // through the collector lock or a Young payload lease.
-    let zero_loop = a.create_text_label();
-    let zero_done = a.create_text_label();
-    let zero_wide = a.create_text_label();
     a.bind_text_label(l.zero);
-    a.mov_imm64(R::V0, 0);
-    // Eight qwords per iteration while at least eight remain.
-    a.bind_text_label(zero_wide);
-    a.cmp_reg_imm32(R::V1, 8);
-    a.jcc_label(C::Below, zero_loop);
-    for i in 0..8 {
-        a.store_private_word(R::V7, i * 8, R::V0);
-    }
-    a.add_reg_imm32(R::V7, 64);
-    a.sub_reg_imm8(R::V1, 8);
-    a.jmp_label(zero_wide);
-    a.bind_text_label(zero_loop);
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, zero_done);
-    a.store_private_word(R::V7, 0, R::V0);
-    a.add_reg_imm32(R::V7, 8);
-    a.sub_reg_imm8(R::V1, 1);
-    a.jmp_label(zero_loop);
-    a.bind_text_label(zero_done);
+    a.zero_qwords();
     a.ret();
 
     // collect: V3 = runtime. Clobbers the caller-saved registers; the
