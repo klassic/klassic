@@ -58,6 +58,8 @@ pub(super) const OLD_LIVE_END: usize = offset_of!(super::Runtime, rc_old_live_en
 pub(super) const OLD_CANDIDATE_PAGE: usize = super::reloc_set::PAGES;
 pub(super) const OLD_CANDIDATE_LIVE_BYTES: usize = super::reloc_set::LIVE;
 pub(super) const OLD_PAGE_CANDIDATES: usize = offset_of!(super::Runtime, old_page_candidates);
+pub(super) const OLD_PAGE_WALKS: usize = offset_of!(super::Runtime, old_page_walks);
+pub(super) const OLD_DEAD_PAGES: usize = offset_of!(super::Runtime, old_dead_pages);
 pub(super) const OLD_CANDIDATE_BLOCKED: usize = offset_of!(super::Runtime, old_candidate_blocked);
 pub(super) const OLD_CANDIDATE_STARTS: usize = super::reloc_set::STARTS;
 pub(super) const MAX_CANDIDATE_BYTES: i32 = (HEAP_PAGE_BYTES / 4) as i32;
@@ -148,11 +150,19 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 }
 
 /// Select an Old page while Young keeps running. Preserve the bitmap for
-/// the next flip, which can also prepare reusable extents after dropping
-/// dead Young edges. Only relocation may retire their object starts.
-pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E) {
+/// the next flip. Only relocation may retire object starts.
+///
+/// Without physical discard the job also rebuilds the extent pool, so
+/// its page walk can form dead runs (`old_runs.rs`): the finish rendezvous
+/// swept weak handles and every parked mutator published its remembered
+/// slots, no relocation phase is open (so no promotion lands below the
+/// mark limit), and the job ends before the next flip opens one.
+pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     open_old_page_scan(a);
     open_mark_ranges(a);
+    if l.discard_payload.is_none() {
+        super::old_reuse::open_after_mark(a);
+    }
 }
 
 fn open_mark_ranges<E: PortableAsm>(a: &mut E) {
@@ -338,8 +348,17 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let clear_stage = a.create_text_label();
     a.cmp_reg_imm8(R::V0, OLD_SCAN_STAGE);
     a.jcc_label(C::NotEqual, clear_stage);
-    super::old_reuse::step(a, l, top);
-    walk_old_page(a, l, top);
+    // The page walk forms dead runs (`old_runs.rs`) before the extent
+    // preparation reads the directory. With physical discard no run is
+    // formed, and the preparation comes first: an extent it faults in is
+    // discarded again by the walk and stage 8.
+    if l.discard_payload.is_some() {
+        super::old_reuse::step(a, l, top);
+        walk_old_page(a, l, top);
+    } else {
+        walk_old_page(a, l, top);
+        super::old_reuse::step(a, l, top);
+    }
     super::mark_bits::retire_trace(a, g);
     a.jmp_label(next_stage);
     a.bind_text_label(clear_stage);
@@ -682,6 +701,10 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
+    // Close the Old buffer before parking: nothing fills it meanwhile.
+    a.push_reg(R::V6);
+    super::old_lab::close(a, &l.geo, super::old_lab::AUX, l.discard_payload.is_some());
+    a.pop_reg(R::V6);
     super::uncommit::worker_turn(a, l, top);
     lea_rt(a, R::V7, super::RT_WORK_SEQ);
     a.call_label(w.hooks.park_reclaimer);

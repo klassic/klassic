@@ -113,6 +113,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
         a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
+        a.store_ptr_disp32(R::V3, d(super::copy::SCANNER_PAGE), R::V0);
+        // So are their Old buffers: a chunk left open would lie below
+        // this phase's Old scan frontier (`old_lab.rs`).
+        for lab in super::old_lab::LABS {
+            super::old_lab::close(a, g, lab, l.discard_payload.is_some());
+        }
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
@@ -144,6 +150,26 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // relocation reserve beyond it is left to evacuation copies.
     a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
     a.jcc_label(C::Below, young_only);
+    // A dead Old run can take the promotions the frontier cannot: open
+    // its window now, so the phase is certain to have it. A page of its
+    // room is left for a copy that does not fit its tail.
+    if l.worker.is_some() && l.discard_payload.is_none() {
+        a.push_reg(R::V1);
+        a.push_reg(R::V2);
+        super::old_window::room(a, l);
+        a.pop_reg(R::V2);
+        a.pop_reg(R::V1);
+        a.sub_reg_imm32(R::V0, crate::gc_abi::HEAP_PAGE_BYTES as i32);
+        a.jcc_label(C::LessEqual, forced);
+        a.sub_reg_reg(R::V2, R::V0);
+        a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+        a.jcc_label(C::AboveOrEqual, forced);
+        a.push_reg(R::V1);
+        super::old_window::open(a, l, true);
+        a.pop_reg(R::V1);
+        super::copy::bump(a, super::old_window::AVERTED, R::V0);
+        a.jmp_label(young_only);
+    }
     a.bind_text_label(forced);
     if l.worker.is_some() {
         // A full flip can recycle Old addresses as well. Finish or
@@ -153,6 +179,15 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     super::reclaim::reset_old_candidate(a, true);
     super::store_rt_imm(a, super::sparse_old::FREE, 0);
+    // The sparse list names pages of the half this flip leaves. Forget it
+    // unless reclamation still indexes it: the page walk treats a listed
+    // page as owned by the list (`sparse_old::listed_page`).
+    let retiring = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::RETIRED));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, retiring);
+    a.store_ptr_disp32(R::V3, d(super::sparse_old::LEN), R::V0);
+    a.bind_text_label(retiring);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
@@ -342,6 +377,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V6, R::V7, R::V8, R::V9] {
         a.push_reg(reg);
     }
+    super::old_window::open(a, l, false);
     super::root_window::open(a, g);
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
@@ -370,6 +406,7 @@ fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         for (page, closed_bytes) in [
             (super::RT_W_PAGE, super::RT_YOUNG_WORKER_CLOSED_BYTES),
             (super::copy::HELPER_PAGE, super::copy::HELPER_CLOSED_BYTES),
+            (super::copy::SCANNER_PAGE, super::copy::SCANNER_CLOSED_BYTES),
         ] {
             let unbound = a.create_text_label();
             a.load_ptr_disp32(R::V6, R::V3, d(page));
@@ -384,6 +421,7 @@ fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
             super::RT_YOUNG_WORKER_CLOSED_BYTES,
             super::copy::HELPER_CLOSED_BYTES,
+            super::copy::SCANNER_CLOSED_BYTES,
         ]
     } else {
         &[super::RT_YOUNG_MUTATOR_CLOSED_BYTES]
@@ -468,6 +506,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.jcc_label(C::NotEqual, closed);
         // A page the second worker claimed may still be scanning.
         super::page_help::if_inflight(a, closed);
+        // Every Old buffer is closed, so its chunk is scanned whole.
+        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), closed);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
@@ -494,6 +534,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, g, resume.filter(|_| bounded));
     super::sparse_old::retire(a, g);
+    super::old_window::close(a, l);
     // Every copy of the phase is placed: note any that used the reserve.
     super::reserve::record_use(a, g);
     // The scan consumed the previous remembered set.

@@ -24,21 +24,31 @@ use std::mem::offset_of;
 pub(super) const CAPACITY: usize = 16;
 const CURSOR: usize = offset_of!(Runtime, old_reuse_cursor);
 const END: usize = offset_of!(Runtime, old_reuse_end);
+/// Nonzero while a job prepares the pool (`old_runs::extend`).
+pub(super) const PREPARE_END: usize = END;
 const ZEROED: usize = offset_of!(Runtime, old_reuse_zeroed);
-const LEN: usize = offset_of!(Runtime, old_reuse_len);
-const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
+pub(super) const LEN: usize = offset_of!(Runtime, old_reuse_len);
+pub(super) const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
 pub(super) const TRIMMED: usize = offset_of!(Runtime, old_trimmed_bytes);
 pub(super) const RAW_BYTES: i8 = 1;
-const CLEAR_BIT: i32 = 1;
+pub(super) const CLEAR_BIT: i32 = 1;
+/// A directory entry of a dead run's core or a window's rest (`old_runs.rs`,
+/// `old_window.rs`): only those extents open a promotion window.
+pub(super) const RUN_BIT: i32 = 2;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const HEADER: i32 = copy::HEADER;
-const MIN_EXTENT: i32 = (MAX_PAYLOAD + 1).next_multiple_of(16) as i32 + HEADER;
+pub(super) const MIN_EXTENT: i32 = (MAX_PAYLOAD + 1).next_multiple_of(16) as i32 + HEADER;
 
-fn directory_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page_offset: R, entry: R) {
+pub(super) fn directory_entry<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    page_offset: R,
+    entry: R,
+) {
     a.mov_reg_reg(entry, page_offset);
     a.sub_reg_imm32(entry, g.young_end as i32);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
@@ -100,6 +110,17 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
+/// A mark job rebuilds the pool from the directory under the mark it
+/// just finished (`reclaim::open_mark_job`).
+pub(super) fn open_after_mark<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+    a.store_ptr_disp32(R::V3, d(CURSOR), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(Runtime, old_mark_limit)));
+    a.store_ptr_disp32(R::V3, d(END), R::V0);
+    store_rt_imm(a, ZEROED, 0);
+    store_rt_imm(a, LEN, 0);
+}
+
 pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, END, 0);
 }
@@ -151,7 +172,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::NotEqual, skip);
     a.load_ptr_disp32(R::V8, R::V9, 0);
-    a.and_reg_imm32(R::V8, !CLEAR_BIT);
+    a.and_reg_imm32(R::V8, !(CLEAR_BIT | RUN_BIT));
     a.load_ptr_disp32(R::V0, R::V3, d(END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, skip);
@@ -211,7 +232,9 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.bind_text_label(finished);
     merge_adjacent(a, l, prepared);
     directory_entry(a, g, R::V8, R::V9);
-    a.mov_reg_reg(R::V0, R::V8);
+    a.load_ptr_disp32(R::V0, R::V9, 0);
+    a.and_reg_imm32(R::V0, RUN_BIT);
+    a.add_reg_reg(R::V0, R::V8);
     a.add_reg_imm32(R::V0, CLEAR_BIT);
     a.store_ptr_disp32(R::V9, 0, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(LEN));
@@ -392,7 +415,7 @@ pub(super) fn take_extent<E: PortableAsm>(
 }
 
 /// Remove the pool entry at V1 + EXTENTS. V8 is the current pool length.
-fn remove_extent<E: PortableAsm>(a: &mut E) {
+pub(super) fn remove_extent<E: PortableAsm>(a: &mut E) {
     a.sub_reg_imm8(R::V8, 1);
     a.store_ptr_disp32(R::V3, d(LEN), R::V8);
     a.shl_reg_imm8(R::V8, 3);

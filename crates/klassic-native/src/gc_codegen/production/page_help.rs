@@ -9,7 +9,7 @@
 //! step. Each has its own slot. Under the lock a claimer either takes a
 //! page of either to-space chain that the Cheney scan has not reached,
 //! moving the page's scanned frontier to the published one, or takes up
-//! to 64 KiB of initialized objects from the promoted Old range, moving
+//! to 256 KiB of initialized objects from the promoted Old range, moving
 //! the Old scan frontier past them; then it marks its slot in flight and
 //! scans the range without the lock, forwarding Young referents through
 //! its own copier and healing each slot by CAS against the word it read,
@@ -31,9 +31,14 @@
 //! phase only finishes after the helper's copies were scanned. The finish
 //! also refuses to close a phase with a claim in flight.
 //!
-//! Only plain Young flips are helped: a full collection, a sparse Old
-//! move or an Old-only phase moves Old referents too, which the helper's
-//! Young copier does not handle.
+//! Plain and full Young flips are helped. In a full collection the Old
+//! from-half moves too: a claimer forwards Old referents through the same
+//! copier, which promotes an Old source into the Old to-half through its
+//! Old buffer (`old_lab.rs`), as the primary's scan does. Without the
+//! buffers the extra claimers lengthened the stall: every copy contended
+//! on the shared frontier and on neighbouring metadata words. A sparse Old move and an
+//! Old-only phase are not helped: they select sources by page and repair
+//! inbound edges (`old_inbound.rs`), which only the primary does.
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
     RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI, RT_SPACE_BASE, RT_SPACE_END,
@@ -71,25 +76,30 @@ macro_rules! slot {
 const HELPER: Slot = slot!(page_help_helper);
 const PRIMARY: Slot = slot!(page_help_primary);
 const MUTATOR: Slot = slot!(page_help_mutator);
-const SLOTS: [Slot; 3] = [HELPER, PRIMARY, MUTATOR];
+/// The third collector thread's slot (`scanner.rs`).
+const SCANNER: Slot = Slot {
+    inflight: offset_of!(Runtime, scanner.slot.inflight),
+    cursor: offset_of!(Runtime, scanner.slot.cursor),
+    end: offset_of!(Runtime, scanner.slot.end),
+    field: offset_of!(Runtime, scanner.slot.field),
+    count: offset_of!(Runtime, scanner.slot.count),
+    old: offset_of!(Runtime, scanner.slot.old),
+};
+const SLOTS: [Slot; 4] = [HELPER, PRIMARY, MUTATOR, SCANNER];
 /// Bytes of to-space a stalled mutator claims at once: about one pacing
 /// quantum of scanning, since a claim runs without safepoint polls.
 const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
 const DIRTY: usize = offset_of!(Runtime, page_help_dirty);
 pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
-/// Jump to `idle` unless a plain Young flip's phase is open.
+/// Jump to `idle` unless a Young flip's phase is open, plain or full.
 fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
     for flag in [RT_PHASE_OPEN, RT_RY_HI] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);
     }
-    for flag in [
-        RT_RO_HI,
-        super::sparse_old::LIMIT,
-        super::sparse_old::OLD_ONLY,
-    ] {
+    for flag in [super::sparse_old::LIMIT, super::sparse_old::OLD_ONLY] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, idle);
@@ -117,6 +127,13 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             entry: w.page_help_primary,
             slot: PRIMARY,
             forward: w.wforward,
+            lock: w.gc_lock,
+            limit: None,
+        },
+        Claimer {
+            entry: w.page_help_scanner,
+            slot: SCANNER,
+            forward: w.scanner_forward,
             lock: w.gc_lock,
             limit: None,
         },
@@ -314,9 +331,12 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.store_ptr_disp32(R::V3, d(s.old), R::V0);
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
-    // Old referents do not move in a plain Young flip.
+    // Old referents move only in a full collection.
+    let forward = a.create_text_label();
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, next_field);
+    a.jcc_label(C::Below, forward);
+    if_plain_flip(a, next_field);
+    a.bind_text_label(forward);
     super::fields::forward_field(a, fwd);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
@@ -332,8 +352,11 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.bind_text_label(done);
 }
 
-/// Bytes of promoted objects one Old claim covers at most.
-const OLD_CHUNK: i32 = 64 * 1024;
+/// Bytes of promoted objects one Old claim covers at most. A full
+/// collection's Old range is the live tree, tens of MiB: 256 KiB claims
+/// took about 10% off `latency-stall-burst`'s stall against 64 KiB, and
+/// 16 KiB or 1 MiB were no better.
+const OLD_CHUNK: i32 = 256 * 1024;
 
 /// Holding the lock: claim the ready objects at the front of the promoted
 /// range, [RT_OLD_SCAN, ...), up to `OLD_CHUNK` bytes, and move the
@@ -434,7 +457,12 @@ fn scan_old_range<E: PortableAsm>(
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, young);
-    // An Old referent does not move in a plain Young flip.
+    // An Old referent moves in a full collection and stays in a plain
+    // Young flip; the copier leaves one outside the Old from-half alone.
+    let stays = a.create_text_label();
+    if_plain_flip(a, stays);
+    a.jmp_label(young);
+    a.bind_text_label(stays);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
     a.call_label(l.record_old_edge);
@@ -470,6 +498,13 @@ fn scan_old_range<E: PortableAsm>(
     super::scan::advance(a, s.cursor);
     a.jmp_label(object);
     a.bind_text_label(done);
+}
+
+/// Jump to `target` in a plain Young flip (no Old from-half). Clobbers V7.
+fn if_plain_flip<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_RO_HI));
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::Equal, target);
 }
 
 /// In the primary's pass, after the other helpers joined: a pass cannot

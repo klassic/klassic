@@ -69,6 +69,15 @@ pub(super) fn enqueue<E: PortableAsm>(a: &mut E, desc: R) {
     a.load_ptr_disp32(R::V7, R::V3, d(super::RT_OLD_SCAN));
     a.cmp_reg_reg(R::V1, R::V7);
     a.jcc_label(C::AboveOrEqual, done);
+    // The window has its own Cheney range (`old_window.rs`).
+    let listed = a.create_text_label();
+    a.load_ptr_disp32(R::V7, R::V3, d(super::old_window::END));
+    a.cmp_reg_reg(R::V1, R::V7);
+    a.jcc_label(C::AboveOrEqual, listed);
+    a.load_ptr_disp32(R::V7, R::V3, d(super::old_window::BASE));
+    a.cmp_reg_reg(R::V1, R::V7);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.bind_text_label(listed);
     a.load_ptr_disp32(R::V7, R::V3, d(LEN));
     a.mov_reg_reg(R::V8, R::V7);
     a.shl_reg_imm8(R::V8, 3);

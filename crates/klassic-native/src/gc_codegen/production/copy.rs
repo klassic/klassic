@@ -95,6 +95,8 @@ enum CopierKind {
     Worker,
     OldHelper,
     YoungHelper,
+    /// The third collector thread's page claims (`scanner.rs`).
+    Scanner,
 }
 
 struct CopyPage {
@@ -110,6 +112,16 @@ const WORKER_YOUNG: CopyPage = CopyPage {
     limit: RT_W_LIMIT,
     closed_bytes: super::RT_YOUNG_WORKER_CLOSED_BYTES,
 };
+const SCANNER_YOUNG: CopyPage = CopyPage {
+    page: SCANNER_PAGE,
+    top: offset_of!(super::Runtime, scanner.top),
+    limit: offset_of!(super::Runtime, scanner.limit),
+    closed_bytes: SCANNER_CLOSED_BYTES,
+};
+pub(super) const SCANNER_PAGE: usize = offset_of!(super::Runtime, scanner.page);
+pub(super) const SCANNER_CLOSED_BYTES: usize = offset_of!(super::Runtime, scanner.closed_bytes);
+pub(super) const SCANNER_COPIES: usize = offset_of!(super::Runtime, scanner.copies);
+pub(super) const SCANNER_SURVIVORS: usize = offset_of!(super::Runtime, scanner.survivors);
 const HELPER_YOUNG: CopyPage = CopyPage {
     page: HELPER_PAGE,
     top: offset_of!(super::Runtime, young_helper_top),
@@ -184,6 +196,21 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
                 },
             );
         }
+        emit_forward(
+            a,
+            l,
+            &Copier {
+                entry: w.scanner_forward,
+                kind: CopierKind::Scanner,
+                src: Word::shared(offset_of!(super::Runtime, scanner.source)),
+                new: Word::shared(offset_of!(super::Runtime, scanner.target)),
+                desc: Word::shared(offset_of!(super::Runtime, scanner.descriptor)),
+                promoted: offset_of!(super::Runtime, scanner.promoted),
+                unmarked: offset_of!(super::Runtime, scanner.unmarked),
+                copies: SCANNER_COPIES,
+                lost: offset_of!(super::Runtime, scanner.lost),
+            },
+        );
     }
 }
 
@@ -322,6 +349,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     match c.kind {
         CopierKind::Worker => worker_young_copy(a, l, c, &WORKER_YOUNG, overflow),
         CopierKind::YoungHelper => worker_young_copy(a, l, c, &HELPER_YOUNG, overflow),
+        CopierKind::Scanner => worker_young_copy(a, l, c, &SCANNER_YOUNG, overflow),
         CopierKind::Mutator => mutator_young_copy(a, l, c, overflow),
         CopierKind::OldHelper => unreachable!("Old helper has no Young destination"),
     }
@@ -381,7 +409,7 @@ fn promotion_lock_address<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     a.shr_reg_imm8(R::V7, 4);
     a.shr_reg_imm8(R::V8, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.xor_reg_reg(R::V7, R::V8);
-    a.and_reg_imm32(R::V7, 63);
+    a.and_reg_imm32(R::V7, (super::runtime::PROMOTE_LOCKS - 1) as i32);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
     a.add_reg_imm32(R::V7, d(super::RT_PROMOTE_LOCKS));
@@ -587,6 +615,21 @@ fn promote_copy<E: PortableAsm>(
         a.jmp_label(reserved);
         a.bind_text_label(bump_allocate);
     }
+    // Every copier fills the phase's window next (`old_window.rs`), so a
+    // Young flip decided on the window's room keeps its promotions in it.
+    if concurrent {
+        super::old_window::alloc(a, reserved);
+    }
+    // A GC worker fills its own Old buffer; a mutator reserves each copy.
+    let lab = match c.kind {
+        CopierKind::Worker => Some(super::old_lab::WORKER),
+        CopierKind::YoungHelper | CopierKind::OldHelper => Some(super::old_lab::AUX),
+        CopierKind::Scanner => Some(super::old_lab::SCANNER),
+        CopierKind::Mutator => None,
+    };
+    if let (Some(lab), true) = (lab, concurrent) {
+        super::old_lab::alloc(a, g, lab, l.discard_payload.is_some(), reserved);
+    }
     let retry = a.create_text_label();
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
@@ -696,6 +739,9 @@ fn emit_claim<E: PortableAsm>(
     if c.kind == CopierKind::YoungHelper && !promoted {
         bump(a, YOUNG_HELPER_SURVIVORS, R::V1);
     }
+    if c.kind == CopierKind::Scanner && !promoted {
+        bump(a, SCANNER_SURVIVORS, R::V1);
+    }
     copy_done(a, c, promoted);
     if promoted {
         c.src.load(a, R::V0);
@@ -756,6 +802,7 @@ fn copy_done<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, promoted: bool
         let pages = match c.kind {
             CopierKind::Worker if !promoted => &WORKER_YOUNG,
             CopierKind::YoungHelper if !promoted => &HELPER_YOUNG,
+            CopierKind::Scanner if !promoted => &SCANNER_YOUNG,
             _ => return,
         };
         a.load_ptr_disp32(R::V7, R::V3, d(pages.page));

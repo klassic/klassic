@@ -41,6 +41,34 @@ pub(super) const PAGE: i32 = HEAP_PAGE_BYTES as i32;
 const BYTES: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 
+/// Jump to `target` if the Old page at V8 is moving in the open relocation
+/// set or is on the sparse page list (retired, free or reused since): the
+/// move and the list, not the page walk, own it (`old_runs.rs`). A walk
+/// under a newer mark can find such a page empty. Clobbers V0 and V1.
+pub(super) fn listed_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
+    let scan = a.create_text_label();
+    let done = a.create_text_label();
+    let unmoved = a.create_text_label();
+    reloc_set::member(a, g, R::V8, R::V0, unmoved);
+    a.jmp_label(target);
+    a.bind_text_label(unmoved);
+    a.load_ptr_disp32(R::V1, R::V3, d(LEN));
+    a.bind_text_label(scan);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
+    a.sub_reg_imm8(R::V1, 1);
+    a.push_reg(R::V1);
+    a.shl_reg_imm8(R::V1, 3);
+    a.add_reg_reg(R::V1, R::V3);
+    a.load_ptr_disp32(R::V0, R::V1, d(PAGES));
+    a.pop_reg(R::V1);
+    a.and_reg_imm32(R::V0, -PAGE);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::Equal, target);
+    a.jmp_label(scan);
+    a.bind_text_label(done);
+}
+
 /// Both cuts must meet object boundaries, even through dead storage.
 /// V8 is the page; returns 1 in V0 if the entire page can be reclaimed.
 pub(super) fn recyclable<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
@@ -85,7 +113,8 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
     store_rt_imm(a, READY, 0);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    for flag in [RT_FULL, RT_MARK_ACTIVE, FREE] {
+    // A window opened to take this flip's promotions keeps its room.
+    for flag in [RT_FULL, RT_MARK_ACTIVE, FREE, super::old_window::END] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);

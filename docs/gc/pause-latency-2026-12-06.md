@@ -637,6 +637,21 @@ With claims in full collections the helpers took only about 30% of the Old range
 
 The way out within the current layout is not to copy the dead trees' pages at all. The Old page walk after a validated mark does not offer pages with no marked object as relocation candidates. Offering them (tried, not kept) does not help either: the tree's 48-byte nodes cross the 128 KiB page boundaries, so `sparse_old::recyclable` rejects nearly every dead page and the candidate stays a diagnostic entry. This is the policy limit recorded under G04 (a page whose first or last object crosses the boundary waits for a full collection) and G10 (only dead RawBytes become reusable extents). Reclaiming runs of dead pointer-object pages without a full collection, including dropping their stale remembered slots, is the step that would remove this stall.
 
+## Update 2026-12-09: Old promotion buffers let the workers help full collections
+
+A cycle-count breakdown of one worker promotion in a full collection put the stripe lock at about 58 ticks, the payload copy at 61, the object-start bit at 75, the forwarding CAS at 48, the mark preservation at 46 and the state publish at 28: most of the cost is shared metadata, which every copier wrote for neighbouring objects at the shared Old frontier. In a full collection each GC worker now fills a private 8 KiB chunk of Old (`old_lab.rs`), so the workers' copies no longer interleave. Plain Young flips keep placing each promotion at the frontier: the sparse page moves of the next Old mark select pages by that layout (the `old_lane` and sparse-move tests failed when Young flips used the buffers too).
+
+The buffers alone do not shorten the stall (0.98 / 0.96 s). They make the reverted `page_help` claims of full collections (the first row of the previous table) pay off: the claimers forward the Old from-half's referents through their own copiers into their own buffers. Interleaved A/B runs against the previous build (8 runs per side for `latency-stall-burst`, 6 for the others; max pause is the largest of the runs and varies widely between runs on both sides):
+
+| workload | stall (base / new) | wall (base / new) | max pause (base / new) |
+|---|---|---|---|
+| `latency-stall-burst` | 0.97 / 0.80 s | 3.37 / 3.39 s | 6.5 / 5.1 ms |
+| `latency-old-pressure` | 0 / 0 s | 4.34 / 4.57 s | 132 / 53 us |
+| `latency-live-burst` | 0 / 0 s | 0.49 / 0.56 s | 3.4 / 5.6 ms |
+| `latency-churn` | 0 / 0 s | 6.18 / 6.34 s | 142 / 154 us |
+
+The remaining stall is still the full collections' copy of the live tree; reclaiming the dead trees' pages without a full collection (previous update) remains the step that would remove it.
+
 ## Update 2026-12-09: Young payload is zeroed when its page is bound
 
 The reclamation steps that zeroed the evacuated Young space (115-120 ms of the 0.8 s stall above) no longer zero its payload. The job records each page's used extent (`Runtime::young_dirty`) and clears only the page metadata, forward cells and mark records; the thread that next binds the page as a mutator TLAB or a worker or helper copy page zeroes the recorded extent right after its claim (`reclaim::emit_clean_young_page`). Builds that discard retired payload (`--gc-discard-retired`) keep the eager path, and the second worker's independent payload clearing is unchanged. `young_bind_zeroed_bytes` in `--gc-log` counts the deferred zeroing (about 1 GB per `latency-stall-burst` run).
@@ -651,3 +666,86 @@ The reclamation steps that zeroed the evacuated Young space (115-120 ms of the 0
 | wall | 2.4-2.8 s | 2.3-2.5 s |
 
 The stall falls by about 150 ms on average, the zeroing share measured above; the longest single stall does not change, because it is the open phase's Cheney scan. `docs/gc/repro/pause-bench.sh 3` gives the same output and pause counts as before for every workload. In `latency-old-pressure` two of the three runs with the change had a quantum above 1 ms (up to 5.8 ms) and the three before it none; in thirteen further runs of each build only one quantum went above 1 ms, also with the change (4.2 ms; the worst otherwise 105 us after, 222 us before). A bound page is zeroed in a few microseconds, so preemption of the assisting thread (see the previous sections) is the likelier cause, but the samples are too few to exclude the change.
+
+## Update 2026-12-09: what avoiding the full collections requires
+
+One `latency-stall-burst` run with `--gc-log-format=json` reports 52 collections, 11 of them full, 20 completed Old marks, 433 MB of promoted bytes into a 64 MiB Old half, `old_page_candidates=0` and `old_sparse_cycles=0`. Two limits make the sparse page moves irrelevant here:
+
+- The Old page walk (`reclaim_old.rs`) runs only in the reclamation job of a plain Young flip that adopted a validated Old mark. It does run here: the new `--gc-log` counters `old_page_walks` and `old_dead_pages` report 20 completed walks that found 511 pages without a marked object, about 25 pages (3 MiB) per walk. Every page of this workload is either wholly live or wholly dead, and a wholly dead page is never offered as a candidate, hence `old_page_candidates=0`. A round promotes a 17 MiB tree that dies in the next round, so the dead space a walk finds is about a seventh of what the rounds promote between two full collections.
+- Even when it runs, one sparse move retires at most 16 pages (2 MiB) per Old mark, against about 60 MiB of dead tree per round.
+
+Avoiding these full collections therefore needs, within the two-half Old layout: an Old mark that starts early enough to finish while one round's dead tree is still a minority of the half; reuse of whole runs of dead Old pages by promotion (the bump allocator taking a run instead of the frontier, cut at object starts, with a dead object that crosses a cut truncated or covered by a filler); a scan list for those promotions below the Cheney frontier that is not bounded at 128 entries (`old_holes.rs`); and dropping the remembered slots in a run before it is reused (the slot bitmap `rbits` shows whether any remain). These are the next steps for G04, G10 and G12.
+
+## Update 2026-12-09: dead Old page runs and promotion windows
+
+The first of the steps listed above is in place for the direct backends (`old_runs.rs`, `old_window.rs`). The Old page walk of a reclamation job that rebuilds the extent pool now does three more things:
+
+- It makes every unmarked pointer object on a walked page RawBytes (`old_neutralized`), so no dead object can later read through a field into reused space.
+- It joins consecutive pages without a marked header into a run, cut at published object starts. It ends a run at an open promotion window, at a page of the sparse list or the open relocation set, and at a remembered slot (`rbits`; `old_runs_rejected`). A run made only of dead large RawBytes is left to the existing extent path.
+- It rewrites the run as a head filler, a page-aligned core and a tail filler, drops the inbound entries of the core's pages, and tags the core in the large-extent directory with a new run bit. `old_reuse::step` then zeroes it and offers it like a dead large extent (`old_runs_formed`, `old_run_bytes`).
+
+The opening pause of a plain Young relocation takes the last run-derived extent of the pool as a promotion window. The worker bump-allocates its promotions there before its Old buffer or the frontier, the Cheney pass scans the window like the promoted range, and the finish turns the unused rest into a filler, which returns to the pool when it is still wider than a page (`old_windows_opened`, `old_window_promoted_bytes`, `old_windows_returned`). A copy of a pointer object into the window is not put on the 128-entry hole list, so that bound no longer applies to these promotions.
+
+A bug found on the way: a full flip left the sparse page list (`old_sparse_pages`) in place. Its entries named pages of the half being left, and after the next flip they named live space again. The walk treated such a page as owned by the list and cut a run in the middle of a dead large string; promotions then overwrote the string's tail. The flip now empties the list unless reclamation still indexes it (`collect.rs`). `large_object_churn_reuses_runs_below_max` had failed in about 5% of runs before this fix and in none of 500 runs after it.
+
+Measured on the same 4-core host, three interleaved runs per side:
+
+| workload | | previous HEAD | runs and windows |
+|---|---|---:|---:|
+| `latency-old-pressure` | promoted into windows | 0 | 61-64 MB per run |
+| | collections / full | 95 / 0 | 93 / 0 |
+| | max pause | 58 us-3.3 ms | 77-149 us |
+| `latency-stall-burst` | full collections | 11 | 11 |
+| | total stall | 0.49-0.56 s | 0.48-0.67 s |
+
+In `latency-old-pressure` about 62 MB of each run's promotions now land in dead space below the frontier. `latency-stall-burst` does not change: its Old marks complete in mark jobs, which keep the pool of the last flip and therefore form no runs (`old_runs_formed=0`), so its full collections remain. The remaining steps are runs formed by mark jobs when the pool is empty, and an earlier Old mark start. All four latency workloads gave their expected output under `--gc-verify` (5 runs each).
+
+## Update 2026-12-09: runs from mark jobs avert full collections
+
+In `latency-stall-burst` every Old mark ends in a standalone mark finish, and the reclamation job that follows it did not rebuild the extent pool, so it formed no runs. That job now rebuilds the pool from the directory when physical discard is off (`reclaim::open_mark_job`, `old_reuse::open_after_mark`). It is safe for the same reasons a flip job is: the finish rendezvous swept the weak handles, every parked mutator has published its remembered slots, no relocation phase is open, so nothing is promoted below the mark limit, and the job ends before the next flip.
+
+The collection decision of a Young flip used to flip Old as soon as the Old frontier could not absorb a whole Young semispace of promotions. Now, when it cannot, the decision counts the room of the run-derived extent a window would take, less a page for the tail a copy may not fit. If that is enough, it opens the window right away and stays a Young flip (`old_window_full_averted`). Every copier, not only the worker, now tries the window before its Old buffer or the frontier. A window opened this way keeps the phase from opening a sparse move. The Cheney scan already waited for a reservation another thread has not yet published, as it does above the frontier.
+
+Interleaved runs on the same 4-core host, four per side:
+
+| `latency-stall-burst` | previous HEAD | this change |
+|---|---:|---:|
+| full collections | 11 | 7-8 |
+| promoted into windows | 0 | 100-134 MB |
+| total stall | 0.43-0.63 s | 0.50-0.61 s |
+| max stall | 46-103 ms | 68-99 ms |
+
+The full collections drop by about a third, but the stall does not: its longest intervals are Young stalls (`max_young_stall_ns`), the mutator waiting for an open phase's Cheney scan when to-space runs out, which the earlier sections traced to the Young semispace size. `latency-old-pressure` is unchanged (no full collections, 73-75 MB into windows), and all four workloads gave their expected output under `--gc-verify` (5 runs each). `dead_old_runs_take_promotions_that_would_have_forced_full_collections` checks the counters.
+
+## Update 2026-12-09: the Old mark trigger counts window promotions
+
+Counting why the remaining full collections of `latency-stall-burst` happened showed that most came at a flip with no run-derived extent in the pool: the Old mark that would have found the dead tree had not finished. The Old pressure trigger (`mark::old_usage`) measured only the bump frontier, and promotions into windows do not move it, so after a window had taken a round the next mark started a round late. The trigger now adds the bytes promoted into windows since the last full collection (`old_trigger_window_base`).
+
+The walk also charged its fixed 32 budget units per page while `neutralize_page` visits every header on it, so one reclamation quantum could walk most of Old: the largest quantum grew to 8-11 ms and 22-25 pauses per run exceeded 1 ms. `neutralize_page` now charges 4 units per header and `close` 32 per core page it retires.
+
+Eight runs on the same 4-core host:
+
+| `latency-stall-burst` | previous HEAD (11 full) | this change |
+|---|---:|---:|
+| full collections | 11 | 2-5 |
+| pauses over 1 ms | 7-9 | 2-7 |
+| max pause | 2.6-22.8 ms | 2.7-10.0 ms |
+| total stall | 0.43-0.63 s | 0.58-0.69 s |
+
+The stall did not fall with the full collections. The earlier section that blamed the full collections' copy of the live tree is therefore not the whole story: with two to five full collections the Young stalls (`max_young_stall_ns` 67-93 ms) remain, and they are the next thing to explain.
+
+## Update 2026-12-09: 1,024 promotion stripes and a third collector thread
+
+Sampling every thread's program counter during `latency-stall-burst` (gdb attaches, about 90 samples per thread) put 15-25% of each collector thread's and some of the mutator's samples in `sched_yield`, called from the retry loop of the promotion stripe lock (`copy.rs`, `promotion_lock_address`). The stripe is chosen by `(address >> 4) ^ (address >> 17)`, and with 64 stripes concurrent promoters collided often enough that each collision cost a yield. `Runtime::promote_locks` now has 1,024 stripes (`runtime::PROMOTE_LOCKS`), which halved those samples.
+
+With the Old promotion buffers in place the third collector thread that was tried and reverted earlier pays off. On Linux, when `sched_getaffinity` reports at least four CPUs, the runtime starts a scanner thread (`scanner.rs`). It parks on the work sequence like the primary worker, and when woken it claims to-space pages and chunks of the promoted Old range through its own `page_help` slot, copying with its own copier (`CopierKind::Scanner`), Young copy page and Old promotion buffer. Collection start and finish reset its page and close its buffer like the others'; the stall accounting counts its bound page. Windows and Mach-O builds do not start it. `--gc-log` reports `scanner_started`, `scanner_copies` and `scanner_survivors`; in one run the scanner made about a third of the collector copies.
+
+Interleaved A/B runs of `latency-stall-burst`, 8 runs per side, on the same 4-core host (max pause is the largest of the runs; single runs reach 10-13 ms on every side, from preemption of a pausing thread):
+
+| compiler | stall per run | wall |
+|---|---:|---:|
+| previous HEAD | 0.605 s | 3.00 s |
+| 1,024 stripes, no scanner | 0.505 s | 2.86 s |
+| 1,024 stripes and the scanner | 0.445-0.464 s | 2.92-2.98 s |
+
+The other latency workloads were unchanged within noise (stall 0 for `latency-old-pressure` and `latency-churn`, under 10 ms for `latency-live-burst`), and all four gave the same output as the baseline under `--gc-verify`. The remaining stall is still the full collections' copy of the live tree.

@@ -42,6 +42,8 @@ pub(super) const ASSIST_BUDGET: u64 = 256;
 const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
+/// `old_window::PROMOTED` at the last full collection.
+const WINDOW_BASE: usize = offset_of!(super::Runtime, old_trigger_window_base);
 pub(super) const OLD_PRESSURE_STARTS: usize = offset_of!(super::Runtime, old_pressure_mark_starts);
 pub(super) const CUT_SWEEP_PENDING: i8 = 1;
 const CUT_SWEPT: u64 = 2;
@@ -235,6 +237,8 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, OLD_TRIGGER_BYTES, g.old_trigger);
     super::store_rt_imm(a, OLD_START_PENDING, 0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::old_window::PROMOTED));
+    a.store_ptr_disp32(R::V3, d(WINDOW_BASE), R::V0);
 }
 
 /// Latch pressure on the committed bump frontier. A direct Old allocation
@@ -260,9 +264,16 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     a.bind_text_label(done);
 }
 
+/// The bump frontier's distance from the Old base, plus the promotions
+/// placed in dead runs below it since the last full collection
+/// (`old_window.rs`): those fill Old without moving the frontier.
 fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
     a.load_ptr_disp32(used, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(base, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(used, base);
+    a.load_ptr_disp32(base, R::V3, d(super::old_window::PROMOTED));
+    a.add_reg_reg(used, base);
+    a.load_ptr_disp32(base, R::V3, d(WINDOW_BASE));
     a.sub_reg_reg(used, base);
 }
 
@@ -587,7 +598,7 @@ fn emit_mark_finish<E: PortableAsm>(
 
     a.bind_text_label(sweep);
     super::weak::sweep_mark(a, g, release);
-    super::reclaim::open_mark_job(a);
+    super::reclaim::open_mark_job(a, l);
     super::store_rt_imm(a, lane.cut, CUT_SWEPT);
     super::worker::request_work(a);
     a.bind_text_label(release);

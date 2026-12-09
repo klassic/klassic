@@ -4,6 +4,10 @@
 use super::*;
 use crate::gc_abi::*;
 
+/// Promotion stripes; a power of two. Four collector threads collide on
+/// 64 stripes often enough for the yield in the retry loop to show up.
+pub(super) const PROMOTE_LOCKS: usize = 1024;
+
 /// The M-G1 runtime block, at offset 0 of the metadata mapping.
 #[repr(C)]
 pub(super) struct Runtime {
@@ -62,7 +66,7 @@ pub(super) struct Runtime {
     pub(super) young_mutator_closed_bytes: u64,
     pub(super) young_worker_closed_bytes: u64,
     pub(super) young_from_bytes: u64,
-    pub(super) promote_locks: [u64; 64],
+    pub(super) promote_locks: [u64; PROMOTE_LOCKS],
     pub(super) old_base: u64,
     pub(super) old_from: u64,
     pub(super) old_from_end: u64,
@@ -168,6 +172,29 @@ pub(super) struct Runtime {
     pub(super) old_candidate_live: [u64; RELOC_PAGES],
     pub(super) old_candidate_count: u64,
     pub(super) old_page_candidates: u64,
+    /// Completed Old page walks, and the pages they found with no marked
+    /// object (`reclaim_old.rs`).
+    pub(super) old_page_walks: u64,
+    pub(super) old_dead_pages: u64,
+    /// Dead Old page runs (`old_runs.rs`).
+    pub(super) old_run_first: u64,
+    pub(super) old_run_s: u64,
+    pub(super) old_run_e: u64,
+    /// A page start the next run must end at, or 0 (`old_runs::close`).
+    pub(super) old_run_clip: u64,
+    pub(super) old_runs_formed: u64,
+    pub(super) old_run_bytes: u64,
+    pub(super) old_runs_rejected: u64,
+    pub(super) old_neutralized: u64,
+    /// The promotion window (`old_window.rs`).
+    pub(super) old_window_base: u64,
+    pub(super) old_window_top: u64,
+    pub(super) old_window_end: u64,
+    pub(super) old_window_scan: u64,
+    pub(super) old_windows_opened: u64,
+    pub(super) old_window_promoted_bytes: u64,
+    pub(super) old_windows_returned: u64,
+    pub(super) old_window_full_averted: u64,
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.
@@ -230,6 +257,16 @@ pub(super) struct Runtime {
     pub(super) page_help_dirty: u64,
     pub(super) page_help_pages: u64,
     pub(super) pad_after_page_help: [u64; 8],
+    /// The workers' Old promotion buffers (`old_lab.rs`), each on its own
+    /// cache lines.
+    pub(super) old_lab_worker: OldLab,
+    pub(super) pad_after_worker_lab: [u64; 8],
+    pub(super) old_lab_aux: OldLab,
+    pub(super) pad_after_aux_lab: [u64; 8],
+    /// The third collector thread (`scanner.rs`): its copier, Young copy
+    /// page, page claims and Old buffer, apart from the other threads'.
+    pub(super) scanner: ScannerState,
+    pub(super) pad_after_scanner: [u64; 8],
     pub(super) remset_helper_kept: u64,
     pub(super) remset_helper_dropped: u64,
     pub(super) remset_flips: u64,
@@ -353,6 +390,7 @@ pub(super) struct Runtime {
     /// Young/Full collection count at the last mark start, plus one.
     pub(super) mark_start_collection: u64,
     pub(super) old_mark_trigger_bytes: u64,
+    pub(super) old_trigger_window_base: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
     /// Keeps the words around it off this cache line (`isolate`).
@@ -541,6 +579,37 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+}
+
+/// The third collector thread's private state (`scanner.rs`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ScannerState {
+    pub(super) alive: u64,
+    pub(super) source: u64,
+    pub(super) target: u64,
+    pub(super) descriptor: u64,
+    pub(super) promoted: u64,
+    pub(super) unmarked: u64,
+    pub(super) lost: u64,
+    pub(super) copies: u64,
+    pub(super) survivors: u64,
+    pub(super) page: u64,
+    pub(super) top: u64,
+    pub(super) limit: u64,
+    pub(super) closed_bytes: u64,
+    pub(super) pad_before_slot: [u64; 8],
+    pub(super) slot: PageHelpSlot,
+    pub(super) pad_before_lab: [u64; 8],
+    pub(super) lab: OldLab,
+}
+
+/// One worker's Old promotion buffer (`old_lab.rs`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct OldLab {
+    pub(super) top: u64,
+    pub(super) end: u64,
 }
 
 /// One claimer's state in `page_help.rs`.

@@ -29,6 +29,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
+    super::store_rt_imm(a, super::old_runs::FIRST, 0);
 }
 
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the
@@ -128,6 +129,10 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.bind_text_label(budget);
     a.sub_reg_imm8(R::V2, 32);
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
+    // Dead pointer objects lose their fields before any run is reused.
+    if l.discard_payload.is_none() {
+        super::old_runs::neutralize_page(a, g);
+    }
 
     a.mov_reg_reg(R::V9, R::V8);
     a.sub_reg_imm32(R::V9, g.young_end as i32);
@@ -140,6 +145,14 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, empty);
+    // A page with a marked header ends any run of empty pages.
+    for reg in [R::V1, R::V2, R::V9] {
+        a.push_reg(reg);
+    }
+    super::old_runs::close(a, g);
+    for reg in [R::V9, R::V2, R::V1] {
+        a.pop_reg(reg);
+    }
     a.load_ptr_disp32(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
@@ -161,6 +174,22 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.jmp_label(next);
 
     a.bind_text_label(empty);
+    super::copy::bump(a, OLD_DEAD_PAGES, R::V0);
+    if l.discard_payload.is_none() {
+        let window = a.create_text_label();
+        let extended = a.create_text_label();
+        let listed = a.create_text_label();
+        super::old_window::covers_page(a, window);
+        super::sparse_old::listed_page(a, g, listed);
+        super::old_runs::extend(a);
+        a.jmp_label(extended);
+        a.bind_text_label(listed);
+        a.store_ptr_disp32(R::V3, d(super::old_runs::CLIP), R::V8);
+        a.bind_text_label(window);
+        super::old_runs::close(a, g);
+        super::store_rt_imm(a, super::old_runs::CLIP, 0);
+        a.bind_text_label(extended);
+    }
     if let Some(discard) = l.discard_payload {
         a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
         a.cmp_reg_reg(R::V8, R::V0);
@@ -172,6 +201,12 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
     a.jmp_label(top);
     a.bind_text_label(save);
+    // The last, partial page below the mark limit, then any open run.
+    if l.discard_payload.is_none() {
+        super::old_runs::neutralize_page(a, g);
+        super::old_runs::close(a, g);
+    }
+    super::copy::bump(a, OLD_PAGE_WALKS, R::V0);
     save_old_candidate_starts(a, g);
     super::store_rt_imm(a, OLD_END, 0);
     // Reload the remaining budget before advancing to the next stage.

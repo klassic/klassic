@@ -30,6 +30,7 @@ pub(super) const RESUME_A: u8 = 1;
 pub(super) const RESUME_B: u8 = 2;
 pub(super) const RESUME_OLD: u8 = 3;
 const RESUME_HOLE: u8 = 4;
+const RESUME_WINDOW: u8 = 5;
 
 /// `dst = pages + index * 112`.
 pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
@@ -162,6 +163,7 @@ fn emit_cheney<E: PortableAsm>(
     let b_fields = a.create_text_label();
     let old_field = a.create_text_label();
     let hole_field = a.create_text_label();
+    let window_field = a.create_text_label();
     let roots = a.create_text_label();
     a.bind_text_label(entry);
     a.bind_text_label(pass);
@@ -177,6 +179,7 @@ fn emit_cheney<E: PortableAsm>(
         (RESUME_B, b_fields),
         (RESUME_OLD, old_field),
         (RESUME_HOLE, hole_field),
+        (RESUME_WINDOW, window_field),
     ] {
         a.cmp_reg_imm8(R::V0, kind as i8);
         a.jcc_label(C::Equal, fields);
@@ -284,6 +287,27 @@ fn emit_cheney<E: PortableAsm>(
     a.jmp_label(old_object);
     a.bind_text_label(old_done);
 
+    // Objects promoted into the phase's window below the frontier.
+    let window_object = a.create_text_label();
+    let window_done = a.create_text_label();
+    let window_next_object = a.create_text_label();
+    a.bind_text_label(window_object);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::old_window::SCAN));
+    super::lea_rt(a, R::V1, super::old_window::TOP);
+    a.atomic_load_acquire(R::V1, R::V1);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, window_done);
+    let window = OldScan {
+        cursor: super::old_window::SCAN,
+        resume: (RESUME_WINDOW, window_field),
+        next_object: window_next_object,
+    };
+    scan_old_object(a, l, fwd, relax, &window, paused);
+    a.bind_text_label(window_next_object);
+    advance(a, super::old_window::SCAN);
+    a.jmp_label(window_object);
+    a.bind_text_label(window_done);
+
     // Pointer objects copied into reused runs below the frontier.
     let hole_object = a.create_text_label();
     let hole_done = a.create_text_label();
@@ -343,6 +367,8 @@ fn scan_old_object<E: PortableAsm>(
     if let Some(relax) = relax {
         let ready = a.create_text_label();
         let pending = a.create_text_label();
+        let check = a.create_text_label();
+        a.bind_text_label(check);
         // A reservation is not traversable until its descriptor exists
         // and an attempted promotion has resolved its forwarding race.
         a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
@@ -360,6 +386,8 @@ fn scan_old_object<E: PortableAsm>(
         a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
         a.jcc_label(C::Equal, ready);
         a.bind_text_label(pending);
+        // A worker's Old buffer tail: close it and look again (`old_lab.rs`).
+        super::old_lab::waiting_at(a, l, s.cursor, check);
         a.call_label(relax);
         a.jmp_label(paused);
         a.bind_text_label(ready);
