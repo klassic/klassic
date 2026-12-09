@@ -599,6 +599,10 @@ pub(super) fn emit_worker<E: PortableAsm>(
     let tried = a.create_text_label();
     a.jcc_label(C::NotEqual, tried);
     a.call_label(w.young_help);
+    a.push_reg(R::V0);
+    a.call_label(w.page_help);
+    a.pop_reg(R::V1);
+    a.or_reg_reg(R::V0, R::V1);
     // Give marking a batch even while remembered slots keep supplying
     // Young copies. Either operation counts as progress.
     a.push_reg(R::V0);

@@ -83,6 +83,8 @@ pub(super) struct WorkerLabels<T> {
     pub(super) young_help: T,
     pub(super) young_help_copy: T,
     pub(super) young_help_forward: T,
+    /// The second worker's to-space page scan (`page_help.rs`).
+    pub(super) page_help: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -117,6 +119,7 @@ impl<T: Copy> WorkerLabels<T> {
             young_help: create(),
             young_help_copy: create(),
             young_help_forward: create(),
+            page_help: create(),
             mark_ref: create(),
             old_boundary: create(),
             mark_loop: create(),
@@ -630,6 +633,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.jmp_label(top);
     super::old_inbound::emit_helper(a, l);
     super::remset::emit_helper(a, l);
+    super::page_help::emit(a, l);
     super::reclaim::emit_worker(a, l, w, runtime);
 }
 

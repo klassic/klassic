@@ -217,6 +217,18 @@ pub(super) struct Runtime {
     pub(super) remset_helper_word: u64,
     pub(super) remset_helper_inflight: u64,
     pub(super) remset_helper_dirty: u64,
+    /// The second worker's to-space page scan (`page_help.rs`): its own
+    /// cache lines, written by that worker alone while it scans.
+    pub(super) pad_before_page_help: [u64; 8],
+    pub(super) page_help_inflight: u64,
+    pub(super) page_help_dirty: u64,
+    pub(super) page_help_cursor: u64,
+    pub(super) page_help_end: u64,
+    pub(super) page_help_field: u64,
+    pub(super) page_help_count: u64,
+    pub(super) page_help_old: u64,
+    pub(super) page_help_pages: u64,
+    pub(super) pad_after_page_help: [u64; 8],
     pub(super) remset_helper_kept: u64,
     pub(super) remset_helper_dropped: u64,
     pub(super) remset_flips: u64,

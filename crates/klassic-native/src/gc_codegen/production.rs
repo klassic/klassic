@@ -45,6 +45,7 @@ mod old_holes;
 mod old_inbound;
 mod old_reuse;
 mod pace;
+mod page_help;
 mod pause;
 mod reclaim;
 mod reclaim_old;

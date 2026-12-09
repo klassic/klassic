@@ -476,6 +476,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, closed);
+        // A page the second worker claimed may still be scanning.
+        super::page_help::if_inflight(a, closed);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
