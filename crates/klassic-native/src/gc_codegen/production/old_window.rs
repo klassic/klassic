@@ -33,6 +33,8 @@ pub(super) const SCAN: usize = offset_of!(Runtime, old_window_scan);
 pub(super) const OPENED: usize = offset_of!(Runtime, old_windows_opened);
 pub(super) const PROMOTED: usize = offset_of!(Runtime, old_window_promoted_bytes);
 pub(super) const RETURNED: usize = offset_of!(Runtime, old_windows_returned);
+/// Young flips that the window's room kept from becoming full collections.
+pub(super) const AVERTED: usize = offset_of!(Runtime, old_window_full_averted);
 const MIN_FOOTPRINT: i32 = copy::HEADER + 16;
 
 fn store_zero<E: PortableAsm>(a: &mut E, offsets: &[usize]) {
@@ -42,23 +44,26 @@ fn store_zero<E: PortableAsm>(a: &mut E, offsets: &[usize]) {
     }
 }
 
-/// In the opening pause of a relocation phase, after `emit_cheney_init`.
-/// Clobbers V0, V1, V2, V6, V7, V8 and V9.
-pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    if l.worker.is_none() || l.discard_payload.is_some() {
-        return;
-    }
+/// Branch to `none` unless a window could open now; otherwise fall through
+/// with V6 = the header offset of the extent it would take and V9 = its
+/// pool index. `full_checked`: the caller has decided on a Young flip, and
+/// `RT_FULL` still describes the previous one. Clobbers V0-V2, V7 and V8.
+fn find<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    full_checked: bool,
+    done: E::TextLabel,
+) {
     let g = &l.geo;
-    let done = a.create_text_label();
-    store_zero(a, &[BASE, TOP, END, SCAN]);
-    store_zero(a, &[BASE, TOP, END, SCAN]);
     // A sparse relocation set keeps the layout its plan was made for.
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, done);
+    if !full_checked {
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
@@ -72,7 +77,6 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // entry carries `RUN_BIT`): V6 = its header offset. A dead large
     // RawBytes extent stays for `old_reuse::take_extent`.
     let scan = a.create_text_label();
-    let found = a.create_text_label();
     a.mov_reg_reg(R::V9, R::V8);
     a.bind_text_label(scan);
     a.test_reg_reg(R::V9, R::V9);
@@ -90,7 +94,50 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.and_reg_imm32(R::V0, !(old_reuse::CLEAR_BIT | old_reuse::RUN_BIT));
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, scan);
-    a.bind_text_label(found);
+}
+
+/// The collection decision of a Young flip: V0 = the footprint of the
+/// extent a window would take, or 0. Clobbers V1, V2 and V6-V9.
+pub(super) fn room<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let none = a.create_text_label();
+    let done = a.create_text_label();
+    if l.worker.is_none() || l.discard_payload.is_some() {
+        a.mov_imm64(R::V0, 0);
+        return;
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, none);
+    find(a, l, true, none);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V6);
+    a.load_ptr_disp32(
+        R::V1,
+        R::V7,
+        d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
+    );
+    copy::footprint(a, R::V0, R::V1);
+    a.jmp_label(done);
+    a.bind_text_label(none);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+}
+
+/// In the opening pause of a relocation phase, after `emit_cheney_init`,
+/// or (`full_checked`) when the Young flip was decided on its room. A
+/// window that is open already stays. Clobbers V0, V1, V2, V6, V7, V8 and
+/// V9.
+pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_checked: bool) {
+    if l.worker.is_none() || l.discard_payload.is_some() {
+        return;
+    }
+    let g = &l.geo;
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    store_zero(a, &[BASE, TOP, END, SCAN]);
+    find(a, l, full_checked, done);
     a.push_reg(R::V6);
     old_reuse::remove_extent(a);
     a.pop_reg(R::V6);

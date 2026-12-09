@@ -113,7 +113,8 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
     store_rt_imm(a, READY, 0);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    for flag in [RT_FULL, RT_MARK_ACTIVE, FREE] {
+    // A window opened to take this flip's promotions keeps its room.
+    for flag in [RT_FULL, RT_MARK_ACTIVE, FREE, super::old_window::END] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);

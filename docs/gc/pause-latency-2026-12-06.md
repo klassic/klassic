@@ -700,6 +700,23 @@ Measured on the same 4-core host, three interleaved runs per side:
 
 In `latency-old-pressure` about 62 MB of each run's promotions now land in dead space below the frontier. `latency-stall-burst` does not change: its Old marks complete in mark jobs, which keep the pool of the last flip and therefore form no runs (`old_runs_formed=0`), so its full collections remain. The remaining steps are runs formed by mark jobs when the pool is empty, and an earlier Old mark start. All four latency workloads gave their expected output under `--gc-verify` (5 runs each).
 
+## Update 2026-12-09: runs from mark jobs avert full collections
+
+In `latency-stall-burst` every Old mark ends in a standalone mark finish, and the reclamation job that follows it did not rebuild the extent pool, so it formed no runs. That job now rebuilds the pool from the directory when physical discard is off (`reclaim::open_mark_job`, `old_reuse::open_after_mark`). It is safe for the same reasons a flip job is: the finish rendezvous swept the weak handles, every parked mutator has published its remembered slots, no relocation phase is open, so nothing is promoted below the mark limit, and the job ends before the next flip.
+
+The collection decision of a Young flip used to flip Old as soon as the Old frontier could not absorb a whole Young semispace of promotions. Now, when it cannot, the decision counts the room of the run-derived extent a window would take, less a page for the tail a copy may not fit. If that is enough, it opens the window right away and stays a Young flip (`old_window_full_averted`). Every copier, not only the worker, now tries the window before its Old buffer or the frontier. A window opened this way keeps the phase from opening a sparse move. The Cheney scan already waited for a reservation another thread has not yet published, as it does above the frontier.
+
+Interleaved runs on the same 4-core host, four per side:
+
+| `latency-stall-burst` | previous HEAD | this change |
+|---|---:|---:|
+| full collections | 11 | 7-8 |
+| promoted into windows | 0 | 100-134 MB |
+| total stall | 0.43-0.63 s | 0.50-0.61 s |
+| max stall | 46-103 ms | 68-99 ms |
+
+The full collections drop by about a third, but the stall does not: its longest intervals are Young stalls (`max_young_stall_ns`), the mutator waiting for an open phase's Cheney scan when to-space runs out, which the earlier sections traced to the Young semispace size. `latency-old-pressure` is unchanged (no full collections, 73-75 MB into windows), and all four workloads gave their expected output under `--gc-verify` (5 runs each). `dead_old_runs_take_promotions_that_would_have_forced_full_collections` checks the counters.
+
 ## Update 2026-12-09: 1,024 promotion stripes and a third collector thread
 
 Sampling every thread's program counter during `latency-stall-burst` (gdb attaches, about 90 samples per thread) put 15-25% of each collector thread's and some of the mutator's samples in `sched_yield`, called from the retry loop of the promotion stripe lock (`copy.rs`, `promotion_lock_address`). The stripe is chosen by `(address >> 4) ^ (address >> 17)`, and with 64 stripes concurrent promoters collided often enough that each collision cost a yield. `Runtime::promote_locks` now has 1,024 stripes (`runtime::PROMOTE_LOCKS`), which halved those samples.

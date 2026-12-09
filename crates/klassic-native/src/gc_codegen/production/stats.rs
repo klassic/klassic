@@ -52,6 +52,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_windows_opened", super::old_window::OPENED),
         ("old_window_promoted_bytes", super::old_window::PROMOTED),
         ("old_windows_returned", super::old_window::RETURNED),
+        ("old_window_full_averted", super::old_window::AVERTED),
         ("old_sparse_moved_objects", sparse_old::MOVED),
         ("old_sparse_pages_moved", sparse_old::PAGES_MOVED),
         ("old_pages_moved_max", sparse_old::PAGES_MOVED_MAX),

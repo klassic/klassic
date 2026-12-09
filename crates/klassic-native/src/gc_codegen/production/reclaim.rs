@@ -150,11 +150,19 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 }
 
 /// Select an Old page while Young keeps running. Preserve the bitmap for
-/// the next flip, which can also prepare reusable extents after dropping
-/// dead Young edges. Only relocation may retire their object starts.
-pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E) {
+/// the next flip. Only relocation may retire object starts.
+///
+/// Without physical discard the job also rebuilds the extent pool, so
+/// its page walk can form dead runs (`old_runs.rs`): the finish rendezvous
+/// swept weak handles and every parked mutator published its remembered
+/// slots, no relocation phase is open (so no promotion lands below the
+/// mark limit), and the job ends before the next flip opens one.
+pub(super) fn open_mark_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     open_old_page_scan(a);
     open_mark_ranges(a);
+    if l.discard_payload.is_none() {
+        super::old_reuse::open_after_mark(a);
+    }
 }
 
 fn open_mark_ranges<E: PortableAsm>(a: &mut E) {

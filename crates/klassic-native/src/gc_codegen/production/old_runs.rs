@@ -160,9 +160,8 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 
 /// An empty page at V8: open a run unless one is open. Its low bound is
 /// past any live object that spans into the page. Only a job that rebuilds
-/// the extent pool forms runs: a mark job keeps the pool of the last flip
-/// (`reclaim::open_mark_job`), whose extents lie on pages this walk finds
-/// empty. Clobbers V0 and V1.
+/// the extent pool forms runs: a job that keeps the pool would find its
+/// extents' pages empty (`reclaim::open_mark_job`). Clobbers V0 and V1.
 pub(super) fn extend<E: PortableAsm>(a: &mut E) {
     let open = a.create_text_label();
     let later = a.create_text_label();

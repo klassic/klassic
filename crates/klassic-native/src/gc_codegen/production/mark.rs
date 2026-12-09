@@ -587,7 +587,7 @@ fn emit_mark_finish<E: PortableAsm>(
 
     a.bind_text_label(sweep);
     super::weak::sweep_mark(a, g, release);
-    super::reclaim::open_mark_job(a);
+    super::reclaim::open_mark_job(a, l);
     super::store_rt_imm(a, lane.cut, CUT_SWEPT);
     super::worker::request_work(a);
     a.bind_text_label(release);

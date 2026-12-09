@@ -194,6 +194,7 @@ pub(super) struct Runtime {
     pub(super) old_windows_opened: u64,
     pub(super) old_window_promoted_bytes: u64,
     pub(super) old_windows_returned: u64,
+    pub(super) old_window_full_averted: u64,
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.

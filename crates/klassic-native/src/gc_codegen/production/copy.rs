@@ -615,9 +615,9 @@ fn promote_copy<E: PortableAsm>(
         a.jmp_label(reserved);
         a.bind_text_label(bump_allocate);
     }
-    // The worker fills the phase's window next (`old_window.rs`): like
-    // the pool, it takes copies from the worker alone.
-    if concurrent && c.kind == CopierKind::Worker {
+    // Every copier fills the phase's window next (`old_window.rs`), so a
+    // Young flip decided on the window's room keeps its promotions in it.
+    if concurrent {
         super::old_window::alloc(a, reserved);
     }
     // A GC worker fills its own Old buffer; a mutator reserves each copy.

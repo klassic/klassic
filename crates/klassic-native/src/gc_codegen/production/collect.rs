@@ -150,6 +150,26 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // relocation reserve beyond it is left to evacuation copies.
     a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
     a.jcc_label(C::Below, young_only);
+    // A dead Old run can take the promotions the frontier cannot: open
+    // its window now, so the phase is certain to have it. A page of its
+    // room is left for a copy that does not fit its tail.
+    if l.worker.is_some() && l.discard_payload.is_none() {
+        a.push_reg(R::V1);
+        a.push_reg(R::V2);
+        super::old_window::room(a, l);
+        a.pop_reg(R::V2);
+        a.pop_reg(R::V1);
+        a.sub_reg_imm32(R::V0, crate::gc_abi::HEAP_PAGE_BYTES as i32);
+        a.jcc_label(C::LessEqual, forced);
+        a.sub_reg_reg(R::V2, R::V0);
+        a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+        a.jcc_label(C::AboveOrEqual, forced);
+        a.push_reg(R::V1);
+        super::old_window::open(a, l, true);
+        a.pop_reg(R::V1);
+        super::copy::bump(a, super::old_window::AVERTED, R::V0);
+        a.jmp_label(young_only);
+    }
     a.bind_text_label(forced);
     if l.worker.is_some() {
         // A full flip can recycle Old addresses as well. Finish or
@@ -357,7 +377,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V6, R::V7, R::V8, R::V9] {
         a.push_reg(reg);
     }
-    super::old_window::open(a, l);
+    super::old_window::open(a, l, false);
     super::root_window::open(a, g);
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);

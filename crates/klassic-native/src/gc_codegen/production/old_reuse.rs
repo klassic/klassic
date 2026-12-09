@@ -110,6 +110,17 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
+/// A mark job rebuilds the pool from the directory under the mark it
+/// just finished (`reclaim::open_mark_job`).
+pub(super) fn open_after_mark<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+    a.store_ptr_disp32(R::V3, d(CURSOR), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(Runtime, old_mark_limit)));
+    a.store_ptr_disp32(R::V3, d(END), R::V0);
+    store_rt_imm(a, ZEROED, 0);
+    store_rt_imm(a, LEN, 0);
+}
+
 pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, END, 0);
 }
