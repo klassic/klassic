@@ -113,6 +113,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
         a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
+        a.store_ptr_disp32(R::V3, d(super::copy::SCANNER_PAGE), R::V0);
         // So are their Old buffers: a chunk left open would lie below
         // this phase's Old scan frontier (`old_lab.rs`).
         for lab in super::old_lab::LABS {
@@ -375,6 +376,7 @@ fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         for (page, closed_bytes) in [
             (super::RT_W_PAGE, super::RT_YOUNG_WORKER_CLOSED_BYTES),
             (super::copy::HELPER_PAGE, super::copy::HELPER_CLOSED_BYTES),
+            (super::copy::SCANNER_PAGE, super::copy::SCANNER_CLOSED_BYTES),
         ] {
             let unbound = a.create_text_label();
             a.load_ptr_disp32(R::V6, R::V3, d(page));
@@ -389,6 +391,7 @@ fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
             super::RT_YOUNG_WORKER_CLOSED_BYTES,
             super::copy::HELPER_CLOSED_BYTES,
+            super::copy::SCANNER_CLOSED_BYTES,
         ]
     } else {
         &[super::RT_YOUNG_MUTATOR_CLOSED_BYTES]

@@ -1,0 +1,53 @@
+//! The third collector thread: page claims beside the Cheney scan.
+//!
+//! Hosts with at least four CPUs start a third collector thread next to
+//! the primary worker and the reclamation worker. It only claims ranges
+//! of a relocation phase's scan (`page_help.rs`, its own slot), as the
+//! other two do between their jobs: to-space pages of either chain and
+//! the promoted Old range, forwarding through its own copier into its
+//! own Young copy page and, in a full collection, its own Old buffer
+//! (`old_lab.rs`). The claims, the finish and the primary's pass treat
+//! its slot like the others, so a phase cannot close while one of its
+//! claims is in flight. With nothing to claim it closes its Old buffer
+//! and parks on the work sequence, like the primary worker.
+use super::worker::WorkerLabels;
+use super::{Labels, RT_WORK_SEQ, Runtime, lea_rt, load_runtime};
+use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::offset_of;
+
+/// Nonzero once the thread runs (`worker::emit_spawn_call`).
+pub(super) const ALIVE: usize = offset_of!(Runtime, scanner.alive);
+
+/// The thread's loop. It never returns.
+pub(super) fn emit<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    w: &WorkerLabels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    let top = a.create_text_label();
+    a.bind_text_label(w.scanner_entry);
+    load_runtime(a, runtime);
+    a.bind_text_label(top);
+    // The sequence before the claim: work published after this read
+    // makes the park below return at once.
+    lea_rt(a, R::V7, RT_WORK_SEQ);
+    a.atomic_load_acquire(R::V6, R::V7);
+    a.push_reg(R::V6);
+    a.call_label(w.page_help_scanner);
+    a.pop_reg(R::V6);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, top);
+    a.push_reg(R::V6);
+    super::old_lab::close(
+        a,
+        &l.geo,
+        super::old_lab::SCANNER,
+        l.discard_payload.is_some(),
+    );
+    a.pop_reg(R::V6);
+    lea_rt(a, R::V7, RT_WORK_SEQ);
+    a.call_label(w.hooks.park);
+    load_runtime(a, runtime);
+    a.jmp_label(top);
+}

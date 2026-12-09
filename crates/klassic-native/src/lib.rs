@@ -40477,6 +40477,9 @@ impl NativeCodeGenerator {
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 spawn_reclaimer: self.asm.create_text_label(),
+                // A third collector thread on Linux only; it parks on the
+                // shared futex like the primary worker.
+                spawn_scanner: (!self.is_windows).then(|| self.asm.create_text_label()),
                 park,
                 park_reclaimer: if self.is_windows {
                     self.asm.create_text_label()
@@ -40592,6 +40595,15 @@ impl NativeCodeGenerator {
             } else {
                 for (spawn, entry) in entries {
                     self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
+                }
+                if let Some(spawn) = hooks.spawn_scanner {
+                    let inner = self.asm.create_text_label();
+                    self.emit_generational_linux_cpu_gate(spawn, inner, 4);
+                    self.emit_generational_linux_worker_spawn(
+                        inner,
+                        runtime.labels.scanner_entry().unwrap(),
+                        runtime.labels.map,
+                    );
                 }
                 self.emit_generational_linux_worker_park(hooks.park);
                 self.emit_generational_linux_lock_wait(hooks.lock_wait, hooks.lock_wake);
@@ -41476,6 +41488,48 @@ impl NativeCodeGenerator {
     /// Linux leaves for the `--gc=generational` worker thread.
     /// `spawn`: `() -> rax = 1` when a thread now runs `entry` on a fresh
     /// mapped stack (`clone` with a shared address space), else 0; keeps rbx.
+    /// `gate`: continue at `spawn` when the process may run on at least
+    /// `cpus` CPUs (`sched_getaffinity`), else answer V0 = 0.
+    fn emit_generational_linux_cpu_gate(&mut self, gate: TextLabel, spawn: TextLabel, cpus: i32) {
+        const WORDS: i32 = 16;
+        let word = self.asm.create_text_label();
+        let bit = self.asm.create_text_label();
+        let next = self.asm.create_text_label();
+        let few = self.asm.create_text_label();
+        self.asm.bind_text_label(gate);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        for _ in 0..WORDS {
+            self.asm.push_reg(Reg::Rax);
+        }
+        self.asm.mov_imm64(Reg::Rdi, 0);
+        self.asm.mov_imm64(Reg::Rsi, (WORDS * 8) as u64);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsp);
+        self.asm.mov_imm64(Reg::Rax, 204); // sched_getaffinity
+        self.asm.syscall();
+        // A failed call leaves the mask zero: no CPUs counted.
+        self.asm.mov_imm64(Reg::Rcx, 0);
+        self.asm.mov_imm64(Reg::R8, WORDS as u64);
+        self.asm.bind_text_label(word);
+        self.asm.pop_reg(Reg::Rax);
+        self.asm.bind_text_label(bit);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, next);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
+        self.asm.sub_reg_imm8(Reg::Rdx, 1);
+        self.asm.and_reg_reg(Reg::Rax, Reg::Rdx);
+        self.asm.add_reg_imm32(Reg::Rcx, 1);
+        self.asm.jmp_label(bit);
+        self.asm.bind_text_label(next);
+        self.asm.sub_reg_imm8(Reg::R8, 1);
+        self.asm.jcc_label(Condition::NotEqual, word);
+        self.asm.cmp_reg_imm32(Reg::Rcx, cpus);
+        self.asm.jcc_label(Condition::Below, few);
+        self.asm.jmp_label(spawn);
+        self.asm.bind_text_label(few);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.ret();
+    }
+
     fn emit_generational_linux_worker_spawn(
         &mut self,
         spawn: TextLabel,

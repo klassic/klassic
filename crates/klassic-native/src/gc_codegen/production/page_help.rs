@@ -76,7 +76,16 @@ macro_rules! slot {
 const HELPER: Slot = slot!(page_help_helper);
 const PRIMARY: Slot = slot!(page_help_primary);
 const MUTATOR: Slot = slot!(page_help_mutator);
-const SLOTS: [Slot; 3] = [HELPER, PRIMARY, MUTATOR];
+/// The third collector thread's slot (`scanner.rs`).
+const SCANNER: Slot = Slot {
+    inflight: offset_of!(Runtime, scanner.slot.inflight),
+    cursor: offset_of!(Runtime, scanner.slot.cursor),
+    end: offset_of!(Runtime, scanner.slot.end),
+    field: offset_of!(Runtime, scanner.slot.field),
+    count: offset_of!(Runtime, scanner.slot.count),
+    old: offset_of!(Runtime, scanner.slot.old),
+};
+const SLOTS: [Slot; 4] = [HELPER, PRIMARY, MUTATOR, SCANNER];
 /// Bytes of to-space a stalled mutator claims at once: about one pacing
 /// quantum of scanning, since a claim runs without safepoint polls.
 const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
@@ -118,6 +127,13 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             entry: w.page_help_primary,
             slot: PRIMARY,
             forward: w.wforward,
+            lock: w.gc_lock,
+            limit: None,
+        },
+        Claimer {
+            entry: w.page_help_scanner,
+            slot: SCANNER,
+            forward: w.scanner_forward,
             lock: w.gc_lock,
             limit: None,
         },

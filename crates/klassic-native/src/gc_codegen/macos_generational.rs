@@ -68,6 +68,7 @@ impl Emitter {
         let hooks = WorkerHooks {
             spawn: asm.new_label(),
             spawn_reclaimer: asm.new_label(),
+            spawn_scanner: None,
             park,
             park_reclaimer: park,
             relax: asm.new_label(),

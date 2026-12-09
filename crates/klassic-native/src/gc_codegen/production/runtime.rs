@@ -4,6 +4,10 @@
 use super::*;
 use crate::gc_abi::*;
 
+/// Promotion stripes; a power of two. Four collector threads collide on
+/// 64 stripes often enough for the yield in the retry loop to show up.
+pub(super) const PROMOTE_LOCKS: usize = 1024;
+
 /// The M-G1 runtime block, at offset 0 of the metadata mapping.
 #[repr(C)]
 pub(super) struct Runtime {
@@ -62,7 +66,7 @@ pub(super) struct Runtime {
     pub(super) young_mutator_closed_bytes: u64,
     pub(super) young_worker_closed_bytes: u64,
     pub(super) young_from_bytes: u64,
-    pub(super) promote_locks: [u64; 64],
+    pub(super) promote_locks: [u64; PROMOTE_LOCKS],
     pub(super) old_base: u64,
     pub(super) old_from: u64,
     pub(super) old_from_end: u64,
@@ -240,6 +244,10 @@ pub(super) struct Runtime {
     pub(super) pad_after_worker_lab: [u64; 8],
     pub(super) old_lab_aux: OldLab,
     pub(super) pad_after_aux_lab: [u64; 8],
+    /// The third collector thread (`scanner.rs`): its copier, Young copy
+    /// page, page claims and Old buffer, apart from the other threads'.
+    pub(super) scanner: ScannerState,
+    pub(super) pad_after_scanner: [u64; 8],
     pub(super) remset_helper_kept: u64,
     pub(super) remset_helper_dropped: u64,
     pub(super) remset_flips: u64,
@@ -551,6 +559,29 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+}
+
+/// The third collector thread's private state (`scanner.rs`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ScannerState {
+    pub(super) alive: u64,
+    pub(super) source: u64,
+    pub(super) target: u64,
+    pub(super) descriptor: u64,
+    pub(super) promoted: u64,
+    pub(super) unmarked: u64,
+    pub(super) lost: u64,
+    pub(super) copies: u64,
+    pub(super) survivors: u64,
+    pub(super) page: u64,
+    pub(super) top: u64,
+    pub(super) limit: u64,
+    pub(super) closed_bytes: u64,
+    pub(super) pad_before_slot: [u64; 8],
+    pub(super) slot: PageHelpSlot,
+    pub(super) pad_before_lab: [u64; 8],
+    pub(super) lab: OldLab,
 }
 
 /// One worker's Old promotion buffer (`old_lab.rs`).

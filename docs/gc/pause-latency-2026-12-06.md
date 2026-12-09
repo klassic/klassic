@@ -675,3 +675,19 @@ One `latency-stall-burst` run with `--gc-log-format=json` reports 52 collections
 - Even when it runs, one sparse move retires at most 16 pages (2 MiB) per Old mark, against about 60 MiB of dead tree per round.
 
 Avoiding these full collections therefore needs, within the two-half Old layout: an Old mark that starts early enough to finish while one round's dead tree is still a minority of the half; reuse of whole runs of dead Old pages by promotion (the bump allocator taking a run instead of the frontier, cut at object starts, with a dead object that crosses a cut truncated or covered by a filler); a scan list for those promotions below the Cheney frontier that is not bounded at 128 entries (`old_holes.rs`); and dropping the remembered slots in a run before it is reused (the slot bitmap `rbits` shows whether any remain). These are the next steps for G04, G10 and G12.
+
+## Update 2026-12-09: 1,024 promotion stripes and a third collector thread
+
+Sampling every thread's program counter during `latency-stall-burst` (gdb attaches, about 90 samples per thread) put 15-25% of each collector thread's and some of the mutator's samples in `sched_yield`, called from the retry loop of the promotion stripe lock (`copy.rs`, `promotion_lock_address`). The stripe is chosen by `(address >> 4) ^ (address >> 17)`, and with 64 stripes concurrent promoters collided often enough that each collision cost a yield. `Runtime::promote_locks` now has 1,024 stripes (`runtime::PROMOTE_LOCKS`), which halved those samples.
+
+With the Old promotion buffers in place the third collector thread that was tried and reverted earlier pays off. On Linux, when `sched_getaffinity` reports at least four CPUs, the runtime starts a scanner thread (`scanner.rs`). It parks on the work sequence like the primary worker, and when woken it claims to-space pages and chunks of the promoted Old range through its own `page_help` slot, copying with its own copier (`CopierKind::Scanner`), Young copy page and Old promotion buffer. Collection start and finish reset its page and close its buffer like the others'; the stall accounting counts its bound page. Windows and Mach-O builds do not start it. `--gc-log` reports `scanner_started`, `scanner_copies` and `scanner_survivors`; in one run the scanner made about a third of the collector copies.
+
+Interleaved A/B runs of `latency-stall-burst`, 8 runs per side, on the same 4-core host (max pause is the largest of the runs; single runs reach 10-13 ms on every side, from preemption of a pausing thread):
+
+| compiler | stall per run | wall |
+|---|---:|---:|
+| previous HEAD | 0.605 s | 3.00 s |
+| 1,024 stripes, no scanner | 0.505 s | 2.86 s |
+| 1,024 stripes and the scanner | 0.445-0.464 s | 2.92-2.98 s |
+
+The other latency workloads were unchanged within noise (stall 0 for `latency-old-pressure` and `latency-churn`, under 10 ms for `latency-live-burst`), and all four gave the same output as the baseline under `--gc-verify`. The remaining stall is still the full collections' copy of the live tree.

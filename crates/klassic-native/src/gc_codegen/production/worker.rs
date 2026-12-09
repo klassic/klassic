@@ -45,6 +45,10 @@ pub(crate) struct WorkerHooks<T> {
     pub spawn: T,
     /// Same contract as `spawn`, for the payload reclamation worker.
     pub spawn_reclaimer: T,
+    /// Same contract as `spawn`, for the third collector thread
+    /// (`scanner.rs`); also answers 0 on a host with fewer than four
+    /// CPUs. Backends without it run two collector threads.
+    pub spawn_scanner: Option<T>,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,
@@ -89,6 +93,11 @@ pub(super) struct WorkerLabels<T> {
     pub(super) page_help_primary: T,
     /// A stalled mutator's bounded claim (`page_help.rs`).
     pub(super) page_help_mutator: T,
+    /// The third collector thread (`scanner.rs`): its loop, its copier
+    /// and its page claims.
+    pub(super) scanner_entry: T,
+    pub(super) scanner_forward: T,
+    pub(super) page_help_scanner: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -126,6 +135,9 @@ impl<T: Copy> WorkerLabels<T> {
             page_help: create(),
             page_help_primary: create(),
             page_help_mutator: create(),
+            scanner_entry: create(),
+            scanner_forward: create(),
+            page_help_scanner: create(),
             mark_ref: create(),
             old_boundary: create(),
             mark_loop: create(),
@@ -444,6 +456,10 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.jcc_label(C::Equal, done);
     a.call_label(w.hooks.spawn_reclaimer);
     a.store_ptr_disp32(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
+    if let Some(spawn) = w.hooks.spawn_scanner {
+        a.call_label(spawn);
+        a.store_ptr_disp32(R::V3, d(super::scanner::ALIVE), R::V0);
+    }
     a.bind_text_label(done);
 }
 
@@ -646,6 +662,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_inbound::emit_helper(a, l);
     super::remset::emit_helper(a, l);
     super::page_help::emit(a, l);
+    super::scanner::emit(a, l, w, runtime);
     super::reclaim::emit_worker(a, l, w, runtime);
 }
 

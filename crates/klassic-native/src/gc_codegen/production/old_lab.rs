@@ -60,7 +60,12 @@ macro_rules! lab {
 pub(super) const WORKER: Lab = lab!(old_lab_worker);
 /// The second worker's buffer (its Young and Old helper copiers).
 pub(super) const AUX: Lab = lab!(old_lab_aux);
-pub(super) const LABS: [Lab; 2] = [WORKER, AUX];
+/// The third collector thread's buffer (`scanner.rs`).
+pub(super) const SCANNER: Lab = Lab {
+    top: offset_of!(Runtime, scanner.lab.top),
+    end: offset_of!(Runtime, scanner.lab.end),
+};
+pub(super) const LABS: [Lab; 3] = [WORKER, AUX, SCANNER];
 
 /// In `copy::promote_copy`, owner only: V2 = footprint (preserved), V1 =
 /// payload bytes (preserved). On success V6 = the header offset and
