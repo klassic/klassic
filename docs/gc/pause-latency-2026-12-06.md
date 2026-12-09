@@ -749,3 +749,27 @@ Interleaved A/B runs of `latency-stall-burst`, 8 runs per side, on the same 4-co
 | 1,024 stripes and the scanner | 0.445-0.464 s | 2.92-2.98 s |
 
 The other latency workloads were unchanged within noise (stall 0 for `latency-old-pressure` and `latency-churn`, under 10 ms for `latency-live-burst`), and all four gave the same output as the baseline under `--gc-verify`. The remaining stall is still the full collections' copy of the live tree.
+
+## Update 2026-12-09: what the Young stalls of `latency-stall-burst` wait for
+
+With two to five full collections left, temporary timers in `stall.rs` (not kept) split the stall by the kind of flip that ends it and by the step of the stall loop, three runs on the same 4-core host:
+
+| part of the stall | time per run |
+|---|---:|
+| stalls ended by a plain Young flip | 0.48-0.55 s of 0.55-0.65 s |
+| stalls ended by a full collection | 0.04-0.09 s |
+| Cheney quanta of the open relocation phase | 0.37-0.39 s |
+| Young lane and Old mark steps | 0.09-0.10 s |
+| reclamation steps | 0.05-0.07 s |
+| the mutator's own claims and loop overhead | 0.07-0.08 s |
+| waiting for the collector lock | 0.03 s |
+
+So the remaining stall is the plain Young flips' relocation phase, not the full collections. While the mutator stalls, the claimers do take a large share of the promoted range: about 45-100 MB of the Old range per run in 256 KiB claims, out of about 290 MB promoted. Thread samples taken only while the stall flag was set show the collector threads mostly parked or waiting for the collector lock, but counting the claims shows few failed attempts, so the ranges they could take are taken.
+
+Three changes were measured and reverted:
+
+- Letting promotions into the open window (`old_window.rs`), which take most of this workload's promotions, be claimed like the Old range (`page_help.rs`, a second `claim_old` over `[old_window::SCAN, TOP)`): the claimers took 30-65 MB of window per run, but over eight interleaved A/B runs the stall was 0.68 s against 0.65 s and the wall time 4.28 s against 3.96 s.
+- Waking the parked collector threads (`RT_WORK_SEQ` and a futex wake) from every stalled lock hold of the phase: the woken claimers mostly found nothing ready, and the stall did not change.
+- Promotion age 0 or always 1 at plain Young flips, and keeping three quarters instead of half of to-space for the mutator's allocation: no shorter stall (0.56-0.75 s), and age 0 brought back 10-11 full collections.
+
+The stall therefore follows the copying throughput of the burst: each plain Young flip relocates the 17 MiB tree while the mutator's half of the 32 MiB semispace lasts only a few milliseconds of `churn`, as the earlier section on the semispace size found.
