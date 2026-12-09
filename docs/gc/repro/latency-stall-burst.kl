@@ -1,0 +1,35 @@
+// Allocation-stall workload: a 17-level tree (262k nodes, ~17 MiB) stays
+// live while 16 KiB strings churn, twelve times over. Each new tree is a
+// live burst larger than half a Young semispace at the default 192 MiB
+// heap. Build with `--gc=generational --gc-log` and read the stall fields.
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val chunk = input + input
+    bytes += length(chunk)
+    i += 1
+  }
+  bytes
+}
+mutable seed = "x"
+mutable exponent = 0
+while (exponent < 14) { seed = seed + seed; exponent += 1 }
+val input = seed
+mutable r = 0
+mutable acc = 0
+while (r < 12) {
+  val held = build(17, r)
+  acc += churn(input, 2000)
+  acc += total(held)
+  r += 1
+}
+println(acc)

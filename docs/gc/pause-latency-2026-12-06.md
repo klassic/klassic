@@ -493,3 +493,43 @@ throughput on this 4-core host: `latency-old-pressure` 5.95 s -> 4.5 s
 (legacy 4.4 s) and `latency-churn` about 5.1 s (legacy 5.0 s), with max
 measured pause 18-90 us on clean runs. The churn now records `assists=0`:
 the worker keeps up and allocations never reach the slow path's quantum.
+
+## Update 2026-12-09: allocation stalls under a live burst
+
+Pauses are not the only way a mutator waits. When Young is exhausted while
+the previous relocation phase is still evacuating, the allocation stalls
+(`stalls`, `max_stall_ns`, `max_young_stall_ns` in `--gc-log`) until that
+phase finishes, because the next flip reuses its from-space. The new
+[stall-burst workload](repro/latency-stall-burst.kl) keeps a 17-level tree
+(262k nodes, about 17 MiB) live while 16 KiB strings churn, twelve times
+over. On this 4-core host:
+
+| heap (`--gc-hard-max`) | wall | stalls | total stall | max stall | max pause |
+|---|---:|---:|---:|---:|---:|
+| 192 MiB (default) | 3.4 s | 22 | 1.2 s | 114 ms | 2.1 ms |
+| 512 MiB | 4.7 s | 13 | 0.22 s | 45 ms | 1.0 ms |
+| 1 GiB | 2.3 s | 0 | 0 | 0 | 0.46 ms |
+
+The legacy collector runs the default build in 2.5 s with a 35 ms worst
+pause. Temporary per-branch counters in `stall.rs` put almost every
+stalled lock hold (about 12.7k of 15.7k per run) in the open phase's
+Cheney scan, the rest in reclamation and the Young lane; none waits for an
+Old trace. The `linux-mutator-acceptance` fixture shows the same stalls
+(about 100-150 ms max with 1, 2 or 8 mutators), and the compiler before
+this session's changes stalled for 140-180 ms on the same programs.
+
+So this is ZGC's allocation stall (the heap has too little headroom for the
+allocation rate), reached early for two reasons that remain open:
+
+- Generation sizes are fixed (G12). Young is two 32 MiB semispaces at the
+  default heap, and a copy that finds half of to-space used is promoted, so
+  a live burst above about 16 MiB leaves the mutator a short runway.
+- Evacuation is one Cheney scan under the collector lock (G02, G03). The
+  worker and a stalled mutator take turns in that lock, so a stall gains no
+  parallelism, and the second worker copies only remembered and indexed Old
+  targets. At about 380 ns and 65 bytes per object, copying the tree takes
+  about 100 ms.
+
+The fixes are a parallel evacuation (per-worker Cheney regions with page
+stealing, outside the lock) and elastic Young sizing; neither is in this
+change.
