@@ -533,3 +533,18 @@ allocation rate), reached early for two reasons that remain open:
 The fixes are a parallel evacuation (per-worker Cheney regions with page
 stealing, outside the lock) and elastic Young sizing; neither is in this
 change.
+
+## Update 2026-12-09: what bounds the remaining stalls
+
+With the second worker scanning claimed to-space pages (`page_help.rs`), `latency-stall-burst` on a 4-core host still stalls for about 1.0-1.1 s per run (max about 90-115 ms). Profiles taken by attaching to every thread show where that time goes:
+
+- The second worker is mostly parked: once the claimable pages are gone it sleeps until the next work request.
+- The primary worker spends most samples waiting for the collector lock, which the stalled mutator holds for its Cheney quanta; the mutator in turn spends a large share of its samples in futex waits and wake-ups for the same lock.
+
+Three experiments did not help and were not kept:
+
+- Keeping the second worker spinning while the phase is open (more claims, no shorter stalls).
+- Letting the stalled mutator wait instead of scanning while a worker is alive (stalls grew to about 1.3 s: the mutator's quanta do add scanning throughput).
+- Letting the stalled mutator and the second worker also claim runs of ready objects from the front of the promoted Old range, each in its own claim slot (no measurable change).
+
+So the scan is not short of scanners; the hand-off of the one collector lock between the primary worker and the stalled mutator is the bound. The next step is to take the primary scan's cursors out from under that lock: per-chain cursors claimed by CAS, as the page claims already are, so the worker and a stalled mutator scan side by side instead of in turns.
