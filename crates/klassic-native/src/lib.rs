@@ -41830,18 +41830,18 @@ impl NativeCodeGenerator {
         if self.gc_pause_samples {
             use gc_codegen::production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                park_sample_offsets, pause_sample_offsets,
+                SAMPLE_END_NS, park_sample_offsets, pause_sample_offsets,
             };
             let geometry = self.gc_geometry;
             self.emit_generational_timing_samples(
                 cell,
                 pause_sample_offsets(&geometry),
-                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
                 park_sample_offsets(&geometry),
-                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION, SAMPLE_END_NS],
             );
         }
     }
@@ -41906,7 +41906,7 @@ impl NativeCodeGenerator {
         &mut self,
         cell: DataLabel,
         (samples, len): (i32, i32),
-        fields: [&[u8]; 2],
+        fields: [&[u8]; 3],
     ) {
         use gc_codegen::production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
         let fd = self.platform.stderr_fd();
@@ -41921,7 +41921,7 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(next);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);
-        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+        for (offset, prefix) in [0, 8, 16].into_iter().zip(fields) {
             let label = self.asm.data_label_with_bytes(prefix);
             self.emit_write_data_raw(fd, label, prefix.len());
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);

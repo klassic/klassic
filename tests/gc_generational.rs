@@ -109,10 +109,12 @@ fn assert_pause_samples(stderr: &str) -> u64 {
         if let Some(park) = event.strip_prefix(
             r#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#,
         ) {
-            let (slot, duration) = park
+            let (slot, rest) = park
                 .strip_suffix('}')
                 .and_then(|fields| fields.split_once(r#", "park_ns":"#))
                 .expect("park sample");
+            let (duration, end) = rest.split_once(r#", "end_ns":"#).expect("park end time");
+            end.parse::<u64>().expect("park end time");
             assert!(slot.parse::<u64>().expect("mutator slot") < 64);
             // Start and end can fall on the same tick of the platform clock.
             duration.parse::<u64>().expect("park duration");
@@ -129,9 +131,11 @@ fn assert_pause_samples(stderr: &str) -> u64 {
             )
             .and_then(|rest| rest.strip_suffix('}'))
             .expect("pause record");
-        let (safe, stop) = durations
+        let (safe, rest) = durations
             .split_once(r#", "stopped_ns":"#)
             .expect("pause durations");
+        let (stop, end) = rest.split_once(r#", "end_ns":"#).expect("pause end time");
+        end.parse::<u64>().expect("pause end time");
         safepoint += safe.parse::<u64>().expect("safepoint duration");
         stopped += stop.parse::<u64>().expect("stopped duration");
         count += 1;
@@ -155,11 +159,11 @@ fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
         "\n",
         r#"{"collector":"generational","event":"cycle","version":1,"cycle_id":1}"#,
         "\n",
-        r#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":2000, "stopped_ns":4000}"#,
+        r#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":2000, "stopped_ns":4000, "end_ns":9000}"#,
         "\n",
-        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":1, "park_ns":0}"#,
+        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":1, "park_ns":0, "end_ns":9000}"#,
         "\n",
-        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":2, "park_ns":5000}"#,
+        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":2, "park_ns":5000, "end_ns":9500}"#,
         "\n",
     );
     assert_eq!(assert_pause_samples(log), 2);

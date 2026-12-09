@@ -399,18 +399,18 @@ impl Emitter {
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                park_sample_offsets, pause_sample_offsets,
+                SAMPLE_END_NS, park_sample_offsets, pause_sample_offsets,
             };
             let geometry = self.gc_geometry;
             self.emit_generational_timing_samples(
                 cell,
                 pause_sample_offsets(&geometry),
-                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
                 park_sample_offsets(&geometry),
-                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION, SAMPLE_END_NS],
             );
         }
     }
@@ -482,7 +482,7 @@ impl Emitter {
         &mut self,
         cell: super::DataLabel,
         (samples, len): (i32, i32),
-        fields: [&[u8]; 2],
+        fields: [&[u8]; 3],
     ) {
         use production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
         let fd = super::STDERR_FD;
@@ -497,7 +497,7 @@ impl Emitter {
         self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
         self.asm.bind(next);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
-        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+        for (offset, prefix) in [0, 8, 16].into_iter().zip(fields) {
             self.asm.emit_write_rodata(fd, prefix);
             self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
             self.emit_gc_stat_digits();

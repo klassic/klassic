@@ -184,6 +184,9 @@ pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, release);
     a.plat_read_monotonic_ns();
+    if l.pause_samples {
+        a.store_ptr_disp32(R::V3, d(offset_of!(Runtime, sample_end_ns)), R::V0);
+    }
     a.load_ptr_disp32(R::V1, R::V3, STOPPED_START);
     a.sub_reg_reg(R::V0, R::V1);
     record(
@@ -221,6 +224,8 @@ fn record_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V2, 8, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(Runtime, safepoint_last_ns)));
     a.store_ptr_disp32(R::V2, 0, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(Runtime, sample_end_ns)));
+    a.store_ptr_disp32(R::V2, 16, R::V0);
     a.add_reg_imm32(R::V1, 1);
     a.store_ptr_disp32(R::V3, len, R::V1);
     a.jmp_label(done);
@@ -264,6 +269,7 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.push_reg(R::V0);
     a.call_label(l.park_clock);
     a.pop_reg(R::V6);
+    a.mov_reg_reg(R::V8, R::V0); // end timestamp
     a.sub_reg_reg(R::V0, R::V6);
     a.mov_reg_reg(R::V6, R::V0); // duration
     super::load_runtime(a, runtime);
@@ -290,6 +296,7 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
     a.store_ptr_disp32(R::V7, 0, R::V2);
     a.store_ptr_disp32(R::V7, 8, R::V6);
+    a.store_ptr_disp32(R::V7, 16, R::V8);
     a.jmp_label(done);
     a.bind_text_label(full);
     a.increment_shared_word(R::V3, d(offset_of!(Runtime, park_samples_dropped)), R::V1);

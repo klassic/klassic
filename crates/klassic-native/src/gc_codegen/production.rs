@@ -144,7 +144,11 @@ const fn round_up(value: u64, align: u64) -> u64 {
 
 const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
-pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
+/// A pause or park sample: two duration words, then the monotonic time in
+/// nanoseconds at which it ended (`end_ns`), so windows can be formed for
+/// minimum mutator utilization (step 8c). The fourth word pads to a power
+/// of two.
+pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 32;
 
 pub(crate) fn pause_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     (
@@ -166,6 +170,7 @@ pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
 pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
+pub(crate) const SAMPLE_END_NS: &[u8] = br#", "end_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// Maximum pending mark work items.
 pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;

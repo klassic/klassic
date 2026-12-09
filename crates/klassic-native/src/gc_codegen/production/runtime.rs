@@ -87,6 +87,8 @@ pub(super) struct Runtime {
     pub(super) stopped_total_ns: u64,
     pub(super) stopped_max_ns: u64,
     pub(super) safepoint_last_ns: u64,
+    /// When the last global stop was released (`--gc-pause-samples`).
+    pub(super) sample_end_ns: u64,
     pub(super) pause_sample_len: u64,
     pub(super) pause_samples_dropped: u64,
     pub(super) park_sample_len: u64,
