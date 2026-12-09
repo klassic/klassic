@@ -30,6 +30,7 @@ mod copy;
 mod director;
 mod enums;
 mod epoch_wrap;
+mod events;
 mod fields;
 mod geometry;
 mod identity;
@@ -82,6 +83,10 @@ pub(crate) use geometry::HeapGeometry;
 
 pub(crate) use admission::{
     event_delimiters as assumption_event_delimiters, event_fields as assumption_event_fields,
+};
+pub(crate) use events::{
+    END as CYCLE_EVENT_END, GENERATIONS as CYCLE_EVENT_GENERATIONS, LABELS as CYCLE_EVENT_LABELS,
+    START as CYCLE_EVENT_START, WORDS as CYCLE_EVENT_WORDS, offsets as cycle_event_offsets,
 };
 use offsets::*;
 use runtime::Runtime;
@@ -156,10 +161,10 @@ pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
 }
 
 pub(crate) const PAUSE_SAMPLE_START: &[u8] =
-    br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
+    br#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":"#;
 pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
 pub(crate) const PARK_SAMPLE_START: &[u8] =
-    br#"{"collector":"generational","event":"park","mutator_slot":"#;
+    br#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// Maximum pending mark work items.

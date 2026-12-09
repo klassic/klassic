@@ -572,6 +572,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::copy::bump(a, super::sparse_old::OLD_ONLY_COLLECTIONS, R::V0);
     super::store_rt_imm(a, super::sparse_old::OLD_ONLY, 0);
     a.bind_text_label(no_old_only);
+    super::events::relocated(a);
     let no_full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);

@@ -394,6 +394,7 @@ impl Emitter {
             }
             self.asm.emit_write_rodata(super::STDERR_FD, end);
             self.asm.bind(none);
+            self.emit_generational_cycle_events(cell);
         }
         if self.gc_pause_samples {
             use production::{
@@ -423,6 +424,58 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
         self.asm.svc_0x80();
         self.asm.add_sp_imm(32);
+    }
+
+    /// The per-cycle JSON events (`production/events.rs`), one line each.
+    fn emit_generational_cycle_events(&mut self, cell: super::DataLabel) {
+        use production::{
+            CYCLE_EVENT_END, CYCLE_EVENT_GENERATIONS, CYCLE_EVENT_LABELS, CYCLE_EVENT_START,
+            CYCLE_EVENT_WORDS, cycle_event_offsets,
+        };
+        let fd = super::STDERR_FD;
+        let (records, len) = cycle_event_offsets();
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.push(Reg::X19);
+        self.asm.push(Reg::X20);
+        self.asm.load_data_address(Reg::X19, cell);
+        self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
+        self.asm.mov_imm64(Reg::X1, len as u64);
+        self.asm.add_reg(Reg::X1, Reg::X19, Reg::X1);
+        self.asm.ldr_imm(Reg::X20, Reg::X1, 0);
+        self.asm.mov_imm64(Reg::X1, records as u64);
+        self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
+        self.asm.bind(next);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
+        self.asm.emit_write_rodata(fd, CYCLE_EVENT_START);
+        self.asm.ldr_imm(Reg::X0, Reg::X19, 0);
+        self.emit_gc_stat_digits();
+        let named = self.asm.new_label();
+        for (code, text) in CYCLE_EVENT_GENERATIONS.iter().enumerate() {
+            let other = self.asm.new_label();
+            self.asm.ldr_imm(Reg::X0, Reg::X19, 8);
+            if code > 0 {
+                self.asm.sub_reg_imm(Reg::X0, Reg::X0, code as u32);
+            }
+            self.asm.branch(other, BranchKind::CompareNonZero(Reg::X0));
+            self.asm.emit_write_rodata(fd, text);
+            self.asm.branch(named, BranchKind::Unconditional);
+            self.asm.bind(other);
+        }
+        self.asm.bind(named);
+        for (index, text) in CYCLE_EVENT_LABELS.iter().enumerate() {
+            self.asm.emit_write_rodata(fd, text);
+            self.asm.ldr_imm(Reg::X0, Reg::X19, (index as u32 + 2) * 8);
+            self.emit_gc_stat_digits();
+        }
+        self.asm.emit_write_rodata(fd, CYCLE_EVENT_END);
+        self.asm
+            .add_reg_imm(Reg::X19, Reg::X19, (CYCLE_EVENT_WORDS * 8) as u32);
+        self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.pop(Reg::X20);
+        self.asm.pop(Reg::X19);
     }
 
     fn emit_generational_timing_samples(

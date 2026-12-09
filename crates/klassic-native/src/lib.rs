@@ -41825,6 +41825,7 @@ impl NativeCodeGenerator {
             let label = self.asm.data_label_with_bytes(end);
             self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
             self.asm.bind_text_label(none);
+            self.emit_generational_cycle_events(cell);
         }
         if self.gc_pause_samples {
             use gc_codegen::production::{
@@ -41843,6 +41844,62 @@ impl NativeCodeGenerator {
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
+    }
+
+    /// The per-cycle JSON events (`production/events.rs`), one line each.
+    fn emit_generational_cycle_events(&mut self, cell: DataLabel) {
+        use gc_codegen::production::{
+            CYCLE_EVENT_END, CYCLE_EVENT_GENERATIONS, CYCLE_EVENT_LABELS, CYCLE_EVENT_START,
+            CYCLE_EVENT_WORDS, cycle_event_offsets,
+        };
+        let fd = self.platform.stderr_fd();
+        let (records, len) = cycle_event_offsets();
+        let next = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.asm.push_reg(Reg::R12);
+        self.asm.push_reg(Reg::R13);
+        self.asm.mov_data_addr(Reg::R12, cell);
+        self.asm.load_ptr_disp32(Reg::R12, Reg::R12, 0);
+        self.asm.load_ptr_disp32(Reg::R13, Reg::R12, len);
+        self.asm.add_reg_imm32(Reg::R12, records);
+        self.asm.bind_text_label(next);
+        self.asm.test_reg_reg(Reg::R13, Reg::R13);
+        self.asm.jcc_label(Condition::Equal, done);
+        let print_word = |this: &mut Self, word: i32| {
+            this.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, word * 8);
+            this.asm.mov_imm64(Reg::Rsi, fd);
+            this.asm.mov_imm64(Reg::Rdx, 0);
+            this.asm.call_label(this.print_i64);
+        };
+        let label = self.asm.data_label_with_bytes(CYCLE_EVENT_START);
+        self.emit_write_data_raw(fd, label, CYCLE_EVENT_START.len());
+        print_word(self, 0);
+        let named = self.asm.create_text_label();
+        for (code, text) in CYCLE_EVENT_GENERATIONS.iter().enumerate() {
+            let other = self.asm.create_text_label();
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R12, 8);
+            self.asm.cmp_reg_imm32(Reg::Rax, code as i32);
+            self.asm.jcc_label(Condition::NotEqual, other);
+            let label = self.asm.data_label_with_bytes(text);
+            self.emit_write_data_raw(fd, label, text.len());
+            self.asm.jmp_label(named);
+            self.asm.bind_text_label(other);
+        }
+        self.asm.bind_text_label(named);
+        for (index, text) in CYCLE_EVENT_LABELS.iter().enumerate() {
+            let label = self.asm.data_label_with_bytes(text);
+            self.emit_write_data_raw(fd, label, text.len());
+            print_word(self, index as i32 + 2);
+        }
+        let label = self.asm.data_label_with_bytes(CYCLE_EVENT_END);
+        self.emit_write_data_raw(fd, label, CYCLE_EVENT_END.len());
+        self.asm
+            .add_reg_imm32(Reg::R12, (CYCLE_EVENT_WORDS * 8) as i32);
+        self.asm.sub_reg_imm8(Reg::R13, 1);
+        self.asm.jmp_label(next);
+        self.asm.bind_text_label(done);
+        self.asm.pop_reg(Reg::R13);
+        self.asm.pop_reg(Reg::R12);
     }
 
     fn emit_generational_timing_samples(

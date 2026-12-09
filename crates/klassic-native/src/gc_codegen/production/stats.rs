@@ -88,6 +88,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("scanner2_copies", super::copy::scanner_copies(1)),
         ("scanner2_survivors", super::copy::scanner_survivors(1)),
         ("director_engaged_phases", super::director::ENGAGED_PHASES),
+        ("cycle_events", super::events::LEN),
+        ("cycle_events_dropped", super::events::DROPPED),
         ("assumption_violations", super::admission::VIOLATIONS),
         ("assumption_live_bytes", super::admission::LIVE),
         ("assumption_exhaustion_ns", super::admission::EXHAUSTION),
@@ -239,7 +241,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
 
 pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
     if json {
-        (br#"{"collector":"generational","event":"summary""#, b"}\n")
+        (
+            br#"{"collector":"generational","event":"summary","version":1"#,
+            b"}\n",
+        )
     } else {
         (b"gc[generational]:", b"\n")
     }

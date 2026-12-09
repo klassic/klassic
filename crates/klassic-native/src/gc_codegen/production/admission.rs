@@ -139,7 +139,7 @@ pub(crate) fn event_fields() -> impl Iterator<Item = (String, i32)> {
 /// The JSON event's delimiters and the offset of the count that gates it.
 pub(crate) fn event_delimiters() -> (&'static [u8], &'static [u8], i32) {
     (
-        br#"{"collector":"generational","event":"assumption_violation""#,
+        br#"{"collector":"generational","event":"assumption_violation","version":1"#,
         b"}\n",
         d(VIOLATIONS),
     )

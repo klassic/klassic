@@ -73,8 +73,11 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
 
 #[allow(dead_code)]
 fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
+    // The summary comes first; cycle and other events follow it.
     let fields = stderr
-        .trim()
+        .lines()
+        .find(|line| line.starts_with(r#"{"collector":"generational","event":"summary","#))
+        .unwrap_or_default()
         .strip_prefix(r#"{"collector":"generational","event":"summary","#)
         .and_then(|fields| fields.strip_suffix('}'))
         .unwrap_or_else(|| panic!("expected a JSON summary in:\n{stderr}"));
@@ -103,9 +106,9 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut safepoint = 0;
     let mut parks = 0;
     for event in events {
-        if let Some(park) =
-            event.strip_prefix(r#"{"collector":"generational","event":"park","mutator_slot":"#)
-        {
+        if let Some(park) = event.strip_prefix(
+            r#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#,
+        ) {
             let (slot, duration) = park
                 .strip_suffix('}')
                 .and_then(|fields| fields.split_once(r#", "park_ns":"#))
@@ -116,8 +119,14 @@ fn assert_pause_samples(stderr: &str) -> u64 {
             parks += 1;
             continue;
         }
+        if !event.starts_with(r#"{"collector":"generational","event":"pause","#) {
+            // Cycle and assumption events are checked by their own tests.
+            continue;
+        }
         let durations = event
-            .strip_prefix(r#"{"collector":"generational","event":"pause","safepoint_ns":"#)
+            .strip_prefix(
+                r#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":"#,
+            )
             .and_then(|rest| rest.strip_suffix('}'))
             .expect("pause record");
         let (safe, stop) = durations
@@ -141,14 +150,16 @@ fn assert_pause_samples(stderr: &str) -> u64 {
 #[test]
 fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
     let log = concat!(
-        r#"{"collector":"generational","event":"summary","collections":1,"pauses":1,"min_pause_ns":4000,"max_pause_ns":4000,"#,
+        r#"{"collector":"generational","event":"summary","version":1,"collections":1,"pauses":1,"min_pause_ns":4000,"max_pause_ns":4000,"#,
         r#""pause_samples":1,"pause_samples_dropped":0,"global_stops":1,"safepoint_total_ns":2000,"stopped_total_ns":4000,"park_samples":2,"park_samples_dropped":0}"#,
         "\n",
-        r#"{"collector":"generational","event":"pause","safepoint_ns":2000, "stopped_ns":4000}"#,
+        r#"{"collector":"generational","event":"cycle","version":1,"cycle_id":1}"#,
         "\n",
-        r#"{"collector":"generational","event":"park","mutator_slot":1, "park_ns":0}"#,
+        r#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":2000, "stopped_ns":4000}"#,
         "\n",
-        r#"{"collector":"generational","event":"park","mutator_slot":2, "park_ns":5000}"#,
+        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":1, "park_ns":0}"#,
+        "\n",
+        r#"{"collector":"generational","event":"park","version":1,"mutator_slot":2, "park_ns":5000}"#,
         "\n",
     );
     assert_eq!(assert_pause_samples(log), 2);
@@ -222,6 +233,103 @@ fn gc_pause_samples_require_a_direct_generational_build() {
     }
 }
 
+/// The fields of one flat JSON event line: its event name, and each
+/// numeric or string field as text.
+#[allow(dead_code)]
+fn json_event(line: &str) -> std::collections::HashMap<String, String> {
+    let fields = line
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("not a JSON object: {line}"));
+    fields
+        .split(',')
+        .map(|field| {
+            let (key, value) = field.split_once(':').expect("JSON field");
+            let key = key.trim().trim_matches('"').to_string();
+            (key, value.trim().trim_matches('"').to_string())
+        })
+        .collect()
+}
+
+/// G15 step 7.1: every cycle leaves a versioned JSON event after the
+/// summary, with consecutive ids, a known generation and phase, and
+/// nondecreasing timestamps and totals.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn json_cycle_events_follow_the_versioned_schema() {
+    let source = r#"enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+def build(depth: Int): Tree = if (depth == 0) Leaf else Node(build(depth - 1), depth, build(depth - 1))
+def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, v, r) => sum(l) + v + sum(r) }
+val keep = build(16)
+mutable i = 0
+mutable total = 0
+while (i < 120) {
+  total = total + sum(build(12))
+  i = i + 1
+}
+println(sum(keep) + total)
+"#;
+    let input = write_source("cycle_events", source);
+    let output = temp_path("cycle_events", "bin");
+    let built = build(
+        &["--gc=generational", "--gc-log-format=json"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(60)));
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let summary = json_gc_summary(&stderr);
+    assert_eq!(summary["version"], 1, "{stderr}");
+    let mut cycles = 0u64;
+    let mut last_time = 0u64;
+    let mut last_collections = 0u64;
+    let mut generations = std::collections::HashSet::new();
+    for line in stderr.lines().skip(1) {
+        let event = json_event(line);
+        assert_eq!(event["collector"], "generational", "{line}");
+        assert_eq!(event["version"], "1", "{line}");
+        if event["event"] != "cycle" {
+            continue;
+        }
+        cycles += 1;
+        assert_eq!(event["cycle_id"], cycles.to_string(), "{line}");
+        let phase = match event["generation"].as_str() {
+            "young" | "full" => "relocated",
+            "old" => "marked",
+            other => panic!("unknown generation {other}: {line}"),
+        };
+        assert_eq!(event["phase"], phase, "{line}");
+        generations.insert(event["generation"].clone());
+        let number = |key: &str| -> u64 { event[key].parse().expect(key) };
+        assert!(number("timestamp_ns") >= last_time, "{line}");
+        assert!(number("collections") >= last_collections, "{line}");
+        assert!(
+            number("full_collections") <= number("collections"),
+            "{line}"
+        );
+        number("duration_ns");
+        number("total_pause_ns");
+        number("total_stall_ns");
+        last_time = number("timestamp_ns");
+        last_collections = number("collections");
+    }
+    assert_eq!(summary["cycle_events_dropped"], 0, "{stderr}");
+    assert_eq!(summary["cycle_events"], cycles, "{stderr}");
+    assert!(cycles >= 2, "{stderr}");
+    assert!(
+        generations.contains("young") || generations.contains("full"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn admission_bounds_require_a_direct_generational_build() {
     for flags in [
@@ -291,13 +399,13 @@ println(total)
         let mut lines = stderr.lines();
         let summary = json_gc_summary(lines.next().expect("summary"));
         assert!(summary["collections"] >= 2, "{stderr}");
-        let event = lines.next();
+        let event = lines.find(|line| line.contains(r#""event":"assumption_violation""#));
         if violated {
             assert!(summary["assumption_violations"] >= 1, "{stderr}");
             let event = event.expect("an assumption_violation event");
             assert!(
                 event.starts_with(
-                    r#"{"collector":"generational","event":"assumption_violation","violations":"#
+                    r#"{"collector":"generational","event":"assumption_violation","version":1,"violations":"#
                 ),
                 "{stderr}"
             );

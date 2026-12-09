@@ -595,6 +595,7 @@ fn emit_mark_finish<E: PortableAsm>(
     super::store_rt_imm(a, lane.valid, 0);
     super::store_rt_imm(a, lane.cut, CUT_SWEEP_PENDING as u64);
     bump(a, INDEPENDENT_FINISHES, R::V0);
+    super::events::marked(a);
 
     a.bind_text_label(sweep);
     super::weak::sweep_mark(a, g, release);
@@ -659,6 +660,7 @@ fn emit_mark_start<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
     bump(a, RT_MARK_CYCLES, R::V0);
+    super::events::mark_started(a);
     bump(a, super::epoch_wrap::MARK_TAG, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);

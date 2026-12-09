@@ -619,6 +619,9 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+    /// Per-cycle JSON event records (`events.rs`), last: a run without
+    /// `--gc-log-format=json` output still records them but never prints.
+    pub(super) events: events::State,
 }
 
 /// The third collector thread's private state (`scanner.rs`).

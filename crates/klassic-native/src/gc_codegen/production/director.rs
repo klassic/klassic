@@ -17,7 +17,7 @@ use super::{Runtime, copy::bump, d};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-const LAST_OPEN: usize = offset_of!(Runtime, director_last_open);
+pub(super) const LAST_OPEN: usize = offset_of!(Runtime, director_last_open);
 pub(super) const INTERVAL: usize = offset_of!(Runtime, director_interval);
 pub(super) const PHASE: usize = offset_of!(Runtime, director_phase);
 pub(super) const LATE: usize = offset_of!(Runtime, director_late);
