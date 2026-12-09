@@ -101,7 +101,7 @@ pub(super) const REMEMBERED_CAPACITY: i32 = 16;
 pub(super) const TH_REMEMBERED_TOP: i32 =
     (TH_CONTEXT + offset_of!(MutatorContext, remembered) + offset_of!(BufferCursor, top)) as i32;
 pub(super) const TH_REMEMBERED_SLOTS: i32 = (TH_CONTEXT + size_of::<MutatorContext>()) as i32;
-pub(super) const SATB_CAPACITY: i32 = 16;
+pub(super) const SATB_CAPACITY: i32 = 32;
 pub(super) const TH_SATB_TOP: i32 =
     (TH_CONTEXT + offset_of!(MutatorContext, satb) + offset_of!(BufferCursor, top)) as i32;
 pub(super) const TH_SATB_SLOTS: i32 = TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8;
@@ -117,12 +117,17 @@ pub(super) const TH_STORE_BAD: i32 = TH_LOAD_BAD + 8;
 /// (`fields::emit_field_load`). Written by `init_main` for record 0 and by
 /// the spawner before a new mutator starts.
 pub(super) const TH_HEAP_BASE: i32 = TH_STORE_BAD + 8;
+/// Root SATB watermark (`roots::satb_root`): no cell at or above it holds
+/// a value from a pending root snapshot that the barrier has not yet
+/// recorded. `snapshot` sets it just above the snapshotted top; a pop of a
+/// cell below it records that cell's value and lowers it to the cell.
+pub(super) const TH_ROOT_WMARK: i32 = TH_HEAP_BASE + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_HEAP_BASE + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_ROOT_WMARK + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -417,6 +422,10 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.bind_text_label(dead);
     a.pop_reg(R::V2);
     a.store_ptr_disp32(R::V0, snap_field, R::V1);
+    // Every snapshotted cell is unrecorded again (a dead record's top is
+    // 0, so its watermark is below every cell).
+    a.add_reg_imm32(R::V1, size_of::<RootCell>() as i32);
+    a.store_ptr_disp32(R::V0, TH_ROOT_WMARK, R::V1);
     a.add_reg_imm32(R::V0, 1 << RECORD_SHIFT);
     a.sub_reg_imm8(R::V2, 1);
     a.jmp_label(records);

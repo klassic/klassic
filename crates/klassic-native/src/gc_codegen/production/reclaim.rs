@@ -582,7 +582,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.sub_reg_imm8(R::V0, 1);
     a.cmp_reg_imm8(R::V0, YOUNG_RANGES as i8);
     a.jcc_label(C::AboveOrEqual, mark);
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_RC_STAGE));
     a.sub_reg_imm8(R::V2, 1);
     a.cmp_reg_imm8(R::V2, YOUNG_RANGES as i8);

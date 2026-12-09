@@ -374,6 +374,70 @@ respectively. Process CPU use was 101%, 191% and 629%. This experiment
 measures managed computation and does not report allocation throughput
 or pause percentiles.
 
+## Update 2026-12-09: barriers without the collector lock
+
+The pause histogram did not contain the largest mutator stalls. On a 4-CPU
+Linux x86-64 cloud VM, `latency-churn` reported a 98 us maximum pause while
+its main thread slept in `futex` about 300,000 times in a 30 s run under
+`strace` (13.6 s in total, 2,032 waits over 1 ms, up to 7.1 ms), and the run
+took 22 s (sys 14 s) against 5.1 s for the legacy collector. Every wait was
+on the collector's ticket lock, taken by `root_pop` (scope exit) while a
+mark lane was still taking its root snapshot: `roots::satb_root`, and the
+non-null branch of `field_store`, held the lock around `record_previous`
+although on these mutators it only appends to the thread's own SATB
+buffer. Marking is active for almost the whole run (113 mark cycles for 112
+collections), so the barrier took the lock at almost every scope exit and
+convoyed with the worker. None of that time was a pause sample.
+
+- **Lock-free SATB** (`mark_satb::record_previous_unlocked`). Root and field
+  barriers append to the private buffer without the lock; the field store
+  replaces the recorded word by CAS and records again if another writer or
+  a heal changed it. Only a full buffer (now 32 entries) takes the lock, in
+  `flush_satb`, and that wait is reported (`barrier_waits`,
+  `total_barrier_wait_ns`, `max_barrier_wait_ns`). Mutators without TLS
+  (Windows builds without a current-mutator slot) keep the locked path.
+- **Root SATB watermark** (`threads::TH_ROOT_WMARK`). The root snapshot sets
+  it just above each thread's top; a pop below it records the cell and
+  lowers it to the cell. Cells at or above it were pushed after the
+  snapshot or popped since, so they need no record. Root records
+  (`root_satb` in `--gc-log`) fell from 20.2 million to about 2,200 per
+  `latency-churn` run.
+- **Lock waiters spin longer** (16,384 polls instead of 128) before they
+  sleep: a collector quantum is a few microseconds, a futex wake-up tens of
+  microseconds to milliseconds.
+- **Collector threads do not queue ahead of mutators** (`worker::gc_lock`).
+  The worker, the reclaimer and the helpers claim a ticket only when the
+  lock is free (`next == serving`), sleep on `serving` otherwise, and queue
+  like a mutator only after four such sleeps. A pause therefore no longer
+  waits behind a collector thread that took a ticket and was descheduled
+  (`latency-live-burst` quantum pauses of 3-9 ms).
+
+`docs/gc/repro/pause-bench.sh 5`, release compiler, 4-CPU cloud VM (Linux
+6.18, KVM guest), otherwise idle:
+
+| Workload | Pauses | mean | max | <= 10 us | <= 100 us | <= 1 ms | > 1 ms | wall per run | legacy wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-churn` | 2815 | 3.4 us | 110 us | 2780 | 34 | 1 | 0 | 6.2 s | 5.0 s |
+| `latency-deep-stack` | 350 | 2.7 us | 9.0 us | 350 | 0 | 0 | 0 | 0.60 s | 0.66 s |
+| `latency-old-pressure` | 12310 | 6.0 us | 5.3 ms | 10659 | 1637 | 10 | 4 | 6.3 s | 4.4 s |
+| `latency-live-burst` | 46763 | 17.3 us | 1.36 ms | 27407 | 19002 | 352 | 2 | 0.71 s | 0.15 s |
+
+Before these changes, three runs each on the same VM: `latency-churn` 22 s
+per run with 13.6 s of unmeasured lock sleep, `latency-old-pressure` 24 s
+per run and a 12.5 ms maximum pause, `latency-live-burst` a 9.2 ms maximum
+and 0.4 s of pauses per run. After them, a whole `latency-churn` run makes
+52 `futex` calls on the main thread (48 of them wakes of a sleeping
+collector thread) and the barrier waits total a few microseconds.
+
+The remaining samples above 1 ms are lock waits behind a collector thread
+that was descheduled while it held the lock: instrumenting the hold time
+showed holds of 3-60 ms on every worker branch alike (mark quantum,
+boundary walk, Cheney scan, reclamation chunk), which is the host, not the
+work. A bare `clock_gettime` loop on this VM sees 17 gaps above 1 ms in 3 s
+(largest 2.9 ms). A pause cannot be shorter than the longest interval for
+which a collector thread holding the collector lock is off its CPU; only
+collector work that runs without the lock removes that.
+
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's

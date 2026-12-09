@@ -234,7 +234,7 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.jcc_label(C::NotEqual, idle);
     }
     // The lock preserves every register: V0 is still the time.
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V9, R::V0);
     // Nothing is released while a phase is open or the reclamation job
     // (which may still be zeroing a region) runs; `due` stays set.

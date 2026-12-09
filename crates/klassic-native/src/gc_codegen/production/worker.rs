@@ -22,8 +22,13 @@ use super::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
-/// Polls of `serving` before a lock waiter sleeps.
-const SPIN_POLLS: i32 = 128;
+/// Polls of `serving` before a lock waiter sleeps. A pause waits here for
+/// a collector quantum of a few microseconds; sleeping would add the
+/// futex wake-up latency (tens of microseconds to milliseconds) instead.
+const SPIN_POLLS: i32 = 16384;
+/// Sleeps of a collector thread's polite acquire (`gc_lock`) before it
+/// queues a ticket like a mutator, so collector work cannot starve.
+const GC_POLITE_SLEEPS: i32 = 4;
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
@@ -62,6 +67,10 @@ pub(super) struct WorkerLabels<T> {
     pub(super) entry: T,
     pub(super) reclaim_entry: T,
     pub(super) lock: T,
+    /// The collector threads' acquire (`emit_gc_lock`): same contract as
+    /// `lock`, but it takes a ticket only when the lock is free, so a
+    /// collector thread never queues ahead of a mutator.
+    pub(super) gc_lock: T,
     /// `() -> V0 = 1` when the lock was free and is now held, else 0.
     /// Never waits. Clobbers V1, V2, V8.
     pub(super) try_lock: T,
@@ -98,6 +107,7 @@ impl<T: Copy> WorkerLabels<T> {
             entry: create(),
             reclaim_entry: create(),
             lock: create(),
+            gc_lock: create(),
             try_lock: create(),
             unlock: create(),
             wforward: create(),
@@ -491,6 +501,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     }
     a.ret();
 
+    emit_gc_lock(a, w);
+
     // try_lock: the lock is free iff next == serving; claim that ticket.
     let busy = a.create_text_label();
     a.bind_text_label(w.try_lock);
@@ -538,7 +550,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(w.entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     // The primary scans relocation while the helper can trace the Old queue.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
@@ -619,6 +631,73 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_inbound::emit_helper(a, l);
     super::remset::emit_helper(a, l);
     super::reclaim::emit_worker(a, l, w, runtime);
+}
+
+/// gc_lock: the collector threads' acquire. Mutators queue on the fair
+/// ticket lock; a collector thread claims a ticket only when none is
+/// outstanding (`next == serving`), so a mutator's pause never waits behind
+/// a collector thread that is asleep or descheduled with a ticket. A
+/// collector thread that finds the lock busy polls, then sleeps on
+/// `serving` (woken by `unlock`) and retries; after `GC_POLITE_SLEEPS`
+/// sleeps it queues a ticket through `lock`, which bounds its wait when
+/// mutators keep the lock busy. V3 = runtime; preserves every register.
+fn emit_gc_lock<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
+    let round = a.create_text_label();
+    let retry = a.create_text_label();
+    let busy = a.create_text_label();
+    let woke = a.create_text_label();
+    let held = a.create_text_label();
+    let queue = a.create_text_label();
+    let regs = [R::V0, R::V1, R::V2, R::V8, R::V9, R::V10, R::V11];
+    a.bind_text_label(w.gc_lock);
+    for reg in regs {
+        a.push_reg(reg);
+    }
+    // V11 = sleeps so far.
+    a.mov_imm64(R::V11, 0);
+    a.bind_text_label(round);
+    // V8 = polls in this round.
+    a.mov_imm64(R::V8, 0);
+    a.bind_text_label(retry);
+    lea_rt(a, R::V1, RT_LOCK_SERVING);
+    a.atomic_load_acquire(R::V9, R::V1);
+    lea_rt(a, R::V1, RT_LOCK_NEXT);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.cmp_reg_reg(R::V0, R::V9);
+    a.jcc_label(C::NotEqual, busy);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.add_reg_imm32(R::V2, 1);
+    a.atomic_compare_exchange(R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V9);
+    a.jcc_label(C::Equal, held);
+    a.bind_text_label(busy);
+    a.add_reg_imm32(R::V8, 1);
+    a.cmp_reg_imm32(R::V8, SPIN_POLLS);
+    a.jcc_label(C::Below, retry);
+    a.cmp_reg_imm32(R::V11, GC_POLITE_SLEEPS);
+    a.jcc_label(C::AboveOrEqual, queue);
+    a.add_reg_imm32(R::V11, 1);
+    // Register as a sleeper, then re-check, as `lock` does.
+    lea_rt(a, R::V10, RT_LOCK_WAITERS);
+    add_waiters(a, 1);
+    a.atomic_fence();
+    lea_rt(a, R::V1, RT_LOCK_SERVING);
+    a.atomic_load_acquire(R::V9, R::V1);
+    lea_rt(a, R::V2, RT_LOCK_NEXT);
+    a.atomic_load_acquire(R::V0, R::V2);
+    a.cmp_reg_reg(R::V0, R::V9);
+    a.jcc_label(C::Equal, woke);
+    a.call_label(w.hooks.lock_wait);
+    a.bind_text_label(woke);
+    add_waiters(a, u64::MAX);
+    a.jmp_label(round);
+    a.bind_text_label(queue);
+    a.call_label(w.lock);
+    a.bind_text_label(held);
+    for reg in regs.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.ret();
 }
 
 /// Atomically add `delta` to the lock's waiter count (V10 = its address).

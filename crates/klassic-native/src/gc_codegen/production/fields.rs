@@ -473,6 +473,34 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, stored);
         a.bind_text_label(slow);
+        if super::mark::records_without_lock(a, l) {
+            // Lock-free SATB: buffer the word about to be replaced in this
+            // mutator's private buffer, then replace exactly that word by
+            // CAS. A concurrent writer or heal makes the CAS fail and the
+            // loop records the newer word too, so every replaced word is
+            // recorded (a superset of the snapshot values).
+            let retry = a.create_text_label();
+            let skip = a.create_text_label();
+            let saved = [R::V6, R::V7, R::V8, R::V9];
+            a.bind_text_label(retry);
+            for reg in saved {
+                a.push_reg(reg);
+            }
+            a.load_ptr_disp32(R::V0, R::V7, 0);
+            a.push_reg(R::V0);
+            field_offset(a, g, R::V0, R::V2, skip);
+            super::mark::record_previous_unlocked(a, l);
+            a.bind_text_label(skip);
+            a.pop_reg(R::V0);
+            for reg in saved.into_iter().rev() {
+                a.pop_reg(reg);
+            }
+            a.mov_reg_reg(R::V1, R::V0);
+            a.atomic_compare_exchange(R::V7, R::V6);
+            a.cmp_reg_reg(R::V0, R::V1);
+            a.jcc_label(C::NotEqual, retry);
+            a.jmp_label(stored);
+        }
         for reg in [R::V6, R::V7, R::V8, R::V9] {
             a.push_reg(reg);
         }

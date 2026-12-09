@@ -95,6 +95,15 @@ pub(super) struct Runtime {
     /// `--gc-verify` builds only). Shared: `increment_shared_word` is
     /// atomic in builds that can spawn mutators.
     pub(super) slow_stores: u64,
+    /// Root SATB slow paths: a cell lost a heap reference while a lane was
+    /// still taking its root snapshot (`--gc-log` and `--gc-verify` builds).
+    pub(super) root_satb: u64,
+    /// Barrier lock acquisitions outside any pause (a full SATB buffer
+    /// published by `flush_satb`), their total and longest wait
+    /// (`--gc-log` builds).
+    pub(super) barrier_waits: u64,
+    pub(super) barrier_wait_total: u64,
+    pub(super) barrier_wait_max: u64,
     pub(super) old_scan: u64,
     pub(super) promoted: u64,
     pub(super) remset_len: u64,

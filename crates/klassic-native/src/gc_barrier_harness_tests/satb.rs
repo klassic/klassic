@@ -1159,17 +1159,19 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
 
 #[test]
 fn a_full_satb_buffer_publishes_without_losing_referents() {
+    use crate::gc_codegen::production::test_support::SATB_CAPACITY;
+    const FIELDS: u32 = SATB_CAPACITY + 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
-        h.alloc(2, 160, A);
+        h.alloc(2, u64::from(FIELDS) * 8, A);
         h.root(A);
         // The referents are Old: the Old lane records no Young referent.
-        for field in 0..20 {
+        for field in 0..FIELDS {
             h.alloc(1, HEAP_PAGE_BYTES, B);
             h.store(Src::Root(A), field, Src::Raw(B), true);
         }
         h.mark_start();
-        for field in 0..20 {
+        for field in 0..FIELDS {
             h.store(Src::Root(A), field, Src::Null, true);
         }
         h.report_counter("published_on_overflow", Counter::Marked);
@@ -1177,8 +1179,11 @@ fn a_full_satb_buffer_publishes_without_losing_referents() {
         h.report_counter("published_after_flush", Counter::Marked);
     }
     let output = run(probe, 0, false);
-    assert_eq!(output.get("published_on_overflow"), 16);
-    assert_eq!(output.get("published_after_flush"), 20);
+    assert_eq!(
+        output.get("published_on_overflow"),
+        i64::from(SATB_CAPACITY)
+    );
+    assert_eq!(output.get("published_after_flush"), i64::from(FIELDS));
 }
 
 #[test]
