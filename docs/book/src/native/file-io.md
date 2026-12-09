@@ -11,14 +11,14 @@ unsupported.
 
 ## Reading
 
-```kl
+```kl,norun
 val content = FileInput#readAll("notes.txt")
 println(content)
 ```
 
 Or stream it line-by-line:
 
-```kl
+```kl,norun
 val lines = FileInput#readLines("notes.txt")
 foreach (line in lines) {
   println(line)
@@ -51,7 +51,7 @@ if (FileOutput#exists("scratch.txt")) {
 
 ## Directories
 
-```kl
+```kl,norun
 Dir#mkdir("/tmp/klassic-demo")
 Dir#mkdirs("/tmp/klassic-demo/nested/path")
 
@@ -81,7 +81,7 @@ if (Dir#exists("/tmp/klassic-demo")) {
 `FileInput#open` runs a callback with an open stream and closes it
 afterwards:
 
-```kl
+```kl,norun
 FileInput#open("config.txt", (stream) => {
   println(FileInput#readAll(stream))
 })

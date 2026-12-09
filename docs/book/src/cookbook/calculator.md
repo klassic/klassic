@@ -9,7 +9,7 @@ elements, and every intermediate value are managed for you.
 We split on spaces and only handle `+`, `-`, `*`, `/` in left-to-right
 order — perfect for showing the moving parts without a full grammar.
 
-```kl
+```kl,norun
 val args = CommandLine#args()
 if (size(args) != 1) {
   printlnError("usage: calc \"2 + 3 * 4\"")

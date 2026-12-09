@@ -4,7 +4,7 @@ A native CLI that takes a name as a single positional argument and
 prints a friendly greeting. Demonstrates `CommandLine#args()`,
 graceful error exits, and string concatenation.
 
-```kl
+```kl,norun
 val args = CommandLine#args()
 
 if (size(args) != 1) {
