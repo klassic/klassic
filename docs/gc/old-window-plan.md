@@ -1,7 +1,6 @@
 # Reusing dead Old page runs as a promotion window (plan)
 
-Status: plan, 2026-12-09. Nothing below is implemented yet unless a later
-section says so.
+Status: stopped after stage 1, 2026-12-09 (see "Why it stopped" at the end).
 
 ## Why
 
@@ -157,3 +156,28 @@ what stages 2-4 must measure.
 - Promotions during an Old trace are born black wherever they land
   (`mark_trace.rs`); window copies must take the same path, or an Old
   mark must not run while the window is OPEN.
+
+## Why it stopped (2026-12-09)
+
+Stage 2 was written up to READY but not validated, and was dropped after
+the following measurement. A temporary ring recorded, at every flip of
+`latency-stall-burst`, the Old occupancy, the Young from-space bytes, the
+cumulative promoted bytes and the dead run found by the preceding walk:
+
+- Full collections happen at about 32 MiB of Old plus 31 MiB of Young
+  from-space (capacity 62 MiB); afterwards Old holds 19-23 MiB.
+- Whenever a walk found a run before a full collection, the run covered
+  the whole marked Old range (31-32 MiB): every Old object was dead. That
+  full collection therefore copied no Old object at all; its 20-22 MiB
+  are the live Young tree being promoted.
+- A window cannot remove that copy. Opened at the same flip it would turn
+  the full collection into a Young-only one that promotes (or copies
+  inside Young) the same live tree. It also could not be opened in time:
+  the run is found when Old is already full, so the flip after the walk is
+  full, and retiring the run needs a relocation phase of its own.
+
+A full collection never copies dead objects, so "not copying the dead
+trees' pages" was the wrong premise; the stall in this workload is the
+evacuation of the live tree that each round builds in Young. Stage 1
+(`old_window.rs`, the `old_window_candidate*` counters) stays as a
+diagnostic: it reports how much contiguous dead Old storage a walk finds.
