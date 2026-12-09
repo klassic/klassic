@@ -85,6 +85,8 @@ pub(super) struct WorkerLabels<T> {
     pub(super) young_help_forward: T,
     /// The second worker's to-space page scan (`page_help.rs`).
     pub(super) page_help: T,
+    /// The same scan for the primary worker.
+    pub(super) page_help_primary: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -120,6 +122,7 @@ impl<T: Copy> WorkerLabels<T> {
             young_help_copy: create(),
             young_help_forward: create(),
             page_help: create(),
+            page_help_primary: create(),
             mark_ref: create(),
             old_boundary: create(),
             mark_loop: create(),
@@ -553,6 +556,10 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(w.entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
+    // Claimed ranges first, without the lock (`page_help.rs`).
+    a.call_label(w.page_help_primary);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, top);
     a.call_label(w.gc_lock);
     // The primary scans relocation while the helper can trace the Old queue.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));

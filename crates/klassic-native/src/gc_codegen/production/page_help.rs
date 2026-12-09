@@ -1,15 +1,22 @@
-//! The second worker scans whole to-space pages beside the Cheney scan.
+//! The second worker and the primary worker scan claimed ranges beside
+//! the Cheney scan.
 //!
 //! The relocation scan (`scan.rs`) runs under the collector lock, so the
 //! primary worker and a stalled or assisting mutator take turns on one
-//! scan. While a Young flip's phase is open, the second worker (the
-//! reclaimer, between its other jobs) claims a page of either to-space
-//! chain that the primary scan has not reached: under the lock it reads
-//! the page's scanned and published frontiers, moves the page's scanned
-//! frontier to the published one, and marks itself in flight. Then it
-//! scans the objects of that range without the lock, forwarding Young
-//! referents through its own copier (`young_help_forward`) and healing
-//! each slot by CAS against the word it read, as the primary does.
+//! scan. While a Young flip's phase is open, two claimers take work off
+//! that scan: the second worker (the reclaimer, between its other jobs)
+//! and the primary worker itself, before it takes the lock for a scan
+//! step. Each has its own slot. Under the lock a claimer either takes a
+//! page of either to-space chain that the Cheney scan has not reached,
+//! moving the page's scanned frontier to the published one, or takes up
+//! to 64 KiB of initialized objects from the promoted Old range, moving
+//! the Old scan frontier past them; then it marks its slot in flight and
+//! scans the range without the lock, forwarding Young referents through
+//! its own copier and healing each slot by CAS against the word it read,
+//! as the primary does. Old-range fields that end up pointing at Young
+//! objects are remembered, and Old referents are recorded as Old edges.
+//! A stalled mutator does not claim: a claim runs without safepoint polls,
+//! which lengthened pauses when mutators took them.
 //!
 //! The ranges cannot overlap: the primary reads a page's frontier under
 //! the lock and the claim moves it under the lock, and the claim skips the
@@ -25,20 +32,43 @@
 //! move or an Old-only phase moves Old referents too, which the helper's
 //! Young copier does not handle.
 use super::{
-    Labels, RT_CB_PAGE, RT_CS_PAGE, RT_HEAP_BASE, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI,
-    RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
+    Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
+    RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI, RT_SPACE_BASE, RT_SPACE_END,
+    RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
 };
-use crate::gc_abi::ObjectHeader;
+use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-const INFLIGHT: usize = offset_of!(Runtime, page_help_inflight);
+/// One claimer's private state: the second worker and the primary
+/// worker each have one.
+#[derive(Clone, Copy)]
+struct Slot {
+    inflight: usize,
+    cursor: usize,
+    end: usize,
+    field: usize,
+    count: usize,
+    old: usize,
+}
+
+macro_rules! slot {
+    ($prefix:ident) => {
+        Slot {
+            inflight: offset_of!(Runtime, $prefix.inflight),
+            cursor: offset_of!(Runtime, $prefix.cursor),
+            end: offset_of!(Runtime, $prefix.end),
+            field: offset_of!(Runtime, $prefix.field),
+            count: offset_of!(Runtime, $prefix.count),
+            old: offset_of!(Runtime, $prefix.old),
+        }
+    };
+}
+
+const HELPER: Slot = slot!(page_help_helper);
+const PRIMARY: Slot = slot!(page_help_primary);
+const SLOTS: [Slot; 2] = [HELPER, PRIMARY];
 const DIRTY: usize = offset_of!(Runtime, page_help_dirty);
-const CURSOR: usize = offset_of!(Runtime, page_help_cursor);
-const END: usize = offset_of!(Runtime, page_help_end);
-const FIELD: usize = offset_of!(Runtime, page_help_field);
-const COUNT: usize = offset_of!(Runtime, page_help_count);
-const OLD: usize = offset_of!(Runtime, page_help_old);
 pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
 /// Jump to `idle` unless a plain Young flip's phase is open.
@@ -59,22 +89,59 @@ fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
     }
 }
 
-/// `page_help` (V3 = runtime, on the second worker): V0 = 1 when a page
-/// range was scanned, 0 when there was nothing to claim.
+/// `page_help` (V3 = runtime, on the second worker) and
+/// `page_help_primary` (on the primary worker): V0 = 1 when a range was
+/// scanned, 0 when there was nothing to claim. Mutators do not claim: a
+/// claim runs without safepoint polls.
 pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let Some(w) = &l.worker else {
         return;
     };
+    let claimers = [
+        Claimer {
+            entry: w.page_help,
+            slot: HELPER,
+            forward: w.young_help_forward,
+            lock: w.gc_lock,
+        },
+        Claimer {
+            entry: w.page_help_primary,
+            slot: PRIMARY,
+            forward: w.wforward,
+            lock: w.gc_lock,
+        },
+    ];
+    for c in &claimers {
+        emit_claimer(a, l, c, w.unlock);
+    }
+}
+
+struct Claimer<T> {
+    entry: T,
+    slot: Slot,
+    forward: T,
+    lock: T,
+}
+
+fn emit_claimer<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    c: &Claimer<E::TextLabel>,
+    unlock: E::TextLabel,
+) {
     let g = &l.geo;
+    let s = c.slot;
     let idle = a.create_text_label();
     let unlock_idle = a.create_text_label();
     let chain_b = a.create_text_label();
     let a_page = a.create_text_label();
     let b_page = a.create_text_label();
     let found = a.create_text_label();
-    a.bind_text_label(w.page_help);
+    let old_range = a.create_text_label();
+    let release = a.create_text_label();
+    a.bind_text_label(c.entry);
     check_phase(a, idle);
-    a.call_label(w.gc_lock);
+    a.call_label(c.lock);
     check_phase(a, unlock_idle);
     // Chain A top-down, above the primary's page.
     a.load_ptr_disp32(R::V9, R::V3, d(RT_NEXT_PAGE));
@@ -99,10 +166,10 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(b_page);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CB_PAGE));
     a.cmp_reg_reg(R::V9, R::V0);
-    a.jcc_label(C::AboveOrEqual, unlock_idle);
+    a.jcc_label(C::AboveOrEqual, old_range);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
-    a.jcc_label(C::AboveOrEqual, unlock_idle);
+    a.jcc_label(C::AboveOrEqual, old_range);
     a.mov_reg_reg(R::V0, R::V9);
     super::scan::load_frontiers(a, g);
     a.cmp_reg_reg(R::V1, R::V2);
@@ -110,36 +177,44 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(b_page);
 
+    // The promoted Old range: a run of ready objects from the front.
+    a.bind_text_label(old_range);
+    claim_old(a, &s, unlock_idle);
+    a.call_label(unlock);
+    scan_old_range(a, l, &s, c.forward);
+    a.jmp_label(release);
+
     // V9 = page, V1 = scanned frontier, V2 = published frontier.
     a.bind_text_label(found);
-    a.store_ptr_disp32(R::V3, d(CURSOR), R::V1);
-    a.store_ptr_disp32(R::V3, d(END), R::V2);
+    a.store_ptr_disp32(R::V3, d(s.cursor), R::V1);
+    a.store_ptr_disp32(R::V3, d(s.end), R::V2);
     a.mov_reg_reg(R::V0, R::V9);
     super::scan::top_slot(a, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);
     a.store_ptr_disp32(R::V0, d(g.layout.young_scan_top), R::V1);
     store_rt_imm(a, DIRTY, 1);
-    lea_rt(a, R::V1, INFLIGHT);
+    lea_rt(a, R::V1, s.inflight);
     a.mov_imm64(R::V0, 1);
     a.atomic_store_release(R::V1, R::V0);
-    a.call_label(w.unlock);
-    scan_range(a, l, w.young_help_forward);
-    lea_rt(a, R::V1, INFLIGHT);
+    a.call_label(unlock);
+    scan_range(a, l, &s, c.forward);
+    a.bind_text_label(release);
+    lea_rt(a, R::V1, s.inflight);
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
     super::copy::bump(a, PAGES, R::V0);
     a.mov_imm64(R::V0, 1);
     a.ret();
     a.bind_text_label(unlock_idle);
-    a.call_label(w.unlock);
+    a.call_label(unlock);
     a.bind_text_label(idle);
     a.mov_imm64(R::V0, 0);
     a.ret();
 }
 
-/// Scan the Young objects at [CURSOR, END).
-fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, fwd: E::TextLabel) {
+/// Scan the Young objects at [cursor, end) of the slot.
+fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd: E::TextLabel) {
     let g = &l.geo;
     let object = a.create_text_label();
     let done = a.create_text_label();
@@ -148,8 +223,8 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, fwd: E::TextL
     let next_field = a.create_text_label();
     let next_object = a.create_text_label();
     a.bind_text_label(object);
-    a.load_ptr_disp32(R::V1, R::V3, d(CURSOR));
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.load_ptr_disp32(R::V1, R::V3, d(s.cursor));
+    a.load_ptr_disp32(R::V0, R::V3, d(s.end));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     // Reference-bearing descriptors: 2 and 4 (skip the list's length word).
@@ -158,7 +233,7 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, fwd: E::TextL
     a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
     a.load_ptr_disp32(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
     a.shr_reg_imm8(R::V6, 3);
-    a.store_ptr_disp32(R::V3, d(COUNT), R::V6);
+    a.store_ptr_disp32(R::V3, d(s.count), R::V6);
     a.mov_imm64(R::V7, 0);
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Equal, fields);
@@ -166,30 +241,170 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, fwd: E::TextL
     a.jcc_label(C::NotEqual, next_object);
     a.mov_imm64(R::V7, 1);
     a.bind_text_label(fields);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
+    a.store_ptr_disp32(R::V3, d(s.field), R::V7);
     a.bind_text_label(field_loop);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
-    a.load_ptr_disp32(R::V6, R::V3, d(COUNT));
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    a.load_ptr_disp32(R::V6, R::V3, d(s.count));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, next_object);
-    super::scan::field_address(a, R::V2, R::V7, CURSOR);
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    a.store_ptr_disp32(R::V3, d(OLD), R::V0);
+    a.store_ptr_disp32(R::V3, d(s.old), R::V0);
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
     // Old referents do not move in a plain Young flip.
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::AboveOrEqual, next_field);
     super::fields::forward_field(a, fwd);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
-    super::scan::field_address(a, R::V2, R::V7, CURSOR);
-    super::worker::heal_saved(a, l, OLD, next_field);
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
+    super::worker::heal_saved(a, l, s.old, next_field);
     a.bind_text_label(next_field);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
     a.add_reg_imm32(R::V7, 1);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
+    a.store_ptr_disp32(R::V3, d(s.field), R::V7);
     a.jmp_label(field_loop);
     a.bind_text_label(next_object);
-    super::scan::advance(a, CURSOR);
+    super::scan::advance(a, s.cursor);
+    a.jmp_label(object);
+    a.bind_text_label(done);
+}
+
+/// Bytes of promoted objects one Old claim covers at most.
+const OLD_CHUNK: i32 = 64 * 1024;
+
+/// Holding the lock: claim the ready objects at the front of the promoted
+/// range, [RT_OLD_SCAN, ...), up to `OLD_CHUNK` bytes, and move the
+/// primary's cursor past them; jump to `none` when there is nothing ready
+/// or the primary is paused inside the object at the front.
+fn claim_old<E: PortableAsm>(a: &mut E, s: &Slot, none: E::TextLabel) {
+    let walk = a.create_text_label();
+    let end = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_RESUME));
+    a.cmp_reg_imm8(R::V0, super::scan::RESUME_OLD as i8);
+    a.jcc_label(C::Equal, none);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_SCAN));
+    a.store_ptr_disp32(R::V3, d(s.cursor), R::V9);
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_OLD_TOP));
+    a.mov_reg_reg(R::V7, R::V9);
+    a.add_reg_imm32(R::V7, OLD_CHUNK);
+    a.bind_text_label(walk);
+    a.cmp_reg_reg(R::V9, R::V8);
+    a.jcc_label(C::AboveOrEqual, end);
+    a.cmp_reg_reg(R::V9, R::V7);
+    a.jcc_label(C::AboveOrEqual, end);
+    // As the primary: a reservation is not traversable until its
+    // descriptor exists and its forwarding race has resolved.
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V2, R::V9);
+    a.mov_reg_reg(R::V6, R::V2);
+    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.atomic_load_acquire(R::V1, R::V6);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, end);
+    a.mov_reg_reg(R::V6, R::V2);
+    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, state)));
+    a.atomic_load_acquire(R::V1, R::V6);
+    a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
+    a.jcc_label(C::NotEqual, end);
+    a.load_ptr_disp32(R::V1, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::copy::footprint(a, R::V0, R::V1);
+    a.add_reg_reg(R::V9, R::V0);
+    a.jmp_label(walk);
+    a.bind_text_label(end);
+    a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
+    a.cmp_reg_reg(R::V9, R::V0);
+    a.jcc_label(C::Equal, none);
+    a.store_ptr_disp32(R::V3, d(s.end), R::V9);
+    a.store_ptr_disp32(R::V3, d(RT_OLD_SCAN), R::V9);
+    store_rt_imm(a, DIRTY, 1);
+    lea_rt(a, R::V1, s.inflight);
+    a.mov_imm64(R::V0, 1);
+    a.atomic_store_release(R::V1, R::V0);
+}
+
+/// Scan the promoted Old objects at [cursor, end) of the slot, as the primary does:
+/// forward Young referents and remember the slots that still hold a
+/// Young address, record Old-to-Old edges for the inbound rows.
+fn scan_old_range<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    s: &Slot,
+    fwd: E::TextLabel,
+) {
+    let g = &l.geo;
+    let object = a.create_text_label();
+    let done = a.create_text_label();
+    let fields = a.create_text_label();
+    let field_loop = a.create_text_label();
+    let young = a.create_text_label();
+    let old_target = a.create_text_label();
+    let lost = a.create_text_label();
+    let next_field = a.create_text_label();
+    let next_object = a.create_text_label();
+    a.bind_text_label(object);
+    a.load_ptr_disp32(R::V1, R::V3, d(s.cursor));
+    a.load_ptr_disp32(R::V0, R::V3, d(s.end));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V2, R::V1);
+    a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.load_ptr_disp32(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.shr_reg_imm8(R::V6, 3);
+    a.store_ptr_disp32(R::V3, d(s.count), R::V6);
+    a.mov_imm64(R::V7, 0);
+    a.cmp_reg_imm8(R::V0, 2);
+    a.jcc_label(C::Equal, fields);
+    a.cmp_reg_imm8(R::V0, 4);
+    a.jcc_label(C::NotEqual, next_object);
+    a.mov_imm64(R::V7, 1);
+    a.bind_text_label(fields);
+    a.store_ptr_disp32(R::V3, d(s.field), R::V7);
+    a.bind_text_label(field_loop);
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    a.load_ptr_disp32(R::V6, R::V3, d(s.count));
+    a.cmp_reg_reg(R::V7, R::V6);
+    a.jcc_label(C::AboveOrEqual, next_object);
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.store_ptr_disp32(R::V3, d(s.old), R::V0);
+    super::fields::field_offset(a, g, R::V0, R::V1, next_field);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
+    a.jcc_label(C::Below, young);
+    // An Old referent does not move in a plain Young flip.
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
+    a.call_label(l.record_old_edge);
+    a.jmp_label(next_field);
+    a.bind_text_label(young);
+    super::fields::forward_field(a, fwd);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
+    super::worker::heal_saved(a, l, s.old, lost);
+    a.shr_reg_imm8(R::V1, 16);
+    a.cmp_reg_imm32(R::V1, g.young_end as i32);
+    a.jcc_label(C::AboveOrEqual, old_target);
+    super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.jmp_label(next_field);
+    a.bind_text_label(old_target);
+    a.call_label(l.record_old_edge);
+    a.jmp_label(next_field);
+    // The mutator changed the field since the read: remember it if it
+    // holds a Young address now, as the primary does.
+    a.bind_text_label(lost);
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    super::scan::field_address(a, R::V2, R::V7, s.cursor);
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    super::fields::young_field_offset(a, g, R::V0, R::V1, next_field);
+    super::remset::remember(a, l, R::V2, R::V1, R::V6);
+    a.bind_text_label(next_field);
+    a.load_ptr_disp32(R::V7, R::V3, d(s.field));
+    a.add_reg_imm32(R::V7, 1);
+    a.store_ptr_disp32(R::V3, d(s.field), R::V7);
+    a.jmp_label(field_loop);
+    a.bind_text_label(next_object);
+    super::scan::advance(a, s.cursor);
     a.jmp_label(object);
     a.bind_text_label(done);
 }
@@ -207,10 +422,12 @@ pub(super) fn join<E: PortableAsm>(
         return;
     }
     let done = a.create_text_label();
-    lea_rt(a, R::V1, INFLIGHT);
-    a.atomic_load_acquire(R::V0, R::V1);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, paused);
+    for slot in SLOTS {
+        lea_rt(a, R::V1, slot.inflight);
+        a.atomic_load_acquire(R::V0, R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, paused);
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(DIRTY));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -222,7 +439,9 @@ pub(super) fn join<E: PortableAsm>(
 /// In the finish (V3 = runtime, holding the lock): keep the phase open
 /// while a claim is in flight.
 pub(super) fn if_inflight<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(INFLIGHT));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, target);
+    for slot in SLOTS {
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.inflight));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, target);
+    }
 }

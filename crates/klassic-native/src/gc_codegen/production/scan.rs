@@ -28,7 +28,7 @@ use std::mem::offset_of;
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 const RESUME_A: u8 = 1;
 const RESUME_B: u8 = 2;
-const RESUME_OLD: u8 = 3;
+pub(super) const RESUME_OLD: u8 = 3;
 const RESUME_HOLE: u8 = 4;
 
 /// `dst = pages + index * 112`.

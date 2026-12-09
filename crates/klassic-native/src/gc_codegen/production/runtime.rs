@@ -220,13 +220,11 @@ pub(super) struct Runtime {
     /// The second worker's to-space page scan (`page_help.rs`): its own
     /// cache lines, written by that worker alone while it scans.
     pub(super) pad_before_page_help: [u64; 8],
-    pub(super) page_help_inflight: u64,
+    pub(super) page_help_helper: PageHelpSlot,
+    pub(super) pad_after_helper_slot: [u64; 8],
+    pub(super) page_help_primary: PageHelpSlot,
+    pub(super) pad_after_primary_slot: [u64; 8],
     pub(super) page_help_dirty: u64,
-    pub(super) page_help_cursor: u64,
-    pub(super) page_help_end: u64,
-    pub(super) page_help_field: u64,
-    pub(super) page_help_count: u64,
-    pub(super) page_help_old: u64,
     pub(super) page_help_pages: u64,
     pub(super) pad_after_page_help: [u64; 8],
     pub(super) remset_helper_kept: u64,
@@ -533,4 +531,16 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+}
+
+/// One claimer's state in `page_help.rs`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct PageHelpSlot {
+    pub(super) inflight: u64,
+    pub(super) cursor: u64,
+    pub(super) end: u64,
+    pub(super) field: u64,
+    pub(super) count: u64,
+    pub(super) old: u64,
 }
