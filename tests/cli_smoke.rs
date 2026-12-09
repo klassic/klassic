@@ -30138,3 +30138,118 @@ fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
         ),
     );
 }
+
+/// Bindings, parameters and call arguments that are not live across a GC
+/// point skip their RootCell under --gc=generational, and a `match` on a
+/// variable shares that variable's cell. Every binding here that *is* read
+/// after an allocation or call must still be rooted: collecting before
+/// every allocation and verifying the heap would catch a stale one.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn generational_root_liveness_keeps_values_read_after_gc_points_rooted() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path =
+        std::env::temp_dir().join(format!("klassic-native-root-liveness-{unique}.kl"));
+    fs::write(
+        &source_path,
+        r#"enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+enum Opt { case Some(v: Tree); case None }
+def build(depth: Int): Tree = if (depth == 0) Leaf(depth + 7) else Branch(build(depth - 1), build(depth - 1))
+def total(tree: Tree): Int = tree match {
+  case Leaf(v) => v
+  case Branch(left, right) => total(left) + total(right)
+}
+def again(tree: Tree): Int = {
+  val other = build(3)
+  val t = tree
+  total(other) + (t match {
+    case Leaf(v) => v
+    case Branch(l, r) => {
+      val x = build(2)
+      total(l) + total(x) + total(r) + total(tree)
+    }
+  })
+}
+def pair(a: Tree, b: Tree): Int = total(a) * 1000 + total(b)
+def guarded(tree: Tree): Int = tree match {
+  case Branch(l, r) if total(build(1)) > 100 => 1
+  case Branch(l, r) => total(r) + total(l)
+  case Leaf(v) => v
+}
+def nested(tree: Tree): Int = tree match {
+  case Branch(Branch(a, b), c) => total(a) + total(build(1)) + total(b) + total(c)
+  case Branch(Leaf(v), c) => v + total(c)
+  case Leaf(v) => v
+}
+def label(tree: Tree): String = tree match {
+  case Leaf(v) => "L" + v
+  case Branch(l, r) => "(" + label(l) + " " + label(r) + ")"
+}
+def wrap(t: Tree): Opt = Some(t)
+def unwrap(o: Opt): Int = o match {
+  case Some(v) => {
+    val w = build(1)
+    total(v) + total(w)
+  }
+  case None => 0
+}
+def keep(s: String, t: Tree): String = {
+  val u = build(2)
+  s + label(t) + label(u) + s
+}
+mutable i = 0
+mutable acc = 0
+while (i < 30) {
+  val t = build(4)
+  acc = acc + again(t) + pair(build(2), t) + guarded(t) + nested(t) + unwrap(wrap(t)) + unwrap(None)
+  acc = acc + pair(t, build(3))
+  i = i + 1
+}
+println(acc)
+println(keep("<" + "x>", build(2)))
+println(label(build(2)))
+"#,
+    )
+    .expect("source should write");
+    for (tag, flags) in [
+        ("plain", &[][..]),
+        ("stress", &["--gc-stress", "--gc-verify"][..]),
+    ] {
+        let output_path =
+            std::env::temp_dir().join(format!("klassic-native-root-liveness-{unique}-{tag}"));
+        let build = Command::new(klassic_bin())
+            .args(["--gc=generational"])
+            .args(flags)
+            .args([
+                "build",
+                source_path.to_string_lossy().as_ref(),
+                "-o",
+                output_path.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .expect("klassic build should run");
+        assert!(
+            build.status.success(),
+            "{tag} build failed\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&output_path)
+            .output()
+            .expect("generated executable should run");
+        let _ = fs::remove_file(&output_path);
+        assert!(
+            run.status.success(),
+            "{tag} run failed\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "4225200\n<x>((L7 L7) (L7 L7))((L7 L7) (L7 L7))<x>\n((L7 L7) (L7 L7))\n",
+            "{tag}"
+        );
+    }
+    let _ = fs::remove_file(&source_path);
+}

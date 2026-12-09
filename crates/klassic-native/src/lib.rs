@@ -4843,6 +4843,16 @@ struct NativeCodeGenerator {
     thread_frozen_vars: HashSet<usize>,
     boxed_thread_vars: HashSet<usize>,
     can_spawn_mutators: bool,
+    /// Frame offsets of GC-managed slots that hold a raw payload address
+    /// instead of a RootCell pointer (`--gc=generational` only): the
+    /// binding is never read after a point where the collector can run, so
+    /// it needs no root (see `RootLiveness`).
+    unrooted_slots: HashSet<i32>,
+    /// Slots of `mutable` bindings, which a `val` must not alias.
+    mutable_slot_ids: HashSet<usize>,
+    /// What the enclosing block worked out about the `val` it is about to
+    /// compile; consumed by that `VarDecl`.
+    pending_decl_root: Option<DeclRootHint>,
     /// Shared metadata generated while lowering managed code.
     thread_shared_data: BTreeSet<usize>,
     /// What each of those cells holds, for the ones whose value is a lowered
@@ -5285,6 +5295,9 @@ impl NativeCodeGenerator {
             thread_frozen_vars: HashSet::new(),
             boxed_thread_vars: HashSet::new(),
             can_spawn_mutators: false,
+            unrooted_slots: HashSet::new(),
+            mutable_slot_ids: HashSet::new(),
+            pending_decl_root: None,
             thread_shared_data: BTreeSet::new(),
             literal_enum_shapes: HashMap::new(),
             gc_bounds_error_text,
@@ -7278,8 +7291,11 @@ impl NativeCodeGenerator {
             Expr::Block { expressions, .. } => {
                 self.push_scope();
                 let mut last = NativeValue::Unit;
-                for expression in expressions {
+                for (index, expression) in expressions.iter().enumerate() {
+                    self.pending_decl_root =
+                        self.decl_root_hint(expression, &expressions[index + 1..]);
                     last = self.compile_expr(expression)?;
+                    self.pending_decl_root = None;
                 }
                 if self.native_value_captures_current_scope(last)
                     || self.queued_threads_capture_current_scope()
@@ -7355,9 +7371,24 @@ impl NativeCodeGenerator {
                 annotation,
                 ..
             } => {
+                let root_hint = self
+                    .pending_decl_root
+                    .take()
+                    .filter(|hint| std::ptr::eq(hint.decl, expr));
                 if !mutable && let Some(alias) = self.builtin_alias_from_expr(value) {
                     let label = self.intern_builtin_alias(alias);
                     self.bind_constant(name.clone(), NativeValue::BuiltinFunction { label });
+                    return Ok(NativeValue::Unit);
+                }
+                // `val a = b` over a managed binding that is never assigned
+                // shares `b`'s slot (and RootCell) rather than copying the
+                // reference into a second root; the `match` lowering does
+                // this for every identifier scrutinee.
+                if let Some(slot) = root_hint
+                    .as_ref()
+                    .and_then(|hint| self.root_alias_slot(hint))
+                {
+                    self.bind_existing_slot(name.clone(), slot);
                     return Ok(NativeValue::Unit);
                 }
                 let mut compiled = self.compile_expr(value)?;
@@ -7386,7 +7417,14 @@ impl NativeCodeGenerator {
                     | NativeValue::HeapPointer
                     | NativeValue::HeapString
                     | NativeValue::RuntimeDouble => {
-                        let slot = self.allocate_slot(name.clone(), compiled);
+                        let slot = if root_hint.is_some_and(|hint| !hint.needs_root) {
+                            self.allocate_unrooted_slot(name.clone(), compiled)
+                        } else {
+                            self.allocate_slot(name.clone(), compiled)
+                        };
+                        if *mutable {
+                            self.mutable_slot_ids.insert(slot.id);
+                        }
                         if let Some(shape) = annotated_shape {
                             self.enum_shapes.insert(slot.id, shape);
                         }
@@ -9672,6 +9710,27 @@ impl NativeCodeGenerator {
         // -- relocation-hostile -- and the raw machine-stack push was
         // invisible to the collector entirely.
         let mut qword_arg_slots: Vec<(i32, NativeValue)> = Vec::new();
+        // Under --gc=generational a heap argument followed by no argument
+        // that can reach the collector is not live across a GC point: its
+        // slot keeps the raw address and takes no RootCell.
+        let staged = function.param_values.iter().any(|value| {
+            matches!(
+                value,
+                NativeValue::RuntimeString { .. }
+                    | NativeValue::RuntimeLinesList { .. }
+                    | NativeValue::RuntimeRecord { .. }
+            )
+        });
+        let mut unrooted_args = vec![false; arguments.len()];
+        if self.root_liveness_enabled() && !staged {
+            let mut later = false;
+            for (index, argument) in arguments.iter().enumerate().rev() {
+                unrooted_args[index] = !later;
+                later |= self
+                    .root_liveness(argument, "", &mut HashSet::new())
+                    .safepoint;
+            }
+        }
         // Scope brackets the whole staging region so the argument slots
         // (and their shadow roots) are freed after the call in one shot.
         // Error paths below abort compilation, so they do not need to
@@ -9827,7 +9886,11 @@ impl NativeCodeGenerator {
                 }
                 // Root the argument (heap slots become GC roots; Int/Bool
                 // slots are plain storage) and remember where it lives.
-                let slot = self.allocate_anonymous_slot(*expected_value);
+                let slot = if unrooted_args[index] {
+                    self.allocate_unrooted_anonymous_slot(*expected_value)
+                } else {
+                    self.allocate_anonymous_slot(*expected_value)
+                };
                 self.store_var_slot(slot, Reg::Rax);
                 qword_arg_slots.push((slot.offset, *expected_value));
                 continue;
@@ -15241,22 +15304,37 @@ impl NativeCodeGenerator {
         // offset, but this keeps the read sound for any offset
         // expression and under a future moving collector. This is also
         // the load site a ZGC load barrier will attach to (M5).
+        //
+        // A literal offset (what the enum lowering emits) runs no code, so
+        // under --gc=generational the base stays in rax and the read takes
+        // no RootCell.
+        let literal_offset = match &arguments[1] {
+            Expr::Int { value, .. } if self.gc_gen.is_some() => i32::try_from(*value).ok(),
+            _ => None,
+        };
         self.push_scope();
-        let base_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
-        self.store_var_slot(base_slot, Reg::Rax);
-        let offset = self.compile_expr(&arguments[1])?;
-        if offset != NativeValue::Int {
-            self.pop_scope();
-            return Err(unsupported(
-                span,
-                &format!("native {name} for non-Int byte_offset argument"),
-            ));
+        if let Some(offset) = literal_offset {
+            // The base's enum shape describes the base, not the field read
+            // through it (compiling the offset used to clear it).
+            self.pending_enum_shape = None;
+            self.asm.add_reg_imm32(Reg::Rax, offset); // rax = base + offset
+        } else {
+            let base_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
+            self.store_var_slot(base_slot, Reg::Rax);
+            let offset = self.compile_expr(&arguments[1])?;
+            if offset != NativeValue::Int {
+                self.pop_scope();
+                return Err(unsupported(
+                    span,
+                    &format!("native {name} for non-Int byte_offset argument"),
+                ));
+            }
+            // rax = offset; add the rooted base to form the interior
+            // pointer, then load. No allocation occurs between here and the
+            // load, so holding the result raw in rax afterward is safe.
+            self.load_var_slot(Reg::Rcx, base_slot);
+            self.asm.add_reg_reg(Reg::Rax, Reg::Rcx); // rax = offset + base
         }
-        // rax = offset; add the rooted base to form the interior
-        // pointer, then load. No allocation occurs between here and the
-        // load, so holding the result raw in rax afterward is safe.
-        self.load_var_slot(Reg::Rcx, base_slot);
-        self.asm.add_reg_reg(Reg::Rax, Reg::Rcx); // rax = offset + base
         if matches!(result, NativeValue::HeapPointer | NativeValue::HeapString) {
             // ZGC load barrier: a heap slot holds a COLORED pointer. Save
             // the field address (for self-heal), load the value, and if
@@ -15443,7 +15521,14 @@ impl NativeCodeGenerator {
                 format!("__gc_write expects 3 arguments but got {}", arguments.len()),
             ));
         }
-        let addr = self.compile_expr(&arguments[0])?;
+        // A base that is a never-assigned rooted binding is read again from
+        // its own RootCell after the value compile instead of being copied
+        // into a second one.
+        let rooted_base = self.stable_rooted_slot(&arguments[0]);
+        let addr = match rooted_base {
+            Some(slot) => slot.value,
+            None => self.compile_expr(&arguments[0])?,
+        };
         if !matches!(addr, NativeValue::HeapPointer | NativeValue::HeapString) {
             return Err(unsupported(
                 span,
@@ -15463,19 +15548,51 @@ impl NativeCodeGenerator {
         // reliance on the record being kept alive by a separate
         // construction-scope root while an unrooted interior pointer
         // sat on the stack.)
+        //
+        // Under --gc=generational a literal offset and a value that cannot
+        // reach the collector (a scalar, a slot read) leave nothing to
+        // relocate the base: it waits in a plain slot, with no RootCell.
+        let literal_offset = match &arguments[1] {
+            Expr::Int { value, .. } if self.gc_gen.is_some() => i32::try_from(*value).ok(),
+            _ => None,
+        };
+        let value_is_plain = self.root_liveness_enabled()
+            && !self
+                .root_liveness(&arguments[2], "", &mut HashSet::new())
+                .safepoint;
         self.push_scope();
-        let base_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
-        self.store_var_slot(base_slot, Reg::Rax);
-        let offset = self.compile_expr(&arguments[1])?;
-        if offset != NativeValue::Int {
-            self.pop_scope();
-            return Err(unsupported(
-                span,
-                "native __gc_write for non-Int byte_offset argument",
-            ));
+        // The offset still to add to the base once the value is computed.
+        let mut add_offset = literal_offset;
+        let base_slot = match rooted_base {
+            Some(slot) => slot,
+            None if value_is_plain && literal_offset.is_some() => {
+                // rax = base + offset, held raw: nothing can move it.
+                self.asm
+                    .add_reg_imm32(Reg::Rax, add_offset.take().expect("literal offset"));
+                let slot = self.allocate_unrooted_anonymous_slot(NativeValue::HeapPointer);
+                self.store_var_slot(slot, Reg::Rax);
+                slot
+            }
+            None => {
+                let slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
+                self.store_var_slot(slot, Reg::Rax);
+                slot
+            }
+        };
+        let mut offset_slot = None;
+        if literal_offset.is_none() {
+            let offset = self.compile_expr(&arguments[1])?;
+            if offset != NativeValue::Int {
+                self.pop_scope();
+                return Err(unsupported(
+                    span,
+                    "native __gc_write for non-Int byte_offset argument",
+                ));
+            }
+            let slot = self.allocate_anonymous_slot(NativeValue::Int);
+            self.store_var_slot(slot, Reg::Rax);
+            offset_slot = Some(slot);
         }
-        let offset_slot = self.allocate_anonymous_slot(NativeValue::Int);
-        self.store_var_slot(offset_slot, Reg::Rax);
         let value = self.compile_expr(&arguments[2])?;
         if !matches!(
             value,
@@ -15494,8 +15611,13 @@ impl NativeCodeGenerator {
         // rooted base (updated in place if the value's allocation
         // relocated it) plus the stashed offset, then store.
         self.load_var_slot(Reg::Rcx, base_slot);
-        self.load_var_slot(Reg::Rdx, offset_slot);
-        self.asm.add_reg_reg(Reg::Rcx, Reg::Rdx); // rcx = base + offset
+        if let Some(offset_slot) = offset_slot {
+            self.load_var_slot(Reg::Rdx, offset_slot);
+            self.asm.add_reg_reg(Reg::Rcx, Reg::Rdx); // rcx = base + offset
+        }
+        if let Some(offset) = add_offset {
+            self.asm.add_reg_imm32(Reg::Rcx, offset); // rcx = base + offset
+        }
         if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rcx);
             self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
@@ -38712,6 +38834,7 @@ impl NativeCodeGenerator {
         let saved_scope_base_offsets = std::mem::replace(&mut self.scope_base_offsets, vec![0]);
         let saved_scope_gc_root_counts = std::mem::replace(&mut self.scope_gc_root_counts, vec![0]);
         let saved_next_stack_offset = self.next_stack_offset;
+        let saved_unrooted_slots = std::mem::take(&mut self.unrooted_slots);
         let saved_active_function_name = self.active_function_name.replace(name.to_string());
         self.next_stack_offset = 0;
 
@@ -38755,7 +38878,7 @@ impl NativeCodeGenerator {
                 let slot = self.allocate_param_slot((*param).clone(), *value);
                 self.asm.store_rbp_slot(slot.offset, reg);
                 if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
-                    heap_param_offsets.push(slot.offset);
+                    heap_param_offsets.push((slot.offset, (*param).clone()));
                     if let Some(shape) = shape {
                         self.enum_shapes.insert(slot.id, shape.clone());
                     }
@@ -38769,7 +38892,7 @@ impl NativeCodeGenerator {
                 self.asm.load_rbp_arg(Reg::Rax, offset as i32);
                 self.asm.store_rbp_slot(slot.offset, Reg::Rax);
                 if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
-                    heap_param_offsets.push(slot.offset);
+                    heap_param_offsets.push((slot.offset, (*param).clone()));
                     if let Some(shape) = shape {
                         self.enum_shapes.insert(slot.id, shape.clone());
                     }
@@ -38779,8 +38902,19 @@ impl NativeCodeGenerator {
         // Root incoming by-pointer arguments only after every argument
         // register has been spilled: the shadow push clobbers rcx/r8/r9,
         // which carry arguments four through six.
-        for offset in &heap_param_offsets {
-            self.root_initialized_heap_slot(*offset);
+        // A by-pointer argument the body never reads after a point where
+        // the collector can run keeps the raw address and takes no cell.
+        // (`root_liveness_enabled` rules out the entry poll below.)
+        for (offset, param) in &heap_param_offsets {
+            if self.root_liveness_enabled()
+                && !self
+                    .root_liveness(&function.body, param, &mut HashSet::new())
+                    .live_across
+            {
+                self.unrooted_slots.insert(*offset);
+            } else {
+                self.root_initialized_heap_slot(*offset);
+            }
         }
         self.emit_mutator_poll();
         for (param, value) in function
@@ -38861,6 +38995,7 @@ impl NativeCodeGenerator {
         self.scope_base_offsets = saved_scope_base_offsets;
         self.scope_gc_root_counts = saved_scope_gc_root_counts;
         self.next_stack_offset = saved_next_stack_offset;
+        self.unrooted_slots = saved_unrooted_slots;
         self.active_function_name = saved_active_function_name;
         Ok(())
     }
@@ -42504,6 +42639,9 @@ impl NativeCodeGenerator {
         if gc_count > 0 {
             self.emit_gc_shadow_pop_n(gc_count);
         }
+        if !self.unrooted_slots.is_empty() {
+            self.unrooted_slots.retain(|offset| *offset <= base_offset);
+        }
         let allocated = self.next_stack_offset - base_offset;
         if allocated > 0 {
             self.asm.add_reg_imm32(Reg::Rsp, allocated);
@@ -42641,6 +42779,33 @@ impl NativeCodeGenerator {
         slot
     }
 
+    /// `allocate_slot` for a managed `val` that is never read after a point
+    /// where the collector can run (`RootLiveness`): the slot keeps the raw
+    /// payload address, like a register, and takes no RootCell.
+    fn allocate_unrooted_slot(&mut self, name: String, value: NativeValue) -> VarSlot {
+        if !matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+            return self.allocate_slot(name, value);
+        }
+        self.next_stack_offset += 8;
+        self.asm.sub_reg_imm8(Reg::Rsp, 8);
+        let slot = VarSlot {
+            id: self.fresh_var_slot_id(),
+            offset: self.next_stack_offset,
+            value,
+        };
+        self.unrooted_slots.insert(slot.offset);
+        if matches!(value, NativeValue::HeapPointer)
+            && let Some(shape) = self.pending_enum_shape.take()
+        {
+            self.enum_shapes.insert(slot.id, shape);
+        }
+        self.scopes
+            .last_mut()
+            .expect("native compiler always has a scope")
+            .insert(name, slot);
+        slot
+    }
+
     /// Allocate a named slot for an incoming qword function argument
     /// without the automatic zero-init + shadow registration that
     /// `allocate_slot` performs for heap pointers: prologue rooting is
@@ -42685,6 +42850,23 @@ impl NativeCodeGenerator {
         if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
             self.register_heap_pointer_slot(slot.offset);
         }
+        slot
+    }
+
+    /// `allocate_anonymous_slot` for a managed temporary that is not live
+    /// across a GC point: no RootCell, the raw address in the slot.
+    fn allocate_unrooted_anonymous_slot(&mut self, value: NativeValue) -> VarSlot {
+        if !matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+            return self.allocate_anonymous_slot(value);
+        }
+        self.next_stack_offset += 8;
+        self.asm.sub_reg_imm8(Reg::Rsp, 8);
+        let slot = VarSlot {
+            id: self.fresh_var_slot_id(),
+            offset: self.next_stack_offset,
+            value,
+        };
+        self.unrooted_slots.insert(slot.offset);
         slot
     }
 
@@ -42843,7 +43025,10 @@ impl NativeCodeGenerator {
     }
 
     fn store_value_slot(&mut self, offset: i32, src: Reg, value: NativeValue) {
-        let Some(store) = self.generational_root_label(value, |labels| labels.root_store) else {
+        let store = self
+            .generational_root_label(value, |labels| labels.root_store)
+            .filter(|_| !self.unrooted_slots.contains(&offset));
+        let Some(store) = store else {
             self.asm.store_rbp_slot(offset, src);
             return;
         };
@@ -42895,7 +43080,10 @@ impl NativeCodeGenerator {
     }
 
     fn load_value_slot(&mut self, dst: Reg, offset: i32, value: NativeValue) {
-        let Some(load) = self.generational_root_label(value, |labels| labels.root_load) else {
+        let load = self
+            .generational_root_label(value, |labels| labels.root_load)
+            .filter(|_| !self.unrooted_slots.contains(&offset));
+        let Some(load) = load else {
             self.asm.load_rbp_slot(dst, offset);
             return;
         };
@@ -43098,6 +43286,289 @@ impl NativeCodeGenerator {
         None
     }
 
+    /// Whether a managed binding may skip its RootCell when it is not live
+    /// across a GC point. Only for `--gc=generational` programs without
+    /// `thread`: a spawn copies every managed slot of the frame and treats
+    /// each as a cell, and spawning programs poll at function entry.
+    fn root_liveness_enabled(&self) -> bool {
+        self.gc_gen.is_some() && !self.can_spawn_mutators
+    }
+
+    /// The root decision for `decl` (a statement of a block, followed by
+    /// `rest`), or `None` when it is not a `val`.
+    fn decl_root_hint(&self, decl: &Expr, rest: &[Expr]) -> Option<DeclRootHint> {
+        if !self.root_liveness_enabled() {
+            return None;
+        }
+        let Expr::VarDecl {
+            name,
+            mutable: false,
+            value,
+            annotation,
+            ..
+        } = decl
+        else {
+            return None;
+        };
+        let mut declared = HashSet::new();
+        let needs_root = rest
+            .iter()
+            .fold(RootLiveness::default(), |acc, expr| {
+                acc.then(self.root_liveness(expr, name, &mut declared))
+            })
+            .live_across;
+        let alias_source = match value.as_ref() {
+            Expr::Identifier { name: source, .. } if annotation.is_none() && source != name => {
+                Some(source.clone())
+            }
+            _ => None,
+        };
+        Some(DeclRootHint {
+            decl: decl as *const Expr,
+            needs_root,
+            alias_source,
+        })
+    }
+
+    /// The slot of `expr` when it reads a managed binding that holds its
+    /// RootCell and is never assigned: reading it again later yields the
+    /// same, relocation-updated reference.
+    fn stable_rooted_slot(&self, expr: &Expr) -> Option<VarSlot> {
+        let Expr::Identifier { name, .. } = expr else {
+            return None;
+        };
+        let slot = self.lookup_var(name)?;
+        (self.gc_gen.is_some()
+            && slot.offset > 0
+            && matches!(
+                slot.value,
+                NativeValue::HeapPointer | NativeValue::HeapString
+            )
+            && !self.boxed_thread_vars.contains(&slot.id)
+            && !self.mutable_slot_ids.contains(&slot.id)
+            && !self.unrooted_slots.contains(&slot.offset))
+        .then_some(slot)
+    }
+
+    /// The slot a `val` may share with the binding it copies: a managed,
+    /// never-assigned runtime slot that is rooted, or unrooted while the
+    /// new name is not live across a GC point either.
+    fn root_alias_slot(&self, hint: &DeclRootHint) -> Option<VarSlot> {
+        let slot = self.lookup_var(hint.alias_source.as_deref()?)?;
+        (slot.offset > 0
+            && matches!(
+                slot.value,
+                NativeValue::HeapPointer | NativeValue::HeapString
+            )
+            && !self.boxed_thread_vars.contains(&slot.id)
+            && !self.mutable_slot_ids.contains(&slot.id)
+            && (!hint.needs_root || !self.unrooted_slots.contains(&slot.offset)))
+        .then_some(slot)
+    }
+
+    /// Summarize where `name` is read in `expr` relative to the points
+    /// where the collector can run (an allocation, a call, a loop poll):
+    /// see `RootLiveness`. `declared` holds the names a `val` earlier in
+    /// the scanned code binds, which an identifier read resolves to
+    /// without emitting anything.
+    fn root_liveness(
+        &self,
+        expr: &Expr,
+        name: &str,
+        declared: &mut HashSet<String>,
+    ) -> RootLiveness {
+        match expr {
+            Expr::Int { .. }
+            | Expr::Double { .. }
+            | Expr::Bool { .. }
+            | Expr::Null { .. }
+            | Expr::Unit { .. } => RootLiveness::default(),
+            Expr::Identifier { name: read, .. } => {
+                if read == name {
+                    RootLiveness {
+                        uses: true,
+                        ..RootLiveness::default()
+                    }
+                } else if declared.contains(read) || self.lookup_var(read).is_some() {
+                    // A slot read (or a compile-time constant): no code
+                    // that can reach the collector.
+                    RootLiveness::default()
+                } else {
+                    // A nullary generic variant or a function value can
+                    // allocate.
+                    RootLiveness::SAFEPOINT
+                }
+            }
+            Expr::Unary { expr, .. } => self.root_liveness(expr, name, declared),
+            Expr::Binary { lhs, op, rhs, .. } => {
+                let left = self.root_liveness(lhs, name, declared);
+                let right = self.root_liveness(rhs, name, declared);
+                if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
+                    return left.then(right);
+                }
+                // A string operator may evaluate its operands in either
+                // order. A direct call returning a scalar on the left makes
+                // the operator numeric, and those take the left first.
+                let both = if self.root_liveness_scalar_call(lhs, declared) {
+                    left.then(right)
+                } else {
+                    left.unordered(right)
+                };
+                // Operands share a type, so one scalar operand makes the
+                // operator scalar; otherwise it may concatenate strings or
+                // compare structures.
+                if self.root_liveness_scalar(lhs, declared)
+                    || self.root_liveness_scalar(rhs, declared)
+                {
+                    both
+                } else {
+                    both.then(RootLiveness::SAFEPOINT)
+                }
+            }
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                let lowered = |intrinsic: &[&str]| {
+                    matches!(
+                        callee.as_ref(),
+                        Expr::Identifier { name: callee, .. }
+                            if intrinsic.contains(&callee.as_str())
+                                && callee != name
+                                && !declared.contains(callee)
+                                && self.lookup_var(callee).is_none()
+                    )
+                };
+                // `__gc_write(base, offset, value)` evaluates its
+                // arguments in order (rooting the base itself when the
+                // value can reach the collector) and then stores; the
+                // store barrier never collects.
+                if lowered(&["__gc_write"]) {
+                    return arguments
+                        .iter()
+                        .fold(RootLiveness::default(), |acc, argument| {
+                            acc.then(self.root_liveness(argument, name, declared))
+                        });
+                }
+                let intrinsic = lowered(&ROOT_LIVENESS_PLAIN_READS);
+                // A direct call of a program function evaluates every
+                // argument before it transfers control. Any other callee (a
+                // builtin, a constructor, a closure value) may allocate
+                // before or between its arguments.
+                let direct = matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { name: callee, .. }
+                        if callee != name
+                            && self.functions.contains_key(callee)
+                            && !declared.contains(callee)
+                            && self.lookup_var(callee).is_none()
+                );
+                let mut summary = if intrinsic || direct {
+                    RootLiveness::default()
+                } else {
+                    RootLiveness::SAFEPOINT.then(self.root_liveness(callee, name, declared))
+                };
+                for argument in arguments {
+                    summary = summary.unordered(self.root_liveness(argument, name, declared));
+                }
+                if intrinsic {
+                    summary
+                } else {
+                    summary.then(RootLiveness::SAFEPOINT)
+                }
+            }
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                let condition = self.root_liveness(condition, name, declared);
+                let then_branch = self.root_liveness(then_branch, name, &mut declared.clone());
+                let else_branch = else_branch
+                    .as_ref()
+                    .map(|branch| self.root_liveness(branch, name, &mut declared.clone()))
+                    .unwrap_or_default();
+                condition.then(then_branch.either(else_branch))
+            }
+            Expr::Block { expressions, .. } => {
+                let mut inner = declared.clone();
+                expressions
+                    .iter()
+                    .fold(RootLiveness::default(), |acc, expr| {
+                        acc.then(self.root_liveness(expr, name, &mut inner))
+                    })
+            }
+            Expr::VarDecl {
+                name: bound, value, ..
+            } => {
+                let summary = self.root_liveness(value, name, declared);
+                declared.insert(bound.clone());
+                summary
+            }
+            // Anything else (a loop, a lambda, a nested `match`, a record or
+            // collection literal, ...) is opaque: assume it reaches the
+            // collector, and that any read of `name` inside it follows that.
+            _ => {
+                if expr_references_any_name(expr, &HashSet::from([name.to_owned()])) {
+                    RootLiveness::LIVE
+                } else {
+                    RootLiveness::SAFEPOINT
+                }
+            }
+        }
+    }
+
+    /// An expression that is certainly a scalar (`Int`, `Double` or
+    /// `Boolean`).
+    fn root_liveness_scalar(&self, expr: &Expr, declared: &HashSet<String>) -> bool {
+        match expr {
+            Expr::Int { .. } | Expr::Double { .. } | Expr::Bool { .. } => true,
+            Expr::Call { callee, .. } => {
+                matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { name, .. }
+                        if name == "__gc_read" || name == "__gc_read_double"
+                ) || self.root_liveness_scalar_call(expr, declared)
+            }
+            Expr::Unary { expr, .. } => self.root_liveness_scalar(expr, declared),
+            Expr::Binary { lhs, op, rhs, .. } => match op {
+                BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+                | BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::LogicalAnd
+                | BinaryOp::LogicalOr => true,
+                _ => {
+                    self.root_liveness_scalar(lhs, declared)
+                        || self.root_liveness_scalar(rhs, declared)
+                }
+            },
+            _ => false,
+        }
+    }
+
+    /// A direct call of a program function whose fixed return type is a
+    /// scalar.
+    fn root_liveness_scalar_call(&self, expr: &Expr, declared: &HashSet<String>) -> bool {
+        let Expr::Call { callee, .. } = expr else {
+            return false;
+        };
+        let Expr::Identifier { name, .. } = callee.as_ref() else {
+            return false;
+        };
+        !declared.contains(name)
+            && self.lookup_var(name).is_none()
+            && self.functions.get(name).is_some_and(|function| {
+                !function.flexible_return
+                    && matches!(
+                        function.return_value,
+                        NativeValue::Int | NativeValue::Bool | NativeValue::RuntimeDouble
+                    )
+            })
+    }
+
     fn lookup_var(&self, name: &str) -> Option<VarSlot> {
         self.scopes
             .iter()
@@ -43105,6 +43576,86 @@ impl NativeCodeGenerator {
             .find_map(|scope| scope.get(name).copied())
     }
 }
+
+/// A block's root decision for the `val` it is about to compile.
+struct DeclRootHint {
+    /// The `VarDecl` this hint is for (identity only).
+    decl: *const Expr,
+    /// Whether the binding is read after a point where the collector can
+    /// run, and so must live in a RootCell.
+    needs_root: bool,
+    /// The binding the `val` copies, when its initializer is an identifier.
+    alias_source: Option<String>,
+}
+
+/// Where one managed binding is read in a stretch of code, relative to the
+/// points where the collector can run (allocation, call, loop poll).
+///
+/// Between two such points the moving collector cannot touch the heap on
+/// this mutator's behalf, so a raw payload address in a plain frame slot is
+/// as good as one in a register. A binding needs a RootCell only when some
+/// read can follow such a point: `live_across`. Sibling subexpressions
+/// (call arguments, binary operands) are combined without assuming an
+/// evaluation order.
+#[derive(Clone, Copy, Debug, Default)]
+struct RootLiveness {
+    /// The binding is read somewhere.
+    uses: bool,
+    /// The code contains a point where the collector can run.
+    safepoint: bool,
+    /// Some read may follow such a point.
+    live_across: bool,
+}
+
+impl RootLiveness {
+    const SAFEPOINT: Self = Self {
+        uses: false,
+        safepoint: true,
+        live_across: false,
+    };
+    const LIVE: Self = Self {
+        uses: true,
+        safepoint: true,
+        live_across: true,
+    };
+
+    /// `self`, then `next`.
+    fn then(self, next: Self) -> Self {
+        Self {
+            uses: self.uses || next.uses,
+            safepoint: self.safepoint || next.safepoint,
+            live_across: self.live_across || next.live_across || (self.safepoint && next.uses),
+        }
+    }
+
+    /// `self` and `other` in either order.
+    fn unordered(self, other: Self) -> Self {
+        let both = self.then(other);
+        Self {
+            live_across: both.live_across || (other.safepoint && self.uses),
+            ..both
+        }
+    }
+
+    /// Exactly one of `self` and `other`.
+    fn either(self, other: Self) -> Self {
+        Self {
+            uses: self.uses || other.uses,
+            safepoint: self.safepoint || other.safepoint,
+            live_across: self.live_across || other.live_across,
+        }
+    }
+}
+
+/// Lowered heap reads that compile to a load barrier and no call that can
+/// reach the collector.
+const ROOT_LIVENESS_PLAIN_READS: [&str; 5] = [
+    "__gc_read",
+    "__gc_read_ptr",
+    "__gc_read_string",
+    "__gc_read_double",
+    "__enum_shape_hint",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VarSlot {
