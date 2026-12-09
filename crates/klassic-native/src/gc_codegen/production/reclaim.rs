@@ -15,6 +15,14 @@
 //! worker clears Young payload independently while the primary advances
 //! from the other end of each page range.
 //!
+//! The primary does not zero a Young page's payload: it records the used
+//! extent in `Runtime::young_dirty`, and whoever next binds the page (a
+//! mutator TLAB refill, a worker or helper copy page) zeroes it first
+//! (`emit_clean_young_page`). A stalled allocation therefore waits only
+//! for the page metadata, not for a semispace of payload. Builds that
+//! discard retired payload (`--gc-discard-retired`) keep the eager path,
+//! which returns the memory to the OS.
+//!
 //! The job is eleven (cursor, limit) pairs in `Runtime::rc`: two page ranges
 //! `[index, end)` (stages 1-2), zero ranges `(address, qwords)` and an
 //! Old page scan (stage 5). The scan selects a relocation candidate and,
@@ -41,6 +49,7 @@ pub(super) const PAYLOAD_CURSORS: usize = offset_of!(super::Runtime, rc_payload_
 pub(super) const PAYLOAD_INFLIGHT: usize = offset_of!(super::Runtime, rc_payload_inflight);
 pub(super) const WORKER_ALIVE: usize = offset_of!(super::Runtime, reclaim_worker_alive);
 pub(super) const WORKER_PAGES: usize = offset_of!(super::Runtime, reclaim_worker_pages);
+pub(super) const BIND_ZEROED: usize = offset_of!(super::Runtime, young_bind_zeroed_bytes);
 pub(super) const OLD_SCAN_STAGE: i8 = 5;
 pub(super) const OLD_CURSOR: usize = offset_of!(super::Runtime, rc_old_cursor);
 pub(super) const OLD_END: usize = offset_of!(super::Runtime, rc_old_end);
@@ -406,8 +415,13 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::AboveOrEqual, part_done);
     }
-    load_payload(a);
-    a.jmp_label(have);
+    if l.discard_payload.is_some() {
+        load_payload(a);
+        a.jmp_label(have);
+    } else {
+        defer_payload(a, g, cursor);
+        a.jmp_label(part_done);
+    }
     a.bind_text_label(starts);
     a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, starts)));
     a.mov_imm64(R::V1, STARTS_WORDS);
@@ -542,6 +556,61 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     } else {
         a.jcc_label(C::Equal, again);
     }
+    a.ret();
+}
+
+/// V8 = page, V9 + `cursor` = its index. Leave its used payload to the
+/// next bind: `young_dirty[index] = max(young_dirty[index], used bytes)`.
+/// A page keeps a larger extent from an earlier job only if it was never
+/// bound since, which the maximum covers. Clobbers V0, V1, V2.
+fn defer_payload<E: PortableAsm>(a: &mut E, g: &HeapGeometry, cursor: i32) {
+    let kept = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V8, d(offset_of!(AllocationPage, allocated_top)));
+    a.load_ptr_disp32(R::V0, R::V8, d(offset_of!(AllocationPage, start)));
+    a.sub_reg_reg(R::V1, R::V0);
+    a.load_ptr_disp32(R::V0, R::V9, cursor);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.load_ptr_disp32(R::V2, R::V0, d(g.layout.young_dirty));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, kept);
+    a.store_ptr_disp32(R::V0, d(g.layout.young_dirty), R::V1);
+    a.bind_text_label(kept);
+}
+
+/// clean_young_page: V3 = runtime, V0 = Young page index, V6 = its page,
+/// which the caller has just claimed and is about to bind (so no other
+/// thread touches its payload). Zero what the last reclamation left
+/// (`defer_payload`). Clobbers V0, V1, V2, V7.
+pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
+    let clean = a.create_text_label();
+    let account = a.create_text_label();
+    a.bind_text_label(l.clean_young_page);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shl_reg_imm8(R::V2, 3);
+    a.add_reg_reg(R::V2, R::V3);
+    a.load_ptr_disp32(R::V1, R::V2, d(g.layout.young_dirty));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, clean);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V2, d(g.layout.young_dirty), R::V0);
+    // Mutators and collector threads bind pages without a common lock.
+    lea_rt(a, R::V2, BIND_ZEROED);
+    a.atomic_load_acquire(R::V0, R::V2);
+    a.bind_text_label(account);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.add_reg_reg(R::V7, R::V1);
+    a.atomic_compare_exchange(R::V2, R::V7);
+    a.sub_reg_reg(R::V7, R::V1);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, account);
+    a.load_ptr_disp32(R::V7, R::V6, d(offset_of!(AllocationPage, start)));
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V0);
+    a.shr_reg_imm8(R::V1, 3);
+    a.call_label(l.zero);
+    a.bind_text_label(clean);
     a.ret();
 }
 

@@ -511,6 +511,13 @@ pub(super) struct Runtime {
     /// (`remset_lease.rs`). Written in the move's pause with every mutator
     /// parked. Spilled like `young_scan_top` (`Layout::remset_page_moved`).
     pub(super) remset_page_moved: [u64; geometry::RUNTIME_OLD_PAGES as usize],
+    /// Per Young page, the payload bytes from its `start` that the
+    /// reclamation job left unzeroed; the next bind zeroes them
+    /// (`reclaim::emit_clean_young_page`). Spilled like `young_scan_top`
+    /// (`Layout::young_dirty`).
+    pub(super) young_dirty: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
+    /// Payload bytes zeroed when a Young page was bound (`--gc-log`).
+    pub(super) young_bind_zeroed_bytes: u64,
     pub(super) marks: MarkArena,
     pub(super) request: AllocationRequest,
     pub(super) into: AllocationInto,

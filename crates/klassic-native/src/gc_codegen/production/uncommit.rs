@@ -25,9 +25,12 @@
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
 //! work happens on the reclamation worker; no step needs a stop-the-world.
-//! Every page of a region is zero before release (the reclamation job
-//! zeroed it, or it was never used), so all three release calls preserve
-//! the zero-page invariant the allocator relies on.
+//! An idle Old half is zero before release (the reclamation job zeroed
+//! it, or it was never used). An idle Young semispace may still hold the
+//! payload the job left to the next bind (`Runtime::young_dirty`); the
+//! release does not clear that record, so the bind zeroes the extent
+//! whatever the release call left there. Either way the allocator only
+//! ever hands out zeroed memory.
 use super::{Labels, RT_HEAP_BASE, RT_PHASE_OPEN, RT_RC_STAGE, Runtime, copy::bump, d, imm};
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
