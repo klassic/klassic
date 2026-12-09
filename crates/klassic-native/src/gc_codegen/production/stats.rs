@@ -14,6 +14,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("slow_stores", store_fast::SLOW_STORES),
         ("root_satb", super::roots::ROOT_SATB),
         ("promoted_bytes", RT_PROMOTED),
+        ("promotion_age", RT_PROMOTION_AGE),
+        ("promotion_age_max", RT_PROMOTION_AGE_MAX),
         (
             "allocated_bytes",
             RT_CTX + offset_of!(MutatorContext, allocated_bytes),

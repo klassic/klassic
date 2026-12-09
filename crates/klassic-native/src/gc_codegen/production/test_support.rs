@@ -19,6 +19,8 @@ pub(crate) const SATB_CAPACITY: u32 = super::threads::SATB_CAPACITY as u32;
 #[derive(Clone, Copy)]
 pub(crate) enum Counter {
     Collections,
+    PromotionAge,
+    YoungSurvivedAgeOne,
     FullCollections,
     YoungFromBytes,
     Marked,
@@ -122,6 +124,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
             std::mem::offset_of!(super::Runtime, discarded_dead_old_bytes)
         }
         Counter::OldCandidatePage => super::reclaim::OLD_CANDIDATE_PAGE,
+        Counter::PromotionAge => super::RT_PROMOTION_AGE,
+        Counter::YoungSurvivedAgeOne => super::RT_YOUNG_SURVIVED,
         Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
         Counter::OldSparseIndexedCycles => {
             std::mem::offset_of!(super::Runtime, old_sparse_indexed_cycles)
@@ -385,13 +389,19 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
 
 /// Set synthetic Old occupancy before a Young pause; the harness never
 /// walks the unpopulated prefix and promotion appends at its end.
-pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
+/// Set the age-one survivor footprint the next Young flip reads, as if
+/// the phase before it had copied a whole semispace of new survivors
+/// (step 5.1).
+pub(crate) fn emit_young_survived_age_one<E: PortableAsm>(a: &mut E) {
     // The barrier harness builds at the default geometry.
-    let g = &HeapGeometry::default();
-    let promotion_limit = g.old_capacity - g.young_semi_bytes;
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
-    a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.mov_imm64(R::V0, HeapGeometry::default().young_semi_bytes);
+    a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_SURVIVED), R::V0);
+}
+
+/// Bound the promotion age the next Young flips choose (step 5.1).
+pub(crate) fn emit_promotion_age_cap<E: PortableAsm>(a: &mut E, cap: u64) {
+    a.mov_imm64(R::V0, cap);
+    a.store_ptr_disp32(R::V3, d(super::RT_PROMOTION_AGE_CAP), R::V0);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0

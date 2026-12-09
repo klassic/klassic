@@ -1739,8 +1739,10 @@ mod linux_x86_64 {
     #[test]
     fn generational_promotes_long_lived_data() {
         // A long-lived tree is promoted to Old and stays reachable while
-        // Young churns. Full Old relocation is exercised separately by
-        // generational_collects_old_when_large_strings_fill_it.
+        // Young churns. With few survivors it stays Young up to age 4
+        // (survival-driven tenuring), so the churn spans enough Young
+        // flips for it to reach Old. Full Old relocation is exercised
+        // separately by generational_collects_old_when_large_strings_fill_it.
         let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                       def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
                       def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
@@ -1749,7 +1751,7 @@ mod linux_x86_64 {
                       mutable i = 0\n\
                       mutable acc = 0\n\
                       while(i < 40000) {\n\
-                        acc += length(describe(\"abcdefghij\", i / 60000 + 20))\n\
+                        acc += length(describe(\"abcdefghij\", i / 60000 + 40))\n\
                         i += 1\n\
                       }\n\
                       println(acc)\n\

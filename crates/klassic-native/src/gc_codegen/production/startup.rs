@@ -111,7 +111,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);
     store_rt_imm(a, RT_SURVIVOR + offset_of!(MarkRecord, age), 1);
     store_rt_imm(a, RT_SURVIVOR_TWICE + offset_of!(MarkRecord, age), 2);
+    store_rt_imm(a, RT_SURVIVOR_THREE + offset_of!(MarkRecord, age), 3);
+    store_rt_imm(a, RT_SURVIVOR_FOUR + offset_of!(MarkRecord, age), 4);
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
+    store_rt_imm(a, super::RT_PROMOTION_AGE_CAP, 4);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
     super::uncommit::startup(a, l);
     super::reserve::startup(a, g);

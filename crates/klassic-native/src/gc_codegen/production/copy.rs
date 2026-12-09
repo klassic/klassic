@@ -691,20 +691,61 @@ fn promote_copy<E: PortableAsm>(
     }
 }
 
-/// Return the source's next shared age record in V2.
+/// Return the source's next shared age record in V2: one age more, at
+/// most 4.
 fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
-    let first = a.create_text_label();
     let done = a.create_text_label();
     c.src.load(a, R::V2);
     a.load_ptr_disp32(R::V2, R::V2, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, first);
-    super::lea_rt(a, R::V2, super::RT_SURVIVOR_TWICE);
-    a.jmp_label(done);
-    a.bind_text_label(first);
-    super::lea_rt(a, R::V2, RT_SURVIVOR);
+    let records = [
+        RT_SURVIVOR,
+        super::RT_SURVIVOR_TWICE,
+        super::RT_SURVIVOR_THREE,
+    ];
+    for (age, record) in records.into_iter().enumerate() {
+        let older = a.create_text_label();
+        a.cmp_reg_imm8(R::V2, age as i8);
+        a.jcc_label(C::NotEqual, older);
+        super::lea_rt(a, R::V2, record);
+        a.jmp_label(done);
+        a.bind_text_label(older);
+    }
+    super::lea_rt(a, R::V2, super::RT_SURVIVOR_FOUR);
     a.bind_text_label(done);
+}
+
+/// After a won claim: add a Young source's footprint to the survivors of
+/// the age its copy reaches (`collect::choose_promotion_age`). Preserves
+/// every register.
+fn record_survivor<E: PortableAsm>(a: &mut E, g: &HeapGeometry, c: &Copier<E::TextLabel>) {
+    let done = a.create_text_label();
+    let capped = a.create_text_label();
+    for reg in [R::V0, R::V1, R::V2, R::V7] {
+        a.push_reg(reg);
+    }
+    c.src.load(a, R::V7);
+    a.mov_reg_reg(R::V2, R::V7);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V2, R::V1);
+    a.cmp_reg_imm32(R::V2, g.young_end as i32);
+    a.jcc_label(C::AboveOrEqual, done);
+    // The copy's age is the source's plus one, at most 4: index it from 0.
+    a.load_ptr_disp32(R::V2, R::V7, MARK_RECORD);
+    a.load_ptr_disp32(R::V2, R::V2, AGE);
+    a.cmp_reg_imm8(R::V2, 3);
+    a.jcc_label(C::Below, capped);
+    a.mov_imm64(R::V2, 3);
+    a.bind_text_label(capped);
+    a.shl_reg_imm8(R::V2, 3);
+    a.add_reg_reg(R::V2, R::V3);
+    a.load_ptr_disp32(R::V1, R::V7, PAYLOAD);
+    footprint(a, R::V0, R::V1);
+    a.add_shared_word(R::V2, d(super::RT_YOUNG_SURVIVED), R::V0, R::V1);
+    a.bind_text_label(done);
+    for reg in [R::V7, R::V2, R::V1, R::V0] {
+        a.pop_reg(reg);
+    }
 }
 
 /// Claim the source for the copy in `new` (CAS with a worker, a plain
@@ -736,6 +777,7 @@ fn emit_claim<E: PortableAsm>(
         a.store_ptr_disp32(R::V7, 0, R::V6);
     }
     bump(a, c.copies, R::V1);
+    record_survivor(a, g, c);
     if c.kind == CopierKind::YoungHelper && !promoted {
         bump(a, YOUNG_HELPER_SURVIVORS, R::V1);
     }

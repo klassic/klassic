@@ -64,6 +64,9 @@ impl<'a> H<'a> {
         };
         h.g.sub_reg_imm32(R::V4, 2048);
         h.reload();
+        // Promote at the second flip, as these tests assume; the tenuring
+        // policy is tested with its own cap (`roots::tenuring_*`).
+        crate::gc_codegen::production::test_support::emit_promotion_age_cap(h.g, 1);
         h
     }
 

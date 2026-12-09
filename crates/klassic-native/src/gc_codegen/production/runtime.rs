@@ -522,6 +522,16 @@ pub(super) struct Runtime {
     /// Shared, read-only age records for Young copies.
     pub(super) survivor: MarkRecord,
     pub(super) survivor_twice: MarkRecord,
+    pub(super) survivor_three: MarkRecord,
+    pub(super) survivor_four: MarkRecord,
+    /// Footprints of the Young survivors copied since the last flip, by
+    /// the age they reach (1-4; `copy::record_survivor`).
+    pub(super) young_survived: [u64; 4],
+    /// The largest promotion age a Young flip has chosen.
+    pub(super) promotion_age_max: u64,
+    /// The highest promotion age a Young flip may choose (4; the barrier
+    /// harness lowers it to promote at the second flip).
+    pub(super) promotion_age_cap: u64,
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.

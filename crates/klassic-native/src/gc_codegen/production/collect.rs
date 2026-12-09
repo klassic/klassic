@@ -210,6 +210,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::mark::reset_old_trigger(a, g);
     }
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
+    clear_survived(a);
     // Old holders move, invalidating both remembered sets. Cheney
     // registers surviving Old-to-Young edges at their new slot addresses.
     a.mov_imm64(R::V0, 0);
@@ -220,7 +221,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_FULL_COLLECTIONS), R::V0);
     a.jmp_label(decided);
     a.bind_text_label(young_only);
-    adjust_promotion_age(a, g);
+    choose_promotion_age(a, g);
     if l.worker.is_some() {
         super::mark::after_young_flip(a, g, &super::lane::OLD);
     }
@@ -612,22 +613,50 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// V0 is Old occupancy before Young relocation. Keep a survivor in Young
-/// for one more cycle when ordinary promotion approaches the full-collection
-/// trigger. To-space overflow still promotes regardless of age.
-fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    let limit = g.old_capacity - g.young_semi_bytes;
-    let raise = a.create_text_label();
+/// Survival-driven tenuring (step 5.1). S1-S4 are the footprints of the
+/// Young survivors the phase before this flip copied, by the age their
+/// copies reached. A threshold T keeps sources younger than T in Young:
+/// the next phase is expected to keep S1 new survivors and the survivors
+/// of ages 1 to T - 1. T is the largest age up to 4 whose expected bytes
+/// fit the to-space reserve, half a semispace (`copy.rs` promotes a copy
+/// that finds less), and at least 1. To-space overflow still promotes
+/// regardless of age. `promotion_age_cap` bounds T. Clobbers V0-V2.
+fn choose_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let survived = |age: usize| d(super::RT_YOUNG_SURVIVED + 8 * (age - 1));
     let done = a.create_text_label();
-    a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));
-    a.jcc_label(C::AboveOrEqual, raise);
-    a.cmp_reg_imm32(R::V0, imm(limit / 2));
-    a.jcc_label(C::Above, done);
-    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
-    a.jmp_label(done);
-    a.bind_text_label(raise);
-    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 2);
+    a.mov_imm64(R::V2, g.young_semi_bytes / 2);
+    a.load_ptr_disp32(R::V0, R::V3, survived(1));
+    for age in 1..4 {
+        a.load_ptr_disp32(R::V1, R::V3, survived(age));
+        a.add_reg_reg(R::V0, R::V1);
+        a.mov_imm64(R::V1, age as u64);
+        a.cmp_reg_reg(R::V0, R::V2);
+        a.jcc_label(C::Above, done);
+    }
+    a.mov_imm64(R::V1, 4);
     a.bind_text_label(done);
+    let capped = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PROMOTION_AGE_CAP));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, capped);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.bind_text_label(capped);
+    a.store_ptr_disp32(R::V3, d(super::RT_PROMOTION_AGE), R::V1);
+    let lower = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PROMOTION_AGE_MAX));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, lower);
+    a.store_ptr_disp32(R::V3, d(super::RT_PROMOTION_AGE_MAX), R::V1);
+    a.bind_text_label(lower);
+    clear_survived(a);
+}
+
+/// The next phase counts its own survivors.
+fn clear_survived<E: PortableAsm>(a: &mut E) {
+    a.mov_imm64(R::V0, 0);
+    for age in 0..4 {
+        a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_SURVIVED + 8 * age), R::V0);
+    }
 }
 
 /// Publish the pending object, then empty the scratch root (cell 0).

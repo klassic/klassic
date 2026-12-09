@@ -6,7 +6,8 @@
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
-    emit_old_pressure, emit_scan_budget, emit_unpublished_promotion_probe,
+    emit_promotion_age_cap, emit_scan_budget, emit_unpublished_promotion_probe,
+    emit_young_survived_age_one,
 };
 use crate::portable_asm::PortableAsm;
 use crate::{NativeCodeGenerator, Reg};
@@ -61,37 +62,59 @@ fn relocation_resumes_inside_a_large_object() {
     }
 }
 
+/// Step 5.1: the promotion age follows the survivors of the phase before
+/// each Young flip. With few survivors a record stays Young up to age 4;
+/// once the survivors of age one alone (a phase shift, set directly)
+/// would fill the to-space reserve, the next flip promotes from age one.
 #[test]
-fn old_pressure_delays_promotion_across_young_cycles() {
-    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+fn tenuring_age_follows_survival_rate() {
+    fn probe(g: &mut NativeCodeGenerator, shift: u64) {
         let mut h = H::begin(g);
+        emit_promotion_age_cap(h.g, 4);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
-        emit_old_pressure(h.g, pressure);
         h.gc_until(1);
         h.settle();
-        // At 62% the policy should retain the prior threshold.
-        emit_old_pressure(h.g, 62);
+        h.report_counter("survived_one", Counter::YoungSurvivedAgeOne);
         h.gc_until(2);
         h.settle();
+        h.report_counter("age_two", Counter::PromotionAge);
         h.report("old_after_two", |h| {
             h.value(Src::Root(A));
             emit_is_old(h.g);
         });
+        if shift != 0 {
+            emit_young_survived_age_one(h.g);
+        }
         h.gc_until(3);
         h.settle();
+        h.report_counter("age_three", Counter::PromotionAge);
         h.report("old_after_three", |h| {
+            h.value(Src::Root(A));
+            emit_is_old(h.g);
+        });
+        h.gc_until(5);
+        h.settle();
+        h.report("old_after_five", |h| {
             h.value(Src::Root(A));
             emit_is_old(h.g);
         });
         h.report("payload", |h| h.load(Src::Root(A), 1));
     }
 
-    let normal = run(probe, 0, false);
-    assert_eq!(normal.get("old_after_two"), 1);
-    let pressure = run(probe, 80, false);
-    assert_eq!(pressure.get("old_after_two"), 0);
-    assert_eq!(pressure.get("old_after_three"), 1);
-    assert_eq!(pressure.get("payload"), MAGIC_A as i64);
+    let steady = run(probe, 0, false);
+    let text = steady.text();
+    assert!(steady.get("survived_one") > 0, "{text}");
+    assert_eq!(steady.get("age_two"), 4, "{text}");
+    assert_eq!(steady.get("old_after_two"), 0, "{text}");
+    assert_eq!(steady.get("age_three"), 4, "{text}");
+    assert_eq!(steady.get("old_after_three"), 0, "{text}");
+    assert_eq!(steady.get("old_after_five"), 1, "{text}");
+    assert_eq!(steady.get("payload"), MAGIC_A as i64, "{text}");
+    let shifted = run(probe, 1, false);
+    let text = shifted.text();
+    assert_eq!(shifted.get("age_three"), 1, "{text}");
+    assert_eq!(shifted.get("old_after_three"), 1, "{text}");
+    assert_eq!(shifted.get("payload"), MAGIC_A as i64, "{text}");
 }
 
 #[test]
