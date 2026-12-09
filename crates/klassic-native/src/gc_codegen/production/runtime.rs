@@ -46,13 +46,19 @@ pub(super) struct Runtime {
     pub(super) from_marks: u64,
     pub(super) alloc_tag: u64,
     pub(super) cs_page: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_cheney_cursor: [u64; 8],
     pub(super) cs_off: u64,
     pub(super) cs_field: u64,
     pub(super) cs_count: u64,
     pub(super) cs_resume: u64,
     pub(super) forward_cell: u64,
     pub(super) scan_new: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_cheney_cursor: [u64; 8],
     pub(super) old_top: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_old_top: [u64; 8],
     pub(super) young_mutator_closed_bytes: u64,
     pub(super) young_worker_closed_bytes: u64,
     pub(super) young_from_bytes: u64,
@@ -81,7 +87,11 @@ pub(super) struct Runtime {
     pub(super) pause_samples_dropped: u64,
     pub(super) park_sample_len: u64,
     pub(super) park_samples_dropped: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_budget: [u64; 8],
     pub(super) budget: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_budget: [u64; 8],
     pub(super) ry_lo: u64,
     pub(super) ry_hi: u64,
     pub(super) ro_lo: u64,
@@ -227,6 +237,8 @@ pub(super) struct Runtime {
     /// Written at a lane start under the collector lock with every mutator
     /// parked; read by markers and reclamation after that rendezvous.
     pub(super) mark_tag: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_lock: [u64; 8],
     /// M-G6 worker: ticket lock, wake sequence (futex word), liveness,
     /// phase-scanned flag, objects scanned by the worker, pending wake,
     /// and the field word a Cheney heal expects (CAS).
@@ -236,6 +248,8 @@ pub(super) struct Runtime {
     /// against the serving word on both sides).
     pub(super) lock_waiters: u64,
     pub(super) work_seq: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_lock: [u64; 8],
     pub(super) worker_alive: u64,
     pub(super) worker_done: u64,
     pub(super) worker_scanned: u64,
@@ -307,6 +321,8 @@ pub(super) struct Runtime {
     pub(super) mutator_lost: u64,
     /// Delayed copy publication for single-mutator backends.
     pub(super) copy_top: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_mark_flags: [u64; 8],
     /// M-G6 concurrent marking state and counters.
     pub(super) mark_active: u64,
     pub(super) mark_done: u64,
@@ -322,6 +338,8 @@ pub(super) struct Runtime {
     pub(super) old_mark_trigger_bytes: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_mark_flags: [u64; 8],
     /// Young and Old pending offsets grow from opposite ends of the mark arena.
     pub(super) mstack_len: u64,
     pub(super) old_mark_stack_len: u64,
@@ -356,10 +374,14 @@ pub(super) struct Runtime {
     /// words above. Every word is written under the collector lock (in a
     /// stop or a quantum). The helper words stay zero: the second worker
     /// serves only the Old lane.
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_young_flags: [u64; 8],
     pub(super) young_mark_active: u64,
     pub(super) young_mark_done: u64,
     pub(super) young_mark_valid: u64,
     pub(super) young_mark_cut: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_young_flags: [u64; 8],
     pub(super) young_mstack_len: u64,
     pub(super) young_old_stack_len: u64,
     pub(super) young_m_obj: u64,

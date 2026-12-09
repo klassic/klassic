@@ -13,14 +13,18 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.bind_text_label(l.alloc);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
-    if let Some(hooks) = l.mutators {
-        if !stress {
+    if !stress {
+        {
             // An ordinary allocation from an owned page needs no registry
-            // lock. A poll precedes the checks so the page cannot flip
-            // between the capacity check and the bump.
+            // lock (nor, with one mutator, any collector work: the checks
+            // below send it to the slow path whenever a quantum, a finish
+            // or a mark start could be due). A poll precedes the checks so
+            // the page cannot flip between the capacity check and the bump.
             let slow = a.create_text_label();
             let fits = a.create_text_label();
-            a.call_label(hooks.poll);
+            if let Some(hooks) = l.mutators {
+                a.call_label(hooks.poll);
+            }
             a.cmp_reg_imm32(R::V7, imm(MAX_PAYLOAD));
             a.jcc_label(C::Above, slow);
             let idle = a.create_text_label();
@@ -92,6 +96,8 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.ret();
             a.bind_text_label(slow);
         }
+    }
+    if let Some(hooks) = l.mutators {
         a.call_label(hooks.enter_gate);
     }
     // Advance an open relocation phase by one bounded quantum (or, with a

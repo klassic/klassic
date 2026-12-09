@@ -483,3 +483,13 @@ collector work that runs without the lock removes that.
 - A reference-bearing object larger than one 128 KiB page is still a
   run-time error under `--gc=generational`, and a string larger than one
   64 MiB Old half cannot be allocated.
+
+### Throughput follow-up (same day)
+
+Cache-line padding in the `Runtime` block and a TLAB fast path for the
+single-mutator allocation entry (no quantum when the object fits the bound
+page) brought the generational build back to the legacy collector's
+throughput on this 4-core host: `latency-old-pressure` 5.95 s -> 4.5 s
+(legacy 4.4 s) and `latency-churn` about 5.1 s (legacy 5.0 s), with max
+measured pause 18-90 us on clean runs. The churn now records `assists=0`:
+the worker keeps up and allocations never reach the slow path's quantum.
