@@ -608,3 +608,18 @@ The size of the heap decides the stall:
 | 512 MiB | 64 MiB | 1 | 0.21 s | 2.3 s |
 
 The live burst (a 17 MiB tree) is larger than the half of a 32 MiB semispace that the mutator keeps for allocation while the phase runs, so the mutator runs out of that half before the Cheney scan finishes. A larger Old alone does not help (256 MiB); a 64 MiB semispace does. The Young/Old split is fixed by the hard max at build time (G10, G12). Sizing Young from a shared pool by demand, as ZGC does, is the change that would remove this stall. Neither zeroing nor scan tuning would.
+
+## Update 2026-12-09: Young payload is zeroed when its page is bound
+
+The reclamation steps that zeroed the evacuated Young space (115-120 ms of the 0.8 s stall above) no longer zero its payload. The job records each page's used extent (`Runtime::young_dirty`) and clears only the page metadata, forward cells and mark records; the thread that next binds the page as a mutator TLAB or a worker or helper copy page zeroes the recorded extent right after its claim (`reclaim::emit_clean_young_page`). Builds that discard retired payload (`--gc-discard-retired`) keep the eager path, and the second worker's independent payload clearing is unchanged. `young_bind_zeroed_bytes` in `--gc-log` counts the deferred zeroing (about 1 GB per `latency-stall-burst` run).
+
+`latency-stall-burst`, same 4-core host, six runs each, compiler before and after this change:
+
+| | before | after |
+|---|---:|---:|
+| total stall per run | 0.89-0.99 s | 0.73-0.85 s |
+| max stall | 84-97 ms | 74-103 ms |
+| `retire_latency_total_ns` per run | 0.47-0.52 s | 0.23-0.31 s |
+| wall | 2.4-2.8 s | 2.3-2.5 s |
+
+The stall falls by about 150 ms on average, the zeroing share measured above; the longest single stall does not change, because it is the open phase's Cheney scan. `docs/gc/repro/pause-bench.sh 3` gives the same output and pause counts as before for every workload. In `latency-old-pressure` two of the three runs with the change had a quantum above 1 ms (up to 5.8 ms) and the three before it none; in thirteen further runs of each build only one quantum went above 1 ms, also with the change (4.2 ms; the worst otherwise 105 us after, 222 us before). A bound page is zeroed in a few microseconds, so preemption of the assisting thread (see the previous sections) is the likelier cause, but the samples are too few to exclude the change.
