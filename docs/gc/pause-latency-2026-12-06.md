@@ -548,3 +548,23 @@ Three experiments did not help and were not kept:
 - Letting the stalled mutator and the second worker also claim runs of ready objects from the front of the promoted Old range, each in its own claim slot (no measurable change).
 
 So the scan is not short of scanners; the hand-off of the one collector lock between the primary worker and the stalled mutator is the bound. The next step is to take the primary scan's cursors out from under that lock: per-chain cursors claimed by CAS, as the page claims already are, so the worker and a stalled mutator scan side by side instead of in turns.
+
+## Update 2026-12-09: pause-bench on a 4-core host after the claim changes
+
+`docs/gc/repro/pause-bench.sh 3` with the claimers of `page_help.rs` (both workers, to-space pages and promoted Old chunks), every output correct:
+
+| workload | pauses | max pause | >1 ms | wall per run | legacy wall |
+|---|---:|---:|---:|---:|---:|
+| latency-churn | 1692 | 35 us | 0 | 5.0 s | 5.1 s |
+| latency-deep-stack | 470 | 69 us | 0 | 0.57 s | 0.60 s |
+| latency-old-pressure | 13470 | 10.0 ms | 1 | 3.8 s | 3.7 s |
+| latency-live-burst | 14489 | 484 us | 0 | 0.48 s | 0.13 s |
+| promote-long-lived | 41 | 44 us | 0 | 0.14 s | 0.10 s |
+| string-garbage-loop | 24 | 15 us | 0 | 0.08 s | 0.04 s |
+| enum-equality-stress | 15 | 13 us | 0 | 0.08 s | 0.02 s |
+
+latency-churn, which took about 22 s per run when the barrier still took the collector lock, now runs at the legacy collector's speed with a 35 us worst pause (legacy: 2.9 ms). Global stops stay under about 85 us in every workload.
+
+The pauses above 1 ms in latency-old-pressure are always `max_quantum_ns`, one mutator's bounded assist step, never a global stop. Over ten idle runs the worst quantum was 0.1-0.6 ms in nine and 4.8 ms in one; with two busy-loop processes competing for the four cores, four of ten runs went above 1 ms (up to 7.6 ms). Shrinking the pacer's chunks (32 to 8 units, 2048 to 512 for reclamation) did not change the maxima. The outliers therefore follow CPU contention, not the size of a unit of collector work: the assisting thread is preempted inside its quantum, or waits there for a collector thread that was. Telling these two apart needs per-quantum thread CPU time, which the log does not record yet.
+
+`latency-stall-burst` still stalls for about 1.1 s per run (see the previous section); its worst pause is about 0.3-2.7 ms, again an assist quantum.
