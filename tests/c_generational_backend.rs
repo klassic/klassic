@@ -112,6 +112,10 @@ fn canonical_c_never_falls_back_to_unmanaged_kstr_for_heap_strings() {
 
 /// Build canonical C against the real runtime and return its stdout.
 fn run_canonical(name: &str, source: String) -> Vec<u8> {
+    run_canonical_with(name, source, &[])
+}
+
+fn run_canonical_with(name: &str, source: String, args: &[&str]) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!(
         "klassic-gen-c-exec-{name}-{}-{}",
         std::process::id(),
@@ -184,6 +188,7 @@ fn run_canonical(name: &str, source: String) -> Vec<u8> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     let mut child = Command::new(executable)
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -326,4 +331,80 @@ fn canonical_c_reports_module_errors_at_their_source() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("foreign.kl"), "{error}");
+}
+
+/// Thread bodies capture shared cells: each worker writes its own slot, one
+/// replaces a managed String, and the main mutator joins them at exit.
+#[test]
+fn canonical_c_threads_share_mutable_cells_with_the_real_collector() {
+    let program = "mutable a = 0
+mutable b = 0
+mutable s = \"x\"
+mutable start = false
+val workers = size(CommandLine#args())
+assert(workers == 2)
+mutable i = 1
+while (i <= 2) {
+  val id = i
+  thread(() => {
+    while (!start) { sleep(1) }
+    if (id == 1) { s = s + \"y\"; a = id + 10 } else { b = id + 20 }
+  })
+  i += 1
+}
+start = true
+while (a == 0 || b == 0) { sleep(1) }
+println(a + b)
+println(s)
+";
+    for flags in [4, 1] {
+        let source = compile_source_to_c_generational(
+            "threads",
+            program,
+            GenerationalBackendConfig {
+                flags,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(source.contains("kg_thread_start") && source.contains("kg_join_threads();"));
+        let stdout = run_canonical_with(&format!("threads-{flags}"), source, &["one", "two"]);
+        assert_eq!(String::from_utf8_lossy(&stdout), "33\nxy\n");
+    }
+    let indirect = compile_source_to_c_generational(
+        "indirect.kl",
+        "val body = () => println(1)\nthread(body)\n",
+        Default::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(indirect.contains("indirect.kl:1:12:"), "{indirect}");
+}
+
+/// The allocation acceptance fixture builds unchanged; a scaled copy (same
+/// statements, smaller tree and strings) runs with one, two and eight
+/// mutators under heap verification and matches the evaluator.
+#[test]
+fn canonical_c_runs_the_scaled_acceptance_fixture_with_one_two_and_eight_mutators() {
+    let fixture = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
+    compile_source_to_c_generational("acceptance", fixture, Default::default()).unwrap();
+    let scaled = fixture
+        .replace("build(17, 0)", "build(8, 0)")
+        .replace("exponent < 15", "exponent < 8")
+        .replace("16000", "160")
+        .replace("churn(old, 160)", "churn(old, 4)");
+    let source = compile_source_to_c_generational(
+        "acceptance",
+        &scaled,
+        GenerationalBackendConfig {
+            flags: 4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for mutators in [1, 2, 8] {
+        let args = vec!["worker"; mutators];
+        let stdout = run_canonical_with(&format!("acceptance-{mutators}"), source.clone(), &args);
+        assert_eq!(stdout, b"81920\n32768\n3073\n", "{mutators} mutators");
+    }
 }

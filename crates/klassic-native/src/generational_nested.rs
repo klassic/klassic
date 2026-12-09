@@ -408,6 +408,29 @@ impl Lowering<'_> {
                 body: Box::new(self.expression(*body, &mut scope.clone(), owner)?),
                 span,
             },
+            Expr::Lambda {
+                params,
+                param_annotations,
+                body,
+                span,
+            } => {
+                let mut inner = scope.clone();
+                let params = params
+                    .iter()
+                    .zip(&param_annotations)
+                    .map(|(parameter, annotation)| {
+                        let symbol = self.variable(parameter, owner, false, annotation.clone());
+                        inner.insert(parameter.clone(), Binding::Variable(symbol.clone()));
+                        symbol
+                    })
+                    .collect();
+                Expr::Lambda {
+                    params,
+                    param_annotations,
+                    body: Box::new(self.expression(*body, &mut inner, owner)?),
+                    span,
+                }
+            }
             Expr::Match {
                 scrutinee,
                 arms,
@@ -535,6 +558,7 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
             pass_captures(condition, signatures);
             pass_captures(body, signatures);
         }
+        Expr::Lambda { body, .. } => pass_captures(body, signatures),
         Expr::Match {
             scrutinee, arms, ..
         } => {
@@ -603,6 +627,8 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
             calls(condition, output);
             calls(body, output);
         }
+        // A thread body runs after its spawn: count its calls conservatively.
+        Expr::Lambda { body, .. } => calls(body, output),
         Expr::Match {
             scrutinee, arms, ..
         } => {

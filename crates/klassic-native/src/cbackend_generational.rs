@@ -15,6 +15,8 @@ enum Ty {
     Record(usize),
     /// A monomorphic enum: slot 0 holds a scalar tag leaf, then the fields.
     Enum(usize),
+    /// A shared variable cell captured by a thread body.
+    Cell,
     Unit,
 }
 impl Ty {
@@ -23,12 +25,15 @@ impl Ty {
             Self::Int | Self::Bool => "int64_t",
             Self::Double => "double",
             Self::Float => "float",
-            Self::String | Self::Record(_) | Self::Enum(_) => "RootCell *",
+            Self::String | Self::Record(_) | Self::Enum(_) | Self::Cell => "RootCell *",
             Self::Unit => "void",
         }
     }
     fn managed(self) -> bool {
-        matches!(self, Self::String | Self::Record(_) | Self::Enum(_))
+        matches!(
+            self,
+            Self::String | Self::Record(_) | Self::Enum(_) | Self::Cell
+        )
     }
 }
 #[derive(Clone)]
@@ -60,6 +65,13 @@ struct Enum {
 struct Emitter {
     functions: Vec<Function>,
     enums: Vec<Enum>,
+    /// Names referenced inside a thread body. Their bindings live in heap
+    /// cells shared by every mutator that captures them.
+    captured: std::collections::HashSet<String>,
+    /// Root names that hold such a cell rather than the value itself.
+    cells: std::collections::HashSet<String>,
+    /// Lifted thread bodies, emitted before `main`.
+    threads: Vec<String>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
     roots: Vec<String>,
@@ -94,7 +106,76 @@ impl Emitter {
             self.line(&format!("kg_root_clear({r});"));
         }
     }
-    fn lookup(&self, name: &str, span: Span) -> Result<Value, Diagnostic> {
+    fn lookup(&mut self, name: &str, span: Span) -> Result<Value, Diagnostic> {
+        let value = self.binding(name, span)?;
+        if !self.cells.contains(&value.code) {
+            return Ok(value);
+        }
+        if value.ty.managed() {
+            let out = self.root();
+            self.line(&format!(
+                "kg_load_ref_into({}, UINT64_C(0), {});",
+                value.code, out.code
+            ));
+            return Ok(Value {
+                code: out.code,
+                ty: value.ty,
+            });
+        }
+        let bits = self.fresh();
+        self.line(&format!(
+            "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
+            value.code
+        ));
+        Ok(self.temp(value.ty, &unpack(&bits, value.ty)))
+    }
+    /// Store `value` into a binding, writing through a shared cell.
+    fn store(&mut self, out: &Value, value: &Value) {
+        if !self.cells.contains(&out.code) {
+            self.copy(out, value);
+        } else if value.ty.managed() {
+            self.line(&format!(
+                "kg_store_ref({}, UINT64_C(0), {});",
+                out.code, value.code
+            ));
+        } else {
+            self.line(&format!(
+                "kg_store_i64({}, UINT64_C(0), {});",
+                out.code,
+                pack(value)
+            ));
+        }
+    }
+    /// Box a binding that a thread body captures.
+    fn cell(&mut self, value: &Value) -> Value {
+        let cell = self.root();
+        if value.ty.managed() {
+            self.line(&format!(
+                "kg_alloc_into(UINT64_C(8), UINT64_C(2), {});",
+                cell.code
+            ));
+            self.line(&format!(
+                "kg_store_ref({}, UINT64_C(0), {});",
+                cell.code, value.code
+            ));
+        } else {
+            self.line(&format!(
+                "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
+                cell.code
+            ));
+            self.line(&format!(
+                "kg_store_i64({}, UINT64_C(0), {});",
+                cell.code,
+                pack(value)
+            ));
+        }
+        self.cells.insert(cell.code.clone());
+        Value {
+            code: cell.code,
+            ty: value.ty,
+        }
+    }
+    fn binding(&self, name: &str, span: Span) -> Result<Value, Diagnostic> {
         self.scopes
             .iter()
             .rev()
@@ -162,13 +243,7 @@ impl Emitter {
                 self.copy(&out, &value);
                 out
             } else {
-                let bits = if value.ty == Ty::Float {
-                    format!("kg_f32_bits({})", value.code)
-                } else if value.ty == Ty::Double {
-                    format!("kg_f64_bits({})", value.code)
-                } else {
-                    format!("(uint64_t)({})", value.code)
-                };
+                let bits = pack(&value);
                 let leaf = self.root();
                 self.line(&format!(
                     "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
@@ -219,12 +294,90 @@ impl Emitter {
             leaf.code
         ));
         self.line(&format!("kg_root_clear({});", leaf.code));
-        let code = match ty {
-            Ty::Float => format!("kg_bits_f32((uint32_t){bits})"),
-            Ty::Double => format!("kg_bits_f64({bits})"),
-            _ => format!("(int64_t){bits}"),
+        self.temp(ty, &unpack(&bits, ty))
+    }
+    /// Lift a zero-parameter thread body into a managed callback. Captured
+    /// bindings are already cells; the environment object holds them.
+    fn spawn(&mut self, arguments: &[Expr], span: Span) -> Result<Value, Diagnostic> {
+        let [Expr::Lambda { params, body, .. }] = arguments else {
+            return Err(unsupported(
+                span,
+                "a thread argument other than a lambda literal",
+            ));
         };
-        self.temp(ty, &code)
+        if !params.is_empty() {
+            return Err(unsupported(span, "a thread lambda with parameters"));
+        }
+        let mut used = std::collections::HashSet::new();
+        names(body, &mut used);
+        let mut captures: Vec<(String, Value)> = Vec::new();
+        for scope in self.scopes.iter().rev() {
+            for (name, value) in scope.locals.iter().rev() {
+                if used.contains(name) && !captures.iter().any(|(n, _)| n == name) {
+                    if !self.cells.contains(&value.code) {
+                        return Err(unsupported(span, "a thread capture outside a shared cell"));
+                    }
+                    captures.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        let id = self.threads.len();
+        self.threads.push(String::new());
+        let saved = (
+            std::mem::take(&mut self.code),
+            std::mem::take(&mut self.roots),
+            std::mem::take(&mut self.scopes),
+            self.indent,
+        );
+        self.indent = 1;
+        self.open();
+        for (index, (name, value)) in captures.iter().enumerate() {
+            let cell = self.root();
+            self.line(&format!(
+                "kg_load_ref_into(kg_env, UINT64_C({}), {});",
+                index * 8,
+                cell.code
+            ));
+            self.cells.insert(cell.code.clone());
+            self.scopes.last_mut().unwrap().locals.push((
+                name.clone(),
+                Value {
+                    code: cell.code,
+                    ty: value.ty,
+                },
+            ));
+        }
+        self.line("kg_poll();");
+        let lowered = self.expression_or_statement(body);
+        let text = lowered.map(|_| {
+            self.close();
+            self.finish();
+            self.line("return 0;");
+            format!(
+                "static uint64_t kg_thread_{id}(const RootCell *kg_env, void *kg_userdata) {{\n    (void)kg_env;\n    (void)kg_userdata;\n{}}}\n",
+                self.frame()
+            )
+        });
+        (self.code, self.roots, self.scopes, self.indent) = saved;
+        self.threads[id] = text?;
+        if captures.is_empty() {
+            self.line(&format!("kg_spawn(kg_thread_{id}, NULL);"));
+        } else {
+            let slots = captures
+                .into_iter()
+                .map(|(_, value)| Value {
+                    code: value.code,
+                    ty: Ty::Cell,
+                })
+                .collect();
+            let env = self.object(slots, span)?;
+            self.line(&format!("kg_spawn(kg_thread_{id}, {});", env.code));
+            self.line(&format!("kg_root_clear({});", env.code));
+        }
+        Ok(Value {
+            code: String::new(),
+            ty: Ty::Unit,
+        })
     }
     fn construct(
         &mut self,
@@ -697,7 +850,12 @@ impl Emitter {
                 span,
             } => {
                 let Some(other) = else_branch else {
-                    return Err(unsupported(*span, "if without else as a value"));
+                    // The checker types an else-less `if` as Unit.
+                    self.statement(e)?;
+                    return Ok(Value {
+                        code: String::new(),
+                        ty: Ty::Unit,
+                    });
                 };
                 let cond = self.expression(condition)?;
                 // Lower branches into separate buffers so their result type can
@@ -713,14 +871,21 @@ impl Emitter {
                 let no_code = std::mem::take(&mut self.code);
                 let no_scope = self.scopes.pop().unwrap();
                 self.code = before;
-                if yes.ty != no.ty || yes.ty == Ty::Unit {
+                if yes.ty != no.ty {
                     return Err(unsupported(*span, "incompatible if value branches"));
                 }
-                let out = self.result(yes.ty);
+                let unit = yes.ty == Ty::Unit;
+                let out = if unit {
+                    yes.clone()
+                } else {
+                    self.result(yes.ty)
+                };
                 self.line(&format!("if ({}) {{", cond.code));
                 self.indent += 1;
                 self.code.push_str(&yes_code);
-                self.copy(&out, &yes);
+                if !unit {
+                    self.copy(&out, &yes);
+                }
                 for r in yes_scope.roots.into_iter().rev() {
                     self.line(&format!("kg_root_clear({r});"));
                 }
@@ -728,7 +893,9 @@ impl Emitter {
                 self.line("} else {");
                 self.indent += 1;
                 self.code.push_str(&no_code);
-                self.copy(&out, &no);
+                if !unit {
+                    self.copy(&out, &no);
+                }
                 for r in no_scope.roots.into_iter().rev() {
                     self.line(&format!("kg_root_clear({r});"));
                 }
@@ -759,6 +926,43 @@ impl Emitter {
                 }
                 if let Some((id, tag)) = self.variant(name) {
                     return self.construct(id, tag, arguments, *span);
+                }
+                let builtin = !self.functions.iter().any(|f| f.name == *name);
+                if builtin && name == "thread" {
+                    return self.spawn(arguments, *span);
+                }
+                if builtin && (name == "sleep" || name == "assert") && arguments.len() == 1 {
+                    let value = self.expression(&arguments[0])?;
+                    let (prefix, length) = self.error_prefix(*span);
+                    let (helper, ty) = if name == "sleep" {
+                        ("kg_sleep_ms", Ty::Int)
+                    } else {
+                        ("kg_assert", Ty::Bool)
+                    };
+                    if value.ty != ty {
+                        return Err(unsupported(arguments[0].span(), "a builtin argument type"));
+                    }
+                    self.line(&format!(
+                        "{helper}({}, {prefix}, UINT64_C({length}));",
+                        value.code
+                    ));
+                    return Ok(Value {
+                        code: String::new(),
+                        ty: Ty::Unit,
+                    });
+                }
+                if builtin && name == "size" && arguments.len() == 1 {
+                    if let Expr::Call {
+                        callee,
+                        arguments: inner,
+                        ..
+                    } = &arguments[0]
+                        && inner.is_empty()
+                        && matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "CommandLine#args")
+                    {
+                        return Ok(self.temp(Ty::Int, "(int64_t)(kg_argc - 1)"));
+                    }
+                    return Err(unsupported(*span, "size of this value in canonical mode"));
                 }
                 let Some(function) = self.functions.iter().find(|f| &f.name == name).cloned()
                 else {
@@ -835,7 +1039,9 @@ impl Emitter {
                 if value.ty == Ty::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
-                let out = if value.ty.managed() {
+                let out = if self.captured.contains(name) {
+                    self.cell(&value)
+                } else if value.ty.managed() {
                     let mut v = self.root();
                     v.ty = value.ty;
                     self.copy(&v, &value);
@@ -850,12 +1056,12 @@ impl Emitter {
                     .push((name.clone(), out));
             }
             Expr::Assign { name, value, span } => {
-                let out = self.lookup(name, *span)?;
+                let out = self.binding(name, *span)?;
                 let value = self.expression(value)?;
                 if out.ty != value.ty {
                     return Err(unsupported(*span, "an assignment type"));
                 }
-                self.copy(&out, &value);
+                self.store(&out, &value);
             }
             Expr::Block { expressions, .. } => {
                 self.open();
@@ -974,6 +1180,180 @@ impl Emitter {
         self.open();
     }
 }
+/// Scalar bits as stored in a leaf or cell.
+fn pack(value: &Value) -> String {
+    match value.ty {
+        Ty::Float => format!("kg_f32_bits({})", value.code),
+        Ty::Double => format!("kg_f64_bits({})", value.code),
+        _ => format!("(uint64_t)({})", value.code),
+    }
+}
+fn unpack(bits: &str, ty: Ty) -> String {
+    match ty {
+        Ty::Float => format!("kg_bits_f32((uint32_t){bits})"),
+        Ty::Double => format!("kg_bits_f64({bits})"),
+        _ => format!("(int64_t){bits}"),
+    }
+}
+/// Every name an expression mentions (alpha-renamed, so unique per binding).
+fn names(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+    match expr {
+        Expr::Identifier { name, .. } => {
+            out.insert(name.clone());
+        }
+        Expr::Assign { name, value, .. } => {
+            out.insert(name.clone());
+            names(value, out);
+        }
+        Expr::VarDecl { value, .. } => names(value, out),
+        Expr::Block { expressions, .. } => expressions.iter().for_each(|e| names(e, out)),
+        Expr::Unary { expr, .. } => names(expr, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            names(lhs, out);
+            names(rhs, out);
+        }
+        Expr::Call {
+            callee, arguments, ..
+        } => {
+            names(callee, out);
+            arguments.iter().for_each(|e| names(e, out));
+        }
+        Expr::RecordLiteral { fields, .. } => fields.iter().for_each(|(_, e)| names(e, out)),
+        Expr::FieldAccess { target, .. } => names(target, out),
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            names(condition, out);
+            names(then_branch, out);
+            if let Some(e) = else_branch {
+                names(e, out);
+            }
+        }
+        Expr::While {
+            condition, body, ..
+        } => {
+            names(condition, out);
+            names(body, out);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            names(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    names(g, out);
+                }
+                names(&arm.body, out);
+            }
+        }
+        Expr::Lambda { body, .. } => names(body, out),
+        Expr::DefDecl { body, .. } => names(body, out),
+        _ => {}
+    }
+}
+/// Collect the names thread bodies mention anywhere in the program.
+fn captured(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Lambda { body, .. } => names(body, out),
+            Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => stack.push(value),
+            Expr::Block { expressions, .. } => stack.extend(expressions),
+            Expr::Unary { expr, .. } => stack.push(expr),
+            Expr::Binary { lhs, rhs, .. } => stack.extend([lhs.as_ref(), rhs.as_ref()]),
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                stack.push(callee);
+                stack.extend(arguments);
+            }
+            Expr::RecordLiteral { fields, .. } => stack.extend(fields.iter().map(|(_, e)| e)),
+            Expr::FieldAccess { target, .. } => stack.push(target),
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                stack.extend([condition.as_ref(), then_branch.as_ref()]);
+                stack.extend(else_branch.as_deref());
+            }
+            Expr::While {
+                condition, body, ..
+            } => stack.extend([condition.as_ref(), body.as_ref()]),
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                stack.push(scrutinee);
+                for arm in arms {
+                    stack.extend(arm.guard.as_ref());
+                    stack.push(&arm.body);
+                }
+            }
+            Expr::DefDecl { body, .. } => stack.push(body),
+            _ => {}
+        }
+    }
+}
+/// Runtime-owned OS mutators; `main` joins them all before shutdown.
+const THREAD_HELPERS: &str = "#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include \"klassic_gen_thread.h\"
+static pthread_mutex_t kg_threads_lock = PTHREAD_MUTEX_INITIALIZER;
+static KgMutatorThread **kg_threads;
+static size_t kg_threads_len, kg_threads_cap;
+static void kg_spawn(KgManagedCallback body, const RootCell *env) {
+    KgMutatorThread *thread = kg_thread_start(body, env, NULL);
+    if (!thread) { fputs(\"klassic: thread start after shutdown\\n\", stderr); _Exit(EXIT_FAILURE); }
+    pthread_mutex_lock(&kg_threads_lock);
+    if (kg_threads_len == kg_threads_cap) {
+        size_t cap = kg_threads_cap ? kg_threads_cap * 2 : 8;
+        KgMutatorThread **grown = realloc(kg_threads, cap * sizeof *grown);
+        if (!grown) { fputs(\"klassic: out of thread handles\\n\", stderr); _Exit(EXIT_FAILURE); }
+        kg_threads = grown;
+        kg_threads_cap = cap;
+    }
+    kg_threads[kg_threads_len++] = thread;
+    pthread_mutex_unlock(&kg_threads_lock);
+}
+static void kg_join_threads(void) {
+    for (;;) {
+        pthread_mutex_lock(&kg_threads_lock);
+        if (!kg_threads_len) { pthread_mutex_unlock(&kg_threads_lock); break; }
+        KgMutatorThread *thread = kg_threads[--kg_threads_len];
+        pthread_mutex_unlock(&kg_threads_lock);
+        (void)kg_thread_join(thread);
+    }
+    free(kg_threads);
+}
+";
+const SLEEP_HELPER: &str = "#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+static void kg_sleep_ms(int64_t ms, const char *prefix, uint64_t length) {
+    kg_native_enter();
+    if (ms < 0) { fwrite(prefix, 1, (size_t)length, stderr); fputs(\"sleep expects a non-negative integer index\\n\", stderr); fflush(stderr); _Exit(EXIT_FAILURE); }
+    struct timespec rest = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&rest, &rest) == -1 && errno == EINTR) {}
+    kg_native_exit();
+}
+";
+const ASSERT_HELPER: &str = "#include <stdio.h>
+#include <stdlib.h>
+static void kg_assert(int64_t ok, const char *prefix, uint64_t length) {
+    if (ok) return;
+    kg_native_enter();
+    fwrite(prefix, 1, (size_t)length, stderr);
+    fputs(\"assertion failed\\n\", stderr);
+    fflush(stderr);
+    _Exit(EXIT_FAILURE);
+}
+";
 fn ty(text: &str, span: Span) -> Result<Ty, Diagnostic> {
     if text.trim() == "Float" {
         return Ok(Ty::Float);
@@ -996,6 +1376,7 @@ pub(super) fn emit(
         source: Some(source.clone()),
         ..Default::default()
     };
+    captured(expr, &mut e.captured);
     let statements: Vec<&Expr> = if let Expr::Block { expressions, .. } = expr {
         expressions.iter().collect()
     } else {
@@ -1112,7 +1493,9 @@ pub(super) fn emit(
                 code: format!("kl_{n}"),
                 ty: *t,
             };
-            let value = if t.managed() {
+            let value = if e.captured.contains(n) {
+                e.cell(&incoming)
+            } else if t.managed() {
                 let out = e.result(*t);
                 e.copy(&out, &incoming);
                 out
@@ -1151,6 +1534,9 @@ pub(super) fn emit(
             e.statement(statement)?;
         }
     }
+    if !e.threads.is_empty() {
+        e.line("kg_join_threads();");
+    }
     e.close();
     e.finish();
     e.line("kg_shutdown();");
@@ -1160,6 +1546,25 @@ pub(super) fn emit(
         .map(|ns| format!("    kg_configure_uncommit_delay(UINT64_C({ns}));\n"))
         .unwrap_or_default();
     out.push_str(&format!("int main(void) {{\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    if !e.threads.is_empty() {
+        let at = out.find("int main(void) {").unwrap();
+        out.insert_str(at, &e.threads.concat());
+        out.insert_str(header_end, THREAD_HELPERS);
+    }
+    if out.contains("kg_sleep_ms(") {
+        out.insert_str(header_end, SLEEP_HELPER);
+    }
+    if out.contains("kg_assert(") {
+        out.insert_str(header_end, ASSERT_HELPER);
+    }
+    if out.contains("kg_argc") {
+        out = out.replacen(
+            "int main(void) {\n",
+            "int main(int argc, char **argv) {\n    (void)argv;\n    kg_argc = argc;\n",
+            1,
+        );
+        out.insert_str(header_end, "static int64_t kg_argc;\n");
+    }
     if out.contains("kg_f32_bits(") {
         out.insert_str(header_end,"static inline uint32_t kg_f32_bits(float v) { uint32_t b; memcpy(&b, &v, sizeof b); return b; }\n");
     }

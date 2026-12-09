@@ -42,9 +42,11 @@ collector, and `--gc-poison` selects it when no collector is specified.
 Target-less Apple Silicon builds can still fall back to portable C for
 programs outside the direct compiler's coverage. To require the
 generational collector, pass `--gc=generational` or a generational-only
-diagnostic flag. The canonical C emitter rejected a minimal `thread` closure
-assigning a shared local. It now lowers the enum traversal in the allocation
-workload (step 7.2; `canonical_c_runs_enum_construction_and_match_with_the_real_collector`). Using it for this workload would
+diagnostic flag. The canonical C emitter now builds the unchanged allocation workload (step 7.2):
+enum traversal, `thread` closures assigning shared locals through heap cells,
+`sleep`, `assert` and the argument count. A scaled copy runs with one, two and
+eight mutators (`canonical_c_runs_the_scaled_acceptance_fixture_with_one_two_and_eight_mutators`);
+the full-size run exhausts the C runtime's metadata after about 100 s. Using it for this workload would
 require expanding its language lowering as well as connecting its mutator ABI.
 
 Run the [allocation fixture](repro/linux-mutator-acceptance.kl) through the
