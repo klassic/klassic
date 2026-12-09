@@ -293,7 +293,8 @@ def timed_run(binary, stdout_path, stderr_path, timeout):
     return wall, usage.ru_utime + usage.ru_stime, usage.ru_maxrss
 
 
-def run_cell(compiler, legacy, here, directory, axis, cell, rounds, max_runs, timeout):
+def run_cell(compiler, legacy, here, directory, axis, cell, rounds, max_runs, timeout,
+             arguments_budget=float("inf")):
     directory.mkdir(parents=True, exist_ok=True)
     source, expected = matrix_program(cell, rounds)
     (directory / "cell.kl").write_text(source, encoding="utf-8")
@@ -316,9 +317,14 @@ def run_cell(compiler, legacy, here, directory, axis, cell, rounds, max_runs, ti
         logs.append(log)
         if sum(max(0, r["summary"]["global_stops"] - WARMUP) for r in runs) >= REQUIRED_PAUSES:
             break
+        if sum(r["wall_seconds"] for r in runs) > arguments_budget:
+            break
+    # A large heap collects rarely: never drop more than a tenth of the
+    # smallest run's stops as warmup.
+    warmup = min([WARMUP] + [r["summary"]["global_stops"] // 10 for r in runs])
     analysis = subprocess.run(
-        [sys.executable, here / "global-pause-samples.py", "--warmup-samples", str(WARMUP),
-         "--warmup-parks", str(WARMUP), "--min-samples", str(REQUIRED_PAUSES), *logs],
+        [sys.executable, here / "global-pause-samples.py", "--warmup-samples", str(warmup),
+         "--warmup-parks", str(warmup), "--min-samples", str(REQUIRED_PAUSES), *logs],
         stdout=subprocess.PIPE, check=False, text=True)
     if analysis.returncode not in (0, 1):
         analysis.check_returncode()
@@ -330,6 +336,7 @@ def run_cell(compiler, legacy, here, directory, axis, cell, rounds, max_runs, ti
         "name": cell_name(cell),
         "rounds": rounds,
         "runs": len(runs),
+        "warmup_per_run": warmup,
         "samples": timing["samples"],
         "sample_target_met": timing["sample_target_met"],
         "stopped_ns": timing["stopped_ns"],
@@ -379,7 +386,7 @@ def run_matrix(arguments, here):
         try:
             results.append(run_cell(arguments.compiler.resolve(), arguments.legacy, here,
                                     output / name, axis, cell, rounds, arguments.max_runs,
-                                    arguments.timeout))
+                                    arguments.timeout, arguments.cell_seconds))
         except (RuntimeError, subprocess.SubprocessError) as error:
             # A cell that cannot run (for example a live set that does not
             # fit the heap) is reported, not dropped.
@@ -408,6 +415,8 @@ def main():
                         help="allocation rounds per cell, split across mutators (matrix mode)")
     parser.add_argument("--max-runs", type=int, default=8, help="runs per cell (matrix mode)")
     parser.add_argument("--timeout", type=float, default=600, help="seconds per run")
+    parser.add_argument("--cell-seconds", type=float, default=float("inf"),
+                        help="stop adding runs to a cell after this much wall time (matrix mode)")
     parser.add_argument("--legacy", action="store_true",
                         help="also time each cell under --gc=legacy (matrix mode)")
     arguments = parser.parse_args()
