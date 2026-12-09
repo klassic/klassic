@@ -29,6 +29,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
+    super::old_window::open(a);
 }
 
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the
@@ -112,6 +113,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     let budget = a.create_text_label();
     let empty = a.create_text_label();
     let contained = a.create_text_label();
+    let reached = a.create_text_label();
     let next = a.create_text_label();
     let save = a.create_text_label();
     let idle = a.create_text_label();
@@ -128,6 +130,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.bind_text_label(budget);
     a.sub_reg_imm8(R::V2, 32);
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
+    super::old_window::boundary(a, g);
 
     a.mov_reg_reg(R::V9, R::V8);
     a.sub_reg_imm32(R::V9, g.young_end as i32);
@@ -149,9 +152,11 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_imm32(R::V0, g.young_end as i32);
     a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
+    super::old_window::live_page(a);
     a.jmp_label(next);
 
     a.bind_text_label(contained);
+    super::old_window::live_page(a);
     a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::Below, next);
@@ -161,17 +166,22 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.jmp_label(next);
 
     a.bind_text_label(empty);
+    a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
+    a.cmp_reg_reg(R::V8, R::V0);
+    a.jcc_label(C::Below, reached);
+    super::old_window::dead_page(a, g);
     if let Some(discard) = l.discard_payload {
-        a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
-        a.cmp_reg_reg(R::V8, R::V0);
-        a.jcc_label(C::Below, next);
         discard_dead_old_payload(a, g, discard, next);
     }
+    a.jmp_label(next);
+    a.bind_text_label(reached);
+    super::old_window::live_page(a);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, HEAP_PAGE_BYTES as i32);
     a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
     a.jmp_label(top);
     a.bind_text_label(save);
+    super::old_window::close(a, g);
     save_old_candidate_starts(a, g);
     super::store_rt_imm(a, OLD_END, 0);
     // Reload the remaining budget before advancing to the next stage.

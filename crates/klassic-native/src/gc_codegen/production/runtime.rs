@@ -299,6 +299,13 @@ pub(super) struct Runtime {
     pub(super) rc_old_cursor: u64,
     pub(super) rc_old_end: u64,
     pub(super) rc_old_live_end: u64,
+    /// Dead-run selection during the Old page walk (`old_window.rs`).
+    pub(super) old_window_run_start: u64,
+    pub(super) old_window_candidate_lo: u64,
+    pub(super) old_window_candidate_hi: u64,
+    pub(super) old_window_candidates: u64,
+    pub(super) old_window_candidate_bytes: u64,
+    pub(super) old_window_candidate_bytes_max: u64,
     pub(super) old_reuse_cursor: u64,
     pub(super) old_reuse_end: u64,
     pub(super) old_reuse_zeroed: u64,

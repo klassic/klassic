@@ -131,3 +131,29 @@ decision (`collect.rs`), `stall::unless_full`, `adjust_promotion_age` and
 
 Each stage is validated with the same suites and `--gc-stress
 --gc-verify` builds as the bind-time zeroing change.
+
+## Stage 1 result (2026-12-09)
+
+`old_window.rs` selects the run during the page walk and reports
+`old_window_candidates`, `old_window_candidate_bytes` and
+`old_window_candidate_bytes_max`. On `latency-stall-burst` (4 cores) about
+16 walks complete per run; with no length floor 3-4 of them find a run of
+about 32 MiB (nearly the whole marked Old range is dead) and the rest find
+none. With the 8-page floor one candidate of 32 MiB is reported per run.
+So the window would be large when it exists, but it exists after only a
+few marks; whether that postpones enough of the 11 full collections is
+what stages 2-4 must measure.
+
+## Notes for stage 2
+
+- Every slot whose word names the run belongs to a dead holder: a live
+  object cannot hold a reference to an object the validated mark found
+  unreachable, and promotions and new objects are copies of live ones.
+  So PREPARING step 1 nulls each recorded slot that still names the run
+  without testing the holder's liveness.
+- The exit verify walks Old linearly and checks the fields of dead
+  objects too, so step 1 is required, and a run with a saturated row
+  must be rejected.
+- Promotions during an Old trace are born black wherever they land
+  (`mark_trace.rs`); window copies must take the same path, or an Old
+  mark must not run while the window is OPEN.

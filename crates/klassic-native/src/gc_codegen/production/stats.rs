@@ -130,6 +130,12 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             "old_candidate_live_bytes",
             offset_of!(Runtime, old_candidate_report_live_bytes),
         ),
+        ("old_window_candidates", old_window::CANDIDATES),
+        ("old_window_candidate_bytes", old_window::CANDIDATE_BYTES),
+        (
+            "old_window_candidate_bytes_max",
+            old_window::CANDIDATE_BYTES_MAX,
+        ),
         (
             "discarded_dead_old_bytes",
             offset_of!(Runtime, discarded_dead_old_bytes),
