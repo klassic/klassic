@@ -16,9 +16,29 @@ val debug = true
 if (debug) println("hello")
 ```
 
-## Ternary operator
+## Inline ternary (`then`/`else`)
 
-`if` doubles as a ternary. There is no separate `?:` syntax.
+For short one-liner decisions, Klassic has an inline ternary form that
+reads left-to-right without parentheses around the condition:
+
+```kl
+val n = 7
+val label = n > 0 then "positive" else "non-positive"
+println(label)   // positive
+```
+
+The `else` branch is required. Because the condition is any expression
+that precedes `then`, this form composes naturally in `def` bodies:
+
+```kl
+def max(a, b) = a > b then a else b
+println(max(3, 7))   // 7
+```
+
+There is no `?:` operator — `then`/`else` fills that role.
+The `if(cond) ... else ...` form above is otherwise equivalent and
+more natural when the condition needs parentheses of its own or the
+branches span multiple lines.
 
 ## `while` loops
 
