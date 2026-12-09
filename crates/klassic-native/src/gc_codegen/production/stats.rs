@@ -12,6 +12,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("load_recolored", fields::RECOLORED),
         ("slow_loads", fields::SLOW_LOADS),
         ("slow_stores", store_fast::SLOW_STORES),
+        ("root_satb", super::roots::ROOT_SATB),
         ("promoted_bytes", RT_PROMOTED),
         (
             "allocated_bytes",
@@ -47,6 +48,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_pages_moved_max", sparse_old::PAGES_MOVED_MAX),
         ("old_helper_copies", super::copy::OLD_HELPER_COPIES),
         ("young_helper_copies", super::copy::YOUNG_HELPER_COPIES),
+        ("young_page_helps", super::page_help::PAGES),
         (
             "young_helper_survivors",
             super::copy::YOUNG_HELPER_SURVIVORS,
@@ -65,6 +67,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("worker_lost", RT_WORKER_LOST),
         ("reclaim_worker_started", reclaim::WORKER_ALIVE),
         ("reclaim_worker_pages", reclaim::WORKER_PAGES),
+        ("young_bind_zeroed_bytes", reclaim::BIND_ZEROED),
         ("mutator_copies", RT_MUTATOR_COPIES),
         ("mutator_lost", RT_MUTATOR_LOST),
         ("mark_cycles", RT_MARK_CYCLES),
@@ -179,6 +182,12 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("total_stall_ns", RT_STALL_TOTAL),
         ("max_stall_ns", RT_STALL_MAX),
         ("max_young_stall_ns", offset_of!(Runtime, young_stall_max)),
+        ("barrier_waits", offset_of!(Runtime, barrier_waits)),
+        (
+            "total_barrier_wait_ns",
+            offset_of!(Runtime, barrier_wait_total),
+        ),
+        ("max_barrier_wait_ns", offset_of!(Runtime, barrier_wait_max)),
         ("pace_counter", pace::COUNTER),
         ("pace_budget_ns", pace::BUDGET),
         ("pace_budget_ticks", pace::BUDGET_TICKS),

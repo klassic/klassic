@@ -61,6 +61,27 @@ pub(super) fn enqueue_barrier<E: PortableAsm>(
 /// publishes before a rendezvous; the flush routes each entry by address.
 /// The caller holds the collector lock.
 pub(super) fn record_previous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    record_previous_in(a, l, true);
+}
+
+/// Whether `record_previous_unlocked` can run without the collector lock:
+/// only a mutator with a private SATB buffer can.
+pub(super) fn records_without_lock<E: PortableAsm>(a: &E, l: &Labels<E::TextLabel>) -> bool {
+    l.worker.is_some() && a.mutator_uses_tls()
+}
+
+/// `record_previous` without the collector lock (only where
+/// `records_without_lock`). The append touches only this mutator's buffer,
+/// and lanes start and finish only while this mutator is stopped or is the
+/// one running the pause, so the gate cannot change under it. A stale
+/// unmarked read of the mark bit only buffers a referent twice. A full
+/// buffer is published through `flush_satb`, which takes the lock.
+pub(super) fn record_previous_unlocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    debug_assert!(records_without_lock(a, l));
+    record_previous_in(a, l, false);
+}
+
+fn record_previous_in<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, locked: bool) {
     let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
@@ -78,7 +99,11 @@ pub(super) fn record_previous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_mutator_word(R::V1, R::V3, 0, TH_SATB_TOP);
     a.cmp_reg_imm32(R::V1, SATB_CAPACITY);
     a.jcc_label(C::Below, append);
-    a.call_label(l.flush_satb_locked);
+    a.call_label(if locked {
+        l.flush_satb_locked
+    } else {
+        l.flush_satb
+    });
     a.mov_imm64(R::V1, 0);
     a.bind_text_label(append);
     a.load_mutator_word(R::V9, R::V3, 0, TH_SELF);
@@ -113,7 +138,36 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
     a.load_mutator_word(R::V0, R::V3, 0, TH_SATB_TOP);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
-    a.call_label(worker.lock);
+    if l.timing {
+        // The wait for the lock is mutator time lost to the collector
+        // outside any pause: report it (`barrier_waits`).
+        let regs = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+        for reg in regs {
+            a.push_reg(reg);
+        }
+        a.plat_read_monotonic_ns();
+        a.push_reg(R::V0);
+        a.call_label(worker.lock);
+        a.plat_read_monotonic_ns();
+        a.pop_reg(R::V1);
+        a.sub_reg_reg(R::V0, R::V1);
+        let waits = std::mem::offset_of!(super::Runtime, barrier_waits);
+        let total = std::mem::offset_of!(super::Runtime, barrier_wait_total);
+        let max = std::mem::offset_of!(super::Runtime, barrier_wait_max);
+        a.increment_shared_word(R::V3, d(waits), R::V1);
+        a.add_shared_word(R::V3, d(total), R::V0, R::V1);
+        let keep = a.create_text_label();
+        a.load_ptr_disp32(R::V1, R::V3, d(max));
+        a.cmp_reg_reg(R::V1, R::V0);
+        a.jcc_label(C::AboveOrEqual, keep);
+        a.store_ptr_disp32(R::V3, d(max), R::V0);
+        a.bind_text_label(keep);
+        for reg in regs.into_iter().rev() {
+            a.pop_reg(reg);
+        }
+    } else {
+        a.call_label(worker.lock);
+    }
     a.call_label(l.flush_satb_locked);
     a.call_label(worker.unlock);
     a.bind_text_label(empty);

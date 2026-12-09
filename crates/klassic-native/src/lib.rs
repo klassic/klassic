@@ -2420,12 +2420,12 @@ fn en_build_match_shaped(
     span: Span,
     hints: &mut Vec<ConcreteEnumShape>,
 ) -> Expr {
-    let scrut = en_fresh(counter, "scrut");
+    let (scrut, decl) = en_scrutinee(counter, scrutinee, &arms, span);
     let mut chain = en_call("__match_fail", Vec::new(), span);
     for arm in arms.into_iter().rev() {
         chain = en_build_arm_shaped(shape, &scrut, arm, chain, span, hints);
     }
-    en_block(vec![en_vardecl(&scrut, scrutinee, span), chain], span)
+    en_block(decl.into_iter().chain([chain]).collect(), span)
 }
 
 fn en_build_arm_shaped(
@@ -3129,12 +3129,51 @@ fn en_build_match(
     arms: Vec<MatchArm>,
     span: Span,
 ) -> Expr {
-    let scrut = en_fresh(counter, "scrut");
+    let (scrut, decl) = en_scrutinee(counter, scrutinee, &arms, span);
     let mut chain = en_call("__match_fail", Vec::new(), span);
     for arm in arms.into_iter().rev() {
         chain = en_build_arm(variants, &scrut, arm, chain, span);
     }
-    en_block(vec![en_vardecl(&scrut, scrutinee, span), chain], span)
+    en_block(decl.into_iter().chain([chain]).collect(), span)
+}
+
+/// The name the arms test and destructure, and the binding that holds it.
+/// A scrutinee that is already a plain identifier is read in place: a
+/// fresh binding would only add a frame slot (and, for a heap value, a
+/// RootCell push, store and pop). That is only equivalent when nothing
+/// can change what the identifier denotes between the arms' reads: no arm
+/// has a guard (the only code that runs before a later arm's test), and
+/// no pattern binds the same name (the binds of one arm read the subject
+/// after earlier binds of that arm).
+fn en_scrutinee(
+    counter: &mut usize,
+    scrutinee: Expr,
+    arms: &[MatchArm],
+    span: Span,
+) -> (String, Option<Expr>) {
+    if let Expr::Identifier { name, .. } = &scrutinee
+        && arms
+            .iter()
+            .all(|arm| arm.guard.is_none() && !en_pattern_binds_name(&arm.pattern, name))
+    {
+        return (name.clone(), None);
+    }
+    let scrut = en_fresh(counter, "scrut");
+    let decl = en_vardecl(&scrut, scrutinee, span);
+    (scrut, Some(decl))
+}
+
+fn en_pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
+    match pattern {
+        Pattern::Variable { name: bound, .. } => bound == name,
+        Pattern::Constructor { args, .. } => {
+            args.iter().any(|arg| en_pattern_binds_name(arg, name))
+        }
+        Pattern::Wildcard { .. }
+        | Pattern::LiteralInt { .. }
+        | Pattern::LiteralString { .. }
+        | Pattern::LiteralBool { .. } => false,
+    }
 }
 
 fn en_build_arm(
@@ -41330,6 +41369,7 @@ impl NativeCodeGenerator {
         for (field, current) in [
             (o.load_bad, o.runtime_load_bad),
             (o.store_bad, o.runtime_store_bad),
+            (o.field_color, o.runtime_field_color),
             (o.heap_base, o.runtime_heap_base),
         ] {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
@@ -42944,6 +42984,7 @@ impl NativeCodeGenerator {
             record,
             store_bad: o.store_bad,
             heap_base: o.heap_base,
+            field_color: o.field_color,
             threads: o.threads,
             young: self.gc_geometry.young_payloads(),
             field_store: self.gc_store_pointer,
@@ -43052,27 +43093,39 @@ impl NativeCodeGenerator {
             .expect("generational runtime")
             .data
             .runtime;
-        let (phase_open, _) = gc_codegen::production::root_flag_offsets();
+        let table = gc_codegen::production::root_bad_table_offset(&self.gc_geometry);
         // The inline fast path of the root load barrier: cell pointer, then
         // the raw address in the cell. Only while a relocation phase is
         // open can the cell still name a from-space object; then
-        // `root_load` relocates it and heals the cell. `jrcxz` tests the
-        // flag without touching the flags the replaced `mov` preserved.
+        // `root_load` relocates it and heals the cell. The runtime's
+        // bad-granule table (`root_window.rs`) is non-zero for exactly
+        // the granules a phase moves, so a cell that is already healed
+        // (or names nothing that moves) never calls. Every instruction up
+        // to `jrcxz` leaves the flags alone, as the replaced `mov` did:
+        // bits 16..31 of the address come back through the stack.
         if dst != Reg::Rax {
             self.asm.push_reg(Reg::Rax);
         }
         self.asm.load_rbp_slot(Reg::Rax, offset);
         self.asm.push_reg(Reg::Rcx);
-        self.asm.mov_data_addr(Reg::Rcx, runtime);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, phase_open);
-        self.asm.bytes(&[0xe3, 0x09]); // jrcxz fast
+        self.asm.push_reg(Reg::Rdx);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rax, 0);
+        self.asm.push_reg(Reg::Rdx);
+        self.asm.bytes(&[0x0f, 0xb7, 0x4c, 0x24, 0x02]); // movzx ecx, word [rsp+2]
+        self.asm.bytes(&[0x48, 0x8d, 0x64, 0x24, 0x08]); // lea rsp, [rsp+8]
+        self.asm.mov_data_addr(Reg::Rdx, runtime);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rdx, 0);
+        self.asm.bytes(&[0x48, 0x8b, 0x8c, 0xca]); // mov rcx, [rdx+rcx*8+table]
+        self.asm.bytes(&table.to_le_bytes());
+        self.asm.bytes(&[0xe3, 0x0a]); // jrcxz fast
+        self.asm.pop_reg(Reg::Rdx);
         self.asm.bytes(&[0x9c]); // pushfq
         self.asm.call_label(load);
         self.asm.bytes(&[0x9d]); // popfq
-        self.asm.bytes(&[0xeb, 0x03]); // jmp done
+        self.asm.bytes(&[0xeb, 0x04]); // jmp done
         self.asm.bytes(&[0x48, 0x8b, 0x00]); // fast: mov rax, [rax]
-        self.asm.pop_reg(Reg::Rcx);
+        self.asm.pop_reg(Reg::Rdx);
+        self.asm.pop_reg(Reg::Rcx); // done
         if dst != Reg::Rax {
             self.asm.mov_reg_reg(dst, Reg::Rax);
             self.asm.pop_reg(Reg::Rax);
@@ -45989,6 +46042,8 @@ struct StoreFast {
     /// runtime block offset of record 0.
     store_bad: i32,
     heap_base: i32,
+    /// Record offset of `TH_FIELD_COLOR` (the null-slot path).
+    field_color: i32,
     threads: i32,
     /// Heap offsets of Young payloads (`HeapGeometry::young_payloads`).
     young: std::ops::Range<i32>,
@@ -46555,11 +46610,14 @@ impl Assembler {
         let hit = self.create_text_label();
         let store = self.create_text_label();
         let done = self.create_text_label();
-        let (store_bad, heap_base) = match fast.record {
-            LoadRecord::Runtime(_) => {
-                (fast.threads + fast.store_bad, fast.threads + fast.heap_base)
-            }
-            _ => (fast.store_bad, fast.heap_base),
+        let null_old = self.create_text_label();
+        let (store_bad, heap_base, field_color) = match fast.record {
+            LoadRecord::Runtime(_) => (
+                fast.threads + fast.store_bad,
+                fast.threads + fast.heap_base,
+                fast.threads + fast.field_color,
+            ),
+            _ => (fast.store_bad, fast.heap_base, fast.field_color),
         };
         let in_register = !matches!(fast.record, LoadRecord::Fs);
         self.push_reg(Reg::Rax);
@@ -46586,7 +46644,7 @@ impl Assembler {
         }
         self.jcc_label(Condition::NotEqual, miss);
         self.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.jcc_label(Condition::Equal, miss);
+        self.jcc_label(Condition::Equal, null_old);
         self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
         self.test_reg_reg(Reg::Rcx, Reg::Rcx);
         self.jcc_label(Condition::Equal, hit);
@@ -46628,6 +46686,46 @@ impl Assembler {
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
         self.call_label(fast.field_store);
+        self.jmp_label(done);
+        // A null slot of a Young holder (an initializing store, mostly):
+        // no referent to record, no remembered set or Old edge to keep, so
+        // a null or Young value is encoded with the record's field color
+        // and installed by CAS against null, as `field_store` does. A lost
+        // race (another writer filled the slot) takes the slow path.
+        // Outside the hit range: the CAS is a locked access.
+        let cas = self.create_text_label();
+        let young = |asm: &mut Self, target: Reg| {
+            if in_register {
+                asm.alu_reg_mem_disp32(0x2b, target, RECORD, heap_base);
+            } else {
+                asm.fs_u64(0x2b, target, heap_base);
+            }
+            asm.cmp_reg_imm32(target, fast.young.start);
+            asm.jcc_label(Condition::Below, miss);
+            asm.cmp_reg_imm32(target, fast.young.end);
+            asm.jcc_label(Condition::AboveOrEqual, miss);
+        };
+        self.bind_text_label(null_old);
+        self.mov_reg_reg(Reg::Rcx, Reg::Rdi);
+        young(self, Reg::Rcx);
+        self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
+        self.test_reg_reg(Reg::Rcx, Reg::Rcx);
+        self.jcc_label(Condition::Equal, cas);
+        young(self, Reg::Rcx);
+        self.shl_reg_imm8(Reg::Rcx, 16);
+        if in_register {
+            self.alu_reg_mem_disp32(0x0b, Reg::Rcx, RECORD, field_color);
+        } else {
+            self.fs_u64(0x0b, Reg::Rcx, field_color);
+        }
+        self.bind_text_label(cas);
+        self.lock_cmpxchg(Reg::Rdi, Reg::Rcx);
+        self.jcc_label(Condition::NotEqual, miss);
+        if in_register {
+            self.pop_reg(RECORD);
+        }
+        self.pop_reg(Reg::Rcx);
+        self.pop_reg(Reg::Rax);
         self.bind_text_label(done);
         hit_range
     }

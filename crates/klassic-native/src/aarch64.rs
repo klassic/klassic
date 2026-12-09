@@ -1238,10 +1238,12 @@ impl Assembler {
     /// `check` (`--gc-verify`) is the wrapper around `field_store_check`,
     /// called on every hit with x0 = the old word.
     /// Returns the byte range of the hit path, `[start, miss)`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_field_store_fast(
         &mut self,
         store_bad: u32,
         heap_base: u32,
+        field_color: u32,
         young_pages: std::ops::Range<u32>,
         slow: Label,
         check: Option<Label>,
@@ -1251,12 +1253,13 @@ impl Assembler {
         let hit = self.new_label();
         let store = self.new_label();
         let done = self.new_label();
+        let null_old = self.new_label();
         let page_shift = u32::from(crate::gc_abi::HEAP_PAGE_SHIFT);
         self.ldr_imm(Reg::X16, Reg::X5, 0);
         self.ldr_imm(Reg::X17, Reg::X28, store_bad);
         self.tst_reg(Reg::X16, Reg::X17);
         self.branch(miss, BranchKind::Conditional(Cond::Ne));
-        self.branch(miss, BranchKind::CompareZero(Reg::X16));
+        self.branch(null_old, BranchKind::CompareZero(Reg::X16));
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(hit, BranchKind::CompareZero(Reg::X17));
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
@@ -1296,6 +1299,40 @@ impl Assembler {
         self.push_frame_record();
         self.branch(slow, BranchKind::Link);
         self.pop_frame_record();
+        self.branch(done, BranchKind::Unconditional);
+        // A null slot of a Young holder: a null or Young value is encoded
+        // with the record's field color and installed by an exclusive
+        // store against null (`production/store_fast.rs`); a lost race
+        // takes the slow path. Outside the hit range.
+        let young = |asm: &mut Self, value: Reg| {
+            asm.ldr_imm(Reg::X17, Reg::X28, heap_base);
+            asm.sub_reg(Reg::X17, value, Reg::X17);
+            asm.lsr_imm(Reg::X17, Reg::X17, page_shift);
+            asm.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
+            asm.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
+            asm.branch(miss, BranchKind::Conditional(Cond::Hs));
+        };
+        let cas = self.new_label();
+        let lost = self.new_label();
+        self.bind(null_old);
+        young(self, Reg::X5);
+        self.mov_reg(Reg::X17, Reg::X4);
+        self.branch(cas, BranchKind::CompareZero(Reg::X17));
+        young(self, Reg::X4);
+        self.ldr_imm(Reg::X17, Reg::X28, heap_base);
+        self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
+        self.lsl_imm(Reg::X17, Reg::X17, 16);
+        self.ldr_imm(Reg::X16, Reg::X28, field_color);
+        self.orr_reg(Reg::X17, Reg::X17, Reg::X16);
+        self.bind(cas);
+        self.word(0xc85f_fc00 | (5 << 5) | 16); // ldaxr x16, [x5]
+        self.branch(lost, BranchKind::CompareNonZero(Reg::X16));
+        self.word(0xc800_fc00 | (16 << 16) | (5 << 5) | 17); // stlxr w16, x17, [x5]
+        self.branch(cas, BranchKind::CompareNonZero(Reg::X16));
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(lost);
+        self.word(0xd503_3f5f); // clrex
+        self.branch(miss, BranchKind::Unconditional);
         self.bind(done);
         hit_range
     }
@@ -5443,8 +5480,14 @@ impl Emitter {
             .gen_labels()
             .verify_heap
             .then(|| self.store_check_trampoline_label());
-        self.asm
-            .emit_field_store_fast(o.store_bad as u32, o.heap_base as u32, pages, slow, check);
+        self.asm.emit_field_store_fast(
+            o.store_bad as u32,
+            o.heap_base as u32,
+            o.field_color as u32,
+            pages,
+            slow,
+            check,
+        );
     }
 
     /// The two shadow-stack cells, reserved on first use.
@@ -15138,6 +15181,7 @@ pub(super) fn gc_load_fast_test_code(
 pub(super) fn gc_store_fast_test_code(
     store_bad: u32,
     heap_base: u32,
+    field_color: u32,
     young_pages: std::ops::Range<u32>,
     verify: bool,
 ) -> (Vec<u8>, std::ops::Range<usize>, usize, usize) {
@@ -15147,6 +15191,7 @@ pub(super) fn gc_store_fast_test_code(
     let hit = asm.emit_field_store_fast(
         store_bad,
         heap_base,
+        field_color,
         young_pages,
         slow,
         verify.then_some(check),

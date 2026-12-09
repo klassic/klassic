@@ -8,12 +8,28 @@
 //!
 //! ```text
 //!   old = [slot]
-//!   old & TH_STORE_BAD != 0 or old == 0          -> call field_store
+//!   old & TH_STORE_BAD != 0                      -> call field_store
+//!   old == 0 (see "Null slots" below)            -> CAS null -> encoded value, or call field_store
 //!   value == 0                                   -> [slot] = 0
 //!   value - TH_HEAP_BASE in YOUNG_PAYLOADS       -> [slot] = (value - TH_HEAP_BASE) << 16
 //!                                                      | (old & 0xffff)
 //!   otherwise (an Old or external value)         -> call field_store
 //! ```
+//!
+//! # Null slots
+//!
+//! A null old word in a Young holder (an initializing store, mostly) with
+//! a null or Young value needs none of `field_store`'s four extra steps
+//! even while a lane marks: there is no overwritten referent (SATB), the
+//! value is not an Old target (sparse resolution, Old edge) and a Young
+//! holder is never remembered. The site encodes the value with its thread
+//! record's `TH_FIELD_COLOR` (a copy of `field_color` that `masks::publish`
+//! writes with the masks, so it changes only in a rendezvous) and installs
+//! it by CAS against null, as `field_store` does for a null slot, so a
+//! concurrent writer that filled the slot first is never overwritten
+//! unrecorded: a failed CAS calls `field_store`. The CAS is a locked
+//! access, so this path sits outside the hit range the decoder tests
+//! check; any other holder or value calls `field_store`.
 //!
 //! # Why a hit may skip `field_store`
 //!

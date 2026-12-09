@@ -560,9 +560,60 @@ fn leased_young_payload_delays_page_retirement() {
 
     for discard in [false, true] {
         let output = observe(run_configured(probe, 0, false, true, discard));
-        assert_eq!(output.get("cleared_head"), 0, "{}", output.text());
+        // The primary leaves the head page's payload to its next bind
+        // (`reclaim::emit_clean_young_page`); a discarding build still
+        // clears it in the job.
+        let head = if discard { 0 } else { 41 };
+        assert_eq!(output.get("cleared_head"), head, "{}", output.text());
         assert_eq!(output.get("leased_tail"), 42, "{}", output.text());
         assert_eq!(output.get("released_tail"), 0, "{}", output.text());
+    }
+}
+
+#[test]
+fn a_reclaimed_young_page_is_zeroed_when_it_is_bound_again() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::gc_codegen::production::test_support::emit_collection;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        let bytes = HEAP_PAGE_BYTES * 3 / 4;
+        let last = (bytes / 8 - 1) as u32;
+        // Garbage that fills most of a page with nonzero words.
+        h.alloc(1, bytes, 0);
+        h.set_scalar(Src::Raw(0), 0, 41);
+        h.set_scalar(Src::Raw(0), last, 43);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        // This flip completes the reclamation of the page's semispace and
+        // hands it back to the allocator, which has not bound a page yet.
+        emit_collection(h.g, &h.l);
+        h.report("reclaimed_head", |h| h.load(Src::Raw(0), 0));
+        h.report("reclaimed_tail", |h| h.load(Src::Raw(0), last));
+        h.alloc(1, bytes, 1);
+        h.report("same_page", |h| {
+            h.value(Src::Raw(0));
+            h.g.mov_reg_reg(R::V1, R::V0);
+            h.value(Src::Raw(1));
+            h.g.xor_reg_reg(R::V0, R::V1);
+            h.g.shr_reg_imm8(R::V0, HEAP_PAGE_BYTES.trailing_zeros() as u8);
+        });
+        h.report("bound_head", |h| h.load(Src::Raw(0), 0));
+        h.report("bound_tail", |h| h.load(Src::Raw(0), last));
+        h.report("fresh_tail", |h| h.load(Src::Raw(1), last));
+    }
+
+    for discard in [false, true] {
+        let output = observe(run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        // Without discarding, the job leaves the payload to the next bind.
+        let (head, tail) = if discard { (0, 0) } else { (41, 43) };
+        assert_eq!(output.get("reclaimed_head"), head, "{text}");
+        assert_eq!(output.get("reclaimed_tail"), tail, "{text}");
+        assert_eq!(output.get("same_page"), 0, "{text}");
+        assert_eq!(output.get("bound_head"), 0, "{text}");
+        assert_eq!(output.get("bound_tail"), 0, "{text}");
+        assert_eq!(output.get("fresh_tail"), 0, "{text}");
     }
 }
 

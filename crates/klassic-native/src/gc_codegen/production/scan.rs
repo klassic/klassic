@@ -26,9 +26,9 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
-const RESUME_A: u8 = 1;
-const RESUME_B: u8 = 2;
-const RESUME_OLD: u8 = 3;
+pub(super) const RESUME_A: u8 = 1;
+pub(super) const RESUME_B: u8 = 2;
+pub(super) const RESUME_OLD: u8 = 3;
 const RESUME_HOLE: u8 = 4;
 
 /// `dst = pages + index * 112`.
@@ -63,7 +63,7 @@ fn rewind_chain_b<E: PortableAsm>(a: &mut E) {
 
 /// V0 = Young page index. V1 returns its scanned frontier and V2 the
 /// published allocation frontier.
-fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let new_page = a.create_text_label();
     let known = a.create_text_label();
     page_ptr(a, R::V8, R::V0, R::V1);
@@ -302,6 +302,7 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(hole_done);
     super::old_inbound::join_helper(a, l, paused, old_object);
     super::remset::join_helper(a, l, paused, revisit);
+    super::page_help::join(a, l, paused, revisit);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PROGRESS));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, revisit);
@@ -502,7 +503,7 @@ fn scan_young_object<E: PortableAsm>(
 }
 
 /// `[cursor] += header + max(16, round_up(payload, 16))`.
-fn advance<E: PortableAsm>(a: &mut E, cursor: usize) {
+pub(super) fn advance<E: PortableAsm>(a: &mut E, cursor: usize) {
     let sized = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
@@ -520,7 +521,7 @@ fn advance<E: PortableAsm>(a: &mut E, cursor: usize) {
 }
 
 /// `dst = heap_base + [cursor] + header + index * 8` (clobbers `index`).
-fn field_address<E: PortableAsm>(a: &mut E, dst: R, index: R, cursor: usize) {
+pub(super) fn field_address<E: PortableAsm>(a: &mut E, dst: R, index: R, cursor: usize) {
     a.load_ptr_disp32(dst, R::V3, d(RT_HEAP_BASE));
     a.shl_reg_imm8(index, 3);
     a.add_reg_reg(dst, index);

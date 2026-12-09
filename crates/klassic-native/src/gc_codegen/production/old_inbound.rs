@@ -256,7 +256,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let release = a.create_text_label();
     a.bind_text_label(w.old_help);
     check_work(a, idle);
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     a.bind_text_label(next);
     check_work(a, unlock_idle);
     // V0 is the exclusive upper bound. Once decremented, neither scan

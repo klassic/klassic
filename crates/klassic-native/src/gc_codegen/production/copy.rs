@@ -320,8 +320,8 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.jcc_label(C::Less, overflow);
     a.bind_text_label(copy_young);
     match c.kind {
-        CopierKind::Worker => worker_young_copy(a, c, &WORKER_YOUNG, overflow),
-        CopierKind::YoungHelper => worker_young_copy(a, c, &HELPER_YOUNG, overflow),
+        CopierKind::Worker => worker_young_copy(a, l, c, &WORKER_YOUNG, overflow),
+        CopierKind::YoungHelper => worker_young_copy(a, l, c, &HELPER_YOUNG, overflow),
         CopierKind::Mutator => mutator_young_copy(a, l, c, overflow),
         CopierKind::OldHelper => unreachable!("Old helper has no Young destination"),
     }
@@ -449,11 +449,12 @@ fn mutator_young_copy<E: PortableAsm>(
 }
 
 /// Worker Young copy: bump-allocate in the worker's private to-space page
-/// (taking a new page from the top of the semispace when it is full),
-/// write the header and payload. The page's published top advances only
+/// (taking a new page from the top of the semispace when it is full, and
+/// zeroing its deferred payload), write the header and payload. The page's published top advances only
 /// after the forwarding race is resolved. Leaves the copy's bits in `new`.
 fn worker_young_copy<E: PortableAsm>(
     a: &mut E,
+    l: &Labels<E::TextLabel>,
     c: &Copier<E::TextLabel>,
     pages: &CopyPage,
     overflow: E::TextLabel,
@@ -507,6 +508,11 @@ fn worker_young_copy<E: PortableAsm>(
     a.bind_text_label(first_page);
     a.sub_reg_imm8(R::V2, 1);
     super::scan::page_ptr(a, R::V8, R::V2, R::V1);
+    // The page is this copier's alone from the CAS on: zero what the last
+    // reclamation of its space left in it.
+    a.mov_reg_reg(R::V0, R::V2);
+    a.mov_reg_reg(R::V6, R::V8);
+    a.call_label(l.clean_young_page);
     a.store_ptr_disp32(R::V3, d(pages.page), R::V8);
     a.load_ptr_disp32(R::V0, R::V8, d(offset_of!(AllocationPage, start)));
     a.store_ptr_disp32(R::V3, d(pages.top), R::V0);

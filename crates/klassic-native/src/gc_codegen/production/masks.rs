@@ -159,6 +159,8 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V0, threads::TH_LOAD_BAD, R::V2);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_STORE_BAD));
     a.store_ptr_disp32(R::V0, threads::TH_STORE_BAD, R::V2);
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_FIELD_COLOR));
+    a.store_ptr_disp32(R::V0, threads::TH_FIELD_COLOR, R::V2);
     a.add_reg_imm32(R::V0, 1 << threads::RECORD_SHIFT);
     a.sub_reg_imm8(R::V1, 1);
     a.jmp_label(each);
@@ -212,6 +214,13 @@ pub(super) fn emit_verify<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.cmp_reg_reg(R::V2, expected);
         a.jcc_label(C::NotEqual, l.fail);
     }
+    // The store fast path encodes with the record's field color.
+    a.load_ptr_disp32(R::V2, R::V0, threads::TH_FIELD_COLOR);
+    a.push_reg(R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.pop_reg(R::V1);
+    a.jcc_label(C::NotEqual, l.fail);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V0, 1 << threads::RECORD_SHIFT);
     a.sub_reg_imm8(R::V1, 1);

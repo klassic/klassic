@@ -374,6 +374,70 @@ respectively. Process CPU use was 101%, 191% and 629%. This experiment
 measures managed computation and does not report allocation throughput
 or pause percentiles.
 
+## Update 2026-12-09: barriers without the collector lock
+
+The pause histogram did not contain the largest mutator stalls. On a 4-CPU
+Linux x86-64 cloud VM, `latency-churn` reported a 98 us maximum pause while
+its main thread slept in `futex` about 300,000 times in a 30 s run under
+`strace` (13.6 s in total, 2,032 waits over 1 ms, up to 7.1 ms), and the run
+took 22 s (sys 14 s) against 5.1 s for the legacy collector. Every wait was
+on the collector's ticket lock, taken by `root_pop` (scope exit) while a
+mark lane was still taking its root snapshot: `roots::satb_root`, and the
+non-null branch of `field_store`, held the lock around `record_previous`
+although on these mutators it only appends to the thread's own SATB
+buffer. Marking is active for almost the whole run (113 mark cycles for 112
+collections), so the barrier took the lock at almost every scope exit and
+convoyed with the worker. None of that time was a pause sample.
+
+- **Lock-free SATB** (`mark_satb::record_previous_unlocked`). Root and field
+  barriers append to the private buffer without the lock; the field store
+  replaces the recorded word by CAS and records again if another writer or
+  a heal changed it. Only a full buffer (now 32 entries) takes the lock, in
+  `flush_satb`, and that wait is reported (`barrier_waits`,
+  `total_barrier_wait_ns`, `max_barrier_wait_ns`). Mutators without TLS
+  (Windows builds without a current-mutator slot) keep the locked path.
+- **Root SATB watermark** (`threads::TH_ROOT_WMARK`). The root snapshot sets
+  it just above each thread's top; a pop below it records the cell and
+  lowers it to the cell. Cells at or above it were pushed after the
+  snapshot or popped since, so they need no record. Root records
+  (`root_satb` in `--gc-log`) fell from 20.2 million to about 2,200 per
+  `latency-churn` run.
+- **Lock waiters spin longer** (16,384 polls instead of 128) before they
+  sleep: a collector quantum is a few microseconds, a futex wake-up tens of
+  microseconds to milliseconds.
+- **Collector threads do not queue ahead of mutators** (`worker::gc_lock`).
+  The worker, the reclaimer and the helpers claim a ticket only when the
+  lock is free (`next == serving`), sleep on `serving` otherwise, and queue
+  like a mutator only after four such sleeps. A pause therefore no longer
+  waits behind a collector thread that took a ticket and was descheduled
+  (`latency-live-burst` quantum pauses of 3-9 ms).
+
+`docs/gc/repro/pause-bench.sh 5`, release compiler, 4-CPU cloud VM (Linux
+6.18, KVM guest), otherwise idle:
+
+| Workload | Pauses | mean | max | <= 10 us | <= 100 us | <= 1 ms | > 1 ms | wall per run | legacy wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `latency-churn` | 2815 | 3.4 us | 110 us | 2780 | 34 | 1 | 0 | 6.2 s | 5.0 s |
+| `latency-deep-stack` | 350 | 2.7 us | 9.0 us | 350 | 0 | 0 | 0 | 0.60 s | 0.66 s |
+| `latency-old-pressure` | 12310 | 6.0 us | 5.3 ms | 10659 | 1637 | 10 | 4 | 6.3 s | 4.4 s |
+| `latency-live-burst` | 46763 | 17.3 us | 1.36 ms | 27407 | 19002 | 352 | 2 | 0.71 s | 0.15 s |
+
+Before these changes, three runs each on the same VM: `latency-churn` 22 s
+per run with 13.6 s of unmeasured lock sleep, `latency-old-pressure` 24 s
+per run and a 12.5 ms maximum pause, `latency-live-burst` a 9.2 ms maximum
+and 0.4 s of pauses per run. After them, a whole `latency-churn` run makes
+52 `futex` calls on the main thread (48 of them wakes of a sleeping
+collector thread) and the barrier waits total a few microseconds.
+
+The remaining samples above 1 ms are lock waits behind a collector thread
+that was descheduled while it held the lock: instrumenting the hold time
+showed holds of 3-60 ms on every worker branch alike (mark quantum,
+boundary walk, Cheney scan, reclamation chunk), which is the host, not the
+work. A bare `clock_gettime` loop on this VM sees 17 gaps above 1 ms in 3 s
+(largest 2.9 ms). A pause cannot be shorter than the longest interval for
+which a collector thread holding the collector lock is off its CPU; only
+collector work that runs without the lock removes that.
+
 ## What this does not show
 
 - It is one machine, a hypervisor guest, five runs, 3370 samples. The spec's
@@ -419,3 +483,171 @@ or pause percentiles.
 - A reference-bearing object larger than one 128 KiB page is still a
   run-time error under `--gc=generational`, and a string larger than one
   64 MiB Old half cannot be allocated.
+
+### Throughput follow-up (same day)
+
+Cache-line padding in the `Runtime` block and a TLAB fast path for the
+single-mutator allocation entry (no quantum when the object fits the bound
+page) brought the generational build back to the legacy collector's
+throughput on this 4-core host: `latency-old-pressure` 5.95 s -> 4.5 s
+(legacy 4.4 s) and `latency-churn` about 5.1 s (legacy 5.0 s), with max
+measured pause 18-90 us on clean runs. The churn now records `assists=0`:
+the worker keeps up and allocations never reach the slow path's quantum.
+
+## Update 2026-12-09: allocation stalls under a live burst
+
+Pauses are not the only way a mutator waits. When Young is exhausted while
+the previous relocation phase is still evacuating, the allocation stalls
+(`stalls`, `max_stall_ns`, `max_young_stall_ns` in `--gc-log`) until that
+phase finishes, because the next flip reuses its from-space. The new
+[stall-burst workload](repro/latency-stall-burst.kl) keeps a 17-level tree
+(262k nodes, about 17 MiB) live while 16 KiB strings churn, twelve times
+over. On this 4-core host:
+
+| heap (`--gc-hard-max`) | wall | stalls | total stall | max stall | max pause |
+|---|---:|---:|---:|---:|---:|
+| 192 MiB (default) | 3.4 s | 22 | 1.2 s | 114 ms | 2.1 ms |
+| 512 MiB | 4.7 s | 13 | 0.22 s | 45 ms | 1.0 ms |
+| 1 GiB | 2.3 s | 0 | 0 | 0 | 0.46 ms |
+
+The legacy collector runs the default build in 2.5 s with a 35 ms worst
+pause. Temporary per-branch counters in `stall.rs` put almost every
+stalled lock hold (about 12.7k of 15.7k per run) in the open phase's
+Cheney scan, the rest in reclamation and the Young lane; none waits for an
+Old trace. The `linux-mutator-acceptance` fixture shows the same stalls
+(about 100-150 ms max with 1, 2 or 8 mutators), and the compiler before
+this session's changes stalled for 140-180 ms on the same programs.
+
+So this is ZGC's allocation stall (the heap has too little headroom for the
+allocation rate), reached early for two reasons that remain open:
+
+- Generation sizes are fixed (G12). Young is two 32 MiB semispaces at the
+  default heap, and a copy that finds half of to-space used is promoted, so
+  a live burst above about 16 MiB leaves the mutator a short runway.
+- Evacuation is one Cheney scan under the collector lock (G02, G03). The
+  worker and a stalled mutator take turns in that lock, so a stall gains no
+  parallelism, and the second worker copies only remembered and indexed Old
+  targets. At about 380 ns and 65 bytes per object, copying the tree takes
+  about 100 ms.
+
+The fixes are a parallel evacuation (per-worker Cheney regions with page
+stealing, outside the lock) and elastic Young sizing; neither is in this
+change.
+
+## Update 2026-12-09: what bounds the remaining stalls
+
+With the second worker scanning claimed to-space pages (`page_help.rs`), `latency-stall-burst` on a 4-core host still stalls for about 1.0-1.1 s per run (max about 90-115 ms). Profiles taken by attaching to every thread show where that time goes:
+
+- The second worker is mostly parked: once the claimable pages are gone it sleeps until the next work request.
+- The primary worker spends most samples waiting for the collector lock, which the stalled mutator holds for its Cheney quanta; the mutator in turn spends a large share of its samples in futex waits and wake-ups for the same lock.
+
+Three experiments did not help and were not kept:
+
+- Keeping the second worker spinning while the phase is open (more claims, no shorter stalls).
+- Letting the stalled mutator wait instead of scanning while a worker is alive (stalls grew to about 1.3 s: the mutator's quanta do add scanning throughput).
+- Letting the stalled mutator and the second worker also claim runs of ready objects from the front of the promoted Old range, each in its own claim slot (no measurable change).
+
+So the scan is not short of scanners; the hand-off of the one collector lock between the primary worker and the stalled mutator is the bound. The next step is to take the primary scan's cursors out from under that lock: per-chain cursors claimed by CAS, as the page claims already are, so the worker and a stalled mutator scan side by side instead of in turns.
+
+## Update 2026-12-09: pause-bench on a 4-core host after the claim changes
+
+`docs/gc/repro/pause-bench.sh 3` with the claimers of `page_help.rs` (both workers, to-space pages and promoted Old chunks), every output correct:
+
+| workload | pauses | max pause | >1 ms | wall per run | legacy wall |
+|---|---:|---:|---:|---:|---:|
+| latency-churn | 1692 | 35 us | 0 | 5.0 s | 5.1 s |
+| latency-deep-stack | 470 | 69 us | 0 | 0.57 s | 0.60 s |
+| latency-old-pressure | 13470 | 10.0 ms | 1 | 3.8 s | 3.7 s |
+| latency-live-burst | 14489 | 484 us | 0 | 0.48 s | 0.13 s |
+| promote-long-lived | 41 | 44 us | 0 | 0.14 s | 0.10 s |
+| string-garbage-loop | 24 | 15 us | 0 | 0.08 s | 0.04 s |
+| enum-equality-stress | 15 | 13 us | 0 | 0.08 s | 0.02 s |
+
+latency-churn, which took about 22 s per run when the barrier still took the collector lock, now runs at the legacy collector's speed with a 35 us worst pause (legacy: 2.9 ms). Global stops stay under about 85 us in every workload.
+
+The pauses above 1 ms in latency-old-pressure are always `max_quantum_ns`, one mutator's bounded assist step, never a global stop. Over ten idle runs the worst quantum was 0.1-0.6 ms in nine and 4.8 ms in one; with two busy-loop processes competing for the four cores, four of ten runs went above 1 ms (up to 7.6 ms). Shrinking the pacer's chunks (32 to 8 units, 2048 to 512 for reclamation) did not change the maxima. The outliers therefore follow CPU contention, not the size of a unit of collector work: the assisting thread is preempted inside its quantum, or waits there for a collector thread that was. A build whose timing clock was switched to the thread's CPU clock (a local experiment, not kept) settles the first question: under the same two-process load no quantum used more than 0.62 ms of CPU, so every outlier is time the assisting thread spent off the CPU. Two variants of the promotion stripes (`copy.rs`, 64 spin locks that keep two promoters of one source from both reserving Old space) were tried against it. Waiting on a busy stripe with a pure spin instead of `sched_yield` made the outliers worse (2-8 ms in most loaded runs), which shows the stripes are contended while a holder is descheduled. Copying without the stripe after 2048 polls, and letting the forwarding CAS turn the losing copy into a filler, timed out 500-2700 times per run but did not remove the outliers either, so neither change was kept. What remains is ordinary preemption of an assisting mutator inside a bounded quantum on an oversubscribed 4-core host; the global stops are unaffected.
+
+`latency-stall-burst` still stalls for about 1.1 s per run (see the previous section); its worst pause is about 0.3-2.7 ms, again an assist quantum.
+
+Letting the claims take the page each chain's cursor stands on (when the primary is not paused inside an object there) brought `latency-stall-burst`'s total stall time from about 1.1 s to about 0.8 s per run: the scan chases the copy frontier closely, so that page held most of the unscanned objects and the claimers had been idle.
+
+## Update 2026-12-09: where the remaining 0.8 s of stall goes
+
+With a stalled mutator also claiming bounded 8 KiB ranges, `latency-stall-burst` still stalls for about 0.8 s per run. Temporary timers around each step of the stall loop (not kept) split that time as follows, two runs:
+
+| part of the stall | time per run |
+|---|---:|
+| Cheney quanta of the open relocation phase (including the Old boundary walk) | 480-500 ms |
+| reclamation steps (zeroing the evacuated space) | 115-120 ms |
+| waiting for the collector lock | 75-80 ms |
+| Young mark steps | 10-30 ms |
+| the mutator's own bounded claims | 7-8 ms |
+
+The mutator's claims rarely find a range: the two workers claim first. Roots and the remembered set are each scanned once per phase through their own cursors, so the Cheney time is scanning volume, not repeated passes: each tree node is copied once within Young and once more on promotion. The reclamation share is the from-space payload, forward cells and mark records that must be zeroed before the space serves as to-space again; zeroing a page when it is next bound, instead of before the flip, would take it out of the stall.
+
+## Update 2026-12-09: root-cell traffic in compiled code
+
+An instruction-level profile (callgrind, tree workload with six 2^17-leaf trees) puts the RootCell routines at about 17% of all instructions: about 12.2 million pushes and as many pops for 786k nodes, roughly 15 of each per node. The program code of `total(tree) = tree match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }` pushes six root cells per call: the parameter, a second cell for the match scrutinee (a copy of the already rooted parameter), and one cell per bound field and temporary, including values that are not live across any call. While a mark is active every store into a root cell also calls the SATB path, and every pop takes the SATB branch (about 2.5 million `root_store` calls with SATB in that run). Liveness-based root elision in the direct backend (no cell for a scrutinee that is already a rooted variable, none for a binding that is not live across a safepoint) would remove most of this traffic; it is compiler work in `lib.rs`, not collector work, and is not part of this change.
+
+In the same period, the gc_generational suite failed once in 14 full runs, in `reserve::a_full_relocation_past_old_capacity_finishes_in_the_reserve`; it passed 8 of 8 runs on its own under three busy-loop processes and in the other 13 full runs. That test searches for a tree size whose full collection reaches the Old reserve, an outcome the status table (G11) documents as timing-dependent.
+
+## Update 2026-12-09: the stall follows the Young semispace size
+
+Two levers that move work out of the stall were tried on `latency-stall-burst` (4 cores, default 192 MiB heap, about 0.7 s of stall per run) and neither helps:
+
+- Promoting on the first survival instead of the second: the stall stays at about 0.7 s, because the tree that causes it already overflows half of to-space and is promoted on its first copy.
+- Discarding the evacuated payload with `madvise` instead of zeroing it (`--gc-uncommit-delay-ms=0`): the stall grows to about 1.3 s, because the mutator then takes a page fault on every first touch of the reused pages.
+
+The size of the heap decides the stall:
+
+| `--gc-hard-max` | Young semispace | full collections | total stall | wall |
+|---|---:|---:|---:|---:|
+| 192 MiB (default) | 32 MiB | 11 | 0.70 s | 2.5 s |
+| 256 MiB | 32 MiB | 5 | 0.85-0.95 s | 2.9-3.0 s |
+| 384 MiB | 64 MiB | 2-3 | 0.17-0.18 s | 2.4 s |
+| 512 MiB | 64 MiB | 1 | 0.21 s | 2.3 s |
+
+The live burst (a 17 MiB tree) is larger than the half of a 32 MiB semispace that the mutator keeps for allocation while the phase runs, so the mutator runs out of that half before the Cheney scan finishes. A larger Old alone does not help (256 MiB); a 64 MiB semispace does. The Young/Old split is fixed by the hard max at build time (G10, G12). Sizing Young from a shared pool by demand, as ZGC does, is the change that would remove this stall. Neither zeroing nor scan tuning would.
+
+## Update 2026-12-09: more scanners and lock-free claims do not shorten the stall
+
+On the same 4-core machine, with the stall measured by interleaved A/B runs of `latency-stall-burst` (the baseline now measures 0.9-1.05 s of stall, noisier than the earlier 0.7 s), three changes to the Cheney scan were tried and reverted:
+
+- A third scanner thread (started only with at least four CPUs) that claims pages through its own `page_help` slot: the stall went from 0.92 s to 0.96 s and the wall time from 3.06 s to 3.48 s.
+- Claiming Young scan ranges and pages with a CAS on the frontier word instead of under the collector lock: about 8% slower.
+- Claiming the promoted Old range with a CAS on a private cursor, outside the lock: 1.05 s (baseline) against 1.23 s.
+
+A cycle-count breakdown of the mutator's Cheney work in the stall puts roots at about 8M ticks, the remembered set at 9M, chain A at 200M, chain B at 300M and the promoted Old range at 1.1-1.5G (about 65%); inside the Old range, copying the forwarded children takes about 1.0G and recording Old-to-Young edges 0.18G. The workers use about 2.3 of the 4 cores and sleep 25-45% of the time. The scan is therefore bounded by the copying of one deep tree, not by lock hand-offs, and more claimants only add contention. This matches the earlier finding that the stall follows the Young semispace size.
+
+## Update 2026-12-09: the stall is the full collections' Old copy
+
+Timing the stall's Cheney quanta by phase kind (temporary counters, not kept) shows that about 90% of them run in full collections: 0.44-0.49 s per run against 0.04 s in plain Young flips. Within a full collection's quanta almost all of the time is the promoted Old range (about 0.4 s), that is, copying the live Old tree into the other Old half. Every round of `latency-stall-burst` leaves its tree dead in Old, the Old half fills in about two rounds, and the 11 full collections each copy the current live tree (about 25 MB).
+
+Three changes that let more threads do that copy were measured with interleaved A/B runs and reverted:
+
+| change | stall (base / change) | wall (base / change) |
+|---|---|---|
+| `page_help` claims during full collections too (Old referents forwarded through the same copiers) | 0.74 / 0.91 s | 2.59 / 3.05 s |
+| the same, with the stalled mutator also claiming 8 KiB chunks of the Old range | 0.80 / 0.85 s | 2.88 / 3.39 s |
+| the same, claiming only the Old range during full collections | 0.78 / 1.02 s | 2.85 / 3.09 s |
+| only the stalled mutator's 8 KiB Old-range claims | 0.83 / 0.80 s | 2.97 / 2.90 s |
+| assist pacing that counts the previous mark's live Old objects as backlog in a full collection | 0.76 / 0.78 s | 2.73 / 2.89 s |
+
+With claims in full collections the helpers took only about 30% of the Old range (75-85 MB of about 275 MB per run). The stalled mutator held the collector lock for most of the phase, and the extra claimers added about 2 s of CPU per run, about 0.5 s of it on the mutator thread, without shortening the phase. The mutator exhausts its half of the 32 MiB semispace in a few milliseconds of `churn`, while a full collection needs tens of milliseconds to copy the tree, so no assist schedule can hide it.
+
+The way out within the current layout is not to copy the dead trees' pages at all. The Old page walk after a validated mark does not offer pages with no marked object as relocation candidates. Offering them (tried, not kept) does not help either: the tree's 48-byte nodes cross the 128 KiB page boundaries, so `sparse_old::recyclable` rejects nearly every dead page and the candidate stays a diagnostic entry. This is the policy limit recorded under G04 (a page whose first or last object crosses the boundary waits for a full collection) and G10 (only dead RawBytes become reusable extents). Reclaiming runs of dead pointer-object pages without a full collection, including dropping their stale remembered slots, is the step that would remove this stall.
+
+## Update 2026-12-09: Young payload is zeroed when its page is bound
+
+The reclamation steps that zeroed the evacuated Young space (115-120 ms of the 0.8 s stall above) no longer zero its payload. The job records each page's used extent (`Runtime::young_dirty`) and clears only the page metadata, forward cells and mark records; the thread that next binds the page as a mutator TLAB or a worker or helper copy page zeroes the recorded extent right after its claim (`reclaim::emit_clean_young_page`). Builds that discard retired payload (`--gc-discard-retired`) keep the eager path, and the second worker's independent payload clearing is unchanged. `young_bind_zeroed_bytes` in `--gc-log` counts the deferred zeroing (about 1 GB per `latency-stall-burst` run).
+
+`latency-stall-burst`, same 4-core host, six runs each, compiler before and after this change:
+
+| | before | after |
+|---|---:|---:|
+| total stall per run | 0.89-0.99 s | 0.73-0.85 s |
+| max stall | 84-97 ms | 74-103 ms |
+| `retire_latency_total_ns` per run | 0.47-0.52 s | 0.23-0.31 s |
+| wall | 2.4-2.8 s | 2.3-2.5 s |
+
+The stall falls by about 150 ms on average, the zeroing share measured above; the longest single stall does not change, because it is the open phase's Cheney scan. `docs/gc/repro/pause-bench.sh 3` gives the same output and pause counts as before for every workload. In `latency-old-pressure` two of the three runs with the change had a quantum above 1 ms (up to 5.8 ms) and the three before it none; in thirteen further runs of each build only one quantum went above 1 ms, also with the change (4.2 ms; the worst otherwise 105 us after, 222 us before). A bound page is zeroed in a few microseconds, so preemption of the assisting thread (see the previous sections) is the likelier cause, but the samples are too few to exclude the change.

@@ -136,6 +136,12 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     }
     super::old_assist::reset(a);
     a.bind_text_label(step);
+    if let Some(w) = &l.worker {
+        // A bounded claim scans beside the worker, without the lock.
+        a.call_label(w.page_help_mutator);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, step);
+    }
     super::worker::lock(a, l);
     // Each lock hold is one quantum of the time budget (`pace.rs`).
     super::pace::arm(a);

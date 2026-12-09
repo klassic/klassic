@@ -456,7 +456,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let release = a.create_text_label();
     a.bind_text_label(w.young_help);
     check_work(a, idle);
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     check_work(a, unlock_idle);
     claim_helper(a);
     a.call_label(w.unlock);

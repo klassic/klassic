@@ -232,6 +232,32 @@ pub trait PortableAsm {
     /// `rep movsb`); clobbers V1/V6/V7. A byte memcpy primitive; a future
     /// backend lowers it to its own copy loop/instruction.
     fn rep_movsb(&mut self);
+    /// Store zero to V1 (rcx) qwords at [V7/rdi] (x86-64 `rep stosq`);
+    /// clobbers V0/V1/V7. The default is a portable loop storing eight
+    /// qwords per iteration.
+    fn zero_qwords(&mut self) {
+        let wide = self.create_text_label();
+        let single = self.create_text_label();
+        let done = self.create_text_label();
+        self.mov_imm64(Reg::V0, 0);
+        self.bind_text_label(wide);
+        self.cmp_reg_imm32(Reg::V1, 8);
+        self.jcc_label(Condition::Below, single);
+        for i in 0..8 {
+            self.store_private_word(Reg::V7, i * 8, Reg::V0);
+        }
+        self.add_reg_imm32(Reg::V7, 64);
+        self.sub_reg_imm8(Reg::V1, 8);
+        self.jmp_label(wide);
+        self.bind_text_label(single);
+        self.test_reg_reg(Reg::V1, Reg::V1);
+        self.jcc_label(Condition::Equal, done);
+        self.store_private_word(Reg::V7, 0, Reg::V0);
+        self.add_reg_imm32(Reg::V7, 8);
+        self.sub_reg_imm8(Reg::V1, 1);
+        self.jmp_label(single);
+        self.bind_text_label(done);
+    }
 
     // Platform primitives. These are the genuinely platform-DEPENDENT
     // operations the collector needs -- the OS interface, not an
@@ -601,6 +627,10 @@ impl PortableAsm for crate::NativeCodeGenerator {
     }
     fn rep_movsb(&mut self) {
         self.asm.rep_movsb();
+    }
+    fn zero_qwords(&mut self) {
+        self.asm.mov_imm64(crate::Reg::Rax, 0);
+        self.asm.bytes(&[0xf3, 0x48, 0xab]); // rep stosq
     }
 
     fn plat_write_data(&mut self, fd: u64, data: Self::DataLabel, len: usize) {

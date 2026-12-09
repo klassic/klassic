@@ -139,11 +139,16 @@ pub(super) struct Layout {
     /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
     pub(super) young_scan_top: usize,
+    /// Per Young page unzeroed payload bytes (`Runtime::young_dirty` or a
+    /// spilled array), from the runtime block.
+    pub(super) young_dirty: usize,
     /// Per Old page remembered epochs (`Runtime::remset_page_moved` or a
     /// spilled array), from the runtime block.
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
+    /// The root load barrier's bad-granule table (`root_window.rs`).
+    pub(super) root_bad: u64,
     pub(super) total: u64,
 }
 
@@ -328,9 +333,11 @@ impl Layout {
         object_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
+        young_dirty: 0,
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
+        root_bad: 0,
         total: 0,
     };
 }
@@ -381,12 +388,20 @@ fn layout(g: &HeapGeometry) -> Layout {
         RUNTIME_YOUNG_PAGES,
         offset_of!(Runtime, young_scan_top),
     );
+    let young_dirty = place(
+        g.pages,
+        RUNTIME_YOUNG_PAGES,
+        offset_of!(Runtime, young_dirty),
+    );
     let remset_page_moved = place(
         g.old_pages,
         RUNTIME_OLD_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
-    let pause_samples = round_up(spill, 64);
+    // The root load barrier's table is always mapped; the pause samples
+    // after it only with `--gc-pause-samples` (`startup.rs`).
+    let root_bad = round_up(spill, 4096);
+    let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let total = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
@@ -417,9 +432,11 @@ fn layout(g: &HeapGeometry) -> Layout {
         object_starts,
         verify_starts,
         young_scan_top,
+        young_dirty,
         remset_page_moved,
         pause_samples,
         park_samples,
+        root_bad,
         total,
     }
 }
@@ -444,13 +461,18 @@ mod tests {
         assert_eq!(g.mark_trigger_pages, 64);
         // The per-page arrays stay in the runtime block.
         assert_eq!(g.layout.young_scan_top, offset_of!(Runtime, young_scan_top));
+        assert_eq!(g.layout.young_dirty, offset_of!(Runtime, young_dirty));
         assert_eq!(
             g.layout.remset_page_moved,
             offset_of!(Runtime, remset_page_moved)
         );
         assert_eq!(
+            g.layout.root_bad,
+            round_up(g.layout.verify_starts + g.object_start_words * 8, 4096)
+        );
+        assert_eq!(
             g.layout.pause_samples,
-            round_up(g.layout.verify_starts + g.object_start_words * 8, 64)
+            g.layout.root_bad + super::super::root_window::TABLE_BYTES
         );
     }
 
@@ -496,7 +518,8 @@ mod tests {
         }
         let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
         assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
-        assert!(g.layout.remset_page_moved > g.layout.young_scan_top);
+        assert!(g.layout.young_dirty > g.layout.young_scan_top);
+        assert!(g.layout.remset_page_moved > g.layout.young_dirty);
     }
 
     #[test]

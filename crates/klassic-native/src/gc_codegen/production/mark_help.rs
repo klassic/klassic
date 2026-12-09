@@ -95,7 +95,7 @@ pub(super) fn emit<E: PortableAsm>(
     a.bind_text_label(ready);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     check_trace(a, lane, unlock_idle);
     a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_inflight));
     a.test_reg_reg(R::V0, R::V0);
@@ -159,7 +159,7 @@ pub(super) fn emit<E: PortableAsm>(
 
     // A flip waits before moving the holder. If Young relocation is
     // already open, phase close waits before retiring buffered referents.
-    a.call_label(w.lock);
+    a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V0, R::V11);
     a.sub_reg_reg(R::V0, R::V10);
     a.shr_reg_imm8(R::V0, 3);

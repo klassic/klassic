@@ -13,11 +13,13 @@ use super::{
     RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
-    threads::{TH_CELLS, TH_LIMIT, TH_SELF, TH_TOP},
+    threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
 };
 use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
+
+pub(super) const ROOT_SATB: usize = offset_of!(super::Runtime, root_satb);
 
 /// The caller-saved registers a slow path may clobber beyond the ones its
 /// routine saved on entry.
@@ -58,7 +60,14 @@ fn rest(saved: &[R]) -> Vec<R> {
 /// about to lose is recorded before the overwrite, as in `field_store`.
 /// The common case is one load and a branch (`scratch` is clobbered); the
 /// slow path keeps `cell` and the registers in `live`.
-fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scratch: R, live: &[R]) {
+fn satb_root<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    cell: R,
+    scratch: R,
+    live: &[R],
+    pop: bool,
+) {
     let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
@@ -68,13 +77,35 @@ fn satb_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R, scrat
     a.load_ptr_disp32(scratch, R::V3, d(super::lane::ROOTS_ANY_PENDING));
     a.test_reg_reg(scratch, scratch);
     a.jcc_label(C::Equal, skip);
+    if a.mutator_uses_tls() {
+        // Cells at or above the watermark hold no unrecorded snapshot
+        // value: they were pushed after the snapshot or popped (and so
+        // recorded) since. Only this mutator reads or writes it.
+        a.load_mutator_word(scratch, R::V3, 0, TH_ROOT_WMARK);
+        a.cmp_reg_reg(cell, scratch);
+        a.jcc_label(C::AboveOrEqual, skip);
+        if pop {
+            // Cells are LIFO: every cell above this one was popped since
+            // the snapshot, so this is the lowest cell touched by a pop.
+            a.store_mutator_word(R::V3, 0, TH_ROOT_WMARK, cell);
+        }
+    }
     push_all(a, live);
     a.push_reg(cell);
     a.atomic_load_acquire(R::V0, cell);
     heap_offset(a, g, R::V0, R::V2, done);
-    a.call_label(w.lock);
-    super::mark::record_previous(a, l);
-    a.call_label(w.unlock);
+    if l.timing || l.verify_heap {
+        a.increment_shared_word(R::V3, d(ROOT_SATB), R::V0);
+    }
+    if super::mark::records_without_lock(a, l) {
+        // Only this mutator stores to its cells, so the old word read above
+        // is the one the store replaces: buffer it without the lock.
+        super::mark::record_previous_unlocked(a, l);
+    } else {
+        a.call_label(w.lock);
+        super::mark::record_previous(a, l);
+        a.call_label(w.unlock);
+    }
     a.bind_text_label(done);
     a.pop_reg(cell);
     pop_all(a, live);
@@ -145,7 +176,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.load_mutator_word(R::V0, R::V3, d(RT_CELLS), TH_CELLS);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    satb_root(a, l, R::V1, R::V0, &rest(&saved));
+    satb_root(a, l, R::V1, R::V0, &rest(&saved), true);
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
     a.sub_reg_imm8(R::V1, size_of::<RootCell>() as i8);
@@ -162,7 +193,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     // The slow path must also keep the value about to be stored (V0).
     let mut live = rest(&saved);
     live.push(R::V0);
-    satb_root(a, l, R::V1, R::V2, &live);
+    satb_root(a, l, R::V1, R::V2, &live, false);
     a.atomic_store_release(R::V1, R::V0);
     pop_all(a, &saved);
     a.ret();

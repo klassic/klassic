@@ -38,18 +38,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
 
     // zero: V7 = exclusive range, V1 = qwords. The caller owns this range
     // through the collector lock or a Young payload lease.
-    let zero_loop = a.create_text_label();
-    let zero_done = a.create_text_label();
     a.bind_text_label(l.zero);
-    a.mov_imm64(R::V0, 0);
-    a.bind_text_label(zero_loop);
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, zero_done);
-    a.store_private_word(R::V7, 0, R::V0);
-    a.add_reg_imm32(R::V7, 8);
-    a.sub_reg_imm8(R::V1, 1);
-    a.jmp_label(zero_loop);
-    a.bind_text_label(zero_done);
+    a.zero_qwords();
     a.ret();
 
     // collect: V3 = runtime. Clobbers the caller-saved registers; the
@@ -349,6 +339,13 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.
     super::scan::emit_cheney_init(a, g);
+    for reg in [R::V6, R::V7, R::V8, R::V9] {
+        a.push_reg(reg);
+    }
+    super::root_window::open(a, g);
+    for reg in [R::V9, R::V8, R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
     super::worker::open_phase(a, l);
@@ -469,6 +466,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, closed);
+        // A page the second worker claimed may still be scanning.
+        super::page_help::if_inflight(a, closed);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
@@ -520,6 +519,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);
+    for reg in [R::V6, R::V7] {
+        a.push_reg(reg);
+    }
+    super::root_window::close(a, g);
+    for reg in [R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
     a.mov_imm64(R::V0, 0);
     for field in [
         super::RT_PHASE_OPEN,

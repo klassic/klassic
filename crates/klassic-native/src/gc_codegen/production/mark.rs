@@ -25,7 +25,10 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 pub(super) use super::mark_bits::test as test_mark;
-pub(super) use super::mark_satb::{emit_satb_flush, enqueue_barrier, record_previous};
+pub(super) use super::mark_satb::{
+    emit_satb_flush, enqueue_barrier, record_previous, record_previous_unlocked,
+    records_without_lock,
+};
 pub(super) use super::mark_trace::*;
 
 const TRIGGER_STEP: i32 = 8;

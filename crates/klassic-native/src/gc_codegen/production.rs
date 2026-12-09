@@ -45,6 +45,7 @@ mod old_holes;
 mod old_inbound;
 mod old_reuse;
 mod pace;
+mod page_help;
 mod pause;
 mod reclaim;
 mod reclaim_old;
@@ -53,6 +54,7 @@ mod remset;
 mod remset_lease;
 mod remset_remap;
 mod reserve;
+mod root_window;
 mod roots;
 mod runtime;
 mod scan;
@@ -180,6 +182,12 @@ pub(crate) fn root_flag_offsets() -> (i32, i32) {
     (d(RT_PHASE_OPEN), d(lane::ROOTS_ANY_PENDING))
 }
 
+/// Offset (in the runtime block) of the root load barrier's bad-granule
+/// table: one word per 64 KiB granule of an address, modulo 2^16.
+pub(crate) fn root_bad_table_offset(g: &HeapGeometry) -> i32 {
+    root_window::table_offset(g)
+}
+
 /// Offset of the copy-out buffer inside the runtime block.
 pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
@@ -289,6 +297,9 @@ pub(crate) struct Labels<T> {
     reclaim_step: T,
     /// Run the reclamation job to completion (same contract).
     reclaim_all: T,
+    /// Zero the payload a reclamation left behind in a Young page that is
+    /// about to be bound (`reclaim::emit_clean_young_page`).
+    clean_young_page: T,
     /// M-G6 GC worker thread (None: the single-threaded incremental path).
     worker: Option<worker::WorkerLabels<T>>,
     /// `--gc-log`: time every pause (`pause.rs`).
@@ -418,6 +429,7 @@ impl<T: Copy> Labels<T> {
             deep_equal_body: create(),
             reclaim_step: create(),
             reclaim_all: create(),
+            clean_young_page: create(),
             worker: None,
             timing: false,
             timed_stop: create(),
@@ -597,6 +609,7 @@ pub(crate) fn emit<E: PortableAsm>(
     old_reuse::emit_trim_tail(a, l);
     collect::emit_collect(a, l, stress);
     reclaim::emit_reclaim(a, l);
+    reclaim::emit_clean_young_page(a, l);
     uncommit::emit_step(a, l);
     old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);
