@@ -5,6 +5,18 @@ section 11. No dedicated-machine, three-platform generational latency result
 is available. Direct ELF, PE and Mach-O builds default to the generational
 collector. Use `--gc=legacy` for the legacy baseline.
 
+## Section 11 matrix, container run
+
+`docs/gc/repro/hosted-gc-report.py --matrix` runs the section 11 matrix
+(heap, live size, occupancy, mutators, stack depth, graph, allocation kind
+and a writer thread). The first run, on a 4-CPU Linux container, is in
+[latency-report.md](latency-report.md):
+
+- The stop p99.9 is 27-75 us in every cell.
+- Time to safepoint and mutator park miss 1 ms in most multi-mutator
+  cells.
+- High-occupancy cells stall for tens of milliseconds.
+
 ## 2026-12-06 direct-backend `--gc=generational` pauses
 
 `--gc-log` now times every pause of the direct generational path. On one
