@@ -618,3 +618,21 @@ On the same 4-core machine, with the stall measured by interleaved A/B runs of `
 - Claiming the promoted Old range with a CAS on a private cursor, outside the lock: 1.05 s (baseline) against 1.23 s.
 
 A cycle-count breakdown of the mutator's Cheney work in the stall puts roots at about 8M ticks, the remembered set at 9M, chain A at 200M, chain B at 300M and the promoted Old range at 1.1-1.5G (about 65%); inside the Old range, copying the forwarded children takes about 1.0G and recording Old-to-Young edges 0.18G. The workers use about 2.3 of the 4 cores and sleep 25-45% of the time. The scan is therefore bounded by the copying of one deep tree, not by lock hand-offs, and more claimants only add contention. This matches the earlier finding that the stall follows the Young semispace size.
+
+## Update 2026-12-09: the stall is the full collections' Old copy
+
+Timing the stall's Cheney quanta by phase kind (temporary counters, not kept) shows that about 90% of them run in full collections: 0.44-0.49 s per run against 0.04 s in plain Young flips. Within a full collection's quanta almost all of the time is the promoted Old range (about 0.4 s), that is, copying the live Old tree into the other Old half. Every round of `latency-stall-burst` leaves its tree dead in Old, the Old half fills in about two rounds, and the 11 full collections each copy the current live tree (about 25 MB).
+
+Three changes that let more threads do that copy were measured with interleaved A/B runs and reverted:
+
+| change | stall (base / change) | wall (base / change) |
+|---|---|---|
+| `page_help` claims during full collections too (Old referents forwarded through the same copiers) | 0.74 / 0.91 s | 2.59 / 3.05 s |
+| the same, with the stalled mutator also claiming 8 KiB chunks of the Old range | 0.80 / 0.85 s | 2.88 / 3.39 s |
+| the same, claiming only the Old range during full collections | 0.78 / 1.02 s | 2.85 / 3.09 s |
+| only the stalled mutator's 8 KiB Old-range claims | 0.83 / 0.80 s | 2.97 / 2.90 s |
+| assist pacing that counts the previous mark's live Old objects as backlog in a full collection | 0.76 / 0.78 s | 2.73 / 2.89 s |
+
+With claims in full collections the helpers took only about 30% of the Old range (75-85 MB of about 275 MB per run). The stalled mutator held the collector lock for most of the phase, and the extra claimers added about 2 s of CPU per run, about 0.5 s of it on the mutator thread, without shortening the phase. The mutator exhausts its half of the 32 MiB semispace in a few milliseconds of `churn`, while a full collection needs tens of milliseconds to copy the tree, so no assist schedule can hide it.
+
+The way out within the current layout is not to copy the dead trees' pages at all. The Old page walk after a validated mark does not offer pages with no marked object as relocation candidates. Offering them (tried, not kept) does not help either: the tree's 48-byte nodes cross the 128 KiB page boundaries, so `sparse_old::recyclable` rejects nearly every dead page and the candidate stays a diagnostic entry. This is the policy limit recorded under G04 (a page whose first or last object crosses the boundary waits for a full collection) and G10 (only dead RawBytes become reusable extents). Reclaiming runs of dead pointer-object pages without a full collection, including dropping their stale remembered slots, is the step that would remove this stall.
