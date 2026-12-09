@@ -5,9 +5,10 @@
 //! blocks were once missing the `import` line they needed, which nothing
 //! caught because nothing ran them.
 //!
-//! A block whose info string is ```klassic,norun is extracted but not run --
-//! for programs that need arguments or stdin to mean anything. Every other
-//! block must exit zero under the evaluator.
+//! Blocks whose info string is ```klassic or ```kl are extracted and run.
+//! Blocks marked ```klassic,norun or ```kl,norun are extracted but not run --
+//! for programs that need arguments, stdin, or specific files to mean anything.
+//! Every other block must exit zero under the evaluator.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,7 +53,7 @@ struct Block {
     source: String,
 }
 
-/// Fenced blocks whose info string starts with `klassic`.
+/// Fenced blocks whose info string is `klassic`, `kl`, or either with a comma modifier.
 fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = text.lines();
@@ -62,7 +63,9 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
             continue;
         };
         let info = info.trim();
-        if info != "klassic" && !info.starts_with("klassic,") {
+        let is_klassic = info == "klassic" || info.starts_with("klassic,");
+        let is_kl = info == "kl" || info.starts_with("kl,");
+        if !is_klassic && !is_kl {
             continue;
         }
         let mut source = String::new();

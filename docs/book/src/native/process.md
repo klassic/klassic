@@ -5,7 +5,7 @@ launched in — not the environment that built them.
 
 ## Standard input
 
-```kl
+```kl,norun
 val all = StandardInput#all()
 println("Read #{length(all)} bytes")
 
@@ -40,7 +40,7 @@ foreach (a in rest) {
 
 ## Process exit
 
-```kl
+```kl,norun
 if (size(args) == 0) {
   printlnError("usage: tool <input>")
   Process#exit(1)
@@ -73,7 +73,7 @@ case-sensitive.
 
 ## Sample CLI tool
 
-```kl
+```kl,norun
 val args = CommandLine#args()
 if (size(args) != 1) {
   printlnError("usage: cat <path>")
