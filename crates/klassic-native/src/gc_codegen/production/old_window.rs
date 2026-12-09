@@ -2,11 +2,13 @@
 //! `old_reuse.rs`).
 //!
 //! The opening pause of a plain Young relocation takes the last extent of
-//! the pool that a dead run (or an earlier window) left and makes its whole footprint `[TOP, END)` a bump range. Like
-//! the pool, it takes copies from the GC worker alone (under its collector
-//! lock) and none while a reclamation job walks Old pages: the worker tries
-//! it before its Old buffer or the frontier, so a phase's promotions fill
-//! dead space below the frontier instead of growing Old. The page walk
+//! the pool that a dead run (or an earlier window) left and makes its whole
+//! footprint `[TOP, END)` a bump range. A Young flip whose promotions do
+//! not fit above the frontier opens it already in its collection decision
+//! and counts its room (`collect.rs`). Every copier reserves in it by CAS
+//! before its Old buffer or the frontier, so a phase's promotions fill dead
+//! space below the frontier instead of growing Old; none does while a
+//! reclamation job walks Old pages. The page walk
 //! treats the open window as live (`reclaim_old.rs`, `old_runs.rs`). The window is zeroed (the pool holds
 //! prepared extents only), so a reservation reads descriptor 0 until its
 //! copier publishes it. The Cheney pass scans `[SCAN, TOP)` like the

@@ -717,6 +717,23 @@ Interleaved runs on the same 4-core host, four per side:
 
 The full collections drop by about a third, but the stall does not: its longest intervals are Young stalls (`max_young_stall_ns`), the mutator waiting for an open phase's Cheney scan when to-space runs out, which the earlier sections traced to the Young semispace size. `latency-old-pressure` is unchanged (no full collections, 73-75 MB into windows), and all four workloads gave their expected output under `--gc-verify` (5 runs each). `dead_old_runs_take_promotions_that_would_have_forced_full_collections` checks the counters.
 
+## Update 2026-12-09: the Old mark trigger counts window promotions
+
+Counting why the remaining full collections of `latency-stall-burst` happened showed that most came at a flip with no run-derived extent in the pool: the Old mark that would have found the dead tree had not finished. The Old pressure trigger (`mark::old_usage`) measured only the bump frontier, and promotions into windows do not move it, so after a window had taken a round the next mark started a round late. The trigger now adds the bytes promoted into windows since the last full collection (`old_trigger_window_base`).
+
+The walk also charged its fixed 32 budget units per page while `neutralize_page` visits every header on it, so one reclamation quantum could walk most of Old: the largest quantum grew to 8-11 ms and 22-25 pauses per run exceeded 1 ms. `neutralize_page` now charges 4 units per header and `close` 32 per core page it retires.
+
+Eight runs on the same 4-core host:
+
+| `latency-stall-burst` | previous HEAD (11 full) | this change |
+|---|---:|---:|
+| full collections | 11 | 2-5 |
+| pauses over 1 ms | 7-9 | 2-7 |
+| max pause | 2.6-22.8 ms | 2.7-10.0 ms |
+| total stall | 0.43-0.63 s | 0.58-0.69 s |
+
+The stall did not fall with the full collections. The earlier section that blamed the full collections' copy of the live tree is therefore not the whole story: with two to five full collections the Young stalls (`max_young_stall_ns` 67-93 ms) remain, and they are the next thing to explain.
+
 ## Update 2026-12-09: 1,024 promotion stripes and a third collector thread
 
 Sampling every thread's program counter during `latency-stall-burst` (gdb attaches, about 90 samples per thread) put 15-25% of each collector thread's and some of the mutator's samples in `sched_yield`, called from the retry loop of the promotion stripe lock (`copy.rs`, `promotion_lock_address`). The stripe is chosen by `(address >> 4) ^ (address >> 17)`, and with 64 stripes concurrent promoters collided often enough that each collision cost a yield. `Runtime::promote_locks` now has 1,024 stripes (`runtime::PROMOTE_LOCKS`), which halved those samples.

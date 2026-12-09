@@ -22,7 +22,7 @@
 //!   other object, so advancing their inbound incarnations drops every
 //!   inbound entry whose holder slot lies there; the fillers keep theirs.
 use super::{
-    HeapGeometry, MAX_PAYLOAD, RT_FULL_COLLECTIONS, RT_HEAP_BASE, Runtime,
+    HeapGeometry, MAX_PAYLOAD, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_RC_BUDGET, Runtime,
     copy::{self, HEADER},
     d, mark, reclaim,
 };
@@ -49,6 +49,26 @@ const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32;
 const STATE: i32 = offset_of!(ObjectHeader, state) as i32;
 /// The smallest object footprint: a header and 16 payload bytes.
 const MIN_FOOTPRINT: i32 = HEADER + 16;
+/// Reclamation budget units charged per header `neutralize_page` visits
+/// and per core page `close` retires, like the walk's 32 per page.
+const OBJECT_COST: i32 = 4;
+const PAGE_COST: i32 = 32;
+
+/// Take `cost` units from the reclamation quantum's budget, stopping at 0.
+/// Clobbers `scratch`.
+fn charge<E: PortableAsm>(a: &mut E, cost: i32, scratch: R) {
+    let enough = a.create_text_label();
+    let store = a.create_text_label();
+    a.load_ptr_disp32(scratch, R::V3, d(RT_RC_BUDGET));
+    a.cmp_reg_imm32(scratch, cost);
+    a.jcc_label(C::AboveOrEqual, enough);
+    a.mov_imm64(scratch, 0);
+    a.jmp_label(store);
+    a.bind_text_label(enough);
+    a.sub_reg_imm32(scratch, cost);
+    a.bind_text_label(store);
+    a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), scratch);
+}
 
 /// V0 = a 16-byte-aligned heap offset, V2 = a limit. Return in V0 the
 /// first header offset `h >= V0` whose payload start is published, or V2
@@ -127,6 +147,7 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jcc_label(C::AboveOrEqual, done);
     a.push_reg(R::V2);
     a.push_reg(R::V0);
+    charge(a, OBJECT_COST, R::V6);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V0);
     a.load_ptr_disp32(R::V6, R::V7, DESC);
@@ -470,6 +491,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.push_reg(R::V8);
     a.push_reg(R::V9);
     super::old_inbound::retire(a, g);
+    charge(a, PAGE_COST, R::V0);
     a.pop_reg(R::V9);
     a.pop_reg(R::V8);
     a.add_reg_imm32(R::V8, PAGE);

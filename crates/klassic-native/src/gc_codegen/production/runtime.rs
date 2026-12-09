@@ -390,6 +390,7 @@ pub(super) struct Runtime {
     /// Young/Full collection count at the last mark start, plus one.
     pub(super) mark_start_collection: u64,
     pub(super) old_mark_trigger_bytes: u64,
+    pub(super) old_trigger_window_base: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
     /// Keeps the words around it off this cache line (`isolate`).
