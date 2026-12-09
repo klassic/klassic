@@ -1,0 +1,28 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+enum Shape { case Circle(r: Double); case Named(label: String, size: Int); case Empty }
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+def describe(s: Shape): String = s match {
+  case Circle(r) => "circle"
+  case Named(label, _) => label + "!"
+  case Empty => "empty"
+}
+def area(s: Shape): Double = s match {
+  case Circle(r) => r * r
+  case _ => 0.0
+}
+mutable held = build(6, 0)
+mutable i = 0
+while (i < 5) { held = Branch(held, Leaf(i)); i += 1 }
+println(total(held))
+println(describe(Named("box", 3)))
+println(describe(Empty))
+println(describe(Circle(2.0)))
+println(area(Circle(1.5)))
+val e = Empty
+e match { case Empty => println("unit arm"); case _ => println("other") }

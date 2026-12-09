@@ -1,0 +1,18 @@
+// Thread bodies write shared locals; the main mutator waits for both.
+mutable a = 0
+mutable b = 0
+mutable text = "x"
+mutable start = false
+mutable i = 1
+while (i <= 2) {
+  val id = i
+  thread(() => {
+    while (!start) { sleep(1) }
+    if (id == 1) { text = text + "y"; a = id + 10 } else { b = id + 20 }
+  })
+  i += 1
+}
+start = true
+while (a == 0 || b == 0) { sleep(1) }
+println(a + b)
+println(text)

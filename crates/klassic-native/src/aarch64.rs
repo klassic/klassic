@@ -10068,7 +10068,10 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 }
                 Ok(Some(ValueType::Unit))
             }
-            ("__gc_read", 2) | ("__gc_read_ptr", 2) | ("__gc_read_string", 2) => {
+            ("__gc_read", 2)
+            | ("__gc_read_double", 2)
+            | ("__gc_read_ptr", 2)
+            | ("__gc_read_string", 2) => {
                 if !is_lowering_pointer(self.expression(&arguments[0])?) {
                     return Err(unsupported(span, &format!("{name} of a non-pointer")));
                 }
@@ -10078,15 +10081,17 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                if name == "__gc_read" {
+                if name == "__gc_read" || name == "__gc_read_double" {
                     // A scalar out of a RAW_BYTES box: no barrier (the box
-                    // pointer itself was read through one).
+                    // pointer itself was read through one). A Double is
+                    // already raw bits in a general register here.
                     self.asm.ldr_reg_offset(Reg::X0, Reg::X0, Reg::X1);
                 } else {
                     self.emit_gc_load_ptr_reg_offset(Reg::X0, Reg::X1);
                 }
                 Ok(Some(match name {
                     "__gc_read" => ValueType::Int,
+                    "__gc_read_double" => ValueType::Double,
                     "__gc_read_string" => ValueType::Str,
                     _ => ValueType::Ptr,
                 }))

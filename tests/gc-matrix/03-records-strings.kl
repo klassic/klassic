@@ -1,0 +1,16 @@
+// Records with boxed Int and String fields survive repeated collections.
+mutable total = 0
+mutable i = 0
+mutable keep = record { name: "start"; size: 0 }
+while (i < 200) {
+  val k = i - (i / 7) * 7
+  val nm = if (k < 3) "low" + "-" + "k" else "high" + "-" + "k"
+  val r = record { name: nm; size: i }
+  val n = r.name
+  total = total + r.size + length(n)
+  if (i - (i / 50) * 50 == 0) { keep = record { name: r.name + "!"; size: i } }
+  i += 1
+}
+println(total)
+println(keep.name)
+println(keep.size)

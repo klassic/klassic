@@ -190,7 +190,14 @@ fn run_bounded_args(path: &Path, arguments: &[&str]) -> Output {
                 stderr: stderr.join().unwrap(),
             };
         }
-        if started.elapsed() > Duration::from_secs(45) {
+        // Sanitized builds run several times slower; the public pressure
+        // case takes about 60 s under TSan on a 4-CPU host.
+        let limit = if std::env::var_os("KLASSIC_GEN_SANITIZE").is_some() {
+            Duration::from_secs(240)
+        } else {
+            Duration::from_secs(45)
+        };
+        if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             let _ = stdout.join();

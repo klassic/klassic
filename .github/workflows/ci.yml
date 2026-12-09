@@ -230,6 +230,65 @@ jobs:
   # coverage) and Linux have no such carve-out: every program in
   # tests/cross-exec/ is required to build there, and to execute
   # correctly on Linux.
+  # Section 10.2 matrix (docs/gc/completion-plan.md step 7.3): the C
+  # runtime under ASan+UBSan and, separately, TSan with no suppressions;
+  # the deterministic generational model schedules; and the
+  # stress/verify/poison flag combinations on the direct, C and LLVM
+  # backends, each diffed against the evaluator. Every step fails unless
+  # it reports a non-zero number of passing tests.
+  gc-matrix:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    env:
+      KLASSIC_CLANG: clang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install clang and sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-rt-dev || sudo apt-get install -y clang libclang-rt-18-dev
+          clang --version
+
+      - name: C runtime under ASan+UBSan and TSan
+        run: |
+          set -o pipefail
+          runtime/gc/run_tests.sh | tee "$RUNNER_TEMP/c-gc.log"
+          grep -Eq '^C GC suite: [1-9][0-9]* passed, 0 failed$' "$RUNNER_TEMP/c-gc.log"
+
+      - name: Build release compiler and runtime
+        run: |
+          cargo build --release -p klassic-runtime
+          cargo build --release
+
+      - name: Generational C runtime tests under ASan+UBSan and TSan
+        run: |
+          set -o pipefail
+          for mode in address thread; do
+            for suite in generational_c_atomic_ref generational_c_lease_demand \
+                         generational_c_runtime_core generational_c_threads \
+                         generational_nmutator_driver; do
+              echo "=== $mode / $suite ==="
+              KLASSIC_GEN_SANITIZE=$mode cargo test --release --test "$suite" 2>&1 \
+                | tee "$RUNNER_TEMP/$mode-$suite.log"
+              grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/$mode-$suite.log"
+            done
+          done
+
+      - name: Deterministic generational model schedules
+        run: |
+          set -o pipefail
+          cargo test --release -p klassic-native --lib gc_model_ -- --nocapture 2>&1 \
+            | tee "$RUNNER_TEMP/model.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/model.log"
+
+      - name: Stress, verify and poison on the direct, C and LLVM backends
+        run: docs/gc/repro/gc-flag-matrix.sh target/release/klassic
+
   cross-build:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
@@ -364,6 +423,37 @@ jobs:
                       "-o", f"cross-exec-out/macos/gc/sparse-old-move-{length}.macho",
                   ], check=True)
           PY
+
+      - name: Cross-build generational stress+verify fixtures
+        # Step 7.3 of docs/gc/completion-plan.md: the generational collector
+        # with a collection forced before every allocation and the heap
+        # verifier on, cross-built for both foreign targets. The run loops in
+        # cross-exec-windows / cross-exec-macos pick these up by basename and
+        # diff them against the evaluator like every other fixture.
+        run: |
+          set -uo pipefail
+          bin="$PWD/target/debug/klassic"
+          status=0
+          for src in tests/cross-exec/*.kl tests/gc-matrix/*.kl; do
+            name="$(basename "$src" .kl).gc-stress-verify"
+            if ! "$bin" "$src" > "/tmp/$name.expected"; then
+              echo "FAIL: evaluator failed for $name"
+              status=1
+              continue
+            fi
+            for target in x86_64-pc-windows-msvc:windows:exe aarch64-apple-darwin:macos:macho; do
+              IFS=: read -r triple dir ext <<<"$target"
+              if ! "$bin" --gc=generational --gc-stress --gc-verify --target "$triple" \
+                   build "$src" -o "cross-exec-out/$dir/$name.$ext"; then
+                echo "FAIL: $triple generational stress+verify build failed for $name"
+                status=1
+                continue
+              fi
+              cp "/tmp/$name.expected" "cross-exec-out/$dir/$name.expected"
+            done
+            echo "$name: cross-built for Windows and macOS"
+          done
+          exit "$status"
 
       - name: Upload Windows cross-exec bundle
         uses: actions/upload-artifact@v4
