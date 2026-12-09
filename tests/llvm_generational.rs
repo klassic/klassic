@@ -139,6 +139,7 @@ fn canonical_llvm_runs_module_capture_with_the_real_collector() {
         "klassic_gen_policy",
         "klassic_gen_string",
         "klassic_gen_scalar",
+        "klassic_gen_lang",
         "klassic_gen_verify",
         "gc_native_driver",
     ] {

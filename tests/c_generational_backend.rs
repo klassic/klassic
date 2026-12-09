@@ -168,6 +168,7 @@ fn run_canonical_with(name: &str, source: String, args: &[&str]) -> Vec<u8> {
         "klassic_gen_policy",
         "klassic_gen_string",
         "klassic_gen_scalar",
+        "klassic_gen_lang",
         "klassic_gen_verify",
         "gc_native_driver",
     ] {
@@ -367,7 +368,7 @@ println(s)
             },
         )
         .unwrap();
-        assert!(source.contains("kg_thread_start") && source.contains("kg_join_threads();"));
+        assert!(source.contains("kg_lang_spawn(") && source.contains("kg_lang_join_threads();"));
         let stdout = run_canonical_with(&format!("threads-{flags}"), source, &["one", "two"]);
         assert_eq!(String::from_utf8_lossy(&stdout), "33\nxy\n");
     }

@@ -21,7 +21,7 @@
 //! closures, strings, and the stdlib are later milestones.
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{BinaryOp, Expr, UnaryOp};
+use klassic_syntax::{BinaryOp, Expr, MatchArm, Pattern, UnaryOp};
 
 #[path = "llvm_generational.rs"]
 mod generational;
@@ -45,6 +45,10 @@ enum LType {
     /// A heap record pointer; the `usize` indexes `Emitter::shapes` for the
     /// field layout. Its LLVM type is an opaque `ptr`.
     Record(usize),
+    /// A canonical monomorphic enum (slot 0: scalar tag leaf).
+    Enum(usize),
+    /// A canonical shared variable cell captured by a thread body.
+    Cell,
 }
 
 impl LType {
@@ -55,13 +59,16 @@ impl LType {
             LType::F32 => "float",
             LType::I1 => "i1",
             LType::Unit => "void",
-            LType::String | LType::Record(_) => "ptr",
+            LType::String | LType::Record(_) | LType::Enum(_) | LType::Cell => "ptr",
         }
     }
 
     /// A heap pointer whose barriered loads/stores go through the GC.
     fn is_heap(self) -> bool {
-        matches!(self, LType::String | LType::Record(_))
+        matches!(
+            self,
+            LType::String | LType::Record(_) | LType::Enum(_) | LType::Cell
+        )
     }
 }
 
@@ -89,9 +96,20 @@ struct Value {
     ty: LType,
 }
 
+struct GenEnum {
+    name: String,
+    variants: Vec<(String, Vec<LType>)>,
+}
+
 #[derive(Default)]
 struct Emitter {
     functions: Vec<Function>,
+    /// Canonical enums, captured names, cell locals and lifted thread bodies.
+    gen_enums: Vec<GenEnum>,
+    gen_captured: std::collections::HashSet<String>,
+    gen_cells: std::collections::HashSet<String>,
+    gen_threads: Vec<String>,
+    gen_uses_args: bool,
     /// entry-block `alloca`s for the function currently being emitted.
     allocas: String,
     /// instructions after the entry allocas (may contain labelled blocks).
@@ -307,6 +325,24 @@ impl Emitter {
                 ty: LType::I1,
             }),
             Expr::String { value, .. } if self.generational => Ok(self.gen_string(value)),
+            Expr::Identifier { name, span } if self.generational => {
+                self.gen_identifier(name, *span)
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } if self.generational => self.gen_match(scrutinee, arms, *span),
+            Expr::If {
+                else_branch: None, ..
+            } if self.generational => {
+                // The checker types an else-less `if` as Unit.
+                self.statement(expr)?;
+                Ok(Value {
+                    operand: String::new(),
+                    ty: LType::Unit,
+                })
+            }
             Expr::Identifier { name, span } => {
                 let (ptr, ty) = self
                     .lookup(name)
@@ -377,7 +413,11 @@ impl Emitter {
                 for statement in leading {
                     self.statement(statement)?;
                 }
-                let mut value = self.expr(last)?;
+                let mut value = if self.generational {
+                    self.gen_value_or_statement(last)?
+                } else {
+                    self.expr(last)?
+                };
                 if self.generational && value.ty.is_heap() {
                     value = self.gen_escape(value);
                 }
@@ -418,6 +458,11 @@ impl Emitter {
                 "a call whose callee is not a plain function name",
             ));
         };
+        if self.generational
+            && let Some(value) = self.gen_builtin(name, arguments, span)?
+        {
+            return Ok(value);
+        }
         if self.generational
             && name == "length"
             && arguments.len() == 1
@@ -693,7 +738,7 @@ impl Emitter {
                 LType::Unit => {
                     return Err(unsupported(value_expr.span(), "a unit record field"));
                 }
-                LType::String | LType::Record(_) => {
+                LType::String | LType::Record(_) | LType::Enum(_) | LType::Cell => {
                     return Err(unsupported(
                         value_expr.span(),
                         "a record field that is itself a heap value",
@@ -796,7 +841,7 @@ impl Emitter {
                 self.emit(&format!("{widened} = load i64, ptr {raw_ptr}"));
                 self.emit(&format!("{result} = trunc i64 {widened} to i1"));
             }
-            LType::Unit | LType::String | LType::Record(_) => {
+            LType::Unit | LType::String | LType::Record(_) | LType::Enum(_) | LType::Cell => {
                 return Err(unsupported(span, "a field of an unsupported type"));
             }
         }
@@ -862,6 +907,10 @@ impl Emitter {
                 if self.generational && value.ty == LType::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
+                if self.generational && self.gen_captured.contains(name) {
+                    self.gen_declare_cell(name, value);
+                    return Ok(());
+                }
                 let ptr = self.declare_local(name, value.ty);
                 if value.ty != LType::Unit {
                     self.emit(&format!(
@@ -885,7 +934,9 @@ impl Emitter {
                 if value.ty != expected {
                     return Err(unsupported(*span, "assignment changing a type"));
                 }
-                if self.generational && expected.is_heap() {
+                if self.generational && self.gen_cells.contains(&ptr) {
+                    self.gen_store_cell(&ptr, value);
+                } else if self.generational && expected.is_heap() {
                     let destination = self.fresh();
                     self.emit(&format!("{destination} = load ptr, ptr {ptr}"));
                     self.emit(&format!(
@@ -998,7 +1049,7 @@ impl Emitter {
                         value.operand
                     )),
                     LType::Unit => return Err(unsupported(expr.span(), "printing unit")),
-                    LType::Record(_) => {
+                    LType::Record(_) | LType::Enum(_) | LType::Cell => {
                         return Err(unsupported(expr.span(), "printing a record"));
                     }
                 }
@@ -1010,6 +1061,10 @@ impl Emitter {
             Expr::DefDecl { span, .. } if self.generational => Err(unsupported(
                 *span,
                 "a nested function definition in canonical mode",
+            )),
+            Expr::EnumDeclaration { span, .. } if self.generational => Err(unsupported(
+                *span,
+                "a nested enum declaration in canonical mode",
             )),
             Expr::ModuleHeader { span, .. } | Expr::Import { span, .. } if self.generational => {
                 Err(unsupported(*span, "modules and imports in canonical mode"))
@@ -1046,8 +1101,8 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
             let Some(annotation) = annotation else {
                 return Err(unsupported(*span, "an unannotated function parameter"));
             };
-            let ty = if emitter.generational && annotation.text.trim() == "Float" {
-                LType::F32
+            let ty = if emitter.generational {
+                emitter.gen_type(&annotation.text, *span)?
             } else {
                 ltype_from_annotation(&annotation.text, *span)?
             };
@@ -1068,8 +1123,8 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
         let Some(return_annotation) = return_annotation else {
             return Err(unsupported(*span, "a function without a return annotation"));
         };
-        let ret = if emitter.generational && return_annotation.text.trim() == "Float" {
-            LType::F32
+        let ret = if emitter.generational {
+            emitter.gen_type(&return_annotation.text, *span)?
         } else {
             ltype_from_annotation(&return_annotation.text, *span)?
         };
@@ -1125,6 +1180,16 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
         for (param, ty) in &params {
             let incoming = format!("%arg_{param}");
             param_sig.push(format!("{} {incoming}", ty.llvm()));
+            if emitter.generational && emitter.gen_captured.contains(param) {
+                emitter.gen_declare_cell(
+                    param,
+                    Value {
+                        operand: incoming,
+                        ty: *ty,
+                    },
+                );
+                continue;
+            }
             let ptr = emitter.declare_local(param, *ty);
             if *ty != LType::Unit {
                 if emitter.generational && ty.is_heap() {
@@ -1145,7 +1210,11 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
             param_sig.push("ptr %kg_return_out".into());
         }
         emitter.emit_poll(); // safepoint at function entry
-        let value = emitter.expr(&body)?;
+        let value = if emitter.generational {
+            emitter.gen_value_or_statement(&body)?
+        } else {
+            emitter.expr(&body)?
+        };
         if value.ty != ret {
             return Err(unsupported(
                 body.span(),
@@ -1193,16 +1262,29 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
         other => vec![other],
     };
     for statement in statements {
-        if !emitter.generational || !matches!(statement, Expr::DefDecl { .. }) {
+        if !emitter.generational
+            || !matches!(
+                statement,
+                Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+            )
+        {
             emitter.statement(statement)?;
         }
+    }
+    if emitter.generational && !emitter.gen_threads.is_empty() {
+        emitter.emit("call void @kg_lang_join_threads()");
     }
     emitter.close_scope();
     emitter.gen_release_frame();
     if emitter.generational {
         emitter.emit("call void @kg_shutdown()");
     }
-    code.push_str("define i32 @main() {\nentry:\n");
+    if emitter.generational && emitter.gen_uses_args {
+        code.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+        code.push_str("  call void @kg_lang_set_args(i32 %argc)\n");
+    } else {
+        code.push_str("define i32 @main() {\nentry:\n");
+    }
     code.push_str(&emitter.allocas);
     if emitter.generational {
         let c = emitter.gen_config;

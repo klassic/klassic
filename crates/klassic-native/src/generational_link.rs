@@ -100,7 +100,7 @@ impl std::error::Error for GenerationalLinkError {
         }
     }
 }
-const RUNTIME_SOURCES: [&str; 7] = [
+const RUNTIME_SOURCES: [&str; 8] = [
     "klassic_gen_runtime.c",
     "klassic_gen_remembered.c",
     "gc_native_driver.c",
@@ -108,6 +108,7 @@ const RUNTIME_SOURCES: [&str; 7] = [
     "klassic_gen_verify.c",
     "klassic_gen_string.c",
     "klassic_gen_scalar.c",
+    "klassic_gen_lang.c",
 ];
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -215,6 +216,7 @@ pub fn link_generational_program(
         "klassic_gen_runtime.h",
         "klassic_gen_string.h",
         "klassic_gen_scalar.h",
+        "klassic_gen_lang.h",
         "gc_abi.h",
     ] {
         require_file(

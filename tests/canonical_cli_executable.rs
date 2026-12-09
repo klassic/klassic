@@ -79,7 +79,11 @@ fn checked(command: &mut Command) -> Output {
     output
 }
 fn execute(path: &Path) -> Output {
+    execute_with(path, &[])
+}
+fn execute_with(path: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(path);
+    command.args(args);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -271,6 +275,7 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 "klassic_gen_verify.c",
                 "klassic_gen_string.c",
                 "klassic_gen_scalar.c",
+                "klassic_gen_lang.c",
             ]
             .iter()
             .any(|candidate| name == *candidate)
@@ -326,4 +331,49 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 .to_string_lossy()
                 .starts_with(".klassic-canonical-"))
     );
+}
+
+/// G15 step 7.2: the allocation acceptance fixture's statements (enum
+/// traversal, thread closures assigning shared locals, sleep, assert and the
+/// argument count) build through both canonical backends. A scaled copy runs
+/// with one, two and eight mutators under heap verification.
+#[test]
+fn canonical_cli_runs_the_scaled_acceptance_fixture_with_one_two_and_eight_mutators() {
+    let scratch = Scratch::new();
+    let fixture = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
+    let scaled = fixture
+        .replace("build(17, 0)", "build(8, 0)")
+        .replace("exponent < 15", "exponent < 8")
+        .replace("16000", "160")
+        .replace("churn(old, 160)", "churn(old, 4)");
+    let input = scratch.0.join("acceptance.kl");
+    std::fs::write(&input, scaled).unwrap();
+    let failing = scratch.0.join("assert.kl");
+    std::fs::write(&failing, "val x = 1\nassert(x == 2)\nprintln(1)\n").unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(format!("acceptance-{backend}"));
+        checked(command(backend, &input, &binary).arg("--gc-verify"));
+        for mutators in [1, 2, 8] {
+            let output = execute_with(&binary, &vec!["worker"; mutators]);
+            assert!(
+                output.status.success(),
+                "{backend} {mutators}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                output.stdout, b"81920\n32768\n3073\n",
+                "{backend} {mutators}"
+            );
+        }
+        let binary = scratch.0.join(format!("assert-{backend}"));
+        checked(&mut command(backend, &failing, &binary));
+        let output = execute(&binary);
+        assert_eq!(output.status.code(), Some(1), "{backend}");
+        assert!(output.stdout.is_empty(), "{backend}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.ends_with("assert.kl:2:1: assertion failed\n"),
+            "{backend}: {stderr}"
+        );
+    }
 }

@@ -361,7 +361,7 @@ impl Emitter {
         (self.code, self.roots, self.scopes, self.indent) = saved;
         self.threads[id] = text?;
         if captures.is_empty() {
-            self.line(&format!("kg_spawn(kg_thread_{id}, NULL);"));
+            self.line(&format!("kg_lang_spawn(kg_thread_{id}, NULL);"));
         } else {
             let slots = captures
                 .into_iter()
@@ -371,7 +371,7 @@ impl Emitter {
                 })
                 .collect();
             let env = self.object(slots, span)?;
-            self.line(&format!("kg_spawn(kg_thread_{id}, {});", env.code));
+            self.line(&format!("kg_lang_spawn(kg_thread_{id}, {});", env.code));
             self.line(&format!("kg_root_clear({});", env.code));
         }
         Ok(Value {
@@ -935,9 +935,9 @@ impl Emitter {
                     let value = self.expression(&arguments[0])?;
                     let (prefix, length) = self.error_prefix(*span);
                     let (helper, ty) = if name == "sleep" {
-                        ("kg_sleep_ms", Ty::Int)
+                        ("kg_lang_sleep_ms", Ty::Int)
                     } else {
-                        ("kg_assert", Ty::Bool)
+                        ("kg_lang_assert", Ty::Bool)
                     };
                     if value.ty != ty {
                         return Err(unsupported(arguments[0].span(), "a builtin argument type"));
@@ -960,7 +960,7 @@ impl Emitter {
                         && inner.is_empty()
                         && matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "CommandLine#args")
                     {
-                        return Ok(self.temp(Ty::Int, "(int64_t)(kg_argc - 1)"));
+                        return Ok(self.temp(Ty::Int, "kg_lang_arg_count()"));
                     }
                     return Err(unsupported(*span, "size of this value in canonical mode"));
                 }
@@ -1196,7 +1196,7 @@ fn unpack(bits: &str, ty: Ty) -> String {
     }
 }
 /// Every name an expression mentions (alpha-renamed, so unique per binding).
-fn names(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+pub(crate) fn names(expr: &Expr, out: &mut std::collections::HashSet<String>) {
     match expr {
         Expr::Identifier { name, .. } => {
             out.insert(name.clone());
@@ -1255,7 +1255,7 @@ fn names(expr: &Expr, out: &mut std::collections::HashSet<String>) {
     }
 }
 /// Collect the names thread bodies mention anywhere in the program.
-fn captured(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+pub(crate) fn captured(expr: &Expr, out: &mut std::collections::HashSet<String>) {
     let mut stack = vec![expr];
     while let Some(expr) = stack.pop() {
         match expr {
@@ -1298,62 +1298,6 @@ fn captured(expr: &Expr, out: &mut std::collections::HashSet<String>) {
         }
     }
 }
-/// Runtime-owned OS mutators; `main` joins them all before shutdown.
-const THREAD_HELPERS: &str = "#include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include \"klassic_gen_thread.h\"
-static pthread_mutex_t kg_threads_lock = PTHREAD_MUTEX_INITIALIZER;
-static KgMutatorThread **kg_threads;
-static size_t kg_threads_len, kg_threads_cap;
-static void kg_spawn(KgManagedCallback body, const RootCell *env) {
-    KgMutatorThread *thread = kg_thread_start(body, env, NULL);
-    if (!thread) { fputs(\"klassic: thread start after shutdown\\n\", stderr); _Exit(EXIT_FAILURE); }
-    pthread_mutex_lock(&kg_threads_lock);
-    if (kg_threads_len == kg_threads_cap) {
-        size_t cap = kg_threads_cap ? kg_threads_cap * 2 : 8;
-        KgMutatorThread **grown = realloc(kg_threads, cap * sizeof *grown);
-        if (!grown) { fputs(\"klassic: out of thread handles\\n\", stderr); _Exit(EXIT_FAILURE); }
-        kg_threads = grown;
-        kg_threads_cap = cap;
-    }
-    kg_threads[kg_threads_len++] = thread;
-    pthread_mutex_unlock(&kg_threads_lock);
-}
-static void kg_join_threads(void) {
-    for (;;) {
-        pthread_mutex_lock(&kg_threads_lock);
-        if (!kg_threads_len) { pthread_mutex_unlock(&kg_threads_lock); break; }
-        KgMutatorThread *thread = kg_threads[--kg_threads_len];
-        pthread_mutex_unlock(&kg_threads_lock);
-        (void)kg_thread_join(thread);
-    }
-    free(kg_threads);
-}
-";
-const SLEEP_HELPER: &str = "#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <time.h>
-static void kg_sleep_ms(int64_t ms, const char *prefix, uint64_t length) {
-    kg_native_enter();
-    if (ms < 0) { fwrite(prefix, 1, (size_t)length, stderr); fputs(\"sleep expects a non-negative integer index\\n\", stderr); fflush(stderr); _Exit(EXIT_FAILURE); }
-    struct timespec rest = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
-    while (nanosleep(&rest, &rest) == -1 && errno == EINTR) {}
-    kg_native_exit();
-}
-";
-const ASSERT_HELPER: &str = "#include <stdio.h>
-#include <stdlib.h>
-static void kg_assert(int64_t ok, const char *prefix, uint64_t length) {
-    if (ok) return;
-    kg_native_enter();
-    fwrite(prefix, 1, (size_t)length, stderr);
-    fputs(\"assertion failed\\n\", stderr);
-    fflush(stderr);
-    _Exit(EXIT_FAILURE);
-}
-";
 fn ty(text: &str, span: Span) -> Result<Ty, Diagnostic> {
     if text.trim() == "Float" {
         return Ok(Ty::Float);
@@ -1459,7 +1403,7 @@ pub(super) fn emit(
         }
     }
     let mut out = String::from(
-        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
+        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\n#include \"klassic_gen_lang.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
     );
     let header_end = out.len();
     let signature = |f: &Function| {
@@ -1535,7 +1479,7 @@ pub(super) fn emit(
         }
     }
     if !e.threads.is_empty() {
-        e.line("kg_join_threads();");
+        e.line("kg_lang_join_threads();");
     }
     e.close();
     e.finish();
@@ -1549,21 +1493,13 @@ pub(super) fn emit(
     if !e.threads.is_empty() {
         let at = out.find("int main(void) {").unwrap();
         out.insert_str(at, &e.threads.concat());
-        out.insert_str(header_end, THREAD_HELPERS);
     }
-    if out.contains("kg_sleep_ms(") {
-        out.insert_str(header_end, SLEEP_HELPER);
-    }
-    if out.contains("kg_assert(") {
-        out.insert_str(header_end, ASSERT_HELPER);
-    }
-    if out.contains("kg_argc") {
+    if out.contains("kg_lang_arg_count()") {
         out = out.replacen(
             "int main(void) {\n",
-            "int main(int argc, char **argv) {\n    (void)argv;\n    kg_argc = argc;\n",
+            "int main(int argc, char **argv) {\n    (void)argv;\n    kg_lang_set_args(argc);\n",
             1,
         );
-        out.insert_str(header_end, "static int64_t kg_argc;\n");
     }
     if out.contains("kg_f32_bits(") {
         out.insert_str(header_end,"static inline uint32_t kg_f32_bits(float v) { uint32_t b; memcpy(&b, &v, sizeof b); return b; }\n");

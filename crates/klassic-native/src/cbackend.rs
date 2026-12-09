@@ -15,6 +15,7 @@ use klassic_syntax::{BinaryOp, Expr};
 
 #[path = "cbackend_generational.rs"]
 mod generational;
+pub(crate) use generational::{captured as generational_captured, names as generational_names};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CType {

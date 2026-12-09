@@ -45,7 +45,8 @@ generational collector, pass `--gc=generational` or a generational-only
 diagnostic flag. The canonical C emitter now builds the unchanged allocation workload (step 7.2):
 enum traversal, `thread` closures assigning shared locals through heap cells,
 `sleep`, `assert` and the argument count. A scaled copy runs with one, two and
-eight mutators (`canonical_c_runs_the_scaled_acceptance_fixture_with_one_two_and_eight_mutators`);
+eight mutators through both `--backend c` and `--backend llvm`
+(`canonical_cli_runs_the_scaled_acceptance_fixture_with_one_two_and_eight_mutators`);
 the full-size run exhausts the C runtime's metadata after about 100 s. Using it for this workload would
 require expanding its language lowering as well as connecting its mutator ABI.
 
