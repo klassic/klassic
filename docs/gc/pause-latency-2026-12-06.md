@@ -788,3 +788,17 @@ Step 5.1 replaced the 50%/75% Old occupancy rule with survival-driven tenuring (
 | `latency-stall-burst` | phases predicted late | - | - | 7-9 |
 
 Tenuring keeps data that dies within four Young cycles out of Old. On the burst it raises the full collections, because survivors kept Young enlarge the Young footprint that the collection decision reserves for promotion. The director predicts the burst's phases late (average phase about 15-22 ms against an average time to exhaustion of about 42-48 ms, with single phases far longer), and the assists of those phases start at the opening. The stall does not shrink: the mutator's room after a flip is fixed by the semispace, so the same copying work is only moved earlier, as the sections above on the semispace size found.
+
+## Update 2026-12-09: a second scanner (step 5.3)
+
+Step 5.3 turned the scanner thread into an array of two. The second claims relocation ranges only while the relocation director is engaged, after two phases in a row predicted late. Three runs of `latency-stall-burst` each on the same 4-core host:
+
+| measure | director only | two scanners |
+|---|---:|---:|
+| total stall per run | 0.83-1.04 s | 0.87-1.30 s |
+| longest stall | 90-140 ms | 104-145 ms |
+| phases predicted late | 7-8 | 4-10 |
+| phases with the second scanner engaged | - | 0-4 |
+| copies by the second scanner | - | 0-116 K |
+
+On four CPUs the mutator, the primary worker, the reclamation worker and the first scanner already occupy every core, so the second scanner rarely finds a range and adds no copying throughput. It parks outside engaged phases and leaves the other workloads unchanged; it can only help on hosts with more cores than collector threads.

@@ -10,7 +10,9 @@
 //! when the page count says it fell behind (`worker::unless_behind`), so
 //! the relocation work starts before exhaustion rather than in the stall
 //! at it. `--gc-log` reports `director_interval_ns`, `director_phase_ns`
-//! and `director_late_phases`.
+//! and `director_late_phases`. Two phases predicted late in a row engage
+//! the scanner threads past the first (`scanner.rs`, step 5.3) until a
+//! phase is predicted on time again.
 use super::{Runtime, copy::bump, d};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -20,6 +22,9 @@ pub(super) const INTERVAL: usize = offset_of!(Runtime, director_interval);
 pub(super) const PHASE: usize = offset_of!(Runtime, director_phase);
 pub(super) const LATE: usize = offset_of!(Runtime, director_late);
 pub(super) const LATE_PHASES: usize = offset_of!(Runtime, director_late_phases);
+const STREAK: usize = offset_of!(Runtime, director_late_streak);
+pub(super) const ENGAGED: usize = offset_of!(Runtime, director_engaged);
+pub(super) const ENGAGED_PHASES: usize = offset_of!(Runtime, director_engaged_phases);
 
 /// Fold `sample` into the average at `field`: the first sample sets it.
 /// Clobbers V1.
@@ -60,7 +65,16 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::AboveOrEqual, on_time);
     super::store_rt_imm(a, LATE, 1);
     bump(a, LATE_PHASES, R::V0);
+    bump(a, STREAK, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(STREAK));
+    a.cmp_reg_imm32(R::V0, 2);
+    a.jcc_label(C::Below, done);
+    super::store_rt_imm(a, ENGAGED, 1);
+    bump(a, ENGAGED_PHASES, R::V0);
+    a.jmp_label(done);
     a.bind_text_label(on_time);
+    super::store_rt_imm(a, STREAK, 0);
+    super::store_rt_imm(a, ENGAGED, 0);
     a.bind_text_label(done);
     for reg in [R::V2, R::V1] {
         a.pop_reg(reg);

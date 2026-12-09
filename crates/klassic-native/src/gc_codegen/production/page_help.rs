@@ -76,16 +76,20 @@ macro_rules! slot {
 const HELPER: Slot = slot!(page_help_helper);
 const PRIMARY: Slot = slot!(page_help_primary);
 const MUTATOR: Slot = slot!(page_help_mutator);
-/// The third collector thread's slot (`scanner.rs`).
-const SCANNER: Slot = Slot {
-    inflight: offset_of!(Runtime, scanner.slot.inflight),
-    cursor: offset_of!(Runtime, scanner.slot.cursor),
-    end: offset_of!(Runtime, scanner.slot.end),
-    field: offset_of!(Runtime, scanner.slot.field),
-    count: offset_of!(Runtime, scanner.slot.count),
-    old: offset_of!(Runtime, scanner.slot.old),
-};
-const SLOTS: [Slot; 4] = [HELPER, PRIMARY, MUTATOR, SCANNER];
+/// Scanner `i`'s slot (`scanner.rs`).
+const fn scanner(i: usize) -> Slot {
+    use super::runtime::ScannerState;
+    use super::scanner::at;
+    Slot {
+        inflight: at(i, offset_of!(ScannerState, slot.inflight)),
+        cursor: at(i, offset_of!(ScannerState, slot.cursor)),
+        end: at(i, offset_of!(ScannerState, slot.end)),
+        field: at(i, offset_of!(ScannerState, slot.field)),
+        count: at(i, offset_of!(ScannerState, slot.count)),
+        old: at(i, offset_of!(ScannerState, slot.old)),
+    }
+}
+const SLOTS: [Slot; 3 + super::scanner::MAX] = [HELPER, PRIMARY, MUTATOR, scanner(0), scanner(1)];
 /// Bytes of to-space a stalled mutator claims at once: about one pacing
 /// quantum of scanning, since a claim runs without safepoint polls.
 const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
@@ -115,7 +119,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let Some(w) = &l.worker else {
         return;
     };
-    let claimers = [
+    let mut claimers = vec![
         Claimer {
             entry: w.page_help,
             slot: HELPER,
@@ -131,13 +135,6 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             limit: None,
         },
         Claimer {
-            entry: w.page_help_scanner,
-            slot: SCANNER,
-            forward: w.scanner_forward,
-            lock: w.gc_lock,
-            limit: None,
-        },
-        Claimer {
             entry: w.page_help_mutator,
             slot: MUTATOR,
             forward: l.forward,
@@ -145,6 +142,15 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             limit: Some(MUTATOR_CLAIM_BYTES),
         },
     ];
+    for i in 0..super::scanner::MAX {
+        claimers.push(Claimer {
+            entry: w.page_help_scanner[i],
+            slot: scanner(i),
+            forward: w.scanner_forward[i],
+            lock: w.gc_lock,
+            limit: None,
+        });
+    }
     for c in &claimers {
         emit_claimer(a, l, c, w.unlock);
     }

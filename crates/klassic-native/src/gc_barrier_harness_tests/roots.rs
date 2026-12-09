@@ -150,6 +150,39 @@ fn the_director_predicts_a_phase_late_when_phases_outlast_exhaustion() {
 }
 
 #[test]
+fn helpers_scale_with_backlog_and_park_when_idle() {
+    // The scanners past the first claim only while the director is
+    // engaged: two phases in a row predicted late engage it, and a phase
+    // predicted on time parks them again.
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.gc_until(1);
+        h.settle();
+        emit_director_averages(h.g, 0, 60_000_000_000);
+        h.gc_until(2);
+        h.report_counter("first_late", Counter::DirectorEngaged);
+        h.settle();
+        emit_director_averages(h.g, 0, 60_000_000_000);
+        h.gc_until(3);
+        h.report_counter("second_late", Counter::DirectorEngaged);
+        h.settle();
+        emit_director_averages(h.g, 60_000_000_000, 1);
+        h.gc_until(4);
+        h.report_counter("on_time", Counter::DirectorEngaged);
+        h.settle();
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    let output = run(probe, 0, false);
+    let text = output.text();
+    assert_eq!(output.get("first_late"), 0, "{text}");
+    assert_eq!(output.get("second_late"), 1, "{text}");
+    assert_eq!(output.get("on_time"), 0, "{text}");
+    assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+}
+
+#[test]
 fn object_identity_survives_young_relocation_promotion_and_full_collection() {
     fn report_id(h: &mut H<'_>, name: &str, slot: u32) {
         h.report(name, |h| {

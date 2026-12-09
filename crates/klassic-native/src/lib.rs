@@ -40477,9 +40477,10 @@ impl NativeCodeGenerator {
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 spawn_reclaimer: self.asm.create_text_label(),
-                // A third collector thread on Linux only; it parks on the
-                // shared futex like the primary worker.
-                spawn_scanner: (!self.is_windows).then(|| self.asm.create_text_label()),
+                // Scanner threads on Linux only; they park on the shared
+                // futex like the primary worker.
+                spawn_scanners: (!self.is_windows)
+                    .then(|| std::array::from_fn(|_| self.asm.create_text_label())),
                 park,
                 park_reclaimer: if self.is_windows {
                     self.asm.create_text_label()
@@ -40596,12 +40597,12 @@ impl NativeCodeGenerator {
                 for (spawn, entry) in entries {
                     self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
                 }
-                if let Some(spawn) = hooks.spawn_scanner {
+                for (i, spawn) in hooks.spawn_scanners.into_iter().flatten().enumerate() {
                     let inner = self.asm.create_text_label();
                     self.emit_generational_linux_cpu_gate(spawn, inner, 4);
                     self.emit_generational_linux_worker_spawn(
                         inner,
-                        runtime.labels.scanner_entry().unwrap(),
+                        runtime.labels.scanner_entry(i).unwrap(),
                         runtime.labels.map,
                     );
                 }

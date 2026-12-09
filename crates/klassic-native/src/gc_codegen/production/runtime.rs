@@ -271,7 +271,7 @@ pub(super) struct Runtime {
     pub(super) pad_after_aux_lab: [u64; 8],
     /// The third collector thread (`scanner.rs`): its copier, Young copy
     /// page, page claims and Old buffer, apart from the other threads'.
-    pub(super) scanner: ScannerState,
+    pub(super) scanners: [ScannerState; super::scanner::MAX],
     pub(super) pad_after_scanner: [u64; 8],
     pub(super) remset_helper_kept: u64,
     pub(super) remset_helper_dropped: u64,
@@ -540,6 +540,11 @@ pub(super) struct Runtime {
     pub(super) director_phase: u64,
     pub(super) director_late: u64,
     pub(super) director_late_phases: u64,
+    /// Phases predicted late in a row, and whether the director engages
+    /// the scanners past the first (two in a row, G12 step 5.3).
+    pub(super) director_late_streak: u64,
+    pub(super) director_engaged: u64,
+    pub(super) director_engaged_phases: u64,
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
@@ -626,6 +631,8 @@ pub(super) struct ScannerState {
     pub(super) slot: PageHelpSlot,
     pub(super) pad_before_lab: [u64; 8],
     pub(super) lab: OldLab,
+    /// Keeps the next scanner's words off this one's cache lines.
+    pub(super) pad_after: [u64; 8],
 }
 
 /// One worker's Old promotion buffer (`old_lab.rs`).

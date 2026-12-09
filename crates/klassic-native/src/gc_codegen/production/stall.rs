@@ -41,7 +41,8 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     // the primary worker even when there is no parallel mutator registry.
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_THREAD_HIGH));
     a.add_reg_imm32(R::V1, 2);
-    for page in [super::copy::HELPER_PAGE, super::copy::SCANNER_PAGE] {
+    let scanners = (0..super::scanner::MAX).map(super::copy::scanner_page);
+    for page in [super::copy::HELPER_PAGE].into_iter().chain(scanners) {
         let unbound = a.create_text_label();
         a.load_ptr_disp32(R::V2, R::V3, d(page));
         a.test_reg_reg(R::V2, R::V2);
@@ -50,12 +51,15 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
         a.bind_text_label(unbound);
     }
     a.shl_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
+    let scanners = (0..super::scanner::MAX).map(super::copy::scanner_closed_bytes);
     for field in [
         super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
         super::RT_YOUNG_WORKER_CLOSED_BYTES,
         super::copy::HELPER_CLOSED_BYTES,
-        super::copy::SCANNER_CLOSED_BYTES,
-    ] {
+    ]
+    .into_iter()
+    .chain(scanners)
+    {
         a.load_ptr_disp32(R::V2, R::V3, d(field));
         a.add_reg_reg(R::V1, R::V2);
     }

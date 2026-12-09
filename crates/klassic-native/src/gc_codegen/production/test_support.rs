@@ -23,6 +23,7 @@ pub(crate) enum Counter {
     YoungSurvivedAgeOne,
     DirectorLate,
     DirectorLatePhases,
+    DirectorEngaged,
     FullCollections,
     YoungFromBytes,
     Marked,
@@ -129,6 +130,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::PromotionAge => super::RT_PROMOTION_AGE,
         Counter::DirectorLate => super::director::LATE,
         Counter::DirectorLatePhases => super::director::LATE_PHASES,
+        Counter::DirectorEngaged => super::director::ENGAGED,
         Counter::YoungSurvivedAgeOne => super::RT_YOUNG_SURVIVED,
         Counter::OldCandidateLiveBytes => super::reclaim::OLD_CANDIDATE_LIVE_BYTES,
         Counter::OldSparseIndexedCycles => {

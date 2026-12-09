@@ -477,9 +477,9 @@ impl<T: Copy> Labels<T> {
         self.worker.as_ref().map(|w| w.reclaim_entry)
     }
 
-    /// Entry of the third collector thread, when the backend spawns one.
-    pub(crate) fn scanner_entry(&self) -> Option<T> {
-        self.worker.as_ref().map(|w| w.scanner_entry)
+    /// Entry of scanner thread `i`, when the backend spawns one.
+    pub(crate) fn scanner_entry(&self, i: usize) -> Option<T> {
+        self.worker.as_ref().map(|w| w.scanner_entry[i])
     }
 
     /// The backend hooks the worker was configured with.

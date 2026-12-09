@@ -116,7 +116,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);
         a.store_ptr_disp32(R::V3, d(super::copy::HELPER_PAGE), R::V0);
-        a.store_ptr_disp32(R::V3, d(super::copy::SCANNER_PAGE), R::V0);
+        for i in 0..super::scanner::MAX {
+            a.store_ptr_disp32(R::V3, d(super::copy::scanner_page(i)), R::V0);
+        }
         // So are their Old buffers: a chunk left open would lie below
         // this phase's Old scan frontier (`old_lab.rs`).
         for lab in super::old_lab::LABS {
@@ -410,11 +412,19 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
 
 fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_some() {
+        let scanners = (0..super::scanner::MAX).map(|i| {
+            (
+                super::copy::scanner_page(i),
+                super::copy::scanner_closed_bytes(i),
+            )
+        });
         for (page, closed_bytes) in [
             (super::RT_W_PAGE, super::RT_YOUNG_WORKER_CLOSED_BYTES),
             (super::copy::HELPER_PAGE, super::copy::HELPER_CLOSED_BYTES),
-            (super::copy::SCANNER_PAGE, super::copy::SCANNER_CLOSED_BYTES),
-        ] {
+        ]
+        .into_iter()
+        .chain(scanners)
+        {
             let unbound = a.create_text_label();
             a.load_ptr_disp32(R::V6, R::V3, d(page));
             a.test_reg_reg(R::V6, R::V6);
@@ -423,23 +433,25 @@ fn close_young_footprint<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             a.bind_text_label(unbound);
         }
     }
-    let closed: &[usize] = if l.worker.is_some() {
-        &[
+    let closed: Vec<usize> = if l.worker.is_some() {
+        [
             super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
             super::RT_YOUNG_WORKER_CLOSED_BYTES,
             super::copy::HELPER_CLOSED_BYTES,
-            super::copy::SCANNER_CLOSED_BYTES,
         ]
+        .into_iter()
+        .chain((0..super::scanner::MAX).map(super::copy::scanner_closed_bytes))
+        .collect()
     } else {
-        &[super::RT_YOUNG_MUTATOR_CLOSED_BYTES]
+        vec![super::RT_YOUNG_MUTATOR_CLOSED_BYTES]
     };
     a.mov_imm64(R::V0, 0);
-    for &field in closed {
+    for &field in &closed {
         a.load_ptr_disp32(R::V1, R::V3, d(field));
         a.add_reg_reg(R::V0, R::V1);
     }
     a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_FROM_BYTES), R::V0);
-    for &field in closed {
+    for &field in &closed {
         super::store_rt_imm(a, field, 0);
     }
 }

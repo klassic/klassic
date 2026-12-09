@@ -13,6 +13,7 @@
 //! after the forwarding claim resolves.
 use super::HeapGeometry;
 use super::identity;
+use super::runtime::ScannerState;
 use super::threads::{self, Word};
 use super::{
     Labels, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
@@ -95,8 +96,8 @@ enum CopierKind {
     Worker,
     OldHelper,
     YoungHelper,
-    /// The third collector thread's page claims (`scanner.rs`).
-    Scanner,
+    /// Scanner thread `i`'s page claims (`scanner.rs`).
+    Scanner(usize),
 }
 
 struct CopyPage {
@@ -112,16 +113,30 @@ const WORKER_YOUNG: CopyPage = CopyPage {
     limit: RT_W_LIMIT,
     closed_bytes: super::RT_YOUNG_WORKER_CLOSED_BYTES,
 };
-const SCANNER_YOUNG: CopyPage = CopyPage {
-    page: SCANNER_PAGE,
-    top: offset_of!(super::Runtime, scanner.top),
-    limit: offset_of!(super::Runtime, scanner.limit),
-    closed_bytes: SCANNER_CLOSED_BYTES,
-};
-pub(super) const SCANNER_PAGE: usize = offset_of!(super::Runtime, scanner.page);
-pub(super) const SCANNER_CLOSED_BYTES: usize = offset_of!(super::Runtime, scanner.closed_bytes);
-pub(super) const SCANNER_COPIES: usize = offset_of!(super::Runtime, scanner.copies);
-pub(super) const SCANNER_SURVIVORS: usize = offset_of!(super::Runtime, scanner.survivors);
+/// Scanner `i`'s fields (`scanner.rs`).
+pub(super) const fn scanner_field(i: usize, field: usize) -> usize {
+    super::scanner::at(i, field)
+}
+const fn scanner_young(i: usize) -> CopyPage {
+    CopyPage {
+        page: scanner_page(i),
+        top: scanner_field(i, offset_of!(ScannerState, top)),
+        limit: scanner_field(i, offset_of!(ScannerState, limit)),
+        closed_bytes: scanner_closed_bytes(i),
+    }
+}
+pub(super) const fn scanner_page(i: usize) -> usize {
+    scanner_field(i, offset_of!(ScannerState, page))
+}
+pub(super) const fn scanner_closed_bytes(i: usize) -> usize {
+    scanner_field(i, offset_of!(ScannerState, closed_bytes))
+}
+pub(super) const fn scanner_copies(i: usize) -> usize {
+    scanner_field(i, offset_of!(ScannerState, copies))
+}
+pub(super) const fn scanner_survivors(i: usize) -> usize {
+    scanner_field(i, offset_of!(ScannerState, survivors))
+}
 const HELPER_YOUNG: CopyPage = CopyPage {
     page: HELPER_PAGE,
     top: offset_of!(super::Runtime, young_helper_top),
@@ -196,21 +211,24 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
                 },
             );
         }
-        emit_forward(
-            a,
-            l,
-            &Copier {
-                entry: w.scanner_forward,
-                kind: CopierKind::Scanner,
-                src: Word::shared(offset_of!(super::Runtime, scanner.source)),
-                new: Word::shared(offset_of!(super::Runtime, scanner.target)),
-                desc: Word::shared(offset_of!(super::Runtime, scanner.descriptor)),
-                promoted: offset_of!(super::Runtime, scanner.promoted),
-                unmarked: offset_of!(super::Runtime, scanner.unmarked),
-                copies: SCANNER_COPIES,
-                lost: offset_of!(super::Runtime, scanner.lost),
-            },
-        );
+        for i in 0..super::scanner::MAX {
+            let field = |offset| scanner_field(i, offset);
+            emit_forward(
+                a,
+                l,
+                &Copier {
+                    entry: w.scanner_forward[i],
+                    kind: CopierKind::Scanner(i),
+                    src: Word::shared(field(offset_of!(ScannerState, source))),
+                    new: Word::shared(field(offset_of!(ScannerState, target))),
+                    desc: Word::shared(field(offset_of!(ScannerState, descriptor))),
+                    promoted: field(offset_of!(ScannerState, promoted)),
+                    unmarked: field(offset_of!(ScannerState, unmarked)),
+                    copies: scanner_copies(i),
+                    lost: field(offset_of!(ScannerState, lost)),
+                },
+            );
+        }
     }
 }
 
@@ -349,7 +367,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     match c.kind {
         CopierKind::Worker => worker_young_copy(a, l, c, &WORKER_YOUNG, overflow),
         CopierKind::YoungHelper => worker_young_copy(a, l, c, &HELPER_YOUNG, overflow),
-        CopierKind::Scanner => worker_young_copy(a, l, c, &SCANNER_YOUNG, overflow),
+        CopierKind::Scanner(i) => worker_young_copy(a, l, c, &scanner_young(i), overflow),
         CopierKind::Mutator => mutator_young_copy(a, l, c, overflow),
         CopierKind::OldHelper => unreachable!("Old helper has no Young destination"),
     }
@@ -624,7 +642,7 @@ fn promote_copy<E: PortableAsm>(
     let lab = match c.kind {
         CopierKind::Worker => Some(super::old_lab::WORKER),
         CopierKind::YoungHelper | CopierKind::OldHelper => Some(super::old_lab::AUX),
-        CopierKind::Scanner => Some(super::old_lab::SCANNER),
+        CopierKind::Scanner(i) => Some(super::old_lab::scanner(i)),
         CopierKind::Mutator => None,
     };
     if let (Some(lab), true) = (lab, concurrent) {
@@ -781,8 +799,8 @@ fn emit_claim<E: PortableAsm>(
     if c.kind == CopierKind::YoungHelper && !promoted {
         bump(a, YOUNG_HELPER_SURVIVORS, R::V1);
     }
-    if c.kind == CopierKind::Scanner && !promoted {
-        bump(a, SCANNER_SURVIVORS, R::V1);
+    if let (CopierKind::Scanner(i), false) = (c.kind, promoted) {
+        bump(a, scanner_survivors(i), R::V1);
     }
     copy_done(a, c, promoted);
     if promoted {
@@ -842,9 +860,9 @@ fn emit_claim<E: PortableAsm>(
 fn copy_done<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>, promoted: bool) {
     if c.kind != CopierKind::Mutator {
         let pages = match c.kind {
-            CopierKind::Worker if !promoted => &WORKER_YOUNG,
-            CopierKind::YoungHelper if !promoted => &HELPER_YOUNG,
-            CopierKind::Scanner if !promoted => &SCANNER_YOUNG,
+            CopierKind::Worker if !promoted => WORKER_YOUNG,
+            CopierKind::YoungHelper if !promoted => HELPER_YOUNG,
+            CopierKind::Scanner(i) if !promoted => scanner_young(i),
             _ => return,
         };
         a.load_ptr_disp32(R::V7, R::V3, d(pages.page));

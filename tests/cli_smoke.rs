@@ -2771,7 +2771,8 @@ fn builds_native_executable_for_recursive_integer_functions() {
 /// zero-filled .data (GitHub issue #430), so binaries stay small even
 /// though the tables hold tens of thousands of entries. A trivial
 /// program's executable must stay well under the ~870KB the embedded
-/// tables used to cost.
+/// tables used to cost. The bound leaves room for collector code: each
+/// scanner thread has its own forwarding copier (about 12KB).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_binaries_do_not_embed_gc_tables() {
@@ -2804,7 +2805,7 @@ fn native_binaries_do_not_embed_gc_tables() {
     assert!(run_output.status.success());
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "hello\n");
     assert!(
-        size < 200_000,
+        size < 250_000,
         "trivial binary should not embed GC tables, got {size} bytes"
     );
 }
