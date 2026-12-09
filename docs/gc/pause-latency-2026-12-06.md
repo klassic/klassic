@@ -590,3 +590,21 @@ The mutator's claims rarely find a range: the two workers claim first. Roots and
 An instruction-level profile (callgrind, tree workload with six 2^17-leaf trees) puts the RootCell routines at about 17% of all instructions: about 12.2 million pushes and as many pops for 786k nodes, roughly 15 of each per node. The program code of `total(tree) = tree match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }` pushes six root cells per call: the parameter, a second cell for the match scrutinee (a copy of the already rooted parameter), and one cell per bound field and temporary, including values that are not live across any call. While a mark is active every store into a root cell also calls the SATB path, and every pop takes the SATB branch (about 2.5 million `root_store` calls with SATB in that run). Liveness-based root elision in the direct backend (no cell for a scrutinee that is already a rooted variable, none for a binding that is not live across a safepoint) would remove most of this traffic; it is compiler work in `lib.rs`, not collector work, and is not part of this change.
 
 In the same period, the gc_generational suite failed once in 14 full runs, in `reserve::a_full_relocation_past_old_capacity_finishes_in_the_reserve`; it passed 8 of 8 runs on its own under three busy-loop processes and in the other 13 full runs. That test searches for a tree size whose full collection reaches the Old reserve, an outcome the status table (G11) documents as timing-dependent.
+
+## Update 2026-12-09: the stall follows the Young semispace size
+
+Two levers that move work out of the stall were tried on `latency-stall-burst` (4 cores, default 192 MiB heap, about 0.7 s of stall per run) and neither helps:
+
+- Promoting on the first survival instead of the second: the stall stays at about 0.7 s, because the tree that causes it already overflows half of to-space and is promoted on its first copy.
+- Discarding the evacuated payload with `madvise` instead of zeroing it (`--gc-uncommit-delay-ms=0`): the stall grows to about 1.3 s, because the mutator then takes a page fault on every first touch of the reused pages.
+
+The size of the heap decides the stall:
+
+| `--gc-hard-max` | Young semispace | full collections | total stall | wall |
+|---|---:|---:|---:|---:|
+| 192 MiB (default) | 32 MiB | 11 | 0.70 s | 2.5 s |
+| 256 MiB | 32 MiB | 5 | 0.85-0.95 s | 2.9-3.0 s |
+| 384 MiB | 64 MiB | 2-3 | 0.17-0.18 s | 2.4 s |
+| 512 MiB | 64 MiB | 1 | 0.21 s | 2.3 s |
+
+The live burst (a 17 MiB tree) is larger than the half of a 32 MiB semispace that the mutator keeps for allocation while the phase runs, so the mutator runs out of that half before the Cheney scan finishes. A larger Old alone does not help (256 MiB); a 64 MiB semispace does. The Young/Old split is fixed by the hard max at build time (G10, G12). Sizing Young from a shared pool by demand, as ZGC does, is the change that would remove this stall. Neither zeroing nor scan tuning would.
