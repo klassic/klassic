@@ -224,6 +224,9 @@ pub(super) struct Runtime {
     pub(super) pad_after_helper_slot: [u64; 8],
     pub(super) page_help_primary: PageHelpSlot,
     pub(super) pad_after_primary_slot: [u64; 8],
+    /// The stalled mutator's bounded claims (one stall at a time).
+    pub(super) page_help_mutator: PageHelpSlot,
+    pub(super) pad_after_mutator_slot: [u64; 8],
     pub(super) page_help_dirty: u64,
     pub(super) page_help_pages: u64,
     pub(super) pad_after_page_help: [u64; 8],

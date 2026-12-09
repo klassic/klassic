@@ -15,8 +15,9 @@
 //! its own copier and healing each slot by CAS against the word it read,
 //! as the primary does. Old-range fields that end up pointing at Young
 //! objects are remembered, and Old referents are recorded as Old edges.
-//! A stalled mutator does not claim: a claim runs without safepoint polls,
-//! which lengthened pauses when mutators took them.
+//! A stalled mutator claims too, before each locked stall step, but at
+//! most 8 KiB of one page and never the Old range: a claim runs without
+//! safepoint polls, and whole-page claims lengthened pauses.
 //!
 //! The ranges cannot overlap: the primary reads a page's frontier under
 //! the lock and the claim moves it under the lock. A claim may take the
@@ -69,7 +70,11 @@ macro_rules! slot {
 
 const HELPER: Slot = slot!(page_help_helper);
 const PRIMARY: Slot = slot!(page_help_primary);
-const SLOTS: [Slot; 2] = [HELPER, PRIMARY];
+const MUTATOR: Slot = slot!(page_help_mutator);
+const SLOTS: [Slot; 3] = [HELPER, PRIMARY, MUTATOR];
+/// Bytes of to-space a stalled mutator claims at once: about one pacing
+/// quantum of scanning, since a claim runs without safepoint polls.
+const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
 const DIRTY: usize = offset_of!(Runtime, page_help_dirty);
 pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
@@ -93,8 +98,9 @@ fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
 
 /// `page_help` (V3 = runtime, on the second worker) and
 /// `page_help_primary` (on the primary worker): V0 = 1 when a range was
-/// scanned, 0 when there was nothing to claim. Mutators do not claim: a
-/// claim runs without safepoint polls.
+/// scanned, 0 when there was nothing to claim. `page_help_mutator`, on a
+/// stalled mutator, claims at most `MUTATOR_CLAIM_BYTES` of one page and
+/// never the Old range, because a claim runs without safepoint polls.
 pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let Some(w) = &l.worker else {
         return;
@@ -105,12 +111,21 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             slot: HELPER,
             forward: w.young_help_forward,
             lock: w.gc_lock,
+            limit: None,
         },
         Claimer {
             entry: w.page_help_primary,
             slot: PRIMARY,
             forward: w.wforward,
             lock: w.gc_lock,
+            limit: None,
+        },
+        Claimer {
+            entry: w.page_help_mutator,
+            slot: MUTATOR,
+            forward: l.forward,
+            lock: w.lock,
+            limit: Some(MUTATOR_CLAIM_BYTES),
         },
     ];
     for c in &claimers {
@@ -123,6 +138,8 @@ struct Claimer<T> {
     slot: Slot,
     forward: T,
     lock: T,
+    /// Claim at most this many bytes of a page (a mutator's claim).
+    limit: Option<i32>,
 }
 
 fn emit_claimer<E: PortableAsm>(
@@ -195,13 +212,20 @@ fn emit_claimer<E: PortableAsm>(
 
     // The promoted Old range: a run of ready objects from the front.
     a.bind_text_label(old_range);
-    claim_old(a, &s, unlock_idle);
+    if c.limit.is_some() {
+        a.jmp_label(unlock_idle);
+    } else {
+        claim_old(a, &s, unlock_idle);
+    }
     a.call_label(unlock);
     scan_old_range(a, l, &s, c.forward);
     a.jmp_label(release);
 
     // V9 = page, V1 = scanned frontier, V2 = published frontier.
     a.bind_text_label(found);
+    if let Some(limit) = c.limit {
+        bound_claim(a, limit);
+    }
     a.store_ptr_disp32(R::V3, d(s.cursor), R::V1);
     a.store_ptr_disp32(R::V3, d(s.end), R::V2);
     a.mov_reg_reg(R::V0, R::V9);
@@ -227,6 +251,29 @@ fn emit_claimer<E: PortableAsm>(
     a.bind_text_label(idle);
     a.mov_imm64(R::V0, 0);
     a.ret();
+}
+
+/// V1 = claim start, V2 = published top: lower V2 to the first object
+/// boundary at least `limit` bytes past V1. Clobbers V0, V6 and V8.
+fn bound_claim<E: PortableAsm>(a: &mut E, limit: i32) {
+    let walk = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_reg_reg(R::V0, R::V1);
+    a.bind_text_label(walk);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.mov_reg_reg(R::V6, R::V0);
+    a.sub_reg_reg(R::V6, R::V1);
+    a.cmp_reg_imm32(R::V6, limit);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, R::V0);
+    a.load_ptr_disp32(R::V8, R::V8, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::copy::footprint(a, R::V6, R::V8);
+    a.add_reg_reg(R::V0, R::V6);
+    a.jmp_label(walk);
+    a.bind_text_label(done);
+    a.mov_reg_reg(R::V2, R::V0);
 }
 
 /// Scan the Young objects at [cursor, end) of the slot.

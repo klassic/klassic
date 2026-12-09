@@ -87,6 +87,8 @@ pub(super) struct WorkerLabels<T> {
     pub(super) page_help: T,
     /// The same scan for the primary worker.
     pub(super) page_help_primary: T,
+    /// A stalled mutator's bounded claim (`page_help.rs`).
+    pub(super) page_help_mutator: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
     /// and the mark-start pause.
     pub(super) mark_ref: T,
@@ -123,6 +125,7 @@ impl<T: Copy> WorkerLabels<T> {
             young_help_forward: create(),
             page_help: create(),
             page_help_primary: create(),
+            page_help_mutator: create(),
             mark_ref: create(),
             old_boundary: create(),
             mark_loop: create(),
