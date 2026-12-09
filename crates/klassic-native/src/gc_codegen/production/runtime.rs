@@ -168,6 +168,10 @@ pub(super) struct Runtime {
     pub(super) old_candidate_live: [u64; RELOC_PAGES],
     pub(super) old_candidate_count: u64,
     pub(super) old_page_candidates: u64,
+    /// Completed Old page walks, and the pages they found with no marked
+    /// object (`reclaim_old.rs`).
+    pub(super) old_page_walks: u64,
+    pub(super) old_dead_pages: u64,
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.

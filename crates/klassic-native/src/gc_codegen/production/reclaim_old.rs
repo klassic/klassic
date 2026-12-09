@@ -161,6 +161,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.jmp_label(next);
 
     a.bind_text_label(empty);
+    super::copy::bump(a, OLD_DEAD_PAGES, R::V0);
     if let Some(discard) = l.discard_payload {
         a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
         a.cmp_reg_reg(R::V8, R::V0);
@@ -172,6 +173,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
     a.jmp_label(top);
     a.bind_text_label(save);
+    super::copy::bump(a, OLD_PAGE_WALKS, R::V0);
     save_old_candidate_starts(a, g);
     super::store_rt_imm(a, OLD_END, 0);
     // Reload the remaining budget before advancing to the next stage.
