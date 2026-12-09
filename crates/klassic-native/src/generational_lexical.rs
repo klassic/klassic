@@ -1,7 +1,7 @@
 //! Preserve binding snapshots before static module namespacing. This pass changes
 //! only names; package-wide capture transport runs after module assembly.
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::Expr;
+use klassic_syntax::{Expr, MatchArm, Pattern};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
@@ -163,6 +163,26 @@ impl<'a> Alpha<'a> {
         }
         Ok(result)
     }
+    /// Pattern variables are fresh value bindings visible in the arm only.
+    fn pattern(&mut self, pattern: Pattern, scope: &mut Scope, out: &mut Program) -> Pattern {
+        match pattern {
+            Pattern::Variable { name, span } => {
+                let symbol = self.fresh("binding");
+                out.bindings.insert(symbol.clone(), name.clone());
+                scope.insert(name, Binding::Value(symbol.clone()));
+                Pattern::Variable { name: symbol, span }
+            }
+            Pattern::Constructor { name, args, span } => Pattern::Constructor {
+                name,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.pattern(arg, scope, out))
+                    .collect(),
+                span,
+            },
+            other => other,
+        }
+    }
     fn reference(name: String, scope: &Scope) -> String {
         match scope.get(&name) {
             Some(Binding::Function(target) | Binding::Value(target)) => target.clone(),
@@ -269,6 +289,51 @@ impl<'a> Alpha<'a> {
                 Expr::While {
                     condition: Box::new(self.expression(*condition, scope, out)?),
                     body: Box::new(self.expression(*body, &mut scope.clone(), out)?),
+                    span,
+                }
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => Expr::Match {
+                scrutinee: Box::new(self.expression(*scrutinee, scope, out)?),
+                arms: arms
+                    .into_iter()
+                    .map(|arm| {
+                        let mut inner = scope.clone();
+                        let pattern = self.pattern(arm.pattern, &mut inner, out);
+                        Ok(MatchArm {
+                            pattern,
+                            guard: arm
+                                .guard
+                                .map(|guard| self.expression(guard, &mut inner.clone(), out))
+                                .transpose()?,
+                            body: self.expression(arm.body, &mut inner, out)?,
+                            span: arm.span,
+                        })
+                    })
+                    .collect::<Result<_, Diagnostic>>()?,
+                span,
+            },
+            Expr::Lambda {
+                params,
+                param_annotations,
+                body,
+                span,
+            } => {
+                let mut inner = scope.clone();
+                let mut renamed = Vec::new();
+                for parameter in params {
+                    let symbol = self.fresh("binding");
+                    out.bindings.insert(symbol.clone(), parameter.clone());
+                    inner.insert(parameter, Binding::Value(symbol.clone()));
+                    renamed.push(symbol);
+                }
+                Expr::Lambda {
+                    params: renamed,
+                    param_annotations,
+                    body: Box::new(self.expression(*body, &mut inner, out)?),
                     span,
                 }
             }

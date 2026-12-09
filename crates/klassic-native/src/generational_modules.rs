@@ -174,6 +174,18 @@ fn walk(
             walk(condition, visitor)?;
             walk(body, visitor)?;
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            walk(scrutinee, visitor)?;
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    walk(guard, visitor)?;
+                }
+                walk(&mut arm.body, visitor)?;
+            }
+        }
+        Expr::Lambda { body, .. } => walk(body, visitor)?,
         _ => {}
     }
     visitor(expr)
@@ -563,6 +575,18 @@ fn qualified(
                 visit(condition, bound, exports, functions, labels)?;
                 visit(body, bound, exports, functions, labels)?;
             }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                visit(scrutinee, bound, exports, functions, labels)?;
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        visit(guard, bound, exports, functions, labels)?;
+                    }
+                    visit(&mut arm.body, bound, exports, functions, labels)?;
+                }
+            }
+            Expr::Lambda { body, .. } => visit(body, bound, exports, functions, labels)?,
             _ => {}
         }
         Ok(())

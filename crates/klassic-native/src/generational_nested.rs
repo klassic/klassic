@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, SourceFile, Span};
-use klassic_syntax::{Expr, TypeAnnotation};
+use klassic_syntax::{Expr, MatchArm, Pattern, TypeAnnotation};
 
 #[derive(Clone)]
 enum Binding {
@@ -132,6 +132,25 @@ impl Lowering<'_> {
                 Ok(symbol.clone())
             }
             _ => Ok(name.to_owned()),
+        }
+    }
+    /// Pattern variables are immutable, unannotated arm-local bindings.
+    fn pattern(&mut self, pattern: Pattern, scope: &mut Scope, owner: usize) -> Pattern {
+        match pattern {
+            Pattern::Variable { name, span } => {
+                let symbol = self.variable(&name, owner, false, None);
+                scope.insert(name, Binding::Variable(symbol.clone()));
+                Pattern::Variable { name: symbol, span }
+            }
+            Pattern::Constructor { name, args, span } => Pattern::Constructor {
+                name,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.pattern(arg, scope, owner))
+                    .collect(),
+                span,
+            },
+            other => other,
         }
     }
     fn function(&mut self, expr: Expr, scope: &Scope, target: String) -> Result<Expr, Diagnostic> {
@@ -389,6 +408,34 @@ impl Lowering<'_> {
                 body: Box::new(self.expression(*body, &mut scope.clone(), owner)?),
                 span,
             },
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => {
+                let scrutinee = self.expression(*scrutinee, scope, owner)?;
+                let mut lowered = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let mut inner = scope.clone();
+                    let pattern = self.pattern(arm.pattern, &mut inner, owner);
+                    let guard = arm
+                        .guard
+                        .map(|guard| self.expression(guard, &mut inner.clone(), owner))
+                        .transpose()?;
+                    let body = self.expression(arm.body, &mut inner, owner)?;
+                    lowered.push(MatchArm {
+                        pattern,
+                        guard,
+                        body,
+                        span: arm.span,
+                    });
+                }
+                Expr::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: lowered,
+                    span,
+                }
+            }
             Expr::DefDecl { span, .. } => {
                 return Err(unsupported(
                     span,
@@ -488,6 +535,17 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
             pass_captures(condition, signatures);
             pass_captures(body, signatures);
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            pass_captures(scrutinee, signatures);
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    pass_captures(guard, signatures);
+                }
+                pass_captures(&mut arm.body, signatures);
+            }
+        }
         _ => {}
     }
 }
@@ -544,6 +602,17 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
         } => {
             calls(condition, output);
             calls(body, output);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            calls(scrutinee, output);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    calls(guard, output);
+                }
+                calls(&arm.body, output);
+            }
         }
         // A definition does not execute its body. All lifted declarations are
         // separately indexed below, including bodies that call sibling defs.

@@ -110,10 +110,10 @@ fn canonical_c_never_falls_back_to_unmanaged_kstr_for_heap_strings() {
     );
 }
 
-#[test]
-fn canonical_c_runs_rooted_records_with_the_real_collector() {
+/// Build canonical C against the real runtime and return its stdout.
+fn run_canonical(name: &str, source: String) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!(
-        "klassic-gen-c-exec-{}-{}",
+        "klassic-gen-c-exec-{name}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -121,12 +121,6 @@ fn canonical_c_runs_rooted_records_with_the_real_collector() {
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
-    let source = compile_source_to_c_generational_with_modules(
-        "collector",
-        "import samples.base as M\nimport samples.base as N\nval r = record { x: M#answer() + N#number - 41 }\nmutable i = 0\nwhile (i < 20) { val t = record { x: i }; i += 1 }\nprintln(r.x)\nprintln(0.2F + 0.1F)\n",
-        &[GenerationalModuleSource::new("samples.base", "base.kl", "module samples.base\nprintln(\"module\")\nval number: Int = 41\ndef count(n: Int): Int = if (n <= 0) number else count(n - 1) + 1\ndef answer(): Int = count(1)\n")],
-        GenerationalBackendConfig { flags: 1, ..Default::default() },
-    ).unwrap();
     let source_file = dir.join("program.c");
     let executable = dir.join("program");
     std::fs::write(&source_file, source).unwrap();
@@ -221,8 +215,100 @@ fn canonical_c_runs_rooted_records_with_the_real_collector() {
     let stdout = out.join().unwrap();
     let stderr = err.join().unwrap();
     assert!(status.success(), "{}", String::from_utf8_lossy(&stderr));
-    assert_eq!(stdout, b"module\n42\n0.3\n");
     std::fs::remove_dir_all(dir).unwrap();
+    stdout
+}
+
+#[test]
+fn canonical_c_runs_rooted_records_with_the_real_collector() {
+    let source = compile_source_to_c_generational_with_modules(
+        "collector",
+        "import samples.base as M\nimport samples.base as N\nval r = record { x: M#answer() + N#number - 41 }\nmutable i = 0\nwhile (i < 20) { val t = record { x: i }; i += 1 }\nprintln(r.x)\nprintln(0.2F + 0.1F)\n",
+        &[GenerationalModuleSource::new("samples.base", "base.kl", "module samples.base\nprintln(\"module\")\nval number: Int = 41\ndef count(n: Int): Int = if (n <= 0) number else count(n - 1) + 1\ndef answer(): Int = count(1)\n")],
+        GenerationalBackendConfig { flags: 1, ..Default::default() },
+    ).unwrap();
+    assert_eq!(run_canonical("records", source), b"module\n42\n0.3\n");
+}
+
+const ENUM_PROGRAM: &str =
+    "enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+enum Shape { case Circle(r: Double); case Named(label: String, size: Int); case Empty }
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+def describe(s: Shape): String = s match {
+  case Circle(r) => \"circle\"
+  case Named(label, _) => label + \"!\"
+  case Empty => \"empty\"
+}
+def area(s: Shape): Double = s match {
+  case Circle(r) => r * r
+  case _ => 0.0
+}
+mutable held = build(DEPTH, 0)
+mutable i = 0
+while (i < 5) { held = Branch(held, Leaf(i)); i += 1 }
+println(total(held))
+println(describe(Named(\"box\", 3)))
+println(describe(Empty))
+println(describe(Circle(2.0)))
+println(area(Circle(1.5)))
+val e = Empty
+e match { case Empty => println(\"unit arm\"); case _ => println(\"other\") }
+";
+
+/// Enum values are reference-only objects: slot 0 is a scalar tag leaf.
+/// Construction, recursive traversal, string/double payloads, wildcard and
+/// Unit-typed arms run under verification and (on a smaller tree) stress.
+#[test]
+fn canonical_c_runs_enum_construction_and_match_with_the_real_collector() {
+    for (depth, flags, expected) in [(8, 4, "3082"), (5, 1, "250")] {
+        let source = compile_source_to_c_generational(
+            "enums",
+            &ENUM_PROGRAM.replace("DEPTH", &depth.to_string()),
+            GenerationalBackendConfig {
+                flags,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(source.contains("kg_alloc_into(UINT64_C(24), UINT64_C(2)"));
+        let stdout = run_canonical(&format!("enums-{flags}"), source);
+        assert_eq!(
+            String::from_utf8_lossy(&stdout),
+            format!("{expected}\nbox!\nempty\ncircle\n2.25\nunit arm\n")
+        );
+    }
+}
+
+#[test]
+fn canonical_c_rejects_generic_enums_and_nested_patterns_at_their_source() {
+    let generic = compile_source_to_c_generational(
+        "generic.kl",
+        "enum Box<a> { case Full(value: a); case Vacant }\nprintln(1)\n",
+        Default::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        generic.contains("generic.kl:1:1") && generic.contains("a generic enum"),
+        "{generic}"
+    );
+    let nested = compile_source_to_c_generational(
+        "nested.kl",
+        "enum T { case L(v: Int); case B(l: T, r: T) }\ndef f(t: T): Int = t match { case B(L(x), _) => x; case _ => 0 }\nprintln(f(B(L(1), L(2))))\n",
+        Default::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        nested.contains("nested.kl:2:") && nested.contains("a nested pattern"),
+        "{nested}"
+    );
 }
 
 #[test]

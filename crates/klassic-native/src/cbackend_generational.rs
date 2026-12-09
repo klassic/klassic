@@ -3,7 +3,7 @@
 //! scalar leaves so reference descriptors never inspect scalar bit patterns.
 use super::{CType, ctype_from_annotation, unsupported};
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{BinaryOp, Expr, UnaryOp};
+use klassic_syntax::{BinaryOp, Expr, MatchArm, Pattern, UnaryOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
@@ -13,6 +13,8 @@ enum Ty {
     Bool,
     String,
     Record(usize),
+    /// A monomorphic enum: slot 0 holds a scalar tag leaf, then the fields.
+    Enum(usize),
     Unit,
 }
 impl Ty {
@@ -21,12 +23,12 @@ impl Ty {
             Self::Int | Self::Bool => "int64_t",
             Self::Double => "double",
             Self::Float => "float",
-            Self::String | Self::Record(_) => "RootCell *",
+            Self::String | Self::Record(_) | Self::Enum(_) => "RootCell *",
             Self::Unit => "void",
         }
     }
     fn managed(self) -> bool {
-        matches!(self, Self::String | Self::Record(_))
+        matches!(self, Self::String | Self::Record(_) | Self::Enum(_))
     }
 }
 #[derive(Clone)]
@@ -46,9 +48,18 @@ struct Function {
     ret: Ty,
     body: Expr,
 }
+struct Variant {
+    name: String,
+    fields: Vec<(String, Ty)>,
+}
+struct Enum {
+    name: String,
+    variants: Vec<Variant>,
+}
 #[derive(Default)]
 struct Emitter {
     functions: Vec<Function>,
+    enums: Vec<Enum>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
     roots: Vec<String>,
@@ -119,6 +130,277 @@ impl Emitter {
             Value { code, ty }
         }
     }
+    fn annotation(&self, text: &str, span: Span) -> Result<Ty, Diagnostic> {
+        if let Some(id) = self.enums.iter().position(|e| e.name == text.trim()) {
+            return Ok(Ty::Enum(id));
+        }
+        ty(text, span)
+    }
+    /// The enum and tag of a constructor name not shadowed by a function.
+    fn variant(&self, name: &str) -> Option<(usize, usize)> {
+        if self.functions.iter().any(|f| f.name == name) {
+            return None;
+        }
+        self.enums.iter().enumerate().find_map(|(id, e)| {
+            e.variants
+                .iter()
+                .position(|v| v.name == name)
+                .map(|tag| (id, tag))
+        })
+    }
+    /// Allocate a reference-only object whose scalar slots become leaves.
+    fn object(&mut self, slots: Vec<Value>, span: Span) -> Result<Value, Diagnostic> {
+        let mut object = self.root();
+        let mut leaves = Vec::new();
+        self.line(&format!("kg_root_clear({});", object.code));
+        for value in slots {
+            if value.ty == Ty::Unit {
+                return Err(unsupported(span, "a unit object field"));
+            }
+            let leaf = if value.ty.managed() {
+                let out = self.result(value.ty);
+                self.copy(&out, &value);
+                out
+            } else {
+                let bits = if value.ty == Ty::Float {
+                    format!("kg_f32_bits({})", value.code)
+                } else if value.ty == Ty::Double {
+                    format!("kg_f64_bits({})", value.code)
+                } else {
+                    format!("(uint64_t)({})", value.code)
+                };
+                let leaf = self.root();
+                self.line(&format!(
+                    "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
+                    leaf.code
+                ));
+                self.line(&format!(
+                    "kg_store_i64({}, UINT64_C(0), {bits});",
+                    leaf.code
+                ));
+                leaf
+            };
+            leaves.push(leaf);
+        }
+        self.line(&format!(
+            "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
+            leaves.len() * 8,
+            object.code
+        ));
+        for (i, leaf) in leaves.into_iter().enumerate() {
+            self.line(&format!(
+                "kg_store_ref({}, UINT64_C({}), {});",
+                object.code,
+                i * 8,
+                leaf.code
+            ));
+            self.line(&format!("kg_root_clear({});", leaf.code));
+        }
+        object.ty = Ty::Unit;
+        Ok(object)
+    }
+    /// Read object slot `index`; a scalar is unpacked from its leaf.
+    fn slot(&mut self, base: &str, index: usize, ty: Ty) -> Value {
+        let leaf = self.root();
+        self.line(&format!(
+            "kg_load_ref_into({base}, UINT64_C({}), {});",
+            index * 8,
+            leaf.code
+        ));
+        if ty.managed() {
+            return Value {
+                code: leaf.code,
+                ty,
+            };
+        }
+        let bits = self.fresh();
+        self.line(&format!(
+            "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
+            leaf.code
+        ));
+        self.line(&format!("kg_root_clear({});", leaf.code));
+        let code = match ty {
+            Ty::Float => format!("kg_bits_f32((uint32_t){bits})"),
+            Ty::Double => format!("kg_bits_f64({bits})"),
+            _ => format!("(int64_t){bits}"),
+        };
+        self.temp(ty, &code)
+    }
+    fn construct(
+        &mut self,
+        id: usize,
+        tag: usize,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let fields = self.enums[id].variants[tag]
+            .fields
+            .iter()
+            .map(|(_, t)| *t)
+            .collect::<Vec<_>>();
+        if arguments.len() != fields.len() {
+            return Err(unsupported(span, "a constructor arity mismatch"));
+        }
+        let mut slots = vec![Value {
+            code: format!("INT64_C({tag})"),
+            ty: Ty::Int,
+        }];
+        for (argument, expected) in arguments.iter().zip(fields) {
+            let value = self.expression(argument)?;
+            if value.ty != expected {
+                return Err(unsupported(argument.span(), "a constructor argument type"));
+            }
+            // Keep each evaluated field rooted while later arguments allocate.
+            let value = if value.ty.managed() {
+                let out = self.result(value.ty);
+                self.copy(&out, &value);
+                out
+            } else {
+                self.temp(value.ty, &value.code)
+            };
+            slots.push(value);
+        }
+        let mut object = self.object(slots, span)?;
+        object.ty = Ty::Enum(id);
+        Ok(object)
+    }
+    /// Lower `scrutinee match { ... }` by its tag leaf. Arms are lowered into
+    /// separate buffers first so their common type chooses the destination.
+    fn matching(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let value = self.expression(scrutinee)?;
+        let Ty::Enum(id) = value.ty else {
+            return Err(unsupported(span, "a match on a non-enum value"));
+        };
+        let subject = self.result(value.ty);
+        self.copy(&subject, &value);
+        let tag = self.slot(&subject.code, 0, Ty::Int);
+        let before = std::mem::take(&mut self.code);
+        self.indent += 1;
+        let mut lowered = Vec::new();
+        let mut result: Option<Ty> = None;
+        for arm in arms {
+            if let Some(guard) = &arm.guard {
+                self.code = before;
+                return Err(unsupported(guard.span(), "a match guard in canonical mode"));
+            }
+            self.open();
+            let test = match &arm.pattern {
+                Pattern::Wildcard { .. } => None,
+                Pattern::Variable { name, .. } => {
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .locals
+                        .push((name.clone(), subject.clone()));
+                    None
+                }
+                Pattern::Constructor {
+                    name,
+                    args,
+                    span: pattern_span,
+                } => {
+                    let Some((owner, tag_value)) = self.variant(name).filter(|(e, _)| *e == id)
+                    else {
+                        self.code = before;
+                        return Err(unsupported(*pattern_span, "an unknown constructor pattern"));
+                    };
+                    let fields = self.enums[owner].variants[tag_value]
+                        .fields
+                        .iter()
+                        .map(|(_, t)| *t)
+                        .collect::<Vec<_>>();
+                    if args.len() != fields.len() {
+                        self.code = before;
+                        return Err(unsupported(*pattern_span, "a pattern arity mismatch"));
+                    }
+                    for (index, (arg, ty)) in args.iter().zip(fields).enumerate() {
+                        match arg {
+                            Pattern::Wildcard { .. } => {}
+                            Pattern::Variable { name, .. } => {
+                                let bound = self.slot(&subject.code, index + 1, ty);
+                                self.scopes
+                                    .last_mut()
+                                    .unwrap()
+                                    .locals
+                                    .push((name.clone(), bound));
+                            }
+                            other => {
+                                self.code = before;
+                                return Err(unsupported(
+                                    other.span(),
+                                    "a nested pattern in canonical mode",
+                                ));
+                            }
+                        }
+                    }
+                    Some(format!("{} == INT64_C({tag_value})", tag.code))
+                }
+                other => {
+                    self.code = before;
+                    return Err(unsupported(other.span(), "this pattern on an enum"));
+                }
+            };
+            let body = match self.expression_or_statement(&arm.body) {
+                Ok(body) => body,
+                Err(error) => {
+                    self.code = before;
+                    return Err(error);
+                }
+            };
+            if result.is_some_and(|t| t != body.ty) {
+                self.code = before;
+                return Err(unsupported(arm.span, "incompatible match arm types"));
+            }
+            result = Some(body.ty);
+            let code = std::mem::take(&mut self.code);
+            let scope = self.scopes.pop().unwrap();
+            lowered.push((test, code, body, scope));
+        }
+        self.indent -= 1;
+        self.code = before;
+        let ty = result.unwrap_or(Ty::Unit);
+        let out = if ty == Ty::Unit {
+            Value {
+                code: String::new(),
+                ty,
+            }
+        } else {
+            self.result(ty)
+        };
+        let count = lowered.len();
+        for (i, (test, code, body, scope)) in lowered.into_iter().enumerate() {
+            // The checker proves exhaustiveness, so the last arm is the default.
+            let head = match (&test, i, i + 1 == count) {
+                (Some(test), 0, false) => format!("if ({test}) {{"),
+                (Some(test), _, false) => format!("}} else if ({test}) {{"),
+                (_, 0, _) => "{".into(),
+                _ => "} else {".into(),
+            };
+            self.line(&head);
+            self.indent += 1;
+            self.code.push_str(&code);
+            if ty != Ty::Unit {
+                self.copy(&out, &body);
+            }
+            for r in scope.roots.into_iter().rev() {
+                self.line(&format!("kg_root_clear({r});"));
+            }
+            self.indent -= 1;
+            if test.is_none() && i + 1 != count {
+                self.line("}");
+                return Err(unsupported(span, "an arm after an irrefutable pattern"));
+            }
+        }
+        if count > 0 {
+            self.line("}");
+        }
+        Ok(out)
+    }
     fn error_prefix(&self, span: Span) -> (String, usize) {
         let prefix = self
             .source
@@ -180,7 +462,18 @@ impl Emitter {
                 ));
                 Ok(out)
             }
-            Expr::Identifier { name, span } => self.lookup(name, *span),
+            Expr::Identifier { name, span } => match self.lookup(name, *span) {
+                Ok(value) => Ok(value),
+                Err(error) => match self.variant(name) {
+                    Some((id, tag)) => self.construct(id, tag, &[], *span),
+                    None => Err(error),
+                },
+            },
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => self.matching(scrutinee, arms, *span),
             Expr::Unary { op, expr, span } => {
                 let value = self.expression(expr)?;
                 let code = match (op, value.ty) {
@@ -324,55 +617,24 @@ impl Emitter {
                 if fields.is_empty() {
                     return Err(unsupported(*span, "an empty record"));
                 }
-                let mut record = self.root();
-                let mut leaves = Vec::new();
+                let mut slots = Vec::new();
                 let mut shape = Vec::new();
-                self.line(&format!("kg_root_clear({});", record.code));
                 for (name, expr) in fields {
                     let value = self.expression(expr)?;
                     if value.ty == Ty::Unit {
                         return Err(unsupported(expr.span(), "a unit record field"));
                     }
-                    let leaf = if value.ty.managed() {
+                    let value = if value.ty.managed() {
                         let out = self.result(value.ty);
                         self.copy(&out, &value);
                         out
                     } else {
-                        let bits = if value.ty == Ty::Float {
-                            format!("kg_f32_bits({})", value.code)
-                        } else if value.ty == Ty::Double {
-                            format!("kg_f64_bits({})", value.code)
-                        } else {
-                            format!("(uint64_t)({})", value.code)
-                        };
-                        let leaf = self.root();
-                        self.line(&format!(
-                            "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
-                            leaf.code
-                        ));
-                        self.line(&format!(
-                            "kg_store_i64({}, UINT64_C(0), {bits});",
-                            leaf.code
-                        ));
-                        leaf
+                        self.temp(value.ty, &value.code)
                     };
-                    leaves.push(leaf);
                     shape.push((name.clone(), value.ty));
+                    slots.push(value);
                 }
-                self.line(&format!(
-                    "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
-                    fields.len() * 8,
-                    record.code
-                ));
-                for (i, leaf) in leaves.into_iter().enumerate() {
-                    self.line(&format!(
-                        "kg_store_ref({}, UINT64_C({}), {});",
-                        record.code,
-                        i * 8,
-                        leaf.code
-                    ));
-                    self.line(&format!("kg_root_clear({});", leaf.code));
-                }
+                let mut record = self.object(slots, *span)?;
                 let id = self
                     .shapes
                     .iter()
@@ -401,33 +663,7 @@ impl Emitter {
                     return Err(unsupported(*span, "an unknown record field"));
                 };
                 let (index, ty) = (index, *ty);
-                let leaf = self.root();
-                self.line(&format!(
-                    "kg_load_ref_into({}, UINT64_C({}), {});",
-                    base.code,
-                    index * 8,
-                    leaf.code
-                ));
-                if ty.managed() {
-                    return Ok(Value {
-                        code: leaf.code,
-                        ty,
-                    });
-                }
-                let bits = self.fresh();
-                self.line(&format!(
-                    "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
-                    leaf.code
-                ));
-                self.line(&format!("kg_root_clear({});", leaf.code));
-                let code = if ty == Ty::Float {
-                    format!("kg_bits_f32((uint32_t){bits})")
-                } else if ty == Ty::Double {
-                    format!("kg_bits_f64({bits})")
-                } else {
-                    format!("(int64_t){bits}")
-                };
-                Ok(self.temp(ty, &code))
+                Ok(self.slot(&base.code, index, ty))
             }
             Expr::Block { expressions, .. } => {
                 self.open();
@@ -520,6 +756,9 @@ impl Emitter {
                         Ty::Int,
                         &format!("(int64_t)kg_string_length({})", value.code),
                     ));
+                }
+                if let Some((id, tag)) = self.variant(name) {
+                    return self.construct(id, tag, arguments, *span);
                 }
                 let Some(function) = self.functions.iter().find(|f| &f.name == name).cloned()
                 else {
@@ -698,6 +937,12 @@ impl Emitter {
             Expr::Import { span, .. } | Expr::ModuleHeader { span, .. } => {
                 return Err(unsupported(*span, "modules and imports in canonical mode"));
             }
+            Expr::EnumDeclaration { span, .. } => {
+                return Err(unsupported(
+                    *span,
+                    "a nested enum declaration in canonical mode",
+                ));
+            }
             _ => {
                 let value = self.expression(e)?;
                 if value.ty != Ty::Unit {
@@ -756,6 +1001,46 @@ pub(super) fn emit(
     } else {
         vec![expr]
     };
+    // Register enum names before resolving fields so a variant may refer to
+    // its own (or a later) enum.
+    for statement in &statements {
+        if let Expr::EnumDeclaration {
+            name,
+            type_params,
+            span,
+            ..
+        } = statement
+        {
+            if !type_params.is_empty() {
+                return Err(unsupported(*span, "a generic enum in canonical mode"));
+            }
+            e.enums.push(Enum {
+                name: name.clone(),
+                variants: Vec::new(),
+            });
+        }
+    }
+    for statement in &statements {
+        if let Expr::EnumDeclaration { name, variants, .. } = statement {
+            let mut lowered = Vec::new();
+            for variant in variants {
+                let mut fields = Vec::new();
+                for (field, annotation) in &variant.params {
+                    let t = e.annotation(&annotation.text, variant.span)?;
+                    if t == Ty::Unit {
+                        return Err(unsupported(variant.span, "a Unit enum field"));
+                    }
+                    fields.push((field.clone(), t));
+                }
+                lowered.push(Variant {
+                    name: variant.name.clone(),
+                    fields,
+                });
+            }
+            let id = e.enums.iter().position(|x| &x.name == name).unwrap();
+            e.enums[id].variants = lowered;
+        }
+    }
     for statement in &statements {
         if let Expr::DefDecl {
             name,
@@ -772,7 +1057,7 @@ pub(super) fn emit(
                 let Some(a) = annotation else {
                     return Err(unsupported(*span, "an unannotated function parameter"));
                 };
-                let parameter = ty(&a.text, *span)?;
+                let parameter = e.annotation(&a.text, *span)?;
                 if parameter == Ty::Unit {
                     return Err(unsupported(
                         *span,
@@ -787,7 +1072,7 @@ pub(super) fn emit(
             e.functions.push(Function {
                 name: name.clone(),
                 params: ps,
-                ret: ty(&a.text, *span)?,
+                ret: e.annotation(&a.text, *span)?,
                 body: body.as_ref().clone(),
             });
         }
@@ -859,7 +1144,10 @@ pub(super) fn emit(
     e.reset();
     e.line("kg_poll();");
     for statement in statements {
-        if !matches!(statement, Expr::DefDecl { .. }) {
+        if !matches!(
+            statement,
+            Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+        ) {
             e.statement(statement)?;
         }
     }
