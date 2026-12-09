@@ -2059,3 +2059,32 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn free_function_method_call_diagnostic_names_the_free_form() {
+    // `filter` in `std.list` is a top-level free function, not an extension
+    // method. Calling it as `xs.filter(p)` should give a diagnostic that
+    // names the free-function calling convention rather than misleadingly
+    // suggesting that adding `import std.list` will fix the method call.
+    // (The evaluator auto-loads all stdlib, so no explicit import is needed.)
+    let err = evaluate_text(
+        "<expr>",
+        "val xs = [1, 2, 3]\n\
+         xs.filter((x) => x > 1)",
+    )
+    .expect_err("calling a free function as a method should fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("free function"),
+        "expected 'free function' hint in diagnostic, got: {msg}"
+    );
+    // The original error should still name the module and the method.
+    assert!(
+        msg.contains("std.list"),
+        "expected module name in diagnostic, got: {msg}"
+    );
+    assert!(
+        msg.contains("filter"),
+        "expected method name in diagnostic, got: {msg}"
+    );
+}
