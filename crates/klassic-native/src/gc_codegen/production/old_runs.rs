@@ -45,6 +45,8 @@ pub(super) const FORMED: usize = offset_of!(Runtime, old_runs_formed);
 pub(super) const BYTES: usize = offset_of!(Runtime, old_run_bytes);
 pub(super) const REJECTED: usize = offset_of!(Runtime, old_runs_rejected);
 pub(super) const NEUTRALIZED: usize = offset_of!(Runtime, old_neutralized);
+/// The header a paused `neutralize_page` resumes at, or 0.
+pub(super) const NEUTRALIZE_AT: usize = offset_of!(Runtime, old_neutralize_at);
 /// The last dead object found crossing out of its header page.
 pub(super) const DEAD_HEAD: usize = offset_of!(Runtime, old_run_dead_head);
 const DEAD_END: usize = offset_of!(Runtime, old_run_dead_end);
@@ -133,9 +135,16 @@ fn next_start<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// pool forms runs (`extend`), so only its walk pays for this. An unmarked
 /// object that crosses out of the page is recorded (`DEAD_HEAD`,
 /// `DEAD_END`): a run that opens inside it can start at its header
-/// (`close`). Preserves V8; clobbers V0-V2, V6, V7 and V9.
-pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// (`close`). A dense page of cold objects can take far longer than a
+/// quantum, so the walk stops between headers once the budget is spent:
+/// it saves the next header (`NEUTRALIZE_AT`) and jumps to `paused`
+/// without advancing the page cursor, and the next call resumes there.
+/// Every call visits at least one header. Preserves V8 (unless it jumps
+/// to `paused`); clobbers V0-V2, V6, V7 and V9.
+pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, paused: E::TextLabel) {
     let bounded = a.create_text_label();
+    let fresh = a.create_text_label();
+    let walk = a.create_text_label();
     let object = a.create_text_label();
     let pointer = a.create_text_label();
     let advance = a.create_text_label();
@@ -151,9 +160,31 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jcc_label(C::Below, bounded);
     a.mov_reg_reg(R::V2, R::V0);
     a.bind_text_label(bounded);
+    // Resume a page whose walk paused. A pause saves only a header below
+    // the page's limit, so an offset outside this page is not this walk's.
+    a.load_ptr_disp32(R::V0, R::V3, d(NEUTRALIZE_AT));
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::Below, fresh);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::Below, walk);
+    a.bind_text_label(fresh);
     a.mov_reg_reg(R::V0, R::V8);
     next_start(a, g);
+    a.bind_text_label(walk);
+    let first = a.create_text_label();
+    a.jmp_label(first);
     a.bind_text_label(object);
+    // Out of budget between headers: pause here and resume at V0.
+    let more = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_RC_BUDGET));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, more);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::AboveOrEqual, more);
+    a.store_ptr_disp32(R::V3, d(NEUTRALIZE_AT), R::V0);
+    a.jmp_label(paused);
+    a.bind_text_label(more);
+    a.bind_text_label(first);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::AboveOrEqual, done);
     a.push_reg(R::V2);
@@ -230,6 +261,7 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(inside);
     a.jmp_label(object);
     a.bind_text_label(done);
+    super::store_rt_imm(a, NEUTRALIZE_AT, 0);
 }
 
 /// An empty page at V8: open a run unless one is open. Its low bound is

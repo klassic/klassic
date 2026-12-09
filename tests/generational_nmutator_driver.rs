@@ -130,11 +130,18 @@ impl Fixture {
             stderr.read_to_end(&mut bytes).unwrap();
             bytes
         });
+        // Sanitized builds run several times slower; eight mutators under
+        // ASan took longer than 120 s on a 4-CPU CI runner.
+        let limit = if std::env::var_os("KLASSIC_GEN_SANITIZE").is_some() {
+            Duration::from_secs(480)
+        } else {
+            Duration::from_secs(120)
+        };
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if started.elapsed() > Duration::from_secs(120) {
+            if started.elapsed() > limit {
                 child.kill().unwrap();
                 let status = child.wait().unwrap();
                 let out = stdout.join().unwrap();

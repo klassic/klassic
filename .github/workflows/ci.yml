@@ -558,7 +558,7 @@ jobs:
           result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
           assert result.returncode == 0, result
           assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
-          gc = json.loads(result.stderr)
+          gc = json.loads(result.stderr.splitlines()[0])
           assert gc["full_collections"] == 0, gc
           assert gc["old_mark_footprint_bytes"] <= 2 * 128 * 1024, gc
           if gc["old_candidate_page"] > 0:
@@ -576,7 +576,7 @@ jobs:
               assert result.returncode == 0, result
               expected = f"196608000\n{length}\n442368004\nkeep\n16384\n"
               assert result.stdout == expected.encode(), result
-              gc = json.loads(result.stderr)
+              gc = json.loads(result.stderr.splitlines()[0])
               assert gc["full_collections"] == 0, gc
               if gc["old_only_collections"] > 0:
                   assert gc["old_sparse_moved_objects"] >= 2, gc

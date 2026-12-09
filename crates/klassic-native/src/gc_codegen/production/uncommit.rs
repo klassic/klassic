@@ -214,7 +214,6 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     };
     let leaf = u.leaf;
     let idle = a.create_text_label();
-    let unlock = a.create_text_label();
     let released = a.create_text_label();
     let reschedule = a.create_text_label();
     let kept = a.create_text_label();
@@ -228,23 +227,23 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.pop_reg(R::V1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, idle);
-    // An open phase or a running reclamation (or mark scan) job is a
-    // cheap hint to wait; both are rechecked under the lock.
-    for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
-        lea(a, R::V7, flag);
-        a.atomic_load_acquire(R::V1, R::V7);
-        a.test_reg_reg(R::V1, R::V1);
-        a.jcc_label(C::NotEqual, idle);
-    }
     // The lock preserves every register: V0 is still the time.
     a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V9, R::V0);
-    // Nothing is released while a phase is open or the reclamation job
-    // (which may still be zeroing a region) runs; `due` stays set.
+    // No region is stamped idle while a phase is open or the reclamation
+    // job (which may still be zeroing an armed region) runs: it stays
+    // armed. A region that already has a deadline is idle whatever phase
+    // or job is under way -- an open phase evacuates the space the last
+    // flip made the region, which a flip leaves unstamped, and a job
+    // zeroes only an armed region -- so its release goes on. A program
+    // that stops allocating with the last phase still open (its finish
+    // waits for the mutator's next allocation) still returns its idle
+    // space.
+    let stamped = a.create_text_label();
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, unlock);
+        a.jcc_label(C::NotEqual, stamped);
     }
     for index in [YOUNG, OLD] {
         let unarmed = a.create_text_label();
@@ -259,6 +258,7 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.store_ptr_disp32(R::V3, region(index, ARMED), R::V0);
         a.bind_text_label(unarmed);
     }
+    a.bind_text_label(stamped);
     for index in [YOUNG, OLD] {
         let next = a.create_text_label();
         let fits = a.create_text_label();
@@ -359,8 +359,6 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.call_label(w.unlock);
     a.mov_reg_reg(R::V0, R::V10);
     a.ret();
-    a.bind_text_label(unlock);
-    a.call_label(w.unlock);
     a.bind_text_label(idle);
     a.mov_imm64(R::V0, 0);
     a.ret();

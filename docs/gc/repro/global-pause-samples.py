@@ -10,7 +10,8 @@ from pathlib import Path
 def read_samples(path, warmup, warmup_parks):
     with path.open(encoding="utf-8") as log:
         summary = json.loads(next(log))
-        events = [json.loads(line) for line in log]
+        # Per-cycle records (`"event":"cycle"`) follow the summary too.
+        events = [row for row in map(json.loads, log) if row.get("event") != "cycle"]
     if summary["collector"] != "generational" or summary["event"] != "summary":
         raise ValueError(f"{path}: expected a generational GC summary")
     if any(row["collector"] != "generational" or row["event"] not in ("pause", "park")

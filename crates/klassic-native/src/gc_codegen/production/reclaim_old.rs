@@ -31,6 +31,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
     super::store_rt_imm(a, super::old_runs::FIRST, 0);
     super::store_rt_imm(a, super::old_runs::DEAD_HEAD, 0);
+    super::store_rt_imm(a, super::old_runs::NEUTRALIZE_AT, 0);
     super::store_rt_imm(a, super::admission::WALK_LIVE, 0);
 }
 
@@ -133,7 +134,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
     // Dead pointer objects lose their fields before any run is reused.
     if l.discard_payload.is_none() {
-        super::old_runs::neutralize_page(a, g);
+        super::old_runs::neutralize_page(a, g, top);
     }
 
     a.mov_reg_reg(R::V9, R::V8);
@@ -206,7 +207,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.bind_text_label(save);
     // The last, partial page below the mark limit, then any open run.
     if l.discard_payload.is_none() {
-        super::old_runs::neutralize_page(a, g);
+        super::old_runs::neutralize_page(a, g, top);
         super::old_runs::close(a, g);
     }
     super::copy::bump(a, OLD_PAGE_WALKS, R::V0);

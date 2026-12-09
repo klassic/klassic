@@ -190,6 +190,9 @@ pub(super) struct Runtime {
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
     pub(super) old_neutralized: u64,
+    /// The next header offset `neutralize_page` visits on a page whose
+    /// walk ran out of budget, or 0 (`old_runs::neutralize_page`).
+    pub(super) old_neutralize_at: u64,
     /// The last dead object the walk found crossing out of its header
     /// page, `[head, end)`, or 0 (`old_runs::neutralize_page`).
     pub(super) old_run_dead_head: u64,

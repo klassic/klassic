@@ -211,13 +211,13 @@ pub(super) fn emit_forwards<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
                 },
             );
         }
-        for i in 0..super::scanner::MAX {
+        for (i, &entry) in w.scanner_forward.iter().enumerate() {
             let field = |offset| scanner_field(i, offset);
             emit_forward(
                 a,
                 l,
                 &Copier {
-                    entry: w.scanner_forward[i],
+                    entry,
                     kind: CopierKind::Scanner(i),
                     src: Word::shared(field(offset_of!(ScannerState, source))),
                     new: Word::shared(field(offset_of!(ScannerState, target))),
