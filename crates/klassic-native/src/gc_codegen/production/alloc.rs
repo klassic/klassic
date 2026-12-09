@@ -332,6 +332,11 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.sub_reg_reg(R::V6, R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PAGES));
     a.add_reg_reg(R::V6, R::V1);
+    // The claim made the page ours: zero the payload its last reclamation
+    // left (`reclaim::emit_clean_young_page`) before any object lands.
+    a.push_reg(R::V0);
+    a.call_label(l.clean_young_page);
+    a.pop_reg(R::V0);
     a.add_reg_imm32(R::V0, 1);
     if l.mutators.is_some() {
         // Mutator copies can refill during another allocation. Publish the

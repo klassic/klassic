@@ -139,6 +139,9 @@ pub(super) struct Layout {
     /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
     pub(super) young_scan_top: usize,
+    /// Per Young page unzeroed payload bytes (`Runtime::young_dirty` or a
+    /// spilled array), from the runtime block.
+    pub(super) young_dirty: usize,
     /// Per Old page remembered epochs (`Runtime::remset_page_moved` or a
     /// spilled array), from the runtime block.
     pub(super) remset_page_moved: usize,
@@ -330,6 +333,7 @@ impl Layout {
         object_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
+        young_dirty: 0,
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
@@ -384,6 +388,11 @@ fn layout(g: &HeapGeometry) -> Layout {
         RUNTIME_YOUNG_PAGES,
         offset_of!(Runtime, young_scan_top),
     );
+    let young_dirty = place(
+        g.pages,
+        RUNTIME_YOUNG_PAGES,
+        offset_of!(Runtime, young_dirty),
+    );
     let remset_page_moved = place(
         g.old_pages,
         RUNTIME_OLD_PAGES,
@@ -423,6 +432,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         object_starts,
         verify_starts,
         young_scan_top,
+        young_dirty,
         remset_page_moved,
         pause_samples,
         park_samples,
@@ -451,6 +461,7 @@ mod tests {
         assert_eq!(g.mark_trigger_pages, 64);
         // The per-page arrays stay in the runtime block.
         assert_eq!(g.layout.young_scan_top, offset_of!(Runtime, young_scan_top));
+        assert_eq!(g.layout.young_dirty, offset_of!(Runtime, young_dirty));
         assert_eq!(
             g.layout.remset_page_moved,
             offset_of!(Runtime, remset_page_moved)
@@ -507,7 +518,8 @@ mod tests {
         }
         let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
         assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
-        assert!(g.layout.remset_page_moved > g.layout.young_scan_top);
+        assert!(g.layout.young_dirty > g.layout.young_scan_top);
+        assert!(g.layout.remset_page_moved > g.layout.young_dirty);
     }
 
     #[test]
