@@ -53,6 +53,7 @@ mod remset;
 mod remset_lease;
 mod remset_remap;
 mod reserve;
+mod root_window;
 mod roots;
 mod runtime;
 mod scan;
@@ -178,6 +179,12 @@ const SEGMENT_SCOPE: u64 = 1;
 /// snapshot (a root store must take the SATB barrier): either lane.
 pub(crate) fn root_flag_offsets() -> (i32, i32) {
     (d(RT_PHASE_OPEN), d(lane::ROOTS_ANY_PENDING))
+}
+
+/// Offset (in the runtime block) of the root load barrier's bad-granule
+/// table: one word per 64 KiB granule of an address, modulo 2^16.
+pub(crate) fn root_bad_table_offset(g: &HeapGeometry) -> i32 {
+    root_window::table_offset(g)
 }
 
 /// Offset of the copy-out buffer inside the runtime block.

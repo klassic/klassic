@@ -96,6 +96,10 @@ pub(super) struct Runtime {
     pub(super) ry_hi: u64,
     pub(super) ro_lo: u64,
     pub(super) ro_hi: u64,
+    /// The span of granules the root load barrier's table marks while a
+    /// relocation phase is open (`root_window.rs`).
+    pub(super) root_bad_first: u64,
+    pub(super) root_bad_last: u64,
     pub(super) healed: u64,
     /// Settled loads that installed the good remap color (`fields.rs`).
     pub(super) load_recolored: u64,

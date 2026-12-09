@@ -349,6 +349,13 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.
     super::scan::emit_cheney_init(a, g);
+    for reg in [R::V6, R::V7, R::V8, R::V9] {
+        a.push_reg(reg);
+    }
+    super::root_window::open(a, g);
+    for reg in [R::V9, R::V8, R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
     super::worker::open_phase(a, l);
@@ -520,6 +527,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);
+    for reg in [R::V6, R::V7] {
+        a.push_reg(reg);
+    }
+    super::root_window::close(a, g);
+    for reg in [R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
     a.mov_imm64(R::V0, 0);
     for field in [
         super::RT_PHASE_OPEN,

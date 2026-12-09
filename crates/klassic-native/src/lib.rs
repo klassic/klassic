@@ -42866,27 +42866,39 @@ impl NativeCodeGenerator {
             .expect("generational runtime")
             .data
             .runtime;
-        let (phase_open, _) = gc_codegen::production::root_flag_offsets();
+        let table = gc_codegen::production::root_bad_table_offset(&self.gc_geometry);
         // The inline fast path of the root load barrier: cell pointer, then
         // the raw address in the cell. Only while a relocation phase is
         // open can the cell still name a from-space object; then
-        // `root_load` relocates it and heals the cell. `jrcxz` tests the
-        // flag without touching the flags the replaced `mov` preserved.
+        // `root_load` relocates it and heals the cell. The runtime's
+        // bad-granule table (`root_window.rs`) is non-zero for exactly
+        // the granules a phase moves, so a cell that is already healed
+        // (or names nothing that moves) never calls. Every instruction up
+        // to `jrcxz` leaves the flags alone, as the replaced `mov` did:
+        // bits 16..31 of the address come back through the stack.
         if dst != Reg::Rax {
             self.asm.push_reg(Reg::Rax);
         }
         self.asm.load_rbp_slot(Reg::Rax, offset);
         self.asm.push_reg(Reg::Rcx);
-        self.asm.mov_data_addr(Reg::Rcx, runtime);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, phase_open);
-        self.asm.bytes(&[0xe3, 0x09]); // jrcxz fast
+        self.asm.push_reg(Reg::Rdx);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rax, 0);
+        self.asm.push_reg(Reg::Rdx);
+        self.asm.bytes(&[0x0f, 0xb7, 0x4c, 0x24, 0x02]); // movzx ecx, word [rsp+2]
+        self.asm.bytes(&[0x48, 0x8d, 0x64, 0x24, 0x08]); // lea rsp, [rsp+8]
+        self.asm.mov_data_addr(Reg::Rdx, runtime);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rdx, 0);
+        self.asm.bytes(&[0x48, 0x8b, 0x8c, 0xca]); // mov rcx, [rdx+rcx*8+table]
+        self.asm.bytes(&table.to_le_bytes());
+        self.asm.bytes(&[0xe3, 0x0a]); // jrcxz fast
+        self.asm.pop_reg(Reg::Rdx);
         self.asm.bytes(&[0x9c]); // pushfq
         self.asm.call_label(load);
         self.asm.bytes(&[0x9d]); // popfq
-        self.asm.bytes(&[0xeb, 0x03]); // jmp done
+        self.asm.bytes(&[0xeb, 0x04]); // jmp done
         self.asm.bytes(&[0x48, 0x8b, 0x00]); // fast: mov rax, [rax]
-        self.asm.pop_reg(Reg::Rcx);
+        self.asm.pop_reg(Reg::Rdx);
+        self.asm.pop_reg(Reg::Rcx); // done
         if dst != Reg::Rax {
             self.asm.mov_reg_reg(dst, Reg::Rax);
             self.asm.pop_reg(Reg::Rax);

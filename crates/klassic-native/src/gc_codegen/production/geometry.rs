@@ -144,6 +144,8 @@ pub(super) struct Layout {
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
+    /// The root load barrier's bad-granule table (`root_window.rs`).
+    pub(super) root_bad: u64,
     pub(super) total: u64,
 }
 
@@ -331,6 +333,7 @@ impl Layout {
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
+        root_bad: 0,
         total: 0,
     };
 }
@@ -386,7 +389,10 @@ fn layout(g: &HeapGeometry) -> Layout {
         RUNTIME_OLD_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
-    let pause_samples = round_up(spill, 64);
+    // The root load barrier's table is always mapped; the pause samples
+    // after it only with `--gc-pause-samples` (`startup.rs`).
+    let root_bad = round_up(spill, 4096);
+    let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let total = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
@@ -420,6 +426,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         remset_page_moved,
         pause_samples,
         park_samples,
+        root_bad,
         total,
     }
 }
@@ -449,8 +456,12 @@ mod tests {
             offset_of!(Runtime, remset_page_moved)
         );
         assert_eq!(
+            g.layout.root_bad,
+            round_up(g.layout.verify_starts + g.object_start_words * 8, 4096)
+        );
+        assert_eq!(
             g.layout.pause_samples,
-            round_up(g.layout.verify_starts + g.object_start_words * 8, 64)
+            g.layout.root_bad + super::super::root_window::TABLE_BYTES
         );
     }
 
