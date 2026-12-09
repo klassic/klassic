@@ -138,13 +138,15 @@ fn canonical_gc_logs_json_startup_cycle_and_verification_events() {
         let mut lines = stderr.lines();
         const PREFIX: &str = r#"{"collector":"generational","event":"#;
         let first = lines.next().expect("startup event");
-        assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
+        assert!(first.starts_with(PREFIX) && first.contains(r#""startup","version":1,"heap":"#));
         let mut cycled = false;
         let mut verified = false;
         for line in lines {
             assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
-            cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
-            verified |= line.contains(r#""verify","roots":"#);
+            // The direct backends' versioned schema (G15 step 7.1).
+            cycled |= line.contains(r#""cycle","version":1,"cycle_id":"#)
+                && line.contains(r#","generation":"young","phase":"completed","timestamp_ns":"#);
+            verified |= line.contains(r#""verify","version":1,"roots":"#);
         }
         assert!(cycled, "{stderr}");
         assert!(verified, "{stderr}");

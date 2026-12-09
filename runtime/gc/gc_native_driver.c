@@ -27,12 +27,22 @@ typedef HANDLE KgCollectorThread;
 #else
 typedef pthread_t KgCollectorThread;
 #endif
+/* Monotonic nanoseconds for the versioned JSON cycle event. */
+static uint64_t kgd_now_ns(void){
+#ifdef _WIN32
+    LARGE_INTEGER count,frequency;QueryPerformanceCounter(&count);QueryPerformanceFrequency(&frequency);
+    return (uint64_t)((double)count.QuadPart*1e9/(double)frequency.QuadPart);
+#else
+    struct timespec now;if(clock_gettime(CLOCK_MONOTONIC,&now))return 0;
+    return (uint64_t)now.tv_sec*1000000000u+(uint64_t)now.tv_nsec;
+#endif
+}
 typedef struct KgDriver {
     MetadataCharge charge;
     KgRuntime *runtime;
     KgCollectorThread thread;
     MutatorContext actor;
-    uint64_t busy,stop,requested[2],state,generation,serial,next_serial,young_cycles;
+    uint64_t busy,stop,requested[2],state,generation,serial,next_serial,young_cycles,event_id;
     uint64_t background_old,old_root_started,old_serial,selection_cutoff,cleanup_waiters;
     uint64_t old_frozen,old_scan_quanta,old_pin_done,young_old_normal_remaining,young_old_normal_tail,young_old_stage,young_old_index,young_old_node,young_old_tail;
     uint64_t rebind_stage,rebind_index,rebind_node,rebind_tail,rebind_revision,rebind_normal_tail,rebind_normal_remaining;
@@ -842,11 +852,15 @@ static void kgd_step(KgDriver *d){
         }
         kgd_check("cycle verification",s,KG_VERIFY_OK);
         if(gen==GC_YOUNG)d->young_cycles++;
-        if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
-            const char *format=(r->flags&KG_LOG_JSON)
-                ? "{\"collector\":\"generational\",\"event\":\"cycle\",\"generation\":\"%s\",\"cycle\":%llu}\n"
-                : "klassic GC: %s cycle=%llu completed\n";
-            fprintf(stderr,format,gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
+        if(r->flags&KG_LOG_JSON){
+            /* The direct backends' versioned cycle schema (G15 step 7.1):
+             * the same leading keys, with this runtime's own cycle ticket. */
+            fprintf(stderr,"{\"collector\":\"generational\",\"event\":\"cycle\",\"version\":1,\"cycle_id\":%llu,"
+                "\"generation\":\"%s\",\"phase\":\"completed\",\"timestamp_ns\":%llu,\"cycle\":%llu}\n",
+                (unsigned long long)++d->event_id,gen?"old":"young",(unsigned long long)kgd_now_ns(),
+                (unsigned long long)n->cycle[gen].ticket.cycle);
+        }else if(r->flags&KG_LOG_TEXT){
+            fprintf(stderr,"klassic GC: %s cycle=%llu completed\n",gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
         }
         d->state=0;d->snapshot=d->cursor=NULL;d->root_started=d->heap_started=0;d->target[0]=d->target[1]=NULL;return;
     }

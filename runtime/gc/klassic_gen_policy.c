@@ -176,7 +176,7 @@ void kg_policy_verified(KgRuntime *r,uint64_t roots,uint64_t objects,uint64_t fi
     uint64_t committed=p->committed,active=r->native.backing.heap.committed;kg_unlock(r);
     if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
         const char *format=(r->flags&KG_LOG_JSON)
-            ? "{\"collector\":\"generational\",\"event\":\"verify\",\"roots\":%llu,\"objects\":%llu,\"refs\":%llu,\"forwarding\":%llu,\"committed\":%llu,\"active\":%llu}\n"
+            ? "{\"collector\":\"generational\",\"event\":\"verify\",\"version\":1,\"roots\":%llu,\"objects\":%llu,\"refs\":%llu,\"forwarding\":%llu,\"committed\":%llu,\"active\":%llu}\n"
             : "klassic GC verify: roots=%llu objects=%llu refs=%llu forwarding=%llu committed=%llu active=%llu\n";
         fprintf(stderr,format,(unsigned long long)roots,(unsigned long long)objects,
             (unsigned long long)fields,(unsigned long long)forwarding,

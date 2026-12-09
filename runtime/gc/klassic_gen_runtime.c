@@ -117,7 +117,7 @@ void kg_init(void){
     atomic_store_explicit(&kg_admission_gate,0,memory_order_release);
     if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
         const char *format=(r->flags&KG_LOG_JSON)
-            ? "{\"collector\":\"generational\",\"event\":\"startup\",\"heap\":%llu,\"soft\":%llu,\"minimum\":%llu,\"committed\":%llu,\"uncommit_delay_ns\":%llu}\n"
+            ? "{\"collector\":\"generational\",\"event\":\"startup\",\"version\":1,\"heap\":%llu,\"soft\":%llu,\"minimum\":%llu,\"committed\":%llu,\"uncommit_delay_ns\":%llu}\n"
             : "klassic generational GC: heap=%llu soft=%llu minimum=%llu committed=%llu uncommit_delay_ns=%llu\n";
         fprintf(stderr,format,(unsigned long long)r->hard_max,(unsigned long long)r->soft_max,
             (unsigned long long)r->min_heap,(unsigned long long)kg_policy_committed_locked(r),
