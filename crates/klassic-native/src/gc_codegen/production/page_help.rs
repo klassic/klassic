@@ -19,9 +19,11 @@
 //! which lengthened pauses when mutators took them.
 //!
 //! The ranges cannot overlap: the primary reads a page's frontier under
-//! the lock and the claim moves it under the lock, and the claim skips the
-//! page each chain's cursor stands on, where the primary may resume inside
-//! an object. Copies the helper makes land in its own Young page (chain B)
+//! the lock and the claim moves it under the lock. A claim may take the
+//! page a chain's cursor stands on unless the primary is paused inside an
+//! object there (`RT_CS_RESUME`): between objects the primary reloads the
+//! page's frontier, so it continues at the claim's end. Copies the helper
+//! makes land in its own Young page (chain B)
 //! or above the Old scan frontier, both of which the primary scans. The
 //! primary's pass cannot complete while a claim is in flight, and a pass
 //! that saw a claim since its last complete pass rescans (`join`), so the
@@ -138,6 +140,8 @@ fn emit_claimer<E: PortableAsm>(
     let b_page = a.create_text_label();
     let found = a.create_text_label();
     let old_range = a.create_text_label();
+    let a_open = a.create_text_label();
+    let b_open = a.create_text_label();
     let release = a.create_text_label();
     a.bind_text_label(c.entry);
     check_phase(a, idle);
@@ -151,7 +155,14 @@ fn emit_claimer<E: PortableAsm>(
     a.sub_reg_imm8(R::V9, 1);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_PAGE));
     a.cmp_reg_reg(R::V0, R::V9);
-    a.jcc_label(C::AboveOrEqual, chain_b);
+    a.jcc_label(C::Above, chain_b);
+    // The primary's own page too, unless it is paused inside an object
+    // there: it reloads the page's frontier before its next object.
+    a.jcc_label(C::Below, a_open);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_RESUME));
+    a.cmp_reg_imm8(R::V0, super::scan::RESUME_A as i8);
+    a.jcc_label(C::Equal, chain_b);
+    a.bind_text_label(a_open);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::Below, chain_b);
@@ -166,7 +177,12 @@ fn emit_claimer<E: PortableAsm>(
     a.bind_text_label(b_page);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_CB_PAGE));
     a.cmp_reg_reg(R::V9, R::V0);
-    a.jcc_label(C::AboveOrEqual, old_range);
+    a.jcc_label(C::Above, old_range);
+    a.jcc_label(C::Below, b_open);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_CS_RESUME));
+    a.cmp_reg_imm8(R::V0, super::scan::RESUME_B as i8);
+    a.jcc_label(C::Equal, old_range);
+    a.bind_text_label(b_open);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, old_range);

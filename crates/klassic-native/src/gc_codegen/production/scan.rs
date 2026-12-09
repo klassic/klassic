@@ -26,8 +26,8 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
-const RESUME_A: u8 = 1;
-const RESUME_B: u8 = 2;
+pub(super) const RESUME_A: u8 = 1;
+pub(super) const RESUME_B: u8 = 2;
 pub(super) const RESUME_OLD: u8 = 3;
 const RESUME_HOLE: u8 = 4;
 
