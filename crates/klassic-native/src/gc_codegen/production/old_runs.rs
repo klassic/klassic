@@ -10,6 +10,10 @@
 //! - Every dead pointer object on a walked page becomes RawBytes first
 //!   (`neutralize_page`). A dead object outside a run may still name an
 //!   address inside it; as RawBytes it has no fields for anyone to read.
+//! - A dead object that crosses out of its header page, such as a large
+//!   pointer object, is recorded; a run that opens inside it starts at its
+//!   header, so the head filler below cuts it at the core. A large RawBytes
+//!   allocation the extent pool offers by itself is left to the pool.
 //! - A run whose remembered-slot bits (`rbits`) are all clear holds no slot
 //!   of either remembered set, so no entry can later read the bytes of an
 //!   object placed there. Otherwise the run waits for a later mark.
@@ -41,6 +45,10 @@ pub(super) const FORMED: usize = offset_of!(Runtime, old_runs_formed);
 pub(super) const BYTES: usize = offset_of!(Runtime, old_run_bytes);
 pub(super) const REJECTED: usize = offset_of!(Runtime, old_runs_rejected);
 pub(super) const NEUTRALIZED: usize = offset_of!(Runtime, old_neutralized);
+/// The last dead object found crossing out of its header page.
+pub(super) const DEAD_HEAD: usize = offset_of!(Runtime, old_run_dead_head);
+const DEAD_END: usize = offset_of!(Runtime, old_run_dead_end);
+pub(super) const DEAD_HEADS: usize = offset_of!(Runtime, old_run_dead_heads);
 const MARK_LIMIT: usize = offset_of!(Runtime, old_mark_limit);
 const PAGE: i32 = HEAP_PAGE_BYTES as i32;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
@@ -122,14 +130,17 @@ fn next_start<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 
 /// Make every unmarked pointer object whose header lies on the page at V8
 /// (below the mark limit) RawBytes. Only a job that rebuilds the extent
-/// pool forms runs (`extend`), so only its walk pays for this. Preserves
-/// V8; clobbers V0-V2, V6, V7 and V9.
+/// pool forms runs (`extend`), so only its walk pays for this. An unmarked
+/// object that crosses out of the page is recorded (`DEAD_HEAD`,
+/// `DEAD_END`): a run that opens inside it can start at its header
+/// (`close`). Preserves V8; clobbers V0-V2, V6, V7 and V9.
 pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let bounded = a.create_text_label();
     let object = a.create_text_label();
     let pointer = a.create_text_label();
     let advance = a.create_text_label();
     let done = a.create_text_label();
+    let inside_pop = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::old_reuse::PREPARE_END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -175,6 +186,48 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     copy::footprint(a, R::V6, R::V1);
     a.add_reg_reg(R::V0, R::V6);
     a.pop_reg(R::V2);
+    // An object crossing out of the page: remember it when it is dead.
+    let inside = a.create_text_label();
+    a.mov_reg_reg(R::V1, R::V8);
+    a.add_reg_imm32(R::V1, PAGE);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, inside);
+    a.push_reg(R::V2);
+    a.push_reg(R::V0);
+    a.sub_reg_reg(R::V0, R::V6);
+    a.mov_reg_reg(R::V6, R::V0);
+    a.add_reg_imm32(R::V6, HEADER);
+    mark::test_mark(a, g, R::V6, R::V9, R::V7);
+    a.pop_reg(R::V0);
+    a.jcc_label(C::NotEqual, inside_pop);
+    // Not a large RawBytes allocation the extent pool offers by itself
+    // (`old_reuse::step`): its directory entry names it for this mark.
+    let unoffered = a.create_text_label();
+    a.mov_reg_reg(R::V1, R::V6);
+    a.sub_reg_imm32(R::V1, HEADER);
+    super::old_reuse::directory_entry(a, g, R::V1, R::V7);
+    a.load_ptr_disp32(R::V9, R::V7, 8);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_FULL_COLLECTIONS));
+    a.add_reg_imm32(R::V1, 1);
+    a.cmp_reg_reg(R::V9, R::V1);
+    a.jcc_label(C::NotEqual, unoffered);
+    a.load_ptr_disp32(R::V9, R::V7, 0);
+    a.and_reg_imm32(
+        R::V9,
+        !(super::old_reuse::CLEAR_BIT | super::old_reuse::RUN_BIT),
+    );
+    a.mov_reg_reg(R::V1, R::V6);
+    a.sub_reg_imm32(R::V1, HEADER);
+    a.cmp_reg_reg(R::V9, R::V1);
+    a.jcc_label(C::Equal, inside_pop);
+    a.bind_text_label(unoffered);
+    a.store_ptr_disp32(R::V3, d(DEAD_END), R::V0);
+    a.mov_reg_reg(R::V1, R::V6);
+    a.sub_reg_imm32(R::V1, HEADER);
+    a.store_ptr_disp32(R::V3, d(DEAD_HEAD), R::V1);
+    a.bind_text_label(inside_pop);
+    a.pop_reg(R::V2);
+    a.bind_text_label(inside);
     a.jmp_label(object);
     a.bind_text_label(done);
 }
@@ -293,11 +346,28 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_imm64(R::V1, 0);
     a.store_ptr_disp32(R::V3, d(FIRST), R::V1);
     a.push_reg(R::V8);
-    // S: the first header at or after the low bound, below the boundary.
+    // S: the header of the dead object the low bound lies in
+    // (`neutralize_page`), else the first header at or after the low
+    // bound, below the boundary. Such an object's header page holds live
+    // objects: the head filler below cuts it at the core.
+    let normal = a.create_text_label();
+    let have_s = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(DEAD_HEAD));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, normal);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, normal);
+    a.load_ptr_disp32(R::V2, R::V3, d(DEAD_END));
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::AboveOrEqual, normal);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.jmp_label(have_s);
+    a.bind_text_label(normal);
     a.mov_reg_reg(R::V2, R::V8);
     next_start(a, g);
     a.cmp_reg_reg(R::V0, R::V8);
     a.jcc_label(C::AboveOrEqual, reject);
+    a.bind_text_label(have_s);
     a.store_ptr_disp32(R::V3, d(RUN_S), R::V0);
     // E: the first header at or after the boundary, else the mark limit.
     // Every header in [S, E) is on a page without a marked header.
@@ -337,6 +407,10 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let mixed = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RUN_S));
     a.bind_text_label(headers);
+    // A dead pointer object made RawBytes is not offered on its own.
+    a.load_ptr_disp32(R::V1, R::V3, d(DEAD_HEAD));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::Equal, mixed);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V1, PAYLOAD);
@@ -483,6 +557,13 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.sub_reg_reg(R::V0, R::V8);
     a.add_shared_word(R::V3, d(BYTES), R::V0, R::V1);
     copy::bump(a, FORMED, R::V0);
+    let plain = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RUN_S));
+    a.load_ptr_disp32(R::V1, R::V3, d(DEAD_HEAD));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, plain);
+    copy::bump(a, DEAD_HEADS, R::V0);
+    a.bind_text_label(plain);
     // Drop the inbound entries of slots in the core's pages.
     a.bind_text_label(pages_done);
     a.cmp_reg_reg(R::V8, R::V9);

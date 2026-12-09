@@ -186,6 +186,12 @@ pub(super) struct Runtime {
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
     pub(super) old_neutralized: u64,
+    /// The last dead object the walk found crossing out of its header
+    /// page, `[head, end)`, or 0 (`old_runs::neutralize_page`).
+    pub(super) old_run_dead_head: u64,
+    pub(super) old_run_dead_end: u64,
+    /// Runs that start at such an object's header (`old_runs::close`).
+    pub(super) old_run_dead_heads: u64,
     /// The promotion window (`old_window.rs`).
     pub(super) old_window_base: u64,
     pub(super) old_window_top: u64,

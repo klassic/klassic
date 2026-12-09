@@ -30,6 +30,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
     super::store_rt_imm(a, super::old_runs::FIRST, 0);
+    super::store_rt_imm(a, super::old_runs::DEAD_HEAD, 0);
 }
 
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the

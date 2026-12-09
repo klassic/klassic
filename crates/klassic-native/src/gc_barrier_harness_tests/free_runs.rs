@@ -225,3 +225,46 @@ fn a_dead_large_record_in_a_reused_extent_is_not_offered_again() {
         assert_eq!(output.get("later_word"), 0, "{text}");
     }
 }
+
+/// A dead large record that is the only object of its pages becomes a
+/// run (`old_runs.rs`): made RawBytes, it is cut into a head filler and a
+/// page-aligned core the pool offers, so a later allocation reuses its
+/// pages without a full collection.
+#[test]
+fn a_dead_large_record_alone_becomes_a_reusable_run() {
+    const GUARD_BYTES: u64 = HEAP_PAGE_BYTES + HEAP_PAGE_BYTES / 2;
+    const RECORD_BYTES: u64 = HEAP_PAGE_BYTES * 4;
+    const LATER_BYTES: u64 = HEAP_PAGE_BYTES;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, GUARD_BYTES, GUARD);
+        h.root(GUARD);
+        h.alloc(2, RECORD_BYTES, DEAD);
+        h.set_scalar(Src::Raw(DEAD), 1, RECORD_SCALAR);
+        h.report("record", |h| h.value(Src::Raw(DEAD)));
+        h.alloc(1, GUARD_BYTES, GUARD_TOO);
+        h.root(GUARD_TOO);
+        mark_and_flip(&mut h);
+        h.report_counter("reused_before", Counter::OldReusedAllocations);
+        h.alloc(1, LATER_BYTES, LATER);
+        h.report_counter("reused_after", Counter::OldReusedAllocations);
+        h.report("later", |h| h.value(Src::Raw(LATER)));
+        h.report("later_word", |h| h.load(Src::Raw(LATER), 1));
+        h.report_counter("full_collections", Counter::FullCollections);
+    }
+
+    let output = super::observe(super::run_configured(probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(
+        output.get("reused_after"),
+        output.get("reused_before") + 1,
+        "{text}"
+    );
+    // References carry the payload offset in their upper bits.
+    let record = output.get("record") >> 16;
+    let later = output.get("later") >> 16;
+    assert!(later > record, "{text}");
+    assert!(later < record + RECORD_BYTES as i64, "{text}");
+    assert_eq!(output.get("later_word"), 0, "{text}");
+    assert_eq!(output.get("full_collections"), 0, "{text}");
+}
