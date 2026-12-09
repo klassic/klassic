@@ -84,7 +84,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
 /// A collection is requested (Young exhausted, or a stress flip), before
 /// its stall: fold the time since the last opening into the interval.
 /// Clobbers V0-V2.
-pub(super) fn exhausted<E: PortableAsm>(a: &mut E) {
+pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &super::HeapGeometry) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V2, R::V3, d(LAST_OPEN));
     a.test_reg_reg(R::V2, R::V2);
@@ -92,6 +92,7 @@ pub(super) fn exhausted<E: PortableAsm>(a: &mut E) {
     super::pace::monotonic_ns(a);
     a.sub_reg_reg(R::V0, R::V2);
     average(a, INTERVAL, R::V0);
+    super::admission::exhausted(a, g, R::V0);
     a.bind_text_label(done);
 }
 

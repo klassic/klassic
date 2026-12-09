@@ -545,6 +545,13 @@ pub(super) struct Runtime {
     pub(super) director_late_streak: u64,
     pub(super) director_engaged: u64,
     pub(super) director_engaged_phases: u64,
+    /// Admission control (`admission.rs`): measurements beyond the stated
+    /// live-set and allocation-rate bounds, the largest live set and the
+    /// shortest time to exhaustion among them, and the open walk's sum.
+    pub(super) assumption_violations: u64,
+    pub(super) assumption_live_bytes: u64,
+    pub(super) assumption_exhaustion_ns: u64,
+    pub(super) assumption_walk_live: u64,
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.

@@ -34,11 +34,13 @@ pub(crate) struct UncommitPolicy {
 impl HeapGeometry {
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
-        Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
-            soft_max: config.gc_soft_max,
-            min_heap: config.gc_min_heap,
-            uncommit_delay_ns: config.gc_uncommit_delay_ns,
-        })
+        Self::new(config.gc_hard_max)?
+            .with_bounds(HeapBounds {
+                soft_max: config.gc_soft_max,
+                min_heap: config.gc_min_heap,
+                uncommit_delay_ns: config.gc_uncommit_delay_ns,
+            })?
+            .with_assumptions(config.gc_live_bound, config.gc_alloc_rate_bound)
     }
 
     /// Apply `bounds`, or explain which combination is invalid: the soft

@@ -802,3 +802,16 @@ Step 5.3 turned the scanner thread into an array of two. The second claims reloc
 | copies by the second scanner | - | 0-116 K |
 
 On four CPUs the mutator, the primary worker, the reclamation worker and the first scanner already occupy every core, so the second scanner rarely finds a range and adds no copying throughput. It parks outside engaged phases and leaves the other workloads unchanged; it can only help on hosts with more cores than collector threads.
+
+## Update 2026-12-09: admission control (step 5.4)
+
+Step 5.4 reports runs beyond the Step 8c assumptions instead of degrading silently. `--gc-live-bound=L` compares the marked Old bytes of each completed page walk with L, and `--gc-alloc-rate-bound=R` compares each time to exhaustion with the time the mutator's half of a Young semispace (16 MiB at the default geometry) lasts at R. Two runs per workload on the same 4-core host:
+
+| workload | L = 16 MiB, R = 100 MB/s | L = 100 MB, R = 2 GB/s |
+|---|---|---|
+| `latency-churn` | 112 violations, shortest interval 43 ms | none |
+| `latency-old-pressure` | 95 violations, shortest interval 36-38 ms | none |
+| `latency-live-burst` | none (average interval 160-200 ms) | none |
+| `latency-stall-burst` | 66-70 violations, live set 33.5 MB, shortest interval 18-20 ms | none |
+
+At R = 100 MB/s a half semispace must last at least 168 ms, which only `latency-live-burst` allocates slowly enough for; the burst's live tree of about 33.5 MB exceeds a 16 MiB live bound. The pause and stall figures of the sections above are therefore conditional on L and R of about these sizes on this host; the detection is how a run shows that it left them.

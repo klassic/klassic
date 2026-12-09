@@ -31,6 +31,7 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
     super::store_rt_imm(a, super::old_runs::FIRST, 0);
     super::store_rt_imm(a, super::old_runs::DEAD_HEAD, 0);
+    super::store_rt_imm(a, super::admission::WALK_LIVE, 0);
 }
 
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the
@@ -146,6 +147,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, empty);
+    super::admission::count_page(a, g);
     // A page with a marked header ends any run of empty pages.
     for reg in [R::V1, R::V2, R::V9] {
         a.push_reg(reg);
@@ -208,6 +210,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
         super::old_runs::close(a, g);
     }
     super::copy::bump(a, OLD_PAGE_WALKS, R::V0);
+    super::admission::close_walk(a, g);
     save_old_candidate_starts(a, g);
     super::store_rt_imm(a, OLD_END, 0);
     // Reload the remaining budget before advancing to the next stage.

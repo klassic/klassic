@@ -222,6 +222,94 @@ fn gc_pause_samples_require_a_direct_generational_build() {
     }
 }
 
+#[test]
+fn admission_bounds_require_a_direct_generational_build() {
+    for flags in [
+        &["--gc=legacy", "--gc-live-bound=1048576"][..],
+        &[
+            "--gc=generational",
+            "--gc-alloc-rate-bound=1",
+            "--backend",
+            "c",
+        ],
+    ] {
+        let stderr = build_failure_stderr("admission_mode", flags, "1\n");
+        assert!(
+            stderr.contains(
+                "--gc-live-bound / --gc-alloc-rate-bound require a direct --gc=generational build"
+            ),
+            "{stderr}"
+        );
+    }
+    let stderr = build_failure_stderr(
+        "admission_heap",
+        &["--gc=generational", "--gc-live-bound=4294967296"],
+        "1\n",
+    );
+    assert!(
+        stderr.contains("--gc-live-bound=4294967296 exceeds the heap"),
+        "{stderr}"
+    );
+}
+
+/// G12 step 5.4: a run beyond the stated allocation-rate bound reports
+/// the violation as a JSON event after the summary, and one within the
+/// bounds reports none.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn admission_control_reports_an_allocation_rate_beyond_the_bound() {
+    let source = r#"enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+def build(depth: Int): Tree = if (depth == 0) Leaf else Node(build(depth - 1), depth, build(depth - 1))
+def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, v, r) => sum(l) + v + sum(r) }
+mutable i = 0
+mutable total = 0
+while (i < 120) {
+  total = total + sum(build(12))
+  i = i + 1
+}
+println(total)
+"#;
+    let input = write_source("admission_rate", source);
+    for (rate, violated) in [("1", true), ("1000000000000000", false)] {
+        let output = temp_path("admission_rate", "bin");
+        let rate_flag = format!("--gc-alloc-rate-bound={rate}");
+        let built = build(
+            &["--gc=generational", "--gc-log-format=json", &rate_flag],
+            &input,
+            &output,
+        );
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = run_built(&output, &[], Some(std::time::Duration::from_secs(60)));
+        let _ = fs::remove_file(output);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"981360\n", "{stderr}");
+        let mut lines = stderr.lines();
+        let summary = json_gc_summary(lines.next().expect("summary"));
+        assert!(summary["collections"] >= 2, "{stderr}");
+        let event = lines.next();
+        if violated {
+            assert!(summary["assumption_violations"] >= 1, "{stderr}");
+            let event = event.expect("an assumption_violation event");
+            assert!(
+                event.starts_with(
+                    r#"{"collector":"generational","event":"assumption_violation","violations":"#
+                ),
+                "{stderr}"
+            );
+            assert!(summary["assumption_exhaustion_ns"] > 0, "{stderr}");
+        } else {
+            assert_eq!(summary["assumption_violations"], 0, "{stderr}");
+            assert!(event.is_none(), "{stderr}");
+        }
+    }
+    let _ = fs::remove_file(input);
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
 fn windows_generational_emits_a_json_summary() {

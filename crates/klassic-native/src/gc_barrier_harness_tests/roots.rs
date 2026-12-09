@@ -3,7 +3,7 @@
 //! scan and the root load barrier move their referents), and the mark-start
 //! pause only records which cells are live (the marker visits them, and a
 //! cell that loses a reference before that marks it first).
-use super::{H, Src, run};
+use super::{H, Src, run, run_with_geometry};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_director_averages, emit_full_collection, emit_is_old,
     emit_object_identity, emit_promotion_age_cap, emit_scan_budget,
@@ -180,6 +180,60 @@ fn helpers_scale_with_backlog_and_park_when_idle() {
     assert_eq!(output.get("second_late"), 1, "{text}");
     assert_eq!(output.get("on_time"), 0, "{text}");
     assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+}
+
+#[test]
+fn admission_control_reports_live_set_beyond_the_bound() {
+    use crate::gc_codegen::production::HeapGeometry;
+
+    // A page-sized record, allocated in Old and marked: its bytes are the live set the
+    // completed Old page walk measures.
+    // `rate` 1: two collection requests instead, the second measuring
+    // the time to exhaustion since the first phase opened.
+    fn probe(g: &mut NativeCodeGenerator, rate: u64) {
+        let mut h = H::begin(g);
+        rooted_record_of(&mut h, crate::gc_abi::HEAP_PAGE_BYTES, A, A_RAW, MAGIC_A);
+        if rate == 0 {
+            h.mark_start();
+            h.drain_marks();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        } else {
+            h.gc_until(1);
+            h.settle();
+            h.gc_until(2);
+            h.settle();
+        }
+        h.report_counter("violations", Counter::AssumptionViolations);
+        h.report_counter("live_bytes", Counter::AssumptionLiveBytes);
+        h.report_counter("exhaustion_ns", Counter::AssumptionExhaustionNs);
+        h.report("payload", |h| h.load(Src::Root(A), 1));
+    }
+
+    let geometry = |live, rate| {
+        HeapGeometry::default()
+            .with_assumptions(live, rate)
+            .expect("valid assumptions")
+    };
+    // A one-byte live bound: the walk reports the record's bytes.
+    let output = run_with_geometry(probe, 0, geometry(1, 0));
+    let text = output.text();
+    assert!(output.get("violations") >= 1, "{text}");
+    assert!(output.get("live_bytes") > 1, "{text}");
+    assert_eq!(output.get("exhaustion_ns"), 0, "{text}");
+    assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+    // A bound of the whole heap is never exceeded.
+    let output = run_with_geometry(probe, 0, geometry(HeapGeometry::default().heap_bytes, 0));
+    let text = output.text();
+    assert_eq!(output.get("violations"), 0, "{text}");
+    assert_eq!(output.get("live_bytes"), 0, "{text}");
+    // One byte per second: every measured time to exhaustion is too short.
+    let output = run_with_geometry(probe, 1, geometry(0, 1));
+    let text = output.text();
+    assert!(output.get("violations") >= 1, "{text}");
+    assert!(output.get("exhaustion_ns") > 0, "{text}");
+    assert_eq!(output.get("live_bytes"), 0, "{text}");
 }
 
 #[test]

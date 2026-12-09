@@ -476,7 +476,24 @@ fn run_configured(
     verify: bool,
     discard: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, discard, false)
+    run_built(
+        body,
+        arg,
+        worker_thread,
+        verify,
+        discard,
+        false,
+        Default::default(),
+    )
+}
+
+/// `run` with a geometry other than the default (`admission.rs` bounds).
+pub(super) fn run_with_geometry(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    geometry: crate::gc_codegen::production::HeapGeometry,
+) -> Observed {
+    observe(run_built(body, arg, false, false, false, false, geometry))
 }
 
 /// `run_configured` with `--gc-epoch-stress` (`epoch_wrap.rs`) as well.
@@ -486,7 +503,15 @@ fn run_epoch_stressed(
     worker_thread: bool,
     verify: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, false, true)
+    run_built(
+        body,
+        arg,
+        worker_thread,
+        verify,
+        false,
+        true,
+        Default::default(),
+    )
 }
 
 fn run_built(
@@ -496,6 +521,7 @@ fn run_built(
     verify: bool,
     discard: bool,
     epoch_stress: bool,
+    geometry: crate::gc_codegen::production::HeapGeometry,
 ) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
@@ -506,6 +532,7 @@ fn run_built(
     generator.gc_verify = verify;
     generator.gc_discard_retired = discard;
     generator.gc_epoch_stress = epoch_stress;
+    generator.gc_geometry = geometry;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,

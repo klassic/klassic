@@ -22,6 +22,7 @@ use crate::gc_abi::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
+mod admission;
 mod alloc;
 mod bounds;
 mod collect;
@@ -79,6 +80,9 @@ mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;
 
+pub(crate) use admission::{
+    event_delimiters as assumption_event_delimiters, event_fields as assumption_event_fields,
+};
 use offsets::*;
 use runtime::Runtime;
 pub(crate) use stats::{log_delimiters, log_fields};

@@ -101,6 +101,8 @@ pub(crate) struct HeapGeometry {
     /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
     /// idle pages stay committed.
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
+    /// `--gc-live-bound` and `--gc-alloc-rate-bound` (`admission.rs`).
+    pub(crate) assumptions: super::admission::Assumptions,
     /// Largest payload of an object allocated in Old directly: it must fit
     /// the accounted capacity, before the relocation reserve.
     pub(crate) max_large_payload: u64,
@@ -212,6 +214,7 @@ impl HeapGeometry {
             old_trigger_step: old_half / 8,
             hard_max: 0,
             uncommit: None,
+            assumptions: super::admission::Assumptions::default(),
             // A larger object could never be allocated below the reserve.
             max_large_payload: old_half - reserve_bytes - 4096,
             layout: Layout::EMPTY,

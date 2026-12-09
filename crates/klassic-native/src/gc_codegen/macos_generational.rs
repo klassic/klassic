@@ -375,6 +375,26 @@ impl Emitter {
             self.emit_gc_stat_digits();
         }
         self.asm.emit_write_rodata(super::STDERR_FD, end);
+        if self.gc_log_json {
+            // Admission control: one event line when an assumption failed.
+            let (start, end, gate) = production::assumption_event_delimiters();
+            let none = self.asm.new_label();
+            self.asm.load_data_address(Reg::X0, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, gate);
+            self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+            self.asm.emit_write_rodata(super::STDERR_FD, start);
+            for (name, offset) in production::assumption_event_fields() {
+                self.asm
+                    .emit_write_rodata(super::STDERR_FD, name.as_bytes());
+                self.asm.load_data_address(Reg::X0, cell);
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
+                self.emit_gc_stat_digits();
+            }
+            self.asm.emit_write_rodata(super::STDERR_FD, end);
+            self.asm.bind(none);
+        }
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,

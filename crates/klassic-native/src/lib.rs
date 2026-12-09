@@ -66,6 +66,11 @@ pub struct NativeCompilerConfig {
     /// `--gc-uncommit-delay-ms` in nanoseconds: release idle free heap
     /// pages after this long (None: keep them committed).
     pub gc_uncommit_delay_ns: Option<u64>,
+    /// `--gc-live-bound` (0: unset): the live-set bound admission control
+    /// reports violations of (`gc_codegen::production::admission`).
+    pub gc_live_bound: u64,
+    /// `--gc-alloc-rate-bound` in bytes per second (0: unset).
+    pub gc_alloc_rate_bound: u64,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
@@ -41796,6 +41801,31 @@ impl NativeCodeGenerator {
         }
         let label = self.asm.data_label_with_bytes(end);
         self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
+        if self.gc_log_json {
+            // Admission control: one event line when an assumption failed.
+            let (start, end, gate) = gc_codegen::production::assumption_event_delimiters();
+            let none = self.asm.create_text_label();
+            self.asm.mov_data_addr(Reg::Rdi, cell);
+            self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
+            self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, gate);
+            self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);
+            self.asm.jcc_label(Condition::Equal, none);
+            let label = self.asm.data_label_with_bytes(start);
+            self.emit_write_data_raw(self.platform.stderr_fd(), label, start.len());
+            for (name, offset) in gc_codegen::production::assumption_event_fields() {
+                let label = self.asm.data_label_with_bytes(name.as_bytes());
+                self.emit_write_data_raw(self.platform.stderr_fd(), label, name.len());
+                self.asm.mov_data_addr(Reg::Rdi, cell);
+                self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
+                self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, offset);
+                self.asm.mov_imm64(Reg::Rsi, self.platform.stderr_fd());
+                self.asm.mov_imm64(Reg::Rdx, 0);
+                self.asm.call_label(self.print_i64);
+            }
+            let label = self.asm.data_label_with_bytes(end);
+            self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
+            self.asm.bind_text_label(none);
+        }
         if self.gc_pause_samples {
             use gc_codegen::production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,

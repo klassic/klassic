@@ -170,6 +170,14 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: --gc-pause-samples requires a direct --gc=generational build");
         return Err(1);
     }
+    if (command.config.gc_live_bound != 0 || command.config.gc_alloc_rate_bound != 0)
+        && (!build || !command.config.gc_generational || uses_canonical_gc)
+    {
+        eprintln!(
+            "error: --gc-live-bound / --gc-alloc-rate-bound require a direct --gc=generational build"
+        );
+        return Err(1);
+    }
     if command.config.gc_pre_touch
         && (!build || !command.config.gc_generational || uses_canonical_gc)
     {
@@ -328,6 +336,8 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_soft_max: direct_heap_options.soft_max,
                 gc_min_heap: direct_heap_options.min_heap,
                 gc_uncommit_delay_ns: direct_heap_options.uncommit_delay_ns,
+                gc_live_bound: command.config.gc_live_bound,
+                gc_alloc_rate_bound: command.config.gc_alloc_rate_bound,
                 gc_large_pages: command.config.gc_large_pages,
                 gc_poison: command.config.gc_poison,
                 gc_generational: command.config.gc_generational,
@@ -346,6 +356,8 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && !command.config.gc_pause_samples
                     && !command.config.gc_pre_touch
                     && !command.config.gc_epoch_stress
+                    && command.config.gc_live_bound == 0
+                    && command.config.gc_alloc_rate_bound == 0
                     && direct_heap_options == GenerationalBackendConfig::default()
                     && target.backend() == NativeBackend::DirectAarch64,
             };

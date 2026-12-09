@@ -64,7 +64,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::stall::Cause::YoungExhausted
     };
     if l.worker.is_some() {
-        super::director::exhausted(a);
+        super::director::exhausted(a, &l.geo);
     }
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
