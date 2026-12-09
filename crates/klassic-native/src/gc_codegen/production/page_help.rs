@@ -9,7 +9,7 @@
 //! step. Each has its own slot. Under the lock a claimer either takes a
 //! page of either to-space chain that the Cheney scan has not reached,
 //! moving the page's scanned frontier to the published one, or takes up
-//! to 64 KiB of initialized objects from the promoted Old range, moving
+//! to 256 KiB of initialized objects from the promoted Old range, moving
 //! the Old scan frontier past them; then it marks its slot in flight and
 //! scans the range without the lock, forwarding Young referents through
 //! its own copier and healing each slot by CAS against the word it read,
@@ -336,8 +336,11 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.bind_text_label(done);
 }
 
-/// Bytes of promoted objects one Old claim covers at most.
-const OLD_CHUNK: i32 = 64 * 1024;
+/// Bytes of promoted objects one Old claim covers at most. A full
+/// collection's Old range is the live tree, tens of MiB: 256 KiB claims
+/// took about 10% off `latency-stall-burst`'s stall against 64 KiB, and
+/// 16 KiB or 1 MiB were no better.
+const OLD_CHUNK: i32 = 256 * 1024;
 
 /// Holding the lock: claim the ready objects at the front of the promoted
 /// range, [RT_OLD_SCAN, ...), up to `OLD_CHUNK` bytes, and move the
