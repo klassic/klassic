@@ -570,3 +570,17 @@ The pauses above 1 ms in latency-old-pressure are always `max_quantum_ns`, one m
 `latency-stall-burst` still stalls for about 1.1 s per run (see the previous section); its worst pause is about 0.3-2.7 ms, again an assist quantum.
 
 Letting the claims take the page each chain's cursor stands on (when the primary is not paused inside an object there) brought `latency-stall-burst`'s total stall time from about 1.1 s to about 0.8 s per run: the scan chases the copy frontier closely, so that page held most of the unscanned objects and the claimers had been idle.
+
+## Update 2026-12-09: where the remaining 0.8 s of stall goes
+
+With a stalled mutator also claiming bounded 8 KiB ranges, `latency-stall-burst` still stalls for about 0.8 s per run. Temporary timers around each step of the stall loop (not kept) split that time as follows, two runs:
+
+| part of the stall | time per run |
+|---|---:|
+| Cheney quanta of the open relocation phase (including the Old boundary walk) | 480-500 ms |
+| reclamation steps (zeroing the evacuated space) | 115-120 ms |
+| waiting for the collector lock | 75-80 ms |
+| Young mark steps | 10-30 ms |
+| the mutator's own bounded claims | 7-8 ms |
+
+The mutator's claims rarely find a range: the two workers claim first. Roots and the remembered set are each scanned once per phase through their own cursors, so the Cheney time is scanning volume, not repeated passes: each tree node is copied once within Young and once more on promotion. The reclamation share is the from-space payload, forward cells and mark records that must be zeroed before the space serves as to-space again; zeroing a page when it is next bound, instead of before the flip, would take it out of the stall.
