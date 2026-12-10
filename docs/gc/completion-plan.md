@@ -167,8 +167,9 @@ roots.**
   - harness `young_lane_marks_through_remembered_slots`;
   - harness `young_lane_runs_while_an_old_mark_is_active`;
   - source: the existing `native_mutator_acceptance_runs_one_two_and_eight`
-    must show `young_marks_completed>0`, `mark_young_overlaps>0` and
-    `unmarked_copied=0`.
+    must show `young_marks_completed>0`, `mark_young_overlaps>0` (summed
+    over the three runs: on a fast host every Old mark of one run can finish
+    before the next flip) and `unmarked_copied=0`.
 
 1.5 **Route SATB by generation.**
 - `record_previous` keeps one per-thread buffer.

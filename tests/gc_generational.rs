@@ -1643,6 +1643,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
 
     let mut reclaimed_by_helper = 0;
     let mut marked_by_helper = 0;
+    let mut young_overlaps = 0;
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
@@ -1675,10 +1676,9 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["full_collections"] > 0,
             "{mutators} mutators: {stats:?}"
         );
-        assert!(
-            stats["mark_young_overlaps"] > 0,
-            "{mutators} mutators: {stats:?}"
-        );
+        // Whether an Old mark spans a Young flip depends on timing: on a
+        // fast host every mark of a run can finish before the next flip.
+        young_overlaps += stats["mark_young_overlaps"];
         // The Young lane validates cuts that the relocations consume.
         assert!(
             stats["young_marks_completed"] > 0,
@@ -1703,6 +1703,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         marked_by_helper > 0,
         "no referents discovered by the second GC worker"
     );
+    assert!(young_overlaps > 0, "no Old mark spanned a Young flip");
 }
 
 #[cfg(any(
