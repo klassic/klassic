@@ -2897,7 +2897,7 @@ impl TypeChecker {
         self.declare_poly(
             "sqrt".to_string(),
             false,
-            Type::Function(vec![Type::Double], Box::new(Type::Double)),
+            Type::Function(vec![Type::Dynamic], Box::new(Type::Double)),
         );
         self.declare_poly(
             "round".to_string(),

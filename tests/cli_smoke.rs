@@ -6268,6 +6268,47 @@ fn builds_native_executable_for_numeric_helper_side_effects() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn builds_native_executable_for_sqrt_integer_input() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-native-sqrt-int-{unique}.kl"));
+    let output_path = std::env::temp_dir().join(format!("klassic-native-sqrt-int-{unique}"));
+    fs::write(
+        &source_path,
+        "println(sqrt(4))\nprintln(sqrt(9))\nassertResult(2.0)(sqrt(4))\nassertResult(3.0)(sqrt(9))\n",
+    )
+    .expect("source should write");
+
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_string_lossy().as_ref(),
+            "-o",
+            output_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("klassic build should run");
+
+    assert!(build.status.success());
+    assert!(build.stdout.is_empty());
+    assert!(build.stderr.is_empty());
+
+    let run = Command::new(&output_path)
+        .output()
+        .expect("generated executable should run");
+
+    let _ = fs::remove_file(&source_path);
+    let _ = fs::remove_file(&output_path);
+
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "2.0\n3.0\n");
+    assert!(run.stderr.is_empty());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn builds_native_executable_for_static_if_values() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
