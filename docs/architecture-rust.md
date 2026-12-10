@@ -3392,3 +3392,5 @@ The machine-code GC harness now runs every test on Windows x86-64 (PE) as on Lin
 A page claim now reads the finish's flag (acquire) before the open phase and its flags, so a claimer that sees the flag lowered also sees the phase closed; it marks the pass dirty with a release store, and `join` consumes the mark with an acquire load and a CAS, so the rescan sees the claim's copies on AArch64 too. A resumed Cheney pass counts as progress, because it does not rewind chain A and a full pass must follow it.
 
 Delayed uncommit keeps the worker's due time while a region is armed but could not be stamped (the reclamation job or a phase was still open); it used to drop it, so a program that went idle right after a phase kept every page committed.
+
+The Windows worker spawn honors the harness setting that keeps the worker from starting, as the Linux spawn does; without it the real worker and reclamation worker ran beside the harness steps on PE and raced them.

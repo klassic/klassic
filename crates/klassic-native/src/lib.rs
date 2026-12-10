@@ -40723,6 +40723,13 @@ impl NativeCodeGenerator {
         let failed = self.asm.create_text_label();
         let done = self.asm.create_text_label();
         self.asm.bind_text_label(spawn);
+        #[cfg(test)]
+        if self.gc_test.is_some_and(|test| test.no_worker_thread) {
+            // Harness: a worker-build runtime whose worker never starts,
+            // as on Linux (`emit_generational_linux_worker_spawn`).
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm.ret();
+        }
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
