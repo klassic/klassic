@@ -574,3 +574,155 @@ pub(super) fn emit_publish_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::Text
     a.bind_text_label(done);
     a.ret();
 }
+
+/// How long one `idle_assist` call may help: lock holds of at most a time
+/// budget (`pace.rs`) and `pace::STALL_CAP` units each, with the CPU given
+/// away between holds that found nothing to trace.
+const IDLE_NS: i32 = 1_000_000;
+const IDLE_DEADLINE: usize = std::mem::offset_of!(Runtime, idle_rounds);
+pub(super) const IDLE_QUANTA: usize = std::mem::offset_of!(Runtime, idle_quanta);
+pub(super) const IDLE_DRAINED: usize = std::mem::offset_of!(Runtime, idle_drained);
+pub(super) const IDLE_FINISHES: usize = std::mem::offset_of!(Runtime, idle_finishes);
+
+/// `idle_assist`: a mutator about to block in `sleep` helps the active
+/// Old mark, as an allocation does at its watermark (`worker::mark_handoff`),
+/// for at most `IDLE_NS`, and then validates
+/// it if it drained (`mark::try_finish`). An Old mark is otherwise
+/// validated only from an allocation's slow path, so a program that went
+/// to sleep with one still tracing kept its dead Old extents until it
+/// allocated again. Relocation and reclamation stay with the workers.
+/// With V0 = 0 it only validates a mark the workers drained. Returns
+/// V0 = 1 while an Old mark is still active afterwards, so the caller
+/// sleeps in short slices and calls again with V0 = 0; 0 otherwise. Preserves every
+/// other register.
+pub(super) fn emit_idle_assist<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    let g = &l.geo;
+    a.bind_text_label(l.idle_assist);
+    let Some(w) = &l.worker else {
+        a.mov_imm64(R::V0, 0);
+        a.ret();
+        return;
+    };
+    let saved = [
+        R::V1,
+        R::V2,
+        R::V3,
+        R::V6,
+        R::V7,
+        R::V8,
+        R::V9,
+        R::V10,
+        R::V11,
+    ];
+    // Ten words keep the stack as aligned as at the call.
+    a.push_reg(R::V1);
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    load_runtime(a, runtime);
+    a.push_reg(R::V0);
+    a.push_reg(R::V0);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.enter_gate);
+    }
+    let round = a.create_text_label();
+    let finish = a.create_text_label();
+    let out = a.create_text_label();
+    let drained = a.create_text_label();
+    // V0 = 0: only validate a drained mark (kept across the gate).
+    let check_only = a.create_text_label();
+    let deadline = a.create_text_label();
+    a.pop_reg(R::V0);
+    a.pop_reg(R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, check_only);
+    super::pace::monotonic_ns(a);
+    a.add_reg_imm32(R::V0, IDLE_NS);
+    a.jmp_label(deadline);
+    a.bind_text_label(check_only);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(deadline);
+    a.store_ptr_disp32(R::V3, d(IDLE_DEADLINE), R::V0);
+    a.bind_text_label(round);
+    for (flag, idle_when) in [
+        (RT_MARK_ACTIVE, C::Equal),
+        (RT_MARK_DONE, C::NotEqual),
+        (RT_PHASE_OPEN, C::NotEqual),
+        (super::RT_RC_STAGE, C::NotEqual),
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(idle_when, finish);
+    }
+    super::pace::monotonic_ns(a);
+    a.load_ptr_disp32(R::V1, R::V3, d(IDLE_DEADLINE));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, finish);
+    super::pause::begin(a, l);
+    super::worker::lock(a, l);
+    super::pace::arm(a);
+    super::pace::assist_begin(a, l, super::pace::Kind::Mark);
+    // The workers had the lock in between.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, out);
+    copy::bump(a, IDLE_QUANTA, R::V0);
+    let mark_loop = w.mark_loop;
+    super::pace::run(
+        a,
+        RT_BUDGET,
+        Some(super::pace::STALL_CAP),
+        super::pace::CHUNK,
+        |a| a.call_label(mark_loop),
+        drained,
+    );
+    // A hold that left budget unspent waited for another tracer.
+    let waited = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_BUDGET));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, waited);
+    a.jmp_label(out);
+    a.bind_text_label(drained);
+    mark::complete(a, g, &super::lane::OLD);
+    copy::bump(a, IDLE_DRAINED, R::V0);
+    a.bind_text_label(out);
+    super::pace::assist_end(a, l);
+    super::worker::unlock(a, l);
+    super::pause::end(a, l, RT_PAUSE_MAX_QUANTUM);
+    a.jmp_label(round);
+    a.bind_text_label(waited);
+    super::pace::assist_end(a, l);
+    super::worker::unlock(a, l);
+    super::pause::end(a, l, RT_PAUSE_MAX_QUANTUM);
+    a.call_label(w.hooks.relax);
+    a.jmp_label(round);
+    a.bind_text_label(finish);
+    let validated = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, validated);
+    mark::try_finish(a, l, &super::lane::OLD);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, validated);
+    copy::bump(a, IDLE_FINISHES, R::V0);
+    a.bind_text_label(validated);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.leave_gate);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    let inactive = a.create_text_label();
+    a.jcc_label(C::Equal, inactive);
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(inactive);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.pop_reg(R::V1);
+    a.ret();
+}

@@ -9658,12 +9658,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
                 self.emit_fatal_output(b"klassic: sleep expects a non-negative Int\n");
                 self.asm.bind(non_negative);
+                self.asm.push(Reg::X0);
+                self.asm.push(Reg::X1);
+                self.emit_gen_idle_assist(true);
+                self.asm.pop(Reg::X1);
+                self.asm.pop(Reg::X0);
                 self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1); // deadline
                 self.asm.push(Reg::X1);
                 let wait = self.asm.new_label();
                 let done = self.asm.new_label();
                 self.asm.bind(wait);
                 self.emit_gen_mutator_poll();
+                self.emit_gen_idle_assist(false);
                 self.emit_time_now_millis(); // x0 = now
                 self.asm.add_reg_sp_imm(Reg::X1, 0);
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // deadline

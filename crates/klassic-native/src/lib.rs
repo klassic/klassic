@@ -14560,6 +14560,11 @@ impl NativeCodeGenerator {
                 self.emit_runtime_error(span, "sleep expects a non-negative integer index");
                 return Ok(NativeValue::Unit);
             }
+            if self.gc_gen.is_some() {
+                self.asm.mov_imm64(Reg::Rax, millis as u64);
+                self.emit_sleep_rax();
+                return Ok(NativeValue::Unit);
+            }
             if self.is_windows {
                 self.asm.mov_imm64(Reg::Rdi, millis as u64);
                 self.emit_blocking_win_call(self.windows_runtime().win_sleep);
@@ -14591,13 +14596,63 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::GreaterEqual, ok);
         self.emit_runtime_error(span, "sleep expects a non-negative integer index");
         self.asm.bind_text_label(ok);
+        self.emit_sleep_rax();
+        Ok(NativeValue::Unit)
+    }
 
+    /// Sleep for Rax (>= 0) milliseconds. With the generational collector,
+    /// `idle_assist` first helps an active Old mark for up to a millisecond
+    /// (`production::alloc::emit_idle_assist`); while the mark stays active
+    /// each millisecond is a slice of its own, after which the mark is
+    /// validated if the workers drained it: an Old mark is otherwise
+    /// validated only from an allocation. Once no mark is active the rest
+    /// is one sleep.
+    fn emit_sleep_rax(&mut self) {
+        let Some(idle) = self.gc_gen.as_ref().map(|r| r.labels.idle_assist) else {
+            self.emit_sleep_rax_once();
+            return;
+        };
+        let top = self.asm.create_text_label();
+        let rest = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        // [rsp + 8] = the remaining milliseconds, [rsp] = 1 until the first
+        // call has helped the mark, then 0 (each later slice only checks).
+        self.asm.push_reg(Reg::Rax);
+        self.asm.mov_imm64(Reg::Rcx, 1);
+        self.asm.push_reg(Reg::Rcx);
+        self.asm.bind_text_label(top);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rsp);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 8);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, done);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 0);
+        self.asm.mov_imm64(Reg::Rdx, 0);
+        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rdx);
+        self.asm.call_label(idle);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, rest);
+        self.asm.mov_imm64(Reg::Rax, 1);
+        self.emit_sleep_rax_once();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rsp);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 8);
+        self.asm.sub_reg_imm32(Reg::Rax, 1);
+        self.asm.store_ptr_disp32(Reg::Rcx, 8, Reg::Rax);
+        self.asm.jmp_label(top);
+        self.asm.bind_text_label(rest);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rsp);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 8);
+        self.emit_sleep_rax_once();
+        self.asm.bind_text_label(done);
+        self.asm.add_reg_imm32(Reg::Rsp, 16);
+    }
+
+    /// One blocking sleep of Rax (>= 0) milliseconds.
+    fn emit_sleep_rax_once(&mut self) {
         if self.is_windows {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
             self.emit_blocking_win_call(self.windows_runtime().win_sleep);
-            return Ok(NativeValue::Unit);
+            return;
         }
-
         self.asm.mov_imm64(Reg::Rbx, 1000);
         self.asm.cqo();
         self.asm.idiv_reg(Reg::Rbx);
@@ -14616,7 +14671,6 @@ impl NativeCodeGenerator {
             self.emit_blocking_end();
         }
         self.asm.add_reg_imm32(Reg::Rsp, 16);
-        Ok(NativeValue::Unit)
     }
 
     /// `__gc_alloc(size)` returns the heap address of a freshly allocated

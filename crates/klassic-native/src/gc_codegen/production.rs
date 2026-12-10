@@ -288,6 +288,11 @@ pub(crate) struct Labels<T> {
     /// Legacy `gc_alloc` ABI: V7 = payload bytes, V6 = legacy tag ->
     /// V0 = payload address. Clobbers the caller-saved registers.
     pub alloc: T,
+    /// `V0 -> V0`, before a mutator blocks in `sleep`: help the active Old
+    /// mark for a bounded time (V0 != 0) and validate it if it drained;
+    /// V0 = 1 while an Old mark is still active (`alloc::emit_idle_assist`).
+    /// Preserves every other register.
+    pub idle_assist: T,
     /// V0 = frame slot address. Roots the raw address (or null) the slot
     /// holds in a fresh LIFO cell and leaves the cell pointer in the slot.
     /// Preserves every register.
@@ -474,6 +479,7 @@ impl<T: Copy> Labels<T> {
         Self {
             startup: create(),
             alloc,
+            idle_assist: create(),
             root_adopt: create(),
             root_pop: create(),
             root_store: create(),
@@ -715,6 +721,7 @@ pub(crate) fn emit<E: PortableAsm>(
     worker::emit_worker(a, l, data.runtime);
     startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
+    alloc::emit_idle_assist(a, l, data.runtime);
     old_reuse::emit_trim_tail(a, l);
     collect::emit_collect(a, l, stress);
     reclaim::emit_reclaim(a, l);

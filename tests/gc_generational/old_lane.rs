@@ -137,3 +137,35 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
     assert!(gc["remset_remapped"] > 0, "{gc:?}");
 }
+
+/// An Old mark is validated from a mutator: before, only from an
+/// allocation's slow path, so one still tracing when the program went to
+/// sleep stayed unvalidated (its dead extents unoffered) until the next
+/// allocation. `sleep` now helps it first and, while it stays active,
+/// sleeps in one-millisecond slices that validate it once the workers
+/// drained it (`alloc::emit_idle_assist`). The fixture's Old marks take
+/// tens of milliseconds and its sleeps 80.
+#[test]
+fn an_old_mark_active_at_sleep_is_validated_during_the_sleep() {
+    let input = write_source("old_mark_sleep", include_str!("old_mark_sleep.kl"));
+    let executable = temp_path("old_mark_sleep", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(&["--gc-log", "--gc-verify"], &input, &executable);
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n1638400\n");
+    let gc = gc_stats(&stderr);
+    assert!(gc["old_marks_completed"] > 0, "{gc:?}");
+    assert!(gc["idle_old_finishes"] > 0, "{gc:?}");
+    assert!(
+        gc["idle_old_finishes"] <= gc["old_marks_completed"],
+        "{gc:?}"
+    );
+}

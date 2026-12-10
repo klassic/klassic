@@ -159,6 +159,19 @@ impl Emitter {
         }
     }
 
+    /// While `sleep` waits, let the active Old mark use the time: help it
+    /// (`help`) or only validate it once drained
+    /// (`production::alloc::emit_idle_assist`). Clobbers X0.
+    pub(super) fn emit_gen_idle_assist(&mut self, help: bool) {
+        if let Some(runtime) = self.gc_gen.as_ref() {
+            let label = runtime.labels.idle_assist;
+            self.asm.mov_imm64(Reg::X0, u64::from(help));
+            self.asm.push_frame_record();
+            self.asm.branch(label, BranchKind::Link);
+            self.asm.pop_frame_record();
+        }
+    }
+
     pub(super) fn emit_gen_sleep_step(&mut self) {
         if self.gen_thread_spawn().is_some() {
             self.asm.mov_imm64(Reg::X0, 1000);

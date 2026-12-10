@@ -48,3 +48,35 @@ fn termination_waits_for_the_helpers_inflight_batch() {
     assert_eq!(seen.get("valid"), 1, "{}", seen.text());
     assert_eq!(seen.get("drains"), 0, "{}", seen.text());
 }
+
+/// An Old mark that is still tracing when the mutator goes to sleep is
+/// helped and validated before it blocks (`alloc::emit_idle_assist`);
+/// without that call it stays unvalidated until the next allocation.
+#[test]
+fn a_mutator_about_to_sleep_finishes_the_active_old_mark() {
+    fn probe(g: &mut NativeCodeGenerator, idle: u64) {
+        let mut h = H::begin(g);
+        h.mark_start();
+        h.report_counter("active_before", Counter::MarkActive);
+        if idle != 0 {
+            h.g.call_label(h.l.idle_assist);
+        }
+        h.report_counter("active_after", Counter::MarkActive);
+        h.report_counter("cut", Counter::MarkCut);
+        h.report_counter("drained", Counter::IdleOldDrained);
+        h.report_counter("quanta", Counter::IdleOldQuanta);
+    }
+    let control = run(probe, 0, false);
+    let text = control.text();
+    assert_eq!(control.get("active_before"), 1, "{text}");
+    assert_eq!(control.get("cut"), 0, "{text}");
+    assert_eq!(control.get("drained"), 0, "{text}");
+    assert_eq!(control.get("quanta"), 0, "{text}");
+    let idle = run(probe, 1, false);
+    let text = idle.text();
+    assert_eq!(idle.get("active_before"), 1, "{text}");
+    assert_eq!(idle.get("active_after"), 0, "{text}");
+    assert!(idle.get("quanta") >= 1, "{text}");
+    // Validated and its weak sweep done: `mark::CUT_SWEPT`.
+    assert_eq!(idle.get("cut"), 2, "{text}");
+}

@@ -1,0 +1,17 @@
+enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }
+def bushy(d: Int, seed: Int): Tree = if (d <= 0) Leaf(seed) else Branch(bushy(d - 1, seed + 1), bushy(d - 1, seed + 2))
+val keep = bushy(16, 1)
+mutable round = 0
+mutable acc = 0
+while (round < 12) {
+  mutable i = 0
+  while (i < 400) {
+    acc += total(bushy(6, i)) - total(bushy(6, i))
+    i += 1
+  }
+  sleep(80)
+  round += 1
+}
+println(acc)
+println(total(keep))
