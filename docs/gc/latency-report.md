@@ -205,9 +205,34 @@ its workers run beside the mutator, and its resident size is set by the
 heap it reserves (192 MiB by default; `--gc-min-heap` and the uncommit
 delay return idle pages).
 
+## Hosted runners (2026-12-10, `e5bf54f`)
+
+The `gc-performance` CI job (`workflow_dispatch` with `gc_performance`)
+runs `hosted-gc-report.py` without `--matrix`: `mark-young-overlap.kl` with
+60 times the churn (five mutators and a writer thread over a 262,143-node
+Old tree, default 192 MiB heap), repeated until 10,000 global stops after
+warmup. These are shared runners, so they show trend, not the section 11
+reference figures. Apple Silicon figures come only from here (owner
+decision 2).
+
+| Runner | CPUs | Runs | Stops | Stop p50 / p99 / p99.9 / max | Time to safepoint p99.9 / max | Max stall |
+|---|---:|---:|---:|---|---|---:|
+| Linux x86-64 (ubuntu-latest) | 4 | 1 | 11,073 | 2.5 / 15.0 / 22.8 / 137 us | 127 us / 1.9 ms | 59 ms |
+| Windows x86-64 (windows-latest) | 4 | 2 | 18,490 | 2.0 / 9.9 / 23.5 / 43.9 us | 107 us / 0.21 ms | 121-170 ms |
+| Apple Silicon (macos-latest) | 3 | 1 | 13,594 | 1.3 / 8.7 / 24.3 / 428 us | 235 us / 10.0 ms | 99 ms |
+
+Every runner meets p99.9 <= 1 ms for the global stop. The tails are time to
+safepoint (macOS: six managed threads on three CPUs) and allocation stalls,
+which this workload provokes on purpose (about 1,900-2,600 a run; Step 8c
+treats them). One earlier dispatch of the same commit range failed on
+Windows when `global-pause-samples.py` found the pause samples incomplete in
+the first run; the message did not say which count disagreed, so it now
+names `global_stops`, the pause events read and the dropped samples. The
+repeat dispatch passed on all three runners.
+
 ## Not covered yet
 
-- The reference-host run (owner decision 2) and the hosted runners.
+- The reference-host run (owner decision 2). The hosted runners are above.
 - MMU curves and per-mutator time stopped (stop + park + stall + assist)
   are measured on the container in `pause-bound-argument.md` 8.4
   (`step8c.py`, `mmu.py`); the development-host repeat is open.
