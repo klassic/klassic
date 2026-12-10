@@ -4,9 +4,8 @@
 > history. Its counts ("0 of G01-G15 met", "no latency measured", "the
 > default collector remains the default") are no longer true: the
 > generational collector is the default on all three direct targets, and
-> the current per-row status is `docs/gc/g01-g15-status.md`. Open work is
-> listed in `docs/gc/completion-plan.md` (Step 9) and
-> `HANDOFF-PARALLEL-MUTATORS.md`.
+> the current per-row status is `docs/gc/g01-g15-status.md`. What is done
+> and what is not met is in `docs/gc/completion-report.md`.
 
 Written 2026-10-23 for Codex. **Already merged into `main` and pushed**:
 `origin/main` = `5c17545` (fast-forward from `9346bff`). The working branch

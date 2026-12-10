@@ -6,8 +6,8 @@ The target is the complete G01-G15 contract in
 Current state (2026-12-10): the generational collector is the default on
 the direct Linux x86-64, Windows x86-64 and Apple Silicon paths. The
 authoritative per-row status is [g01-g15-status.md](g01-g15-status.md)
-(11 rows met, 4 partial, 0 open); the remaining steps are in
-[completion-plan.md](completion-plan.md). Everything below this paragraph
+(15 rows met, 0 partial, 0 open, 2026-12-10); the section 12 report,
+with what is not met, is [completion-report.md](completion-report.md). Everything below this paragraph
 is a dated log: its test counts, inventory totals, "no capability is
 complete" statements and implementation gaps are snapshots of the day they
 were written, not assertions about the current tree.

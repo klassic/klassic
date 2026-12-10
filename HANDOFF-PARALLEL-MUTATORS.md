@@ -1,5 +1,9 @@
 # Claude Code handoff: Generational ZGC (2026-12-08 JST)
 
+> **Superseded (2026-12-10).** Kept as history. The current per-row
+> status is `docs/gc/g01-g15-status.md` (15 of 15 met) and the section 12
+> report, with what is not met, is `docs/gc/completion-report.md`.
+
 Start from `main` after the merge of `gc/generational-pause-latency`.
 The runtime described here is commit `56ecc2796cd4870c544f13f6671fd421ed87b88b`.
 Read [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md), the

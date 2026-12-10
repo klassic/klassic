@@ -12,6 +12,10 @@ and Apple Silicon builds (`docs/gc/production-integration-plan.md`,
 work under `gc_codegen/` and `runtime/gc/` that no ordinary program reaches
 does not count here (see `capabilities.md` for that inventory).
 
+All fifteen rows are met as of 2026-12-10. The section 12 report, with
+the latency qualification that is still open, is
+[completion-report.md](completion-report.md).
+
 | ID | Capability | Status | Implementation path | Evidence | Gap |
 |---|---|---|---|---|---|
 | G01 | Young/Old, age, promotion | met | Two Young semispaces and two Old halves. Copies carry ages 1 to 4, and each Young flip chooses the promotion age from the survivors of the phase before it (step 5.1, `collect::choose_promotion_age`): a source at or above it, or one whose copy finds the to-space reserve used, is promoted. The direct allocator assigns IDs from per-mutator batches. Young and Old copies preserve the ID through forwarding. | `tenuring_age_follows_survival_rate`, `generational_promotes_long_lived_data`, `object_identity_survives_young_relocation_promotion_and_full_collection`, `aarch64_object_identity_survives_young_relocation_promotion_and_full_collection` | Contract evidence met on ELF, PE and Mach-O: the identity workload covers a Young-only relocation, a promotion and a full collection that moves both a one-page record and a three-page Old record (step 6.2). It runs in the machine-code harness, which builds an ELF on Linux and a PE on Windows, and in a Mach-O harness (`macos_identity_harness.rs`) that Apple Silicon runs natively and `tools/run-macho-aarch64.py` runs elsewhere. Object identity is a runtime-internal property: the language has no identity primitive, so no Klassic program observes it. |
