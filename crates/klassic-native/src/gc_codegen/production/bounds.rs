@@ -41,6 +41,7 @@ impl HeapGeometry {
                 uncommit_delay_ns: config.gc_uncommit_delay_ns,
             })?
             .with_assumptions(config.gc_live_bound, config.gc_alloc_rate_bound)
+            .map(|g| g.with_survival_bound(config.gc_survival_rate_bound))
     }
 
     /// Apply `bounds`, or explain which combination is invalid: the soft

@@ -238,6 +238,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_FULL_COLLECTIONS), R::V0);
     a.jmp_label(decided);
     a.bind_text_label(young_only);
+    super::admission::survived(a, g);
     choose_promotion_age(a, g);
     if l.worker.is_some() {
         super::mark::after_young_flip(a, g, &super::lane::OLD);

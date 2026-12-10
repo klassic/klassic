@@ -365,7 +365,8 @@ fn admission_bounds_require_a_direct_generational_build() {
         let stderr = build_failure_stderr("admission_mode", flags, "1\n");
         assert!(
             stderr.contains(
-                "--gc-live-bound / --gc-alloc-rate-bound require a direct --gc=generational build"
+                "--gc-live-bound / --gc-alloc-rate-bound / --gc-survival-rate-bound require a \
+                 direct --gc=generational build"
             ),
             "{stderr}"
         );
@@ -451,6 +452,87 @@ println(total)
         }
     }
     let _ = fs::remove_file(input);
+}
+
+/// Step 8c: `--gc-survival-rate-bound` bounds what Young cycles copy per
+/// second rather than what the program allocates. A tree churn allocates
+/// fast but its trees die young; a growing chain keeps everything it
+/// allocates. With S = 1 both report their measured survival rate, and
+/// the chain's is several times the churn's although the churn allocates
+/// faster. With an unreachable S neither reports anything.
+#[test]
+fn admission_control_reports_a_survival_rate_beyond_the_bound() {
+    let churn = r#"enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+def build(depth: Int): Tree = if (depth == 0) Leaf else Node(build(depth - 1), depth, build(depth - 1))
+def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, v, r) => sum(l) + v + sum(r) }
+mutable i = 0
+mutable total = 0
+while (i < 400) {
+  total = total + sum(build(12))
+  i = i + 1
+}
+println(total)
+"#;
+    let chain = r#"enum Chain { case End; case Link(value: Int, next: Chain) }
+def head(c: Chain): Int = c match { case End => 0; case Link(v, _) => v }
+mutable c: Chain = End
+mutable i = 0
+while (i < 700000) {
+  c = Link(i, c)
+  i = i + 1
+}
+println(head(c))
+"#;
+    let run = |tag: &str, source: &str, bound: &str, stdout: &str| {
+        let input = write_source(tag, source);
+        let output = temp_path(tag, "bin");
+        let bound = format!("--gc-survival-rate-bound={bound}");
+        let built = build(
+            &[
+                "--gc=generational",
+                "--gc-log-format=json",
+                "--gc-hard-max=268435456",
+                &bound,
+            ],
+            &input,
+            &output,
+        );
+        let _ = fs::remove_file(input);
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = run_built(&output, &[], Some(std::time::Duration::from_secs(60)));
+        let _ = fs::remove_file(output);
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "{stderr}");
+        let summary: std::collections::HashMap<String, u64> =
+            json_gc_summary(stderr.lines().next().expect("summary"))
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect();
+        assert!(summary["collections"] >= 2, "{stderr}");
+        (summary, stderr)
+    };
+    let (churned, text) = run("survival_churn", churn, "1", "3271200\n");
+    assert!(churned["assumption_violations"] >= 1, "{text}");
+    assert!(text.contains(r#""event":"assumption_violation""#), "{text}");
+    let (kept, text) = run("survival_chain", chain, "1", "699999\n");
+    assert!(kept["assumption_violations"] >= 1, "{text}");
+    assert!(
+        kept["assumption_survival_rate"] > 3 * churned["assumption_survival_rate"],
+        "chain {kept:?}\nchurn {churned:?}"
+    );
+    for (tag, source, stdout) in [
+        ("survival_churn_ok", churn, "3271200\n"),
+        ("survival_chain_ok", chain, "699999\n"),
+    ] {
+        let (summary, text) = run(tag, source, "1000000000000000", stdout);
+        assert_eq!(summary["assumption_violations"], 0, "{text}");
+        assert_eq!(summary["assumption_survival_rate"], 0, "{text}");
+    }
 }
 
 /// Step 8b, hole 4.1: the granules a flip moves are marked before its

@@ -19,13 +19,20 @@
 //!   survivors, not a fixed half, so a room fixed at build time would
 //!   under-report a rate up to twice R.)
 //!
+//! - Survival rate: at each Young-only flip, the bytes the completed phase
+//!   copied out of Young, divided by the time the mutators took to fill
+//!   the semispace they came from. More than S bytes per second
+//!   (`--gc-survival-rate-bound`) is a violation. This bounds what Young
+//!   cycles must copy, where R bounds total allocation.
+//!
 //! L must leave half of an Old semispace free (heap headroom H): a larger
 //! L is rejected at build time, since a live set beyond that half stalls
 //! the mutators whatever the rate (Step 8c measurements).
 //!
 //! `--gc-log` reports `assumption_violations`, the largest live set over L
 //! (`assumption_live_bytes`) and the shortest interval under R's
-//! (`assumption_exhaustion_ns`); the JSON log adds an
+//! (`assumption_exhaustion_ns`), the largest survival rate over S
+//! (`assumption_survival_rate`); the JSON log adds an
 //! `assumption_violation` event when any was seen.
 use super::{HeapGeometry, Runtime, copy::bump, d};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -38,6 +45,9 @@ pub(crate) struct Assumptions {
     pub(crate) live_bytes: u64,
     /// The allocation-rate bound R in bytes per second.
     pub(crate) alloc_rate: u64,
+    /// The survival-rate bound S: Young bytes per second of allocation
+    /// time that survive their first relocation.
+    pub(crate) survival_rate: u64,
 }
 
 impl HeapGeometry {
@@ -76,8 +86,15 @@ impl HeapGeometry {
         self.assumptions = Assumptions {
             live_bytes,
             alloc_rate,
+            ..self.assumptions
         };
         Ok(self)
+    }
+
+    /// Record the survival-rate bound S (zero: unset).
+    pub(crate) fn with_survival_bound(mut self, survival_rate: u64) -> Self {
+        self.assumptions.survival_rate = survival_rate;
+        self
     }
 }
 
@@ -85,6 +102,9 @@ pub(super) const VIOLATIONS: usize = offset_of!(Runtime, assumption_violations);
 pub(super) const LIVE: usize = offset_of!(Runtime, assumption_live_bytes);
 pub(super) const EXHAUSTION: usize = offset_of!(Runtime, assumption_exhaustion_ns);
 pub(super) const WALK_LIVE: usize = offset_of!(Runtime, assumption_walk_live);
+pub(super) const SURVIVAL: usize = offset_of!(Runtime, assumption_survival_rate);
+const INTERVAL: usize = offset_of!(Runtime, assumption_interval);
+const PREVIOUS_INTERVAL: usize = offset_of!(Runtime, assumption_previous_interval);
 
 /// The walk reached a page whose header summary is current: V1 holds the
 /// summary entry, whose low half is the page's marked bytes. Preserves
@@ -146,6 +166,13 @@ pub(super) fn full_collected<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// More than R bytes per second is a violation: bytes * 10^9 > R * V0.
 /// The requester closed its own page before requesting. Clobbers V0-V2.
 pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.assumptions.survival_rate != 0 {
+        // The semispace the coming flip evacuates filled in V0; the one
+        // whose survivors that flip counts filled in the previous interval.
+        a.load_ptr_disp32(R::V1, R::V3, d(INTERVAL));
+        a.store_ptr_disp32(R::V3, d(PREVIOUS_INTERVAL), R::V1);
+        a.store_ptr_disp32(R::V3, d(INTERVAL), R::V0);
+    }
     if g.assumptions.alloc_rate == 0 {
         return;
     }
@@ -184,12 +211,51 @@ pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(done);
 }
 
+/// A Young-only flip (mutators stopped), before the survivor counts are
+/// cleared: the phase that just completed copied S1-S4 bytes out of the
+/// semispace the mutators filled in the previous measured interval
+/// (`exhausted`). Its survival rate, bytes * 10^9 / interval, above S is a
+/// violation; the largest such rate is kept. This bounds what a Young
+/// cycle must copy per second, which is what its pause and stall cost
+/// depend on, where R bounds total allocation and so also rejects fast
+/// programs whose objects die young. Clobbers V0-V2.
+pub(super) fn survived<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.assumptions.survival_rate == 0 {
+        return;
+    }
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(PREVIOUS_INTERVAL));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_SURVIVED));
+    for age in 1..4 {
+        a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_SURVIVED + 8 * age));
+        a.add_reg_reg(R::V0, R::V2);
+    }
+    // At most a Young semispace (1 GiB) times 10^9: fits 64 bits.
+    a.mov_imm64(R::V1, 1_000_000_000);
+    a.mul_unsigned_wide(R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(PREVIOUS_INTERVAL));
+    a.div_unsigned(R::V1);
+    a.mov_imm64(R::V1, g.assumptions.survival_rate);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, done);
+    a.jcc_label(C::Equal, done);
+    bump(a, VIOLATIONS, R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(SURVIVAL));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.store_ptr_disp32(R::V3, d(SURVIVAL), R::V0);
+    a.bind_text_label(done);
+}
+
 /// The fields of the JSON `assumption_violation` event, after its start.
 pub(crate) fn event_fields() -> impl Iterator<Item = (String, i32)> {
     [
         ("violations", VIOLATIONS),
         ("live_bytes", LIVE),
         ("exhaustion_ns", EXHAUSTION),
+        ("survival_rate", SURVIVAL),
     ]
     .into_iter()
     .map(|(name, offset)| (format!(",\"{name}\":"), d(offset)))

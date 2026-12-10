@@ -587,6 +587,11 @@ pub(super) struct Runtime {
     pub(super) assumption_live_bytes: u64,
     pub(super) assumption_exhaustion_ns: u64,
     pub(super) assumption_walk_live: u64,
+    /// The largest Young survival rate (bytes/s) over the bound S.
+    pub(super) assumption_survival_rate: u64,
+    /// The last two times to exhaustion (`admission::exhausted`).
+    pub(super) assumption_interval: u64,
+    pub(super) assumption_previous_interval: u64,
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.

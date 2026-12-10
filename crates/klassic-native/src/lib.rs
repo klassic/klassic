@@ -71,6 +71,8 @@ pub struct NativeCompilerConfig {
     pub gc_live_bound: u64,
     /// `--gc-alloc-rate-bound` in bytes per second (0: unset).
     pub gc_alloc_rate_bound: u64,
+    /// `--gc-survival-rate-bound` in bytes per second (0: unset).
+    pub gc_survival_rate_bound: u64,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any

@@ -94,6 +94,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("assumption_violations", super::admission::VIOLATIONS),
         ("assumption_live_bytes", super::admission::LIVE),
         ("assumption_exhaustion_ns", super::admission::EXHAUSTION),
+        ("assumption_survival_rate", super::admission::SURVIVAL),
         ("reclaim_worker_started", reclaim::WORKER_ALIVE),
         ("reclaim_worker_pages", reclaim::WORKER_PAGES),
         ("young_bind_zeroed_bytes", reclaim::BIND_ZEROED),

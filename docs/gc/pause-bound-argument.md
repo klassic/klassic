@@ -296,20 +296,29 @@ mutators assist almost continuously.
   - each completed Old page walk and each full collection compares the
     live set with L;
   - each time to exhaustion compares the Young bytes the mutators
-    allocated since the flip with R times that time.
+    allocated since the flip with R times that time;
+  - each Young-only flip compares the bytes the completed phase copied
+    out of Young (all ages) with S times the time the mutators took to
+    fill the semispace they came from (`--gc-survival-rate-bound`,
+    `admission::survived`); the largest rate above S is
+    `assumption_survival_rate`.
 
   A violation counts in `assumption_violations` and adds an
   `assumption_violation` JSON event. Tests:
   `admission_control_reports_live_set_beyond_the_bound`,
   `admission_control_reports_an_allocation_rate_beyond_the_bound`,
+  `admission_control_reports_a_survival_rate_beyond_the_bound`,
   `admission_bounds_require_a_direct_generational_build`.
 
 ### 8.3 Informal argument
 
 A Young cycle relocates the survivors of one semispace while the
 mutators fill the next. It finishes before exhaustion when its copying
-throughput exceeds the survival rate times R; the director moves the
-assists to the opening when it does not. An Old cycle marks L bytes and
+throughput exceeds the bytes that survive per second of allocation, which
+is the survival fraction times R, and which S bounds directly; the
+director moves the assists to the opening when it does not. Stating S
+instead of R admits programs that allocate fast but whose objects die
+young, which R alone reports although they meet the claim. An Old cycle marks L bytes and
 must finish before promotions fill the headroom H. With H at least L,
 the promotions of a cycle have the room of a whole live set. Beyond
 that, as l18 and h32-l15 show, Old cycles cannot keep up and full
@@ -360,9 +369,37 @@ Reading the table:
   because their survival rate is low. R bounds total allocation, which
   is stricter than needed for low-survival programs.
 
+### 8.4.1 Survival rates
+
+The same matrix with `--survival-bound 1` (`step8c.py`, 2 runs per cell)
+reports each cell's largest measured Young survival rate next to its
+allocation rate and its whole-run MMU at 10 ms. Container figures.
+
+| Cell | Allocation (MB/s) | Largest survival rate (MB/s) | MMU 10 ms, whole run | Stall total |
+|---|---|---|---|---|
+| base | 1720-1973 | 228-250 | 0.91-0.97 | 0 |
+| l10 | 2129-2144 | 34-35 | 0.98-0.99 | 0 |
+| l16 | 1059-1120 | 94-190 | 0.43-0.53 | 0-0.1 ms |
+| l17 | 570-587 | 59-83 | 0.31-0.39 | 1.9-6.5 ms |
+| l18 | 163-168 | 193-202 | 0 | 3.0 s |
+| h32-l15 | 174-183 | 177-192 | 0 | 2.4-2.5 s |
+| m1 | 1725-1731 | 245-246 | 0.32-0.46 | 0 |
+| m8 | 2006-2147 | 279-280 | 0.93-0.98 | 0 |
+| enum | 559-610 | 77-85 | 0.67-0.80 | 0 |
+
+The largest rate is taken over every flip, the startup build of the held
+tree included, where everything survives; that is why it is about the
+same in most cells. With S = 300 MB/s no cell within H reports a
+violation, where R = 1 GB/s reported every fast cell (base, l10, m1, m8)
+although they meet the claim. l18 and h32-l15 survive at a similar rate
+but fail through the live set, which L reports; S does not replace L.
+The whole-run MMU of l16, l17 and m1 is low because of the startup build
+(8.4 gives the steady figures).
+
 ### 8.5 Status
 
 The claim, the mechanisms and admission control are in place, and the
 measurements above support the claim on the container within H. Still
-to do: repeat them on the development host, and give an R that depends
-on the survival rate rather than total allocation.
+to do: repeat them on the development host. The survival-rate bound S
+(8.4.1) is the rate assumption that depends on survival rather than total
+allocation; R remains available for programs that state it.

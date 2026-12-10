@@ -7,8 +7,12 @@ R, runs each a few times, and prints one JSON object per cell: the worst
 per-mutator MMU over the windows (from `mmu.py`, stalls and assists
 included), the stall and assist totals and maxima, and the admission
 counters, so cells beyond L or R can be seen to report violations.
+`--survival-bound S` also states the survival-rate bound S
+(`--gc-survival-rate-bound`); with S = 1 each cell reports its largest
+measured Young survival rate as `survival_mbs`.
 
     step8c.py path/to/klassic [--runs 3] [--rounds 300000] [--out DIR]
+              [--survival-bound S]
 """
 
 import argparse
@@ -52,7 +56,7 @@ RATE_BOUNDS = [1_000_000_000]
 WINDOWS = [1, 2, 5, 10, 20, 50, 100, 200]
 
 
-def run(compiler, cell, rounds, rate, directory, name, runs):
+def run(compiler, cell, rounds, rate, directory, name, runs, survival=None):
     source, expected = report.matrix_program(cell, rounds)
     cell = dict(cell)
     src = directory / f"{name}.kl"
@@ -61,6 +65,8 @@ def run(compiler, cell, rounds, rate, directory, name, runs):
     flags = ["--gc=generational", "--gc-log-format=json", "--gc-pause-samples",
              f"--gc-hard-max={cell['heap']}", f"--gc-live-bound={cell.get('live_bound', LIVE_BOUND)}",
              f"--gc-alloc-rate-bound={rate}"]
+    if survival:
+        flags.append(f"--gc-survival-rate-bound={survival}")
     subprocess.run([compiler, *flags, "build", str(src), "-o", str(binary)],
                    check=True, capture_output=True)
     rows = []
@@ -93,6 +99,7 @@ def run(compiler, cell, rounds, rate, directory, name, runs):
             "live_mib": round(summary["assumption_live_bytes"] / MIB, 1),
             "exhaustion_ms": round(summary["assumption_exhaustion_ns"] / 1e6, 2),
             "rate_mbs": round(summary["allocated_bytes"] / max(last - first, 1) * 1e3),
+            "survival_mbs": round(summary.get("assumption_survival_rate", 0) / 1e6),
             "dropped": {k: v for k, v in summary.items()
                         if k.endswith("_samples_dropped") and v},
         })
@@ -107,6 +114,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=300_000)
     parser.add_argument("--cells", help="comma-separated cell names")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--survival-bound", type=int)
     args = parser.parse_args()
     wanted = set(args.cells.split(",")) if args.cells else None
     directory = args.out or Path(tempfile.mkdtemp(prefix="step8c-"))
@@ -118,7 +126,7 @@ def main():
         cell = dict(report.MATRIX_BASE, **overrides)
         for rate in RATE_BOUNDS:
             rows = run(args.compiler, cell, args.rounds * factor, rate, directory, name,
-                       args.runs)
+                       args.runs, args.survival_bound)
             print(json.dumps({"cell": name, "rate_bound": rate, "runs": rows}), flush=True)
 
 
