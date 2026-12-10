@@ -1037,3 +1037,7 @@ mod attach_harness;
 #[cfg(test)]
 #[path = "macos_identity_harness.rs"]
 mod identity_harness;
+
+#[cfg(test)]
+#[path = "macos_weak_harness.rs"]
+mod weak_harness;

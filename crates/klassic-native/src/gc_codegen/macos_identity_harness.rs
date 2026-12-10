@@ -6,8 +6,10 @@
 //! three-page Old record keeps its identity across the full collection
 //! that moves it as a multi-page object. Apple Silicon runs the image
 //! itself; elsewhere `tools/run-macho-aarch64.py` runs it when a Python
-//! with unicorn is available.
+//! with unicorn is available. The shared test helpers are emitted through
+//! `FlagAsm`, the adapter the runtime itself is emitted through.
 use super::super::{Cond, Emitter, Reg};
+use super::FlagAsm;
 use super::attach_harness::{call, report, run_image, runtime};
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
@@ -15,7 +17,7 @@ use crate::gc_codegen::production::test_support::{
     emit_object_identity, emit_promotion_age_cap, harness_labels,
 };
 
-const MAGIC: u64 = 0x5eed_0101;
+pub(super) const MAGIC: u64 = 0x5eed_0101;
 /// Root cells on the stack, relative to sp: two small records and a
 /// three-page one.
 const CELL_A: u32 = 0;
@@ -38,11 +40,11 @@ const LARGE_PAYLOAD: u32 = 96;
 const FULL_COLLECTIONS: u32 = 104;
 const WORDS: usize = 14;
 
-type Labels = HarnessLabels<super::super::Label>;
+pub(super) type Labels = HarnessLabels<super::super::Label>;
 
 /// Allocate a record of `bytes` payload bytes, store `MAGIC` in its second
 /// word and root it in the cell at `sp + cell`.
-fn rooted_record(e: &mut Emitter, l: &Labels, bytes: u64, cell: u32) {
+pub(super) fn rooted_record(e: &mut Emitter, l: &Labels, bytes: u64, cell: u32) {
     runtime(e, Reg::X3);
     e.asm.mov_imm64(Reg::X5, bytes); // V7: payload bytes
     e.asm.mov_imm64(Reg::X4, 2); // V6: record
@@ -57,26 +59,26 @@ fn rooted_record(e: &mut Emitter, l: &Labels, bytes: u64, cell: u32) {
 }
 
 /// X0 = the current address of the object rooted at `sp + cell`.
-fn load(e: &mut Emitter, l: &Labels, cell: u32) {
+pub(super) fn load(e: &mut Emitter, l: &Labels, cell: u32) {
     runtime(e, Reg::X3);
     e.asm.add_reg_sp_imm(Reg::X0, cell);
     e.asm.ldr_imm(Reg::X0, Reg::X0, 0);
     call(e, l.root_load);
 }
 
-fn save(e: &mut Emitter, words: super::super::DataLabel, at: u32) {
+pub(super) fn save(e: &mut Emitter, words: super::super::DataLabel, at: u32) {
     e.asm.load_data_address(Reg::X1, words);
     e.asm.str_imm(Reg::X0, Reg::X1, at);
 }
 
 fn save_identity(e: &mut Emitter, l: &Labels, words: super::super::DataLabel, cell: u32, at: u32) {
     load(e, l, cell);
-    emit_object_identity(&mut e.asm);
+    emit_object_identity(&mut FlagAsm(&mut e.asm));
     save(e, words, at);
 }
 
 /// Small allocations until the relocation phase has finished.
-fn settle(e: &mut Emitter, l: &Labels) {
+pub(super) fn settle(e: &mut Emitter, l: &Labels) {
     let top = e.asm.new_label();
     e.asm.bind(top);
     runtime(e, Reg::X3);
@@ -91,7 +93,7 @@ fn settle(e: &mut Emitter, l: &Labels) {
 }
 
 /// Report `name=1` when the words at `a` and `b` compare by `cond`.
-fn compare(
+pub(super) fn compare(
     e: &mut Emitter,
     words: super::super::DataLabel,
     name: &str,
@@ -108,7 +110,13 @@ fn compare(
 }
 
 /// Report `name=1` when the word at `a` equals `value`.
-fn equals(e: &mut Emitter, words: super::super::DataLabel, name: &str, a: u32, value: u64) {
+pub(super) fn equals(
+    e: &mut Emitter,
+    words: super::super::DataLabel,
+    name: &str,
+    a: u32,
+    value: u64,
+) {
     e.asm.load_data_address(Reg::X2, words);
     e.asm.ldr_imm(Reg::X0, Reg::X2, a);
     e.asm.mov_imm64(Reg::X1, value);
@@ -123,7 +131,7 @@ fn probe(e: &mut Emitter) {
     let words = e.asm.reserve_data_cells(WORDS);
     // Promote at the second flip, as the ELF/PE identity test does.
     runtime(e, Reg::X3);
-    emit_promotion_age_cap(&mut e.asm, 1);
+    emit_promotion_age_cap(&mut FlagAsm(&mut e.asm), 1);
     e.asm.sub_sp_imm(32);
     rooted_record(e, &l, 16, CELL_A);
     rooted_record(e, &l, 16, CELL_B);
@@ -136,22 +144,22 @@ fn probe(e: &mut Emitter) {
     save(e, words, LARGE_ADDRESS);
 
     runtime(e, Reg::X3);
-    emit_collection(&mut e.asm, &l);
+    emit_collection(&mut FlagAsm(&mut e.asm), &l);
     save_identity(e, &l, words, CELL_A, YOUNG_COPY);
     settle(e, &l);
     runtime(e, Reg::X3);
-    emit_collection(&mut e.asm, &l);
+    emit_collection(&mut FlagAsm(&mut e.asm), &l);
     settle(e, &l);
     save_identity(e, &l, words, CELL_A, PROMOTED_COPY);
     load(e, &l, CELL_A);
     runtime(e, Reg::X3);
-    emit_is_old(&mut e.asm);
+    emit_is_old(&mut FlagAsm(&mut e.asm));
     save(e, words, PROMOTED);
     load(e, &l, CELL_A);
     save(e, words, PROMOTED_ADDRESS);
 
     runtime(e, Reg::X3);
-    emit_full_collection(&mut e.asm, &l);
+    emit_full_collection(&mut FlagAsm(&mut e.asm), &l);
     settle(e, &l);
     runtime(e, Reg::X3);
     e.asm.ldr_imm(
