@@ -415,3 +415,82 @@ fn a_pin_after_selection_holds_the_canonical_destination() {
     assert_eq!(output.get("held_end"), 0, "{text}");
     assert_eq!(output.get("unmarked"), 0, "{text}");
 }
+
+const YOUNG_REF: u32 = 30;
+const SOURCE_WORD: u32 = 31;
+
+/// The three-page layout of `probe`, plus a Young record created after
+/// the selecting flip whose field names the first source. At the flip
+/// that opens the sparse set together with the Young relocation, the
+/// record's to-space copy is claimed by the second worker's page claimer
+/// (no collector lock), which must copy the source out of its page and
+/// heal the field before the primary's pass runs.
+fn claimer_probe(g: &mut NativeCodeGenerator, _: u64) {
+    let mut h = H::begin(g);
+    h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+    h.root(HOLDER);
+    for i in 0..SOURCES {
+        h.alloc(2, 16, FIRST_SOURCE + i);
+        h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
+        h.root(FIRST_SOURCE + i);
+        h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER + i);
+        h.root(FIRST_FILLER + i);
+    }
+    collect(&mut h);
+    collect(&mut h);
+    for i in 0..SOURCES {
+        h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
+    }
+    for _ in 0..2 * SOURCES {
+        h.pop_root();
+    }
+    h.alloc(2, PAGE, BOUNDARY);
+    h.root(BOUNDARY);
+    h.report("before", |h| h.load_barriered(Src::Root(HOLDER), 0));
+    h.mark_start();
+    h.drain_marks();
+    collect(&mut h);
+    h.report_counter("candidate", Counter::OldCandidatePage);
+    h.alloc(2, 16, YOUNG_REF);
+    h.root(YOUNG_REF);
+    h.load_barriered(Src::Root(HOLDER), 0);
+    h.g.store_rbp_slot(super::slot_offset(SOURCE_WORD), R::V0);
+    h.store(Src::Root(YOUNG_REF), 0, Src::Raw(SOURCE_WORD), true);
+    emit_collection(h.g, &h.l);
+    h.report_counter("limit_open", Counter::SparseLimit);
+    // The barrier copies the record into a to-space page it leaves
+    // unscanned; the claimer then scans that page.
+    h.value(Src::Root(YOUNG_REF));
+    h.report("claimed", |h| h.g.call_label(h.l.page_help));
+    h.report_counter("sparse_helps", Counter::SparsePageHelps);
+    h.report("healed", |h| h.load_address(Src::Root(YOUNG_REF), 0));
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+    h.report("after", |h| h.load_barriered(Src::Root(HOLDER), 0));
+    h.report("young_after", |h| h.load_barriered(Src::Root(YOUNG_REF), 0));
+    h.report("value", |h| {
+        h.load_barriered(Src::Root(YOUNG_REF), 0);
+        h.g.load_ptr_disp32(R::V0, R::V0, 8);
+    });
+    h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+    h.report_counter("unmarked", Counter::Unmarked);
+    h.report_counter("full", Counter::FullCollections);
+}
+
+#[test]
+fn a_page_claimer_moves_sparse_sources_during_a_young_flip() {
+    let output = super::observe(super::run_configured(claimer_probe, 0, false, true, false));
+    let text = output.text();
+    assert_ne!(output.get("candidate"), 0, "{text}");
+    assert_ne!(output.get("limit_open"), 0, "{text}");
+    assert_eq!(output.get("claimed"), 1, "{text}");
+    assert_eq!(output.get("sparse_helps"), 1, "{text}");
+    // The claimer healed the field to the source's copy outside its page.
+    assert_ne!(output.get("healed"), output.get("before"), "{text}");
+    assert_eq!(output.get("healed"), output.get("after"), "{text}");
+    assert_eq!(output.get("young_after"), output.get("after"), "{text}");
+    assert_eq!(output.get("value"), SCALAR as i64, "{text}");
+    assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+    assert_eq!(output.get("unmarked"), 0, "{text}");
+    assert_eq!(output.get("full"), 0, "{text}");
+}

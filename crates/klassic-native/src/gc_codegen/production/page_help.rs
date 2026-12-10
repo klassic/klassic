@@ -37,8 +37,13 @@
 //! Old buffer (`old_lab.rs`), as the primary's scan does. Without the
 //! buffers the extra claimers lengthened the stall: every copy contended
 //! on the shared frontier and on neighbouring metadata words. A sparse Old move and an
-//! Old-only phase are not helped: they select sources by page and repair
-//! inbound edges (`old_inbound.rs`), which only the primary does.
+//! Old-only phase is not helped: it selects sources by page and repairs
+//! inbound edges (`old_inbound.rs`), which only the primary does. A
+//! Young flip that also moves sparse Old pages is helped: the claimers
+//! forward Old referents through their copiers, which copy only the saved
+//! sources of the selected pages (`copy::require_moving`) under the
+//! promotion stripes, as the primary's scan and the load barrier do; the
+//! inbound repair of those pages stays with the primary.
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP,
     RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI, RT_SPACE_BASE, RT_SPACE_END, Runtime, d, lea_rt,
@@ -96,19 +101,19 @@ const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
 const DIRTY: usize = offset_of!(Runtime, page_help_dirty);
 const FINISHING: usize = offset_of!(Runtime, page_help_finishing);
 pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
+pub(super) const SPARSE_PAGES: usize = offset_of!(Runtime, page_help_sparse_pages);
 
-/// Jump to `idle` unless a Young flip's phase is open, plain or full.
+/// Jump to `idle` unless a Young flip's phase is open: plain, full, or
+/// with a sparse Old move.
 fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
     for flag in [RT_PHASE_OPEN, RT_RY_HI] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);
     }
-    for flag in [super::sparse_old::LIMIT, super::sparse_old::OLD_ONLY] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, idle);
-    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, idle);
 }
 
 /// `page_help` (V3 = runtime, on the second worker) and
@@ -279,6 +284,12 @@ fn emit_claimer<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Claimer
     a.bind_text_label(release);
     set_inflight(a, &s, 0);
     super::copy::bump(a, PAGES, R::V0);
+    let counted = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, counted);
+    super::copy::bump(a, SPARSE_PAGES, R::V0);
+    a.bind_text_label(counted);
     a.mov_imm64(R::V0, 1);
     a.ret();
     // Another scanner moved the frontier first: search again.
@@ -388,11 +399,11 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.store_ptr_disp32(R::V3, d(s.old), R::V0);
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
-    // Old referents move only in a full collection.
+    // Old referents move only in a full collection or a sparse move.
     let forward = a.create_text_label();
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, forward);
-    if_plain_flip(a, next_field);
+    if_old_stays(a, next_field);
     a.bind_text_label(forward);
     super::fields::forward_field(a, fwd);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
@@ -513,10 +524,11 @@ fn scan_old_range<E: PortableAsm>(
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
     a.cmp_reg_imm32(R::V1, g.young_end as i32);
     a.jcc_label(C::Below, young);
-    // An Old referent moves in a full collection and stays in a plain
-    // Young flip; the copier leaves one outside the Old from-half alone.
+    // An Old referent moves in a full collection or a sparse move and
+    // stays otherwise; the copier leaves one outside the Old from-half,
+    // or outside the saved sources of the selected pages, alone.
     let stays = a.create_text_label();
-    if_plain_flip(a, stays);
+    if_old_stays(a, stays);
     a.jmp_label(young);
     a.bind_text_label(stays);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
@@ -556,11 +568,17 @@ fn scan_old_range<E: PortableAsm>(
     a.bind_text_label(done);
 }
 
-/// Jump to `target` in a plain Young flip (no Old from-half). Clobbers V7.
-fn if_plain_flip<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+/// Jump to `target` when no Old object moves in this phase: neither an
+/// Old from-half (a full collection) nor a sparse move. Clobbers V7.
+fn if_old_stays<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    let moves = a.create_text_label();
     a.load_ptr_disp32(R::V7, R::V3, d(RT_RO_HI));
     a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::NotEqual, moves);
+    a.load_ptr_disp32(R::V7, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, target);
+    a.bind_text_label(moves);
 }
 
 /// In the primary's pass, after the other helpers joined: a pass cannot

@@ -67,6 +67,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_helper_copies", super::copy::OLD_HELPER_COPIES),
         ("young_helper_copies", super::copy::YOUNG_HELPER_COPIES),
         ("young_page_helps", super::page_help::PAGES),
+        ("sparse_page_helps", super::page_help::SPARSE_PAGES),
         (
             "young_helper_survivors",
             super::copy::YOUNG_HELPER_SURVIVORS,

@@ -528,6 +528,8 @@ pub(super) struct Runtime {
     pub(super) young_marks_abandoned: u64,
     pub(super) young_marked: u64,
     pub(super) young_mark_returns: u64,
+    /// Claims completed while a sparse Old move rides a Young flip.
+    pub(super) page_help_sparse_pages: u64,
     pub(super) young_mark_returns_now: u64,
     /// The primary worker's next lane when both have work (collector lock).
     pub(super) mark_lane_turn: u64,
