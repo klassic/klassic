@@ -40,14 +40,22 @@ native-supported `String#parseInt`.
 
 ## Recoverable parsing
 
-The non-aborting parse builtins also live in the evaluator only:
+The raw `String#parseIntOr` and `String#parseDoubleOr` builtins live
+in the evaluator only. However, `toIntOr` and `isInteger` / `isFloat`
+are available in native builds too when you `import std.string`:
 
 ```kl
+import std.string
+
 println("42".toIntOr(0))      // 42
 println("oops".toIntOr(-1))   // -1
 println("4.2".isFloat())      // true
 println("x".isInteger())      // false
 ```
+
+Without the import, `toIntOr` falls back to the evaluator's pre-loaded
+`std.string` extension and still works, but a native build requires the
+explicit `import std.string` line.
 
 See [Strings → Parsing numbers](../tour/strings.md) for the full
 surface, including the `String#parseIntOr` / `String#parseDoubleOr`

@@ -26613,6 +26613,38 @@ fn string_parse_int_or_parse_double_or_is_int_is_double() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_to_int_or_via_std_string_matches_evaluator() {
+    // `toIntOr` is an extension method in std.string that was previously
+    // implemented via `String#parseIntOr`, which is not supported on native
+    // backends. After the fix, it uses `String#isInt` + `String#parseInt`
+    // so the native build produces the same output as the evaluator.
+    let program = r#"import std.string
+println("42".toIntOr(0))
+println("oops".toIntOr(-1))
+println("  99  ".toIntOr(0))
+"#;
+    let expected = "42\n-1\n99\n";
+    // evaluator
+    let eval = Command::new(klassic_bin())
+        .args(["-e", program])
+        .output()
+        .expect("evaluator should run");
+    assert!(
+        eval.status.success(),
+        "evaluator should accept toIntOr\nstderr:\n{}",
+        String::from_utf8_lossy(&eval.stderr)
+    );
+    // -e adds a trailing "()\n" for the last Unit; strip it for comparison
+    let eval_out = String::from_utf8_lossy(&eval.stdout);
+    let eval_trimmed = eval_out.strip_suffix("()\n").unwrap_or(&eval_out);
+    assert_eq!(eval_trimmed, expected, "evaluator output mismatch");
+    // native
+    let (stdout, _) = build_and_run_gc_program(program, &[]);
+    assert_eq!(stdout, expected, "native output mismatch");
+}
+
 #[test]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
