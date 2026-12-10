@@ -3366,3 +3366,5 @@ Pause-bound hole 4.4 is closed: when the coming flip is full and an Old half is 
 The strong-handle table now grows: each further 1024 handles get their own pseudo thread record with a mapped chunk of RootCells (up to 64 records), published through `handle_high` after setup, so the concurrent root snapshot and relocation scans visit every chunk as they visit mutator cells; `the_handle_table_grows_into_mapped_chunks` relocates a referent held only by handles in a mapped chunk.
 
 Old and Young mark starts now check the collector lock word before stopping the world: when the lock is held or queued for, `try_lock` inside the stop would fail anyway, so the allocation retries later without a stop. On Apple Silicon a deep recursion kept the worker's lock busy and the futile stop-and-release ran some 18,000 times per run, which made the maximum pause grow with stack depth.
+
+The Apple Silicon heap-string writer pins an Old string and writes it straight from the heap, as the x86-64 writer does, releasing the pin on every exit of its loop; Young strings still go through the native stack buffer. The pinned-write test now runs on Linux, Windows and macOS.

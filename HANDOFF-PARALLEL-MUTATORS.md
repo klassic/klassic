@@ -96,7 +96,6 @@ is in `docs/gc/completion-plan.md`:
    by `gc_stop_table_tests`, and the fast-path disassembly tests cover
    x86-64 (Linux FS, Windows TEB) and AArch64. The partial G rows
    (G01-G03, G09, G12-G14) and the section 12 completion report remain.
-2. G13 gaps: pins on the Mach-O write path, and attach/detach on Windows
-   and AArch64.
+2. G13 gaps: attach/detach on Windows and AArch64.
 3. Section 11 latency figures on the development host (the container
    figures are in `docs/gc/latency-report.md`).

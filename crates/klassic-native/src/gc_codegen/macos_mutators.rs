@@ -54,13 +54,16 @@ impl Mutators {
     }
 }
 
-/// Write a string through a native stack buffer. A RootCell keeps the owner
-/// live while write blocks; the collector heals the cell concurrently and
-/// each chunk reads the owner back through the root load barrier.
-/// x0 = owner, x1 = fd. Returns x0 = errno with carry set on failure.
+/// Write a string. An Old string is written in place under a scoped pin
+/// (`production/pins.rs`), released on every exit of the write loop; any
+/// other string goes through a native stack buffer: a RootCell keeps the
+/// owner live while write blocks, the collector heals the cell
+/// concurrently and each chunk reads the owner back through the root load
+/// barrier. x0 = owner, x1 = fd. Returns x0 = errno with carry set on
+/// failure.
 pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>) {
     const CHUNK: u32 = 2048;
-    let saved = [Reg::X19, Reg::X20, Reg::X24, Reg::X25];
+    let saved = [Reg::X19, Reg::X20, Reg::X21, Reg::X24, Reg::X25];
     let chunk = a.new_label();
     let sized = a.new_label();
     let copy = a.new_label();
@@ -82,6 +85,47 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     a.add_reg_sp_imm(Reg::X0, 0);
     call(a, l.root_adopt); // [sp] = the owner's cell
     a.sub_sp_imm(CHUNK);
+    // x21 = the pinned payload, or the copy-out loop below.
+    let pinned = a.new_label();
+    let pinned_write = a.new_label();
+    let pinned_written = a.new_label();
+    let pinned_advanced = a.new_label();
+    let unpin = a.new_label();
+    a.add_reg_sp_imm(Reg::X0, CHUNK);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.add_reg_imm(Reg::X1, Reg::X20, 8);
+    call(a, l.pin_begin);
+    a.branch(chunk, BranchKind::CompareZero(Reg::X0));
+    a.mov_reg(Reg::X21, Reg::X0);
+    a.bind(pinned);
+    a.branch(unpin, BranchKind::CompareZero(Reg::X20));
+    a.bind(pinned_write);
+    call(a, t.block);
+    a.mov_reg(Reg::X0, Reg::X24);
+    a.add_reg(Reg::X1, Reg::X21, Reg::X19);
+    a.mov_reg(Reg::X2, Reg::X20);
+    a.mov_imm64(Reg::X16, u64::from(super::super::SYS_WRITE));
+    a.svc_0x80();
+    a.branch(pinned_written, BranchKind::Conditional(Cond::Cc));
+    call(a, t.unblock);
+    a.cmp_imm(Reg::X0, 4); // EINTR
+    a.branch(pinned_write, BranchKind::Conditional(Cond::Eq));
+    a.mov_reg(Reg::X25, Reg::X0);
+    a.branch(unpin, BranchKind::Unconditional);
+    a.bind(pinned_written);
+    call(a, t.unblock);
+    a.branch(pinned_advanced, BranchKind::CompareNonZero(Reg::X0));
+    a.mov_imm64(Reg::X25, 5); // EIO: a nonempty write made no progress.
+    a.branch(unpin, BranchKind::Unconditional);
+    a.bind(pinned_advanced);
+    a.add_reg(Reg::X19, Reg::X19, Reg::X0);
+    a.sub_reg(Reg::X20, Reg::X20, Reg::X0);
+    a.branch(pinned, BranchKind::Unconditional);
+    // Every exit of the pinned loop (done, error, no progress) ends the pin.
+    a.bind(unpin);
+    a.mov_reg(Reg::X0, Reg::X21);
+    call(a, l.pin_end);
+    a.branch(done, BranchKind::Unconditional);
     a.bind(chunk);
     a.branch(done, BranchKind::CompareZero(Reg::X20));
     a.add_reg_sp_imm(Reg::X0, CHUNK);

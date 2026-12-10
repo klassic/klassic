@@ -2086,8 +2086,13 @@ SIGNAL
 /// Step 4.3: once the message is promoted, each blocked write of it runs
 /// under a scoped pin straight from the heap (`pins.rs`) instead of a
 /// copy. Collections, full ones included, still complete while the pipe
-/// is full, every pin is released, and every line arrives intact.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// is full, every pin is released, and every line arrives intact. Linux
+/// and Windows x86-64 and Apple Silicon pin through the same runtime.
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn a_pinned_heap_string_write_does_not_hold_up_a_collection() {
     // A string field of an enum is a heap string.
