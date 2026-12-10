@@ -609,15 +609,19 @@ pub(super) struct Runtime {
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     pub(super) threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
-    /// The strong-handle pseudo record (`handles.rs`): it must follow the
-    /// mutator records, as record `MAX_THREADS`.
-    pub(super) handle_record: [u64; threads::RECORD_WORDS],
-    /// The handle cells (cell 0 is never a handle), the one-based free
+    /// The strong-handle pseudo records (`handles.rs`): they must follow
+    /// the mutator records, as records `MAX_THREADS..`. Record 0's cells
+    /// are `handle_cells`; later records own mapped chunks.
+    pub(super) handle_records: [u64; handles::HANDLE_RECORDS * threads::RECORD_WORDS],
+    /// Handle records in use (at least 1).
+    pub(super) handle_high: u64,
+    /// Record 0's cells (cell 0 is never a handle), the one-based free
     /// list head, the writers' lock and the live handle count.
     pub(super) handle_cells: [u64; handles::HANDLE_WORDS],
     pub(super) handle_free: u64,
     pub(super) handle_lock: u64,
     pub(super) handles_live: u64,
+    pub(super) handle_chunks_mapped: u64,
     /// Scoped pins (`pins.rs`): pins held per Old half, the dirty idle
     /// half (its heap offset plus one; 0: none) and counters.
     pub(super) pins_half: [u64; 2],

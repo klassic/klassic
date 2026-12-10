@@ -1008,3 +1008,80 @@ fn a_handle_keeps_its_referent_across_relocation() {
         assert_eq!(output.get("invalid"), 0, "mode {mode}: {text}");
     }
 }
+
+/// Step 4.3: the handle table grows. 2500 handles to one record fill
+/// record 0 (1024 cells) and record 1 and map a third chunk; after a Young
+/// flip and a full collection the last handle, in the mapped chunk, still
+/// reads the relocated record, and a handle freed in the second chunk is
+/// reused first.
+#[test]
+fn the_handle_table_grows_into_mapped_chunks() {
+    use crate::portable_asm::{Condition as C, Reg as R};
+    const LAST: u32 = 20;
+    const COUNT: u64 = 2500;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Root(A));
+        h.g.mov_reg_reg(R::V9, R::V0);
+        h.g.mov_imm64(R::V8, COUNT);
+        let again = h.g.create_text_label();
+        h.g.bind_text_label(again);
+        h.g.mov_reg_reg(R::V0, R::V9);
+        h.g.call_label(h.l.handle_new);
+        h.g.sub_reg_imm32(R::V8, 1);
+        h.g.jcc_label(C::NotEqual, again);
+        h.keep(LAST);
+        h.report("last", |h| h.value(Src::Raw(LAST)));
+        h.report_counter("chunks", Counter::HandleChunksMapped);
+        h.report_counter("live", Counter::HandlesLive);
+        // The handles are now the record's only references.
+        h.pop_root();
+        h.gc_until(1);
+        h.gc_until(2);
+        h.settle();
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report("payload", |h| {
+            h.value(Src::Raw(LAST));
+            h.g.call_label(h.l.handle_get);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+        h.report("moved", |h| {
+            h.value(Src::Raw(LAST));
+            h.g.call_label(h.l.handle_get);
+            h.g.mov_reg_reg(R::V1, R::V0);
+            h.value(Src::Raw(A_RAW));
+            h.g.sub_reg_reg(R::V0, R::V1);
+        });
+        h.report("first_payload", |h| {
+            h.g.mov_imm64(R::V0, 1);
+            h.g.call_label(h.l.handle_get);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+        h.report("beyond", |h| {
+            h.value(Src::Raw(LAST));
+            h.g.add_reg_imm32(R::V0, 1);
+            h.g.call_label(h.l.handle_get);
+        });
+        h.g.mov_imm64(R::V0, 1500);
+        h.g.call_label(h.l.handle_free);
+        h.report("reused", |h| {
+            h.value(Src::Raw(LAST));
+            h.g.call_label(h.l.handle_get);
+            h.g.call_label(h.l.handle_new);
+        });
+    }
+
+    let output = run(probe, 0, false);
+    let text = output.text();
+    assert_eq!(output.get("last"), COUNT as i64, "{text}");
+    assert_eq!(output.get("chunks"), 2, "{text}");
+    assert_eq!(output.get("live"), COUNT as i64, "{text}");
+    assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
+    assert_ne!(output.get("moved"), 0, "{text}");
+    assert_eq!(output.get("first_payload"), MAGIC_A as i64, "{text}");
+    assert_eq!(output.get("beyond"), 0, "{text}");
+    assert_eq!(output.get("reused"), 1500, "{text}");
+}

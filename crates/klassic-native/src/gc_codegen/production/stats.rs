@@ -171,6 +171,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("remset_remapped", remset_remap::REMAPPED),
         ("epoch_wraps", epoch_wrap::WRAPS),
         ("handles_live", super::handles::LIVE),
+        ("handle_chunks_mapped", super::handles::GROWN),
         ("pins_taken", super::pins::TAKEN),
         ("pins_refused", super::pins::REFUSED),
         ("pins_excluded", super::pins::EXCLUDED),

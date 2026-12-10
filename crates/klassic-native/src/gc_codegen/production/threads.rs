@@ -443,20 +443,32 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.sub_reg_imm8(R::V2, 1);
     a.jmp_label(records);
     a.bind_text_label(done);
-    // The strong-handle record (`handles.rs`) is always live.
+    // The strong-handle records in use (`handles.rs`, at most
+    // `HANDLE_RECORDS`, a constant) are always live.
+    let handles = a.create_text_label();
+    let handles_done = a.create_text_label();
     super::lea_rt(a, R::V0, HANDLE_RECORD);
+    a.load_ptr_disp32(R::V2, R::V3, d(HANDLE_HIGH));
+    a.bind_text_label(handles);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, handles_done);
     a.load_ptr_disp32(R::V1, R::V0, TH_TOP);
     a.store_ptr_disp32(R::V0, snap_field, R::V1);
     a.add_reg_imm32(R::V1, size_of::<RootCell>() as i32);
     a.store_ptr_disp32(R::V0, TH_ROOT_WMARK, R::V1);
+    a.add_reg_imm32(R::V0, 1 << RECORD_SHIFT);
+    a.sub_reg_imm8(R::V2, 1);
+    a.jmp_label(handles);
+    a.bind_text_label(handles_done);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
     a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
 }
 
-/// The strong-handle pseudo record, which `peek` visits as record
-/// `MAX_THREADS` after the mutator records.
-const HANDLE_RECORD: usize = std::mem::offset_of!(super::Runtime, handle_record);
+/// The strong-handle pseudo records, which `peek` visits as records
+/// `MAX_THREADS..MAX_THREADS + handle_high` after the mutator records.
+const HANDLE_RECORD: usize = std::mem::offset_of!(super::Runtime, handle_records);
+const HANDLE_HIGH: usize = std::mem::offset_of!(super::Runtime, handle_high);
 const _: () = assert!(
     HANDLE_RECORD
         == std::mem::offset_of!(super::Runtime, threads)
@@ -482,12 +494,18 @@ pub(super) fn peek<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, in_range);
-    // Past the mutators: the handle record (`MAX_THREADS`), then done.
+    // Past the mutators: the handle records (from `MAX_THREADS`), then
+    // done. A record a concurrent `handle_new` adds has no snapshot.
+    let handles = a.create_text_label();
     a.cmp_reg_imm32(R::V0, MAX_THREADS as i32);
-    a.jcc_label(C::Above, done);
-    a.jcc_label(C::Equal, in_range);
+    a.jcc_label(C::AboveOrEqual, handles);
     a.mov_imm64(R::V0, MAX_THREADS);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
+    a.bind_text_label(handles);
+    a.load_ptr_disp32(R::V1, R::V3, d(HANDLE_HIGH));
+    a.add_reg_imm32(R::V1, MAX_THREADS as i32);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, done);
     a.bind_text_label(in_range);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, RECORD_SHIFT);
