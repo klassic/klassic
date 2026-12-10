@@ -310,7 +310,9 @@ fn gc_workers_limits_the_collector_threads() {
 fn young_capacity_follows_the_soft_max() {
     const SEMISPACE_PAGES: u64 = 256;
     let pressure = include_str!("../../docs/gc/repro/latency-old-pressure.kl");
-    let pressure_out = include_str!("../../docs/gc/repro/latency-old-pressure.expected");
+    // A Windows checkout may give the expected file CRLF line endings.
+    let pressure_out =
+        &include_str!("../../docs/gc/repro/latency-old-pressure.expected").replace("\r\n", "\n");
     let default = run_stats("young_cap_off", &[], pressure, pressure_out);
     assert_eq!(default["young_capacity_pages"], 0, "{default:?}");
     let soft = run_stats(
@@ -332,7 +334,9 @@ fn young_capacity_follows_the_soft_max() {
     );
 
     let burst = include_str!("../../docs/gc/repro/latency-stall-burst.kl");
-    let burst_out = include_str!("../../docs/gc/repro/latency-stall-burst.expected");
+    // A Windows checkout may give the expected file CRLF line endings.
+    let burst_out =
+        &include_str!("../../docs/gc/repro/latency-stall-burst.expected").replace("\r\n", "\n");
     let soft = run_stats(
         "young_cap_burst",
         &["--gc-soft-max=41943040"],
