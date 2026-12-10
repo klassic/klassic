@@ -188,7 +188,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("weak_capacity", weak::CAPACITY_COUNTER),
         ("weak_cleared", RT_WEAK_CLEARED),
         ("pauses", RT_PAUSE_COUNT),
-        ("global_stops", offset_of!(Runtime, global_stops)),
+        ("global_stops", offset_of!(Runtime, report_global_stops)),
         (
             "shadow_roots_visited",
             offset_of!(Runtime, shadow_roots_visited),
@@ -200,17 +200,17 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("safepoint_max_ns", offset_of!(Runtime, safepoint_max_ns)),
         ("stopped_total_ns", offset_of!(Runtime, stopped_total_ns)),
         ("stopped_max_ns", offset_of!(Runtime, stopped_max_ns)),
-        ("pause_samples", offset_of!(Runtime, pause_sample_len)),
+        ("pause_samples", offset_of!(Runtime, report_pause_len)),
         (
             "pause_samples_dropped",
-            offset_of!(Runtime, pause_samples_dropped),
+            offset_of!(Runtime, report_pause_dropped),
         ),
-        ("park_samples", offset_of!(Runtime, park_sample_len)),
+        ("park_samples", offset_of!(Runtime, report_park_len)),
         (
             "park_samples_dropped",
-            offset_of!(Runtime, park_samples_dropped),
+            offset_of!(Runtime, report_park_dropped),
         ),
-        ("stall_samples", offset_of!(Runtime, stall_sample_len)),
+        ("stall_samples", offset_of!(Runtime, report_stall_len)),
         ("root_bad_prepared", super::root_window::PREPARED),
         (
             "root_bad_marked_in_stop",

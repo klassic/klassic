@@ -42085,6 +42085,12 @@ impl NativeCodeGenerator {
         let cell = runtime.data.runtime;
         self.asm.call_label(verify);
         self.asm.call_label(runtime.labels.summarize_old_mark);
+        self.asm.mov_data_addr(Reg::Rdi, cell);
+        self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
+        for (live, copy) in gc_codegen::production::report_snapshot() {
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, live);
+            self.asm.store_ptr_disp32(Reg::Rdi, copy, Reg::Rax);
+        }
         let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
         let label = self.asm.data_label_with_bytes(start);
         self.emit_write_data_raw(self.platform.stderr_fd(), label, start.len());
@@ -42139,23 +42145,22 @@ impl NativeCodeGenerator {
         if self.gc_pause_samples {
             use gc_codegen::production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                SAMPLE_END_NS, STALL_SAMPLE_DURATION, STALL_SAMPLE_START, park_sample_offsets,
-                pause_sample_offsets, stall_sample_offsets,
+                SAMPLE_END_NS, STALL_SAMPLE_DURATION, STALL_SAMPLE_START, report_sample_offsets,
             };
-            let geometry = self.gc_geometry;
+            let [pauses, parks, stalls] = report_sample_offsets(&self.gc_geometry);
             self.emit_generational_timing_samples(
                 cell,
-                pause_sample_offsets(&geometry),
+                pauses,
                 [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
-                park_sample_offsets(&geometry),
+                parks,
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
-                stall_sample_offsets(&geometry),
+                stalls,
                 [STALL_SAMPLE_START, STALL_SAMPLE_DURATION, SAMPLE_END_NS],
             );
         }

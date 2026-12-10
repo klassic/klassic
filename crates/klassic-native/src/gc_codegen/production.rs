@@ -167,6 +167,56 @@ pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     )
 }
 
+/// (live counter, report copy) pairs the `--gc-log` report copies before
+/// it writes its first byte; the summary and the sample lists read the
+/// copies.
+pub(crate) fn report_snapshot() -> [(i32, i32); 6] {
+    [
+        (
+            d(offset_of!(Runtime, pause_sample_len)),
+            d(offset_of!(Runtime, report_pause_len)),
+        ),
+        (
+            d(offset_of!(Runtime, pause_samples_dropped)),
+            d(offset_of!(Runtime, report_pause_dropped)),
+        ),
+        (
+            d(offset_of!(Runtime, global_stops)),
+            d(offset_of!(Runtime, report_global_stops)),
+        ),
+        (
+            d(offset_of!(Runtime, park_sample_len)),
+            d(offset_of!(Runtime, report_park_len)),
+        ),
+        (
+            d(offset_of!(Runtime, park_samples_dropped)),
+            d(offset_of!(Runtime, report_park_dropped)),
+        ),
+        (
+            d(offset_of!(Runtime, stall_sample_len)),
+            d(offset_of!(Runtime, report_stall_len)),
+        ),
+    ]
+}
+
+/// The report's `(samples, count)` offsets: the count is its copy.
+pub(crate) fn report_sample_offsets(g: &HeapGeometry) -> [(i32, i32); 3] {
+    [
+        (
+            d(g.layout.pause_samples as usize),
+            d(offset_of!(Runtime, report_pause_len)),
+        ),
+        (
+            d(g.layout.park_samples as usize),
+            d(offset_of!(Runtime, report_park_len)),
+        ),
+        (
+            d(g.layout.stall_samples as usize),
+            d(offset_of!(Runtime, report_stall_len)),
+        ),
+    ]
+}
+
 pub(crate) fn stall_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     (
         d(g.layout.stall_samples as usize),

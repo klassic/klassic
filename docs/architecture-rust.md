@@ -3424,3 +3424,5 @@ Direct generational builds take `--gc-workers=<n>` (2 to 4, default 4): the coll
 `old_mark_bound` checks the eight-flip bound in every run but requires an Old mark that crosses a Young flip in only one of up to five runs: a fast macOS runner finished all 57 marks of one run between flips.
 
 A full collection's Old buffer that is closed with a free tail ending at `old_top` hands the tail back by CAS on `old_top` instead of writing a RawBytes filler (`old_lab::close`); a Cheney scan waiting at a cursor that has reached `old_top` rereads the frontier instead of waiting for a copy that will never be written there (`scan::scan_old_object`). `--gc-log` reports `old_lab_retracted` and `old_lab_filler_bytes`.
+
+The generational `--gc-log` report on ELF, PE and Mach-O copies `global_stops`, the pause, park and stall sample counts and the dropped counts into report words before it writes its first byte (`production::report_snapshot`), and prints the summary and the sample lists from those copies: a stop that runs while one of the report's writes blocks can no longer make the summary's `global_stops` disagree with the pause samples it lists.

@@ -228,6 +228,9 @@ treats them). One earlier dispatch of the same commit range failed on
 Windows when `global-pause-samples.py` found the pause samples incomplete in
 the first run; the message did not say which count disagreed, so it now
 names `global_stops`, the pause events read and the dropped samples. The
+likely cause is a stop that ran while one of the exit report's writes
+blocked, between the summary and the sample list; the report now prints
+both from counts it copies before its first write (`report_snapshot`). The
 repeat dispatch passed on all three runners.
 
 ## Not covered yet

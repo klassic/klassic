@@ -93,6 +93,16 @@ pub(super) struct Runtime {
     pub(super) pause_samples_dropped: u64,
     pub(super) park_sample_len: u64,
     pub(super) park_samples_dropped: u64,
+    /// The sample counters as the `--gc-log` report read them, before it
+    /// wrote anything (`report_snapshot`): a stop that runs while the
+    /// report's writes block must not make the summary and the samples
+    /// it prints disagree.
+    pub(super) report_global_stops: u64,
+    pub(super) report_pause_len: u64,
+    pub(super) report_pause_dropped: u64,
+    pub(super) report_park_len: u64,
+    pub(super) report_park_dropped: u64,
+    pub(super) report_stall_len: u64,
     pub(super) stall_sample_len: u64,
     pub(super) stall_samples_dropped: u64,
     /// Keeps the words around it off this cache line (`isolate`).

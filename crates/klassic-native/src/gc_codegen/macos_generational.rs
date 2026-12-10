@@ -357,6 +357,12 @@ impl Emitter {
         self.emit_generational_verify();
         let summarize = self.gen_labels().summarize_old_mark;
         PortableAsm::call_label(&mut self.asm, summarize);
+        self.asm.load_data_address(Reg::X1, cell);
+        self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+        for (live, copy) in production::report_snapshot() {
+            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V1, live);
+            PortableAsm::store_ptr_disp32(&mut self.asm, P::V1, copy, P::V0);
+        }
         let (start, end) = production::log_delimiters(self.gc_log_json);
         self.asm.emit_write_rodata(super::STDERR_FD, start);
         for (name, offset, invert) in production::log_fields(self.gc_log_json) {
@@ -399,23 +405,22 @@ impl Emitter {
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                SAMPLE_END_NS, STALL_SAMPLE_DURATION, STALL_SAMPLE_START, park_sample_offsets,
-                pause_sample_offsets, stall_sample_offsets,
+                SAMPLE_END_NS, STALL_SAMPLE_DURATION, STALL_SAMPLE_START, report_sample_offsets,
             };
-            let geometry = self.gc_geometry;
+            let [pauses, parks, stalls] = report_sample_offsets(&self.gc_geometry);
             self.emit_generational_timing_samples(
                 cell,
-                pause_sample_offsets(&geometry),
+                pauses,
                 [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
-                park_sample_offsets(&geometry),
+                parks,
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION, SAMPLE_END_NS],
             );
             self.emit_generational_timing_samples(
                 cell,
-                stall_sample_offsets(&geometry),
+                stalls,
                 [STALL_SAMPLE_START, STALL_SAMPLE_DURATION, SAMPLE_END_NS],
             );
         }
