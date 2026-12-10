@@ -21,9 +21,13 @@ impl Fixture {
                     .is_ok_and(|output| output.status.success())
             })
             .expect("actual C atomic reference tests require clang");
+        // Tests in one process can read the same clock value: a counter
+        // keeps their directories apart.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "klassic-c-atomic-ref-{}-{}",
+            "klassic-c-atomic-ref-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
