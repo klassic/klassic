@@ -1,5 +1,13 @@
 # Handoff: Generational ZGC for Klassic
 
+> **Superseded (2026-12-10).** This is the 2026-10-23 handoff, kept as
+> history. Its counts ("0 of G01-G15 met", "no latency measured", "the
+> default collector remains the default") are no longer true: the
+> generational collector is the default on all three direct targets, and
+> the current per-row status is `docs/gc/g01-g15-status.md`. Open work is
+> listed in `docs/gc/completion-plan.md` (Step 9) and
+> `HANDOFF-PARALLEL-MUTATORS.md`.
+
 Written 2026-10-23 for Codex. **Already merged into `main` and pushed**:
 `origin/main` = `5c17545` (fast-forward from `9346bff`). The working branch
 `gc/generational-wip` still exists locally at the same commit; new work

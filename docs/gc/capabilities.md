@@ -2,10 +2,15 @@
 
 The target is the complete G01-G15 contract in
 `klassic-generational-zgc-instructions.md`, not the baseline collector.
-No generational capability is certified complete yet. The default collector
-has not been switched. The sections below the current audit retain historical
-worktree evidence; their test counts, inventory totals and implementation gaps
-are dated snapshots, not assertions about the current tree.
+
+Current state (2026-12-10): the generational collector is the default on
+the direct Linux x86-64, Windows x86-64 and Apple Silicon paths. The
+authoritative per-row status is [g01-g15-status.md](g01-g15-status.md)
+(8 rows met, 7 partial, 0 open); the remaining steps are in
+[completion-plan.md](completion-plan.md). Everything below this paragraph
+is a dated log: its test counts, inventory totals, "no capability is
+complete" statements and implementation gaps are snapshots of the day they
+were written, not assertions about the current tree.
 
 Update 2026-12-06: the direct `--gc=generational` path times its pauses and
 no longer does heap-, remembered-set- or stack-proportional work in them;

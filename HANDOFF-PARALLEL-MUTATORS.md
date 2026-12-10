@@ -83,22 +83,20 @@ with `--gc-verify` for an executable's collector summary, and add
 
 ## Next implementation
 
-1. Add a separate Young mark lane with its own bitmap, work queue, root
-   snapshot, and remembered-slot scan before relocation. Keep Old's
-   Young visitation metadata alive during that lane. Walk bounded root
-   and field batches, preserve overwritten Young references through
-   SATB, and publish a complete Young cut only after draining producers
-   and in-flight work. Reuse the canonical C driver's phase and test
-   contracts in `runtime/gc/gc_native_driver.c` and
-   `runtime/gc/klassic_gen_old_young_test.c` as references.
-2. Validate the new lane on a generated Linux executable with Young
-   reachability from Old slots, shared overwrites, promotion, and weak
-   lookups during an active Old trace. Keep the live-Young overlap
-   fixture in `tests/gc_generational/old_mark_with_live_young.kl` to
-   exercise an actual relocation backlog.
-3. Continue the contract audit in G01-G15. In particular, the direct
-   backend still needs dynamic mark-good colors, broader Old relocation
-   sets, bounded Mach-O shadow-root processing, direct heap bounds and
-   delayed uncommit, native handles and pins, and the full runtime
-   acceptance matrix. The hosted results give a repeatable baseline for
-   continuing the performance work.
+Updated 2026-12-10. The items this handoff listed are done: the Young
+mark lane (`production/young_lane.rs`), dynamic mark colors, sparse Old
+relocation sets, root processing without stack walks in a pause (G08),
+direct heap bounds and delayed uncommit, strong handles and scoped pins
+(step 4.3), and attach/detach of foreign threads on Linux x86-64
+(step 4.4). The scoreboard is `docs/gc/g01-g15-status.md`; what remains
+is in `docs/gc/completion-plan.md`:
+
+1. Step 9 final audit: the memory-ordering review is done
+   (`docs/gc/memory-ordering-review.md`), the stop-kind table is checked
+   by `gc_stop_table_tests`, and the fast-path disassembly tests cover
+   x86-64 (Linux FS, Windows TEB) and AArch64. The partial G rows
+   (G01-G03, G09, G12-G14) and the section 12 completion report remain.
+2. G13 gaps: pins on the Mach-O write path, a growable handle table, and
+   attach/detach on Windows and AArch64.
+3. Section 11 latency figures on the development host (the container
+   figures are in `docs/gc/latency-report.md`).
