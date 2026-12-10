@@ -127,6 +127,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("marked", RT_MARKED),
         ("old_boundary_objects", old_boundary::OBJECTS),
         ("old_boundary_holds", old_boundary::HOLDS),
+        ("old_lab_retracted", super::old_lab::RETRACTED),
+        ("old_lab_filler_bytes", super::old_lab::FILLER_BYTES),
         ("young_marks_started", super::young_lane::STARTED),
         ("young_marks_completed", super::young_lane::COMPLETED),
         ("young_marks_abandoned", super::young_lane::ABANDONED),

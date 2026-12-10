@@ -3422,3 +3422,5 @@ Direct generational builds take `--gc-workers=<n>` (2 to 4, default 4): the coll
 `--gc-log` reports `old_boundary_holds`, the relocation-phase closes that `collect::finish` deferred because the Old lane's Young boundary walk was still pending; it is 0 in the five latency and Old-mark workloads measured on Linux.
 
 `old_mark_bound` checks the eight-flip bound in every run but requires an Old mark that crosses a Young flip in only one of up to five runs: a fast macOS runner finished all 57 marks of one run between flips.
+
+A full collection's Old buffer that is closed with a free tail ending at `old_top` hands the tail back by CAS on `old_top` instead of writing a RawBytes filler (`old_lab::close`); a Cheney scan waiting at a cursor that has reached `old_top` rereads the frontier instead of waiting for a copy that will never be written there (`scan::scan_old_object`). `--gc-log` reports `old_lab_retracted` and `old_lab_filler_bytes`.

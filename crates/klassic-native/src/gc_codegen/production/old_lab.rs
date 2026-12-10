@@ -56,6 +56,9 @@ macro_rules! lab {
     };
 }
 
+pub(super) const RETRACTED: usize = offset_of!(Runtime, old_lab_retracted);
+pub(super) const FILLER_BYTES: usize = offset_of!(Runtime, old_lab_filler_bytes);
+
 /// The primary worker's buffer.
 pub(super) const WORKER: Lab = lab!(old_lab_worker);
 /// The second worker's buffer (its Young and Old helper copiers).
@@ -187,6 +190,23 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.atomic_compare_exchange(R::V8, R::V7);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, done);
+    // A tail that ends at the shared frontier goes back to it: it was
+    // never written, so it is still zero for the next reservation. Scans
+    // read `old_top` again before each object, and a scan waiting at the
+    // tail now sees the frontier there. Otherwise the tail is a filler.
+    let filler = a.create_text_label();
+    a.mov_reg_reg(R::V8, R::V3);
+    a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
+    a.mov_reg_reg(R::V0, R::V7);
+    a.atomic_compare_exchange(R::V8, R::V6);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, filler);
+    a.increment_shared_word(R::V3, d(RETRACTED), R::V9);
+    a.jmp_label(done);
+    a.bind_text_label(filler);
+    a.mov_reg_reg(R::V0, R::V7);
+    a.sub_reg_reg(R::V0, R::V6);
+    a.add_shared_word(R::V3, d(FILLER_BYTES), R::V0, R::V9);
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V6);
     a.sub_reg_imm32(R::V0, HEADER);

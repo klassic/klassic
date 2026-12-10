@@ -718,6 +718,8 @@ println(total(held))
         let event = lines.find(|line| line.contains(r#""event":"assumption_violation""#));
         if violated {
             assert!(summary["full_collections"] >= 2, "{stderr}");
+            // Closed Old buffer tails at the frontier go back to it.
+            assert!(summary["old_lab_retracted"] > 0, "{stderr}");
             // Every full collection measures the live set, not only the
             // Old page walks.
             assert!(

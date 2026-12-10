@@ -515,6 +515,15 @@ fn scan_old_object<E: PortableAsm>(
         a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
         a.jcc_label(C::Equal, ready);
         a.bind_text_label(pending);
+        // A closed buffer tail can go back to the shared frontier
+        // (`old_lab::close`): nothing will be written at a cursor that
+        // reached it, so read the frontier again instead of waiting.
+        if let Some((_, frontier_moved)) = s.claim {
+            a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));
+            a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
+            a.cmp_reg_reg(R::V0, R::V1);
+            a.jcc_label(C::AboveOrEqual, frontier_moved);
+        }
         // A worker's Old buffer tail: close it and look again (`old_lab.rs`).
         super::old_lab::waiting_at(a, l, s.cursor, check);
         a.jmp_label(paused);
