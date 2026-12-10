@@ -103,6 +103,10 @@ fn function_specs_are_covered() {
         evaluate_text("<expr>", "sqrt(4.0)").unwrap(),
         Value::Double(2.0)
     );
+    assert_eq!(
+        evaluate_text("<expr>", "sqrt(4)").unwrap(),
+        Value::Double(2.0)
+    );
 }
 
 #[test]
