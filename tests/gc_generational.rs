@@ -475,7 +475,7 @@ while (i < 400) {
 println(total)
 "#;
     let chain = r#"enum Chain { case End; case Link(value: Int, next: Chain) }
-def head(c: Chain): Int = c match { case End => 0; case Link(v, _) => v }
+def chainHead(c: Chain): Int = c match { case End => 0; case Link(v, _) => v }
 mutable c: Chain = End
 mutable i = 0
 mutable k = 0
@@ -485,7 +485,7 @@ while (i < 900000) {
   i = i + 1
   k = k + 1
 }
-println(head(c))
+println(chainHead(c))
 "#;
     let run = |tag: &str, source: &str, bound: &str, stdout: &str| {
         let input = write_source(tag, source);
