@@ -30253,3 +30253,23 @@ println(label(build(2)))
     }
     let _ = fs::remove_file(&source_path);
 }
+
+/// `std.list` now exposes `.filter(p)` as a direct extension method on
+/// `List<a>`, matching Option's `.filter(p)` naming so users do not need
+/// to reach for the `filterBy` alias.
+#[test]
+fn stdlib_list_filter_extension_method() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.list\nprintln([1, 2, 3, 4].filter((x) => x > 2))\nprintln([1, 2, 3].filter((x) => x > 10))",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "list.filter should work after import std.list\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[3, 4]\n[]\n()\n");
+}
