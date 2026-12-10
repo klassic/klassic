@@ -130,6 +130,40 @@ fn unless_pending<E: PortableAsm>(
 /// In `collect`, before the relocation pause opens. V3 = runtime; clobbers
 /// the caller-saved registers and the allocation request fields (the
 /// caller saved them).
+/// Take the collector lock for a stall step. With timing, the wait is
+/// stall time spent behind another lock holder (a worker's scan step or
+/// another mutator's), not copying: report it (`stall_lock_waits`).
+fn lock_timed<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if !l.timing || l.worker.is_none() {
+        super::worker::lock(a, l);
+        return;
+    }
+    a.plat_read_monotonic_ns();
+    a.push_reg(R::V0);
+    a.push_reg(R::V0);
+    super::worker::lock(a, l);
+    a.plat_read_monotonic_ns();
+    a.pop_reg(R::V1);
+    a.pop_reg(R::V1);
+    a.sub_reg_reg(R::V0, R::V1);
+    let waits = std::mem::offset_of!(super::Runtime, stall_lock_waits);
+    let total = std::mem::offset_of!(super::Runtime, stall_lock_wait_total);
+    let max = std::mem::offset_of!(super::Runtime, stall_lock_wait_max);
+    // The lock is held: plain updates are ordered by it.
+    a.load_ptr_disp32(R::V1, R::V3, d(waits));
+    a.add_reg_imm32(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(waits), R::V1);
+    a.load_ptr_disp32(R::V1, R::V3, d(total));
+    a.add_reg_reg(R::V1, R::V0);
+    a.store_ptr_disp32(R::V3, d(total), R::V1);
+    let keep = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(max));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, keep);
+    a.store_ptr_disp32(R::V3, d(max), R::V0);
+    a.bind_text_label(keep);
+}
+
 pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: Cause) {
     let g = &l.geo;
     let done = a.create_text_label();
@@ -154,7 +188,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, step);
     }
-    super::worker::lock(a, l);
+    lock_timed(a, l);
     // Each lock hold is one quantum of the time budget (`pace.rs`).
     super::pace::arm(a);
     super::pace::assist_begin(a, l, super::pace::Kind::StallRelocation);

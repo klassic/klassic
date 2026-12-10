@@ -145,6 +145,10 @@ pub(super) struct Runtime {
     pub(super) barrier_waits: u64,
     pub(super) barrier_wait_total: u64,
     pub(super) barrier_wait_max: u64,
+    /// Allocation-stall steps' waits for the collector lock (`stall.rs`).
+    pub(super) stall_lock_waits: u64,
+    pub(super) stall_lock_wait_total: u64,
+    pub(super) stall_lock_wait_max: u64,
     pub(super) old_scan: u64,
     pub(super) promoted: u64,
     pub(super) remset_len: u64,

@@ -249,6 +249,15 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             offset_of!(Runtime, barrier_wait_total),
         ),
         ("max_barrier_wait_ns", offset_of!(Runtime, barrier_wait_max)),
+        ("stall_lock_waits", offset_of!(Runtime, stall_lock_waits)),
+        (
+            "total_stall_lock_wait_ns",
+            offset_of!(Runtime, stall_lock_wait_total),
+        ),
+        (
+            "max_stall_lock_wait_ns",
+            offset_of!(Runtime, stall_lock_wait_max),
+        ),
         ("pace_counter", pace::COUNTER),
         ("pace_budget_ns", pace::BUDGET),
         ("pace_budget_ticks", pace::BUDGET_TICKS),

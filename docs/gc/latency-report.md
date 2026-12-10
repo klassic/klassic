@@ -167,6 +167,14 @@ collects about 37 times per 5 GiB allocated. It is listed as below the
   trace before a Full flip. This is the allocation-stall regime of
   Step 8c: the live set is close to what the heap can hold, and the bound
   there is conditional on the headroom.
+  - Attribution (2026-12-10). `--gc-log` now times each stall step's
+    wait for the collector lock (`stall_lock_waits`,
+    `total_stall_lock_wait_ns`, `max_stall_lock_wait_ns`). On
+    `latency-stall-burst` it is 58-97 ms of a 1.4-1.6 s stall total
+    (4-6%), at most 0.27 ms at a time; on `latency-live-burst`, 1.3-1.5 ms
+    of 14-16 ms. Taking the lock off the primary's scan steps could
+    remove at most that share: the stall is the stalled mutator's own
+    copying.
 
 ## Flatness against heap, live size and stack depth (Step 8b)
 
