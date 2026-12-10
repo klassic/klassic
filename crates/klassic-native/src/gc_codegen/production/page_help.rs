@@ -251,6 +251,17 @@ fn emit_claimer<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Claimer
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, lost);
+    // And it must be bound in this phase: a TLAB page below `next_page`
+    // or a worker copy page at or above `copy_low`. A search preempted
+    // across flips may name a page of the same half that is not bound.
+    let bound = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_NEXT_PAGE));
+    a.cmp_reg_reg(R::V9, R::V0);
+    a.jcc_label(C::Below, bound);
+    super::copy::load_copy_low(a, R::V0);
+    a.cmp_reg_reg(R::V9, R::V0);
+    a.jcc_label(C::Below, lost);
+    a.bind_text_label(bound);
     a.mov_reg_reg(R::V0, R::V9);
     super::scan::load_frontiers(a, g);
     a.cmp_reg_reg(R::V1, R::V2);
@@ -554,7 +565,11 @@ fn if_plain_flip<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
 
 /// In the primary's pass, after the other helpers joined: a pass cannot
 /// complete while a claim is in flight (`paused`), and one that saw a
-/// claim since its last complete pass rescans (`rescan`).
+/// claim since its last complete pass rescans (`rescan`). A claim can
+/// start and end between the slot reads and the DIRTY read, so a
+/// complete pass is only a hint: the finish raises FINISHING, checks the
+/// slots (`if_inflight`) and runs the closing pass with no claim able to
+/// start, and only that pass is trusted.
 pub(super) fn join<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,

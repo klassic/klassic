@@ -379,6 +379,9 @@ pub(super) struct Runtime {
     pub(super) old_split_allocations: u64,
     pub(super) old_coalesced_extents: u64,
     pub(super) old_hole_promotions: u64,
+    /// 1 while the finish's closing pass scans: it waits for a held
+    /// promotion stripe instead of ending (`copy::if_promotion_busy`).
+    pub(super) scan_waits_for_stripes: u64,
     pub(super) old_trimmed_bytes: u64,
     /// Header offsets of pointer objects copied below the Old Cheney
     /// cursor in this relocation phase (`old_holes.rs`).

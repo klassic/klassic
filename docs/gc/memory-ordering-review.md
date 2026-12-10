@@ -19,3 +19,19 @@ collector ticket lock, the AArch64 rendezvous (`dmb` on both sides,
 `stlr` stop, acquire unblock), the copy claim CAS and `OBJECT_PUBLISHED`
 release stores, the AArch64 load fast path `dmb`, pins' CAS-and-fence
 counters, the helper/payload lease handoffs, and the C handshake flag.
+
+## Second round (2026-12-10)
+
+A second reviewer, again given only the code, reviewed the changes since
+`3cb8e30` (`page_help.rs` claims, `old_runs.rs` remembered-slot purge,
+`remset.rs` tombstones, pins, handles, the stall loop, and
+`copy::if_promotion_busy`). It found no lost object, double copy or stale
+pointer. Its findings and their resolution:
+
+| # | Finding | Path | Status |
+|---|---------|------|--------|
+| 1 | The stripe pre-check ran before the scan knew whether the referent moves, so an Old referent of a plain Young flip, or a stripe hash collision, ended a quantum; in the finish's closing pass that reopened the phase instead of waiting a few spins. | `scan.rs`, `copy.rs` | Fixed: the check sits just before `forward_field`, skips Old referents unless Old objects move (`RT_RO_HI` or a sparse move), and the closing pass waits (`scan_waits_for_stripes`). |
+| 2 | A primary pass can report complete while a claim that started and ended between its slot reads and its DIRTY read left copies unscanned. Only the finish consumes completion, and its closing pass runs with no claim able to start. | `page_help.rs` `join` | Documented: a complete pass is a hint; only the finish's closing pass is trusted. |
+| 3 | A claimer preempted between its page search and `announce` across flips re-checked only the semispace bounds, so it could take a page of the same half that is not bound in this phase; safe only through reclamation resetting `allocated_top`. | `page_help.rs` `found` | Fixed: the page must also lie below `next_page` or at or above `copy_low`. |
+| 4 | `peek` read the handle-record count with a plain load; AArch64 does not order the record loads after it. Safe because a new record has no snapshot. | `threads.rs` `peek` | Fixed: acquire load, pairing with `handle_new`'s release. |
+| 5 | The remembered-set purge of a dead Old run relies on the collector lock for its ordering with the flip and the remembered-set scans. | `old_runs.rs` `purge_entries` | Checked correct against lock-free appenders; no change. |

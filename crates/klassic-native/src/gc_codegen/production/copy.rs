@@ -433,23 +433,46 @@ fn promotion_lock_address<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     a.add_reg_imm32(R::V7, d(super::RT_PROMOTE_LOCKS));
 }
 
-/// For a thread that holds the collector lock: jump to `busy` when the
-/// promotion stripe of the object at heap offset `offset` is held, so the
-/// caller ends its quantum instead of waiting under the collector lock for
-/// a promoter another thread runs, which the scheduler may have preempted.
-/// A stripe taken after the check is waited for as before. Clobbers V8 and
-/// V9.
+/// For a thread that holds the collector lock, before it forwards the
+/// field word in V0: jump to `busy` when that referent can be copied and
+/// its promotion stripe is held, so the caller ends its quantum instead of
+/// waiting under the collector lock for a promoter another thread runs,
+/// which the scheduler may have preempted. Old referents are checked only
+/// while Old objects move (a full collection or a sparse Old move), and
+/// the finish's closing pass waits as before (`scan_waits_for_stripes`).
+/// A stripe taken after the check is waited for. Preserves V0 and V1;
+/// clobbers V8 and V9.
 pub(super) fn if_promotion_busy<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
-    offset: R,
     busy: E::TextLabel,
 ) {
     if l.worker.is_none() {
         return;
     }
-    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V8, offset);
+    let g = &l.geo;
+    let free = a.create_text_label();
+    let check = a.create_text_label();
+    a.load_ptr_disp32(
+        R::V8,
+        R::V3,
+        d(offset_of!(super::Runtime, scan_waits_for_stripes)),
+    );
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::NotEqual, free);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.shr_reg_imm8(R::V8, 16);
+    a.cmp_reg_imm32(R::V8, g.young_end as i32);
+    a.jcc_label(C::Below, check);
+    a.load_ptr_disp32(R::V9, R::V3, d(super::RT_RO_HI));
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::NotEqual, check);
+    a.load_ptr_disp32(R::V9, R::V3, d(super::sparse_old::LIMIT));
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, free);
+    a.bind_text_label(check);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, R::V9);
     a.mov_reg_reg(R::V9, R::V8);
     a.shr_reg_imm8(R::V8, 4);
     a.shr_reg_imm8(R::V9, crate::gc_abi::HEAP_PAGE_SHIFT);
@@ -461,6 +484,7 @@ pub(super) fn if_promotion_busy<E: PortableAsm>(
     a.atomic_load_acquire(R::V8, R::V8);
     a.test_reg_reg(R::V8, R::V8);
     a.jcc_label(C::NotEqual, busy);
+    a.bind_text_label(free);
 }
 
 fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {

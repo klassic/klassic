@@ -565,7 +565,16 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::NotEqual, scan);
     super::scan::rewind_chain_a(a);
     a.bind_text_label(scan);
+    // Mutators are stopped: wait for a held promotion stripe rather than
+    // give the closing pass up (`copy::if_promotion_busy`).
+    super::store_rt_imm(a, offset_of!(super::Runtime, scan_waits_for_stripes), 1);
     a.call_label(l.cheney);
+    a.mov_imm64(R::V1, 0);
+    a.store_ptr_disp32(
+        R::V3,
+        d(offset_of!(super::Runtime, scan_waits_for_stripes)),
+        R::V1,
+    );
     if let Some(resume) = resume {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, resume);

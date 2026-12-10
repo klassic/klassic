@@ -561,8 +561,8 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, next_field);
-    super::copy::if_promotion_busy(a, l, R::V1, field_paused);
     let lost = a.create_text_label();
+    super::copy::if_promotion_busy(a, l, field_paused);
     forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -641,7 +641,6 @@ fn scan_young_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, next_field);
-    super::copy::if_promotion_busy(a, l, R::V1, field_paused);
     let young_flip = a.create_text_label();
     a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V6, R::V6);
@@ -658,6 +657,7 @@ fn scan_young_object<E: PortableAsm>(
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, next_field);
     a.bind_text_label(forward);
+    super::copy::if_promotion_busy(a, l, field_paused);
     forward_field(a, fwd);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, cursor);

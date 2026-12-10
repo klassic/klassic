@@ -502,7 +502,10 @@ pub(super) fn peek<E: PortableAsm>(
     a.mov_imm64(R::V0, MAX_THREADS);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
     a.bind_text_label(handles);
-    a.load_ptr_disp32(R::V1, R::V3, d(HANDLE_HIGH));
+    // Acquire: pairs with `handle_new`'s release of the count.
+    a.mov_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, d(HANDLE_HIGH));
+    a.atomic_load_acquire(R::V1, R::V1);
     a.add_reg_imm32(R::V1, MAX_THREADS as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
