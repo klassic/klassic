@@ -40,6 +40,9 @@ pub struct ExecutionConfig {
     pub gc_live_bound: u64,
     pub gc_alloc_rate_bound: u64,
     pub gc_survival_rate_bound: u64,
+    /// `--gc-workers` (0: unset): the direct generational collector's
+    /// thread limit.
+    pub gc_workers: u64,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored BAD, so any
     /// unbarriered dereference faults on a non-canonical address and the
@@ -71,6 +74,7 @@ impl ExecutionConfig {
             gc_live_bound: 0,
             gc_alloc_rate_bound: 0,
             gc_survival_rate_bound: 0,
+            gc_workers: 0,
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             gc_generational: false,
@@ -142,6 +146,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_live_bound = 0;
     let mut gc_alloc_rate_bound = 0;
     let mut gc_survival_rate_bound = 0;
+    let mut gc_workers = 0;
     let mut gc_large_pages = GcLargePages::Off;
     let mut gc_poison = false;
     let mut gc_mode = None;
@@ -217,6 +222,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     "--gc-alloc-rate-bound" => gc_alloc_rate_bound = value,
                     _ => gc_survival_rate_bound = value,
                 }
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-workers=") => {
+                gc_workers = flag["--gc-workers=".len()..]
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| CommandLineError::InvalidGcOption(flag.to_owned()))?;
                 index += 1;
             }
             flag if flag.starts_with("--gc-large-pages=") => {
@@ -313,6 +326,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_live_bound = gc_live_bound;
     config.gc_alloc_rate_bound = gc_alloc_rate_bound;
     config.gc_survival_rate_bound = gc_survival_rate_bound;
+    config.gc_workers = gc_workers;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
     config.canonical_gc_options = canonical_gc_options;
@@ -381,6 +395,8 @@ pub fn usage() -> String {
                           (direct generational)\n\
        --gc-survival-rate-bound=<bytes/s> : report Young survivors per second of\n\
                           allocation above this bound (direct generational)\n\
+       --gc-workers=<n>   : collector threads at most, 2 to 4 (direct generational;\n\
+                          default 4, scanners only on hosts with 4 or more CPUs)\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\

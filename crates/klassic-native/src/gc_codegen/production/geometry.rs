@@ -103,6 +103,9 @@ pub(crate) struct HeapGeometry {
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
     /// `--gc-live-bound` and `--gc-alloc-rate-bound` (`admission.rs`).
     pub(crate) assumptions: super::admission::Assumptions,
+    /// Scanner threads a build may start (`--gc-workers` less the primary
+    /// and the reclamation worker; `scanner.rs`).
+    pub(crate) scanners: usize,
     /// Largest payload of an object allocated in Old directly: it must fit
     /// the accounted capacity, before the relocation reserve.
     pub(crate) max_large_payload: u64,
@@ -218,6 +221,7 @@ impl HeapGeometry {
             hard_max: 0,
             uncommit: None,
             assumptions: super::admission::Assumptions::default(),
+            scanners: super::scanner::MAX,
             // A larger object could never be allocated below the reserve.
             max_large_payload: old_half - reserve_bytes - 4096,
             layout: Layout::EMPTY,

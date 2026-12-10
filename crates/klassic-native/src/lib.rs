@@ -79,6 +79,9 @@ pub struct NativeCompilerConfig {
     pub gc_alloc_rate_bound: u64,
     /// `--gc-survival-rate-bound` in bytes per second (0: unset).
     pub gc_survival_rate_bound: u64,
+    /// `--gc-workers` (0: unset): the direct generational collector's
+    /// thread limit (`gc_codegen::production::HeapGeometry::with_workers`).
+    pub gc_workers: u64,
     pub gc_large_pages: GcLargePages,
     /// `--gc-poison`: heap-stored pointers are colored with the BAD
     /// color, so the load-barrier slow path runs on every load and any
@@ -40624,6 +40627,14 @@ impl NativeCodeGenerator {
                     self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
                 }
                 for (i, spawn) in hooks.spawn_scanners.into_iter().flatten().enumerate() {
+                    // `--gc-workers` leaves this scanner out: its spawn
+                    // returns 0 (not alive) without starting a thread.
+                    if i >= self.gc_geometry.scanners {
+                        self.asm.bind_text_label(spawn);
+                        self.asm.mov_imm64(Reg::Rax, 0);
+                        self.asm.ret();
+                        continue;
+                    }
                     let inner = self.asm.create_text_label();
                     self.emit_generational_linux_cpu_gate(spawn, inner, 4);
                     self.emit_generational_linux_worker_spawn(

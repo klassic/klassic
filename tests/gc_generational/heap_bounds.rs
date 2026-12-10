@@ -245,3 +245,34 @@ fn heap_bound_combinations_are_build_errors() {
         assert!(stderr.contains(expected), "{flags:?}: {stderr}");
     }
 }
+
+#[test]
+fn gc_workers_limits_the_collector_threads() {
+    const OUTPUT: &str = "98317890\nidle\n";
+    // Two threads: the primary and the reclamation worker, no scanner.
+    let two = run_stats("workers_two", &["--gc-workers=2"], CHURN_THEN_IDLE, OUTPUT);
+    assert_eq!(two["scanner_started"], 0, "{two:?}");
+    assert_eq!(two["scanner2_started"], 0, "{two:?}");
+    assert_eq!(two["scanner_copies"], 0, "{two:?}");
+    assert_eq!(two["reclaim_worker_started"], 1, "{two:?}");
+    // Three: at most the first scanner (only on hosts that start one).
+    let three = run_stats(
+        "workers_three",
+        &["--gc-workers=3"],
+        CHURN_THEN_IDLE,
+        OUTPUT,
+    );
+    assert_eq!(three["scanner2_started"], 0, "{three:?}");
+    assert_eq!(three["scanner2_copies"], 0, "{three:?}");
+    // Outside 2..=4 the build is refused with the range.
+    let input = write_source("workers_bad", CHURN_THEN_IDLE);
+    for flag in ["--gc-workers=1", "--gc-workers=5"] {
+        let output = temp_path("workers_bad", if cfg!(windows) { "exe" } else { "bin" });
+        let result = build(&["--gc=generational", flag], &input, &output);
+        let _ = fs::remove_file(&output);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{flag}: {stderr}");
+        assert!(stderr.contains("is outside 2..=4"), "{flag}: {stderr}");
+    }
+    let _ = fs::remove_file(input);
+}

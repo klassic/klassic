@@ -14,6 +14,12 @@
 //! use them is the build Step 3.1 produced.
 use super::HeapGeometry;
 
+/// Collector threads without scanners: the primary and the reclamation
+/// worker.
+pub(crate) const MIN_WORKERS: u64 = 2;
+/// Collector threads with every scanner.
+pub(crate) const MAX_WORKERS: u64 = MIN_WORKERS + super::scanner::MAX as u64;
+
 /// The heap bounds a build was given; zero (or None) means unset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeapBounds {
@@ -41,7 +47,26 @@ impl HeapGeometry {
                 uncommit_delay_ns: config.gc_uncommit_delay_ns,
             })?
             .with_assumptions(config.gc_live_bound, config.gc_alloc_rate_bound)
-            .map(|g| g.with_survival_bound(config.gc_survival_rate_bound))
+            .map(|g| g.with_survival_bound(config.gc_survival_rate_bound))?
+            .with_workers(config.gc_workers)
+    }
+
+    /// `--gc-workers` (0: unset, the default `MAX_WORKERS`): the collector
+    /// threads a build may start, the primary and the reclamation worker
+    /// plus up to `workers - 2` scanners. Scanners still start only on
+    /// hosts with at least four CPUs, and the second only claims while the
+    /// relocation director engages it.
+    pub(crate) fn with_workers(mut self, workers: u64) -> Result<Self, String> {
+        let workers = if workers == 0 { MAX_WORKERS } else { workers };
+        if !(MIN_WORKERS..=MAX_WORKERS).contains(&workers) {
+            return Err(format!(
+                "--gc-workers={workers} is outside {MIN_WORKERS}..={MAX_WORKERS}: the collector \
+                 runs a primary and a reclamation worker plus up to {} scanners",
+                super::scanner::MAX
+            ));
+        }
+        self.scanners = (workers - MIN_WORKERS) as usize;
+        Ok(self)
     }
 
     /// Apply `bounds`, or explain which combination is invalid: the soft
