@@ -102,7 +102,9 @@ pub(super) fn emit_start<E: PortableAsm>(
     let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
+    let not_now = a.create_text_label();
     a.bind_text_label(w.young_mark_start);
+    super::worker::if_busy(a, l, not_now);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Parked mutators published their remembered slots; publish ours too,
@@ -154,6 +156,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
+    a.bind_text_label(not_now);
     a.ret();
 }
 
