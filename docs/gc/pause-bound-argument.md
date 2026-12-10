@@ -216,3 +216,112 @@ Step 8b is not done. The completion plan asks for no open hole, and
 4.1 to 4.3 remain. Each is bounded by the 2 GiB heap cap, but not by a
 constant. The empirical tables are flat on the container, but they still
 have to be repeated on the development host.
+
+## 8. Conditional allocation-stall bound (Step 8c)
+
+### 8.1 Claim
+
+Given:
+
+- a live set of at most L bytes, with L at most half the usable bytes of
+  an Old semispace (the rest is the headroom H);
+- an allocation rate of at most R bytes per second;
+- one collector worker plus up to two scanner threads (W);
+
+every window of 10 ms leaves each mutator a large share of its own time,
+once the live set has been built (see 8.4 for the figures). Equivalently,
+each mutator's stalls and assists are short and spread out.
+
+An **unconditional** bound is impossible. A program can always allocate
+data that stays live faster than any collector can trace and copy it:
+the collector can only make the mutator pay for that work (assists and
+stalls) or run out of memory. The startup of every cell below shows this:
+while the held tree is built, everything allocated survives, and the
+mutators assist almost continuously.
+
+### 8.2 Mechanisms
+
+- Time-based pacing (3.6): an allocation that finds the collector behind
+  pays an assist cut into 50 us quanta; the quantum is checked against a
+  deadline (`pace.rs`).
+- The relocation director (5.2, `director.rs`) predicts a phase late
+  from the time to exhaustion and starts its assists at the opening.
+- The relocation reserve (3.5) keeps evacuation from stalling for lack of
+  to-space.
+- Admission control (5.4, `admission.rs`) checks the assumptions and
+  reports every measurement beyond them, never degrading silently:
+  - L above half of an Old semispace's usable bytes is rejected at build
+    time (`HeapGeometry::max_live_bound`);
+  - each completed Old page walk and each full collection compares the
+    live set with L;
+  - each time to exhaustion compares the Young bytes the mutators
+    allocated since the flip with R times that time.
+
+  A violation counts in `assumption_violations` and adds an
+  `assumption_violation` JSON event. Tests:
+  `admission_control_reports_live_set_beyond_the_bound`,
+  `admission_control_reports_an_allocation_rate_beyond_the_bound`,
+  `admission_bounds_require_a_direct_generational_build`.
+
+### 8.3 Informal argument
+
+A Young cycle relocates the survivors of one semispace while the
+mutators fill the next. It finishes before exhaustion when its copying
+throughput exceeds the survival rate times R; the director moves the
+assists to the opening when it does not. An Old cycle marks L bytes and
+must finish before promotions fill the headroom H. With H at least L,
+the promotions of a cycle have the room of a whole live set. Beyond
+that, as l18 and h32-l15 show, Old cycles cannot keep up and full
+collections stall the mutators whatever the rate.
+
+### 8.4 Measurements
+
+`docs/gc/repro/step8c.py` builds the matrix programs of
+`hosted-gc-report.py` with `--gc-pause-samples`, L = 16 MiB (4 MiB for
+the 32 MiB heap) and R = 1 GB/s. `--gc-pause-samples` records each
+allocation stall and each pacing assist as a `stall` sample, and
+`mmu.py` subtracts global stops, the mutator's parks and its stalls and
+assists, so these MMU figures include collector work done on a mutator.
+
+Container: 4 CPUs, release build, 300000 rounds, 3 runs per cell, worst
+slot. These are container figures, not development-host figures. "Live"
+is the measured live set. "Steady" excludes the first 0.5 s, in which
+the held tree is built.
+
+| Cell | Live / Old usable | MMU 1/10/100 ms, whole run | MMU 1/10/100 ms, steady | Stall total / max | Assist total / max | Stop max | Violations |
+|---|---|---|---|---|---|---|---|
+| base (l14, 2 mutators) | 4 MiB / 93 MiB | 0.84-0.94 / 0.98-0.99 / 0.997 | 0.98 / 0.996 / 0.998 | 0 | 0-0.7 ms / 0.01 ms | 19-107 us | 34-37 (rate 1.6-1.8 GB/s > R) |
+| l10 | 0.3 MiB / 93 MiB | 0.93-0.96 / 0.99 / 0.998 | 0.98 / 0.996 / - | 0 | 0 | 17-41 us | 36 (rate > R) |
+| l16 | 16 MiB / 93 MiB | 0-0.02 / 0.44-0.49 / 0.85-0.86 | 0.85 / 0.96 / 0.99 | 0-3 ms / 2.9 ms | 30-36 ms / 1.3 ms | 16-36 us | 72 (L, rate) |
+| l17 | 32 MiB / 93 MiB | 0 / 0.37-0.40 / 0.65-0.68 | 0.82 / 0.96 / 0.99 | 0.1-5.6 ms / 5.4 ms | 68-90 ms / 1.5 ms | 20-38 us | 54 (L) |
+| l18 | 65 MiB / 93 MiB | 0 / 0 / 0.17 | 0 / 0 / 0.17 | 2.0-2.3 s / 83 ms | 3.1-3.3 s / 5.2 ms | 23-30 us | 37-38 (L) |
+| h32-l15 (32 MiB heap) | 9 MiB / 11.6 MiB | 0 / 0-0.07 / 0.48-0.52 | same | 0.6-2.0 s / 12 ms | 0.9-3.0 s / 2.1 ms | 26-224 us | 100 (L = 4 MiB) |
+| m1 | 4 MiB / 93 MiB | 0.33-0.87 / 0.93-0.99 / 0.998 | 0.997 / 1.0 / - | 0 | 0.2-0.8 ms / 0.04 ms | 10-45 us | 16-17 (rate) |
+| m8 (8 mutators, 4 CPUs) | 4 MiB / 93 MiB | 0-0.31 / 0.71-0.92 / 0.97-0.99 | same | 0 | 10-13 ms / 0.9 ms | 28-53 us | 150-152 (rate) |
+| enum | 4 MiB / 93 MiB | 0.44-0.92 / 0.94-0.99 / 0.992-0.996 | 0.90 / 0.99 / 0.998 | 0 | 0 | 17-25 us | 0 (rate 0.7 GB/s) |
+
+Reading the table:
+
+- Within H (live at most a third of the Old usable bytes: base, l10,
+  l16, l17, m1, enum), the steady MMU at 10 ms is 0.96 or more, and the
+  stalls are 0 or a few milliseconds a run. The whole-run figures are
+  lower because of the startup build of the live set, the case 8.1 names
+  as impossible to bound.
+- Beyond H (l18 at 70%, h32-l15 at 78%), full collections stall the
+  mutators for seconds and MMU at 10 ms is 0. Both are now reported: the
+  build rejects an L above the headroom limit, and the measured live set
+  exceeds the L the heap admits.
+- m8 runs 8 mutators and up to 3 collector threads on 4 CPUs. Its losses
+  are parks and stops waiting for descheduled threads, not collector
+  work (stalls are 0). The claim assumes W + mutators fit the CPUs.
+- The rate violations in base, l10, m1 and m8 are true: those cells
+  allocate 1.1-2.2 GB/s against R = 1 GB/s, and still meet the MMU,
+  because their survival rate is low. R bounds total allocation, which
+  is stricter than needed for low-survival programs.
+
+### 8.5 Status
+
+The claim, the mechanisms and admission control are in place, and the
+measurements above support the claim on the container within H. Still
+to do: repeat them on the development host, and give an R that depends
+on the survival rate rather than total allocation.

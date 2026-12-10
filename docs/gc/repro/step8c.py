@@ -38,8 +38,11 @@ MIB = 1 << 20
 CELLS = [
     ("base", {}, 1),
     ("l10", {"live_depth": 10}, 1),
+    ("l16", {"live_depth": 16}, 1),
+    ("l17", {"live_depth": 17}, 1),
     ("l18", {"live_depth": 18}, 1),
-    ("h32-l15", {"heap": 32 * MIB, "live_depth": 15}, 1),
+    # The Old semispace of a 32 MiB heap admits L of at most about 5.8 MiB.
+    ("h32-l15", {"heap": 32 * MIB, "live_depth": 15, "live_bound": 4 * MIB}, 1),
     ("m1", {"mutators": 1}, 1),
     ("m8", {"mutators": 8}, 1),
     ("enum", {"alloc": "enum"}, 1),
@@ -51,11 +54,12 @@ WINDOWS = [1, 2, 5, 10, 20, 50, 100, 200]
 
 def run(compiler, cell, rounds, rate, directory, name, runs):
     source, expected = report.matrix_program(cell, rounds)
+    cell = dict(cell)
     src = directory / f"{name}.kl"
     src.write_text(source)
     binary = directory / f"{name}-{rate}"
     flags = ["--gc=generational", "--gc-log-format=json", "--gc-pause-samples",
-             f"--gc-hard-max={cell['heap']}", f"--gc-live-bound={LIVE_BOUND}",
+             f"--gc-hard-max={cell['heap']}", f"--gc-live-bound={cell.get('live_bound', LIVE_BOUND)}",
              f"--gc-alloc-rate-bound={rate}"]
     subprocess.run([compiler, *flags, "build", str(src), "-o", str(binary)],
                    check=True, capture_output=True)

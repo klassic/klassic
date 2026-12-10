@@ -379,6 +379,20 @@ fn admission_bounds_require_a_direct_generational_build() {
         stderr.contains("--gc-live-bound=4294967296 exceeds the heap"),
         "{stderr}"
     );
+    // 16 MiB is more than half of the Old semispace of a 32 MiB heap.
+    let stderr = build_failure_stderr(
+        "admission_headroom",
+        &[
+            "--gc=generational",
+            "--gc-hard-max=33554432",
+            "--gc-live-bound=16777216",
+        ],
+        "1\n",
+    );
+    assert!(
+        stderr.contains("--gc-live-bound=16777216 leaves too little headroom"),
+        "{stderr}"
+    );
 }
 
 /// G12 step 5.4: a run beyond the stated allocation-rate bound reports
@@ -497,14 +511,19 @@ println(r0)
 println(total(held))
 "#;
     let input = write_source("admission_live", source);
-    for (bound, violated) in [("1048576", true), ("33554432", false)] {
+    // A 32 MiB heap measures the tree beyond a 1 MiB bound in its full
+    // collections; a 256 MiB heap holds it within a 32 MiB bound.
+    for (heap, bound, violated) in [
+        ("33554432", "1048576", true),
+        ("268435456", "33554432", false),
+    ] {
         let output = temp_path("admission_live", "bin");
         let live_flag = format!("--gc-live-bound={bound}");
         let built = build(
             &[
                 "--gc=generational",
                 "--gc-log-format=json",
-                "--gc-hard-max=33554432",
+                &format!("--gc-hard-max={heap}"),
                 &live_flag,
             ],
             &input,
@@ -522,9 +541,9 @@ println(total(held))
         assert_eq!(run.stdout, b"204810250\n737280\n", "{stderr}");
         let mut lines = stderr.lines();
         let summary = json_gc_summary(lines.next().expect("summary"));
-        assert!(summary["full_collections"] >= 2, "{stderr}");
         let event = lines.find(|line| line.contains(r#""event":"assumption_violation""#));
         if violated {
+            assert!(summary["full_collections"] >= 2, "{stderr}");
             // Every full collection measures the live set, not only the
             // Old page walks.
             assert!(

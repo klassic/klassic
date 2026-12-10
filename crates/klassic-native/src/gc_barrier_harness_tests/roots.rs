@@ -330,8 +330,12 @@ fn admission_control_reports_live_set_beyond_the_bound() {
     assert!(output.get("live_bytes") > 1, "{text}");
     assert_eq!(output.get("exhaustion_ns"), 0, "{text}");
     assert_eq!(output.get("payload"), MAGIC_A as i64, "{text}");
-    // A bound of the whole heap is never exceeded.
-    let output = run_with_geometry(probe, 0, geometry(HeapGeometry::default().heap_bytes, 0));
+    // The largest bound the heap admits is not exceeded.
+    let output = run_with_geometry(
+        probe,
+        0,
+        geometry(HeapGeometry::default().max_live_bound(), 0),
+    );
     let text = output.text();
     assert_eq!(output.get("violations"), 0, "{text}");
     assert_eq!(output.get("live_bytes"), 0, "{text}");

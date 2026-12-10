@@ -19,6 +19,10 @@
 //!   survivors, not a fixed half, so a room fixed at build time would
 //!   under-report a rate up to twice R.)
 //!
+//! L must leave half of an Old semispace free (heap headroom H): a larger
+//! L is rejected at build time, since a live set beyond that half stalls
+//! the mutators whatever the rate (Step 8c measurements).
+//!
 //! `--gc-log` reports `assumption_violations`, the largest live set over L
 //! (`assumption_live_bytes`) and the shortest interval under R's
 //! (`assumption_exhaustion_ns`); the JSON log adds an
@@ -37,6 +41,12 @@ pub(crate) struct Assumptions {
 }
 
 impl HeapGeometry {
+    /// The largest live-set bound L this heap admits: half the usable
+    /// bytes of an Old semispace, the rest being the headroom H.
+    pub(crate) fn max_live_bound(&self) -> u64 {
+        self.old_capacity / 2
+    }
+
     /// Record the live-set and allocation-rate bounds (zero: unset), or
     /// explain why they are invalid.
     pub(crate) fn with_assumptions(
@@ -48,6 +58,19 @@ impl HeapGeometry {
             return Err(format!(
                 "--gc-live-bound={live_bytes} exceeds the heap ({} bytes)",
                 self.heap_bytes
+            ));
+        }
+        // Heap headroom H (Step 8c): the bounds hold only while an Old
+        // cycle has room to finish beside the live set. With more than
+        // half of an Old semispace live, marking and copying cannot keep
+        // up with promotion and full collections stall the mutators, so
+        // such an L states assumptions this heap cannot meet.
+        let headroom_limit = self.max_live_bound();
+        if live_bytes > headroom_limit {
+            return Err(format!(
+                "--gc-live-bound={live_bytes} leaves too little headroom: the bounds hold for a \
+                 live set of at most half an Old semispace ({headroom_limit} bytes of this heap); \
+                 raise --gc-hard-max"
             ));
         }
         self.assumptions = Assumptions {
