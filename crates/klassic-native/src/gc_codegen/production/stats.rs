@@ -122,6 +122,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_mark_young_cycles_max", mark::MAX_YOUNG_OVERLAPS),
         ("mark_flip_assists", mark::FLIP_ASSISTS),
         ("old_mark_overdue_assists", old_assist::OVERDUE_ASSISTS),
+        ("old_mark_forced_completions", old_assist::FORCED),
         ("idle_old_quanta", super::alloc::IDLE_QUANTA),
         ("idle_old_drained", super::alloc::IDLE_DRAINED),
         ("idle_old_finishes", super::alloc::IDLE_FINISHES),

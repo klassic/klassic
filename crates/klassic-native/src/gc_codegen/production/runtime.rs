@@ -545,6 +545,7 @@ pub(super) struct Runtime {
     /// `marked` at the Old mark start, and the objects the latest
     /// validated Old mark marked.
     pub(super) old_mark_overdue_assists: u64,
+    pub(super) old_mark_forced_completions: u64,
     /// `alloc::emit_idle_assist`: the current call's deadline (registry
     /// gate), Old trace quanta spent before blocking, Old marks those
     /// quanta drained, and Old marks it validated.

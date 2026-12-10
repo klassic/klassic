@@ -6,7 +6,8 @@ use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
     emit_full_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
-    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_previous_work,
+    emit_old_mark_span_end, emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -1921,4 +1922,46 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
         assert_eq!(output.get("referent_magic"), MAGIC_B as i64, "{text}");
         assert_eq!(output.get("unmarked_copied"), 0, "{text}");
     }
+}
+
+/// G09: once an Old mark has crossed seven Young flips, the stall before
+/// the eighth traces the rest of it, so a mark the paced quanta cannot
+/// finish (its estimate came from a tiny heap) completes by that flip.
+#[test]
+fn an_old_mark_completes_by_the_eighth_young_flip() {
+    fn probe(g: &mut NativeCodeGenerator, field: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, (field + 1) * 8, A);
+        h.alloc(1, 16, B);
+        h.store(Src::Raw(A), field as u32, Src::Raw(B), true);
+        h.root(A);
+        h.gc_until(2);
+        h.settle();
+        // The previous Old mark was tiny, so the paced quanta stay at the
+        // floor and cannot finish this one: only the bound completes it.
+        emit_old_mark_previous_work(h.g, 1);
+        // No background threads: only the stalls trace.
+        h.mark_start();
+        h.mark_step(2);
+        for flip in 1..=8 {
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.report_counter(&format!("active_{flip}"), Counter::MarkActive);
+        }
+        h.report_counter("forced", Counter::OldMarkForced);
+        h.report("child", |h| {
+            h.load_address(Src::Root(A), field as u32);
+            emit_marked(h.g);
+        });
+        h.report_counter("full_collections", Counter::FullCollections);
+    }
+    let output = run(probe, 2_000_000, false);
+    let text = output.text();
+    for flip in 1..=7 {
+        assert_eq!(output.get(&format!("active_{flip}")), 1, "{text}");
+    }
+    assert_eq!(output.get("active_8"), 0, "{text}");
+    assert_eq!(output.get("forced"), 1, "{text}");
+    assert_eq!(output.get("child"), 1, "{text}");
+    assert_eq!(output.get("full_collections"), 0, "{text}");
 }

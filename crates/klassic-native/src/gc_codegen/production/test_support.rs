@@ -29,6 +29,7 @@ pub(crate) enum Counter {
     DirectorEngaged,
     IdleOldQuanta,
     IdleOldDrained,
+    OldMarkForced,
     AssumptionViolations,
     AssumptionLiveBytes,
     AssumptionExhaustionNs,
@@ -156,6 +157,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::DirectorEngaged => super::director::ENGAGED,
         Counter::IdleOldQuanta => super::alloc::IDLE_QUANTA,
         Counter::IdleOldDrained => super::alloc::IDLE_DRAINED,
+        Counter::OldMarkForced => super::old_assist::FORCED,
         Counter::AssumptionViolations => super::admission::VIOLATIONS,
         Counter::AssumptionLiveBytes => super::admission::LIVE,
         Counter::AssumptionExhaustionNs => super::admission::EXHAUSTION,
@@ -770,4 +772,11 @@ pub(crate) fn emit_pace_probe<E: PortableAsm>(a: &mut E, what: PaceProbe) {
             a.bind_text_label(done);
         }
     }
+}
+
+/// Set the work the previous validated Old mark did, as if it had marked
+/// `objects` objects (step 1.6 pacing estimate).
+pub(crate) fn emit_old_mark_previous_work<E: PortableAsm>(a: &mut E, objects: u64) {
+    a.mov_imm64(R::V0, objects);
+    a.store_ptr_disp32(R::V3, d(super::old_assist::PREVIOUS_WORK), R::V0);
 }

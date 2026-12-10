@@ -28,8 +28,13 @@
 //! time budget each (step 3.6, `pace.rs`; at most `pace::STALL_CAP` units),
 //! releasing the collector lock between them, so the workers and the other
 //! mutators' locked paths interleave; units a hold did not spend go back
-//! to the quantum. `OVERDUE_CAP` bounds the work of one stall: it never
-//! becomes an unbounded stop, and the flip stop itself never traces.
+//! to the quantum. `OVERDUE_CAP` bounds the work of one stall before
+//! `TARGET_FLIPS`; from that flip on, a stall traces the rest of the mark
+//! (still in time-budgeted lock holds, while the other mutators run), so
+//! every Old mark completes within `TARGET_FLIPS + 1` Young flips: the
+//! bound is hard, paid for by an allocation stall when the background
+//! work and the paced quanta fell behind. The flip stop itself never
+//! traces.
 use super::{RT_BUDGET, RT_MARKED, Runtime, copy::bump, d, lane};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -50,13 +55,18 @@ const OVERDUE_CAP: u64 = 256 * 1024;
 /// Collector-lock words: `RT_MARKED` at the active Old mark's start, and
 /// the objects the latest validated Old mark marked.
 const MARKED_BASE: usize = offset_of!(Runtime, old_mark_marked_base);
-const PREVIOUS_WORK: usize = offset_of!(Runtime, old_mark_previous_work);
+pub(super) const PREVIOUS_WORK: usize = offset_of!(Runtime, old_mark_previous_work);
 /// The open stall's remaining quantum plus one, or zero before it is
 /// sized. Written only by the stalling allocator, which holds the
 /// registry gate.
 const LEFT: usize = offset_of!(Runtime, old_assist_left);
 /// Stalls that gave the Old lane a backlog-proportional quantum (collector lock).
 pub(super) const OVERDUE_ASSISTS: usize = offset_of!(Runtime, old_mark_overdue_assists);
+/// Stalls that traced an Old mark to completion because it reached
+/// `TARGET_FLIPS` (collector lock).
+pub(super) const FORCED: usize = offset_of!(Runtime, old_mark_forced_completions);
+/// A quantum no mark reaches: the stall traces until the mark completes.
+const UNBOUNDED: u64 = 1 << 48;
 /// Validated Old marks (collector lock).
 pub(super) const COMPLETED: usize = offset_of!(Runtime, old_marks_completed);
 
@@ -180,6 +190,16 @@ fn size_quantum<E: PortableAsm>(a: &mut E) {
         a.add_reg_imm32(R::V0, PENDING_SHARE);
         a.bind_text_label(idle);
     }
+    // From the target flip on, the quantum is the rest of the mark: the
+    // stall traces until it completes, so the mark validates by the next
+    // flip (`FORCED`).
+    let paced_quantum = a.create_text_label();
+    a.cmp_reg_imm32(R::V2, TARGET_FLIPS);
+    a.jcc_label(C::Below, paced_quantum);
+    bump(a, FORCED, R::V0);
+    a.mov_imm64(R::V0, UNBOUNDED);
+    a.jmp_label(done);
+    a.bind_text_label(paced_quantum);
     // Pace it over the flips left before the target.
     a.mov_imm64(R::V1, 1);
     a.cmp_reg_imm32(R::V2, TARGET_FLIPS - 1);
