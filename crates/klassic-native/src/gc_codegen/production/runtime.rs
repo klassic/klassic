@@ -618,6 +618,16 @@ pub(super) struct Runtime {
     pub(super) handle_free: u64,
     pub(super) handle_lock: u64,
     pub(super) handles_live: u64,
+    /// Scoped pins (`pins.rs`): pins held per Old half, the dirty idle
+    /// half (its heap offset plus one; 0: none) and counters.
+    pub(super) pins_half: [u64; 2],
+    pub(super) pins_dirty_half: u64,
+    pub(super) pins_taken: u64,
+    pub(super) pins_refused: u64,
+    pub(super) pins_excluded: u64,
+    pub(super) pins_deferred: u64,
+    pub(super) pins_deferred_zeroed: u64,
+    pub(super) pins_flip_zeroed: u64,
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).

@@ -54,6 +54,7 @@ mod old_window;
 mod pace;
 mod page_help;
 mod pause;
+mod pins;
 mod reclaim;
 mod reclaim_old;
 mod reloc_set;
@@ -316,6 +317,12 @@ pub(crate) struct Labels<T> {
     pub handle_new: T,
     pub handle_get: T,
     pub handle_free: T,
+    /// Scoped pins (`pins.rs`). `pin_begin`: V0 = RootCell, V1 = bytes the
+    /// caller reads from the payload -> V0 = the payload address, pinned,
+    /// or null (not pinnable: the caller copies instead). `pin_end`: V0 =
+    /// an address `pin_begin` returned. Each preserves every other register.
+    pub pin_begin: T,
+    pub pin_end: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
     pub forward_cell_entry: T,
@@ -461,6 +468,8 @@ impl<T: Copy> Labels<T> {
             handle_new: create(),
             handle_get: create(),
             handle_free: create(),
+            pin_begin: create(),
+            pin_end: create(),
             forward_cell_entry: create(),
             literals: backend.literals,
             zero: create(),
@@ -674,6 +683,7 @@ pub(crate) fn emit<E: PortableAsm>(
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
     handles::emit_handles(a, l, data.runtime);
+    pins::emit_pins(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
     pause::emit_stall_sample(a, l);

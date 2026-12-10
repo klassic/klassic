@@ -220,6 +220,19 @@ Old half in the stop, as do builds without a worker. `--gc-log` reports
 `--gc-uncommit-delay-ms=0` every recommitted page was prepared
 (`uncommit_recommits_released_pages_before_reuse`).
 
+### 4.4 Zeroing an Old half that pins kept dirty (open)
+
+A scoped pin (`pins.rs`, step 4.3) never delays a stop: a sparse set
+leaves the pinned page out, and a full flip moves the pinned object while
+its old bytes stay in the half it leaves. When that phase finishes with
+pins still held there, its reclamation job does not zero the half; the
+first job opened after the pins end does (`pins_deferred_zeroed`). If the
+next full flip comes before any such job, its stop zeroes the half itself
+(`pins_flip_zeroed`), work proportional to the Old half; if a pin still
+holds that half, the program fails as a runtime invariant, since a pin
+would have outlived two full collections. Both need a pinned write that
+spans a full collection, which no measured workload does.
+
 ## 5. Waits that are not work
 
 Two delays inside a stop are waits on another thread, not work done in
@@ -240,6 +253,8 @@ Every stop does O(threads) work plus a constant, except:
 
 - a recommit call in a full flip that `prepare` did not predict (4.3),
   a kernel cost;
+- zeroing an Old half that scoped pins kept dirty, in a full flip that
+  follows before any reclamation job could (4.4);
 - the two waits in section 5.
 
 Nothing in a stop grows with the live set, the stack depth or the

@@ -136,6 +136,8 @@ pub(super) struct Layout {
     /// Per Old page: its relocation-set entry while a sparse move is open
     /// (`reloc_set.rs`), zero otherwise.
     pub(super) old_reloc_index: u64,
+    /// Per Old page: how many scoped pins hold it (`pins.rs`).
+    pub(super) old_pins: u64,
     pub(super) object_starts: u64,
     pub(super) verify_starts: u64,
     /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
@@ -334,6 +336,7 @@ impl Layout {
         old_inbound_rows: 0,
         old_inbound_epochs: 0,
         old_reloc_index: 0,
+        old_pins: 0,
         object_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
@@ -374,7 +377,8 @@ fn layout(g: &HeapGeometry) -> Layout {
     let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
     let old_inbound_epochs = old_inbound_rows + g.old_pages * old_inbound::ROW_BYTES;
     let old_reloc_index = old_inbound_epochs + g.old_pages * 8;
-    let object_starts = round_up(old_reloc_index + g.old_pages * 8, 64);
+    let old_pins = old_reloc_index + g.old_pages * 8;
+    let object_starts = round_up(old_pins + g.old_pages * 8, 64);
     let verify_starts = object_starts + g.object_start_words * 8;
     // The per-page arrays a larger heap no longer fits in the runtime block
     // follow the bitmaps (zero bytes at the default geometry).
@@ -435,6 +439,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         old_inbound_rows,
         old_inbound_epochs,
         old_reloc_index,
+        old_pins,
         object_starts,
         verify_starts,
         young_scan_top,

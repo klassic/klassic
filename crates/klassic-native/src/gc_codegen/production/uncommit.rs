@@ -226,6 +226,10 @@ pub(super) fn arm<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     for index in [YOUNG, OLD] {
         let idle = a.create_text_label();
+        if index == OLD {
+            // A half that pins keep dirty is not released (`pins.rs`).
+            super::pins::if_dirty(a, idle);
+        }
         a.load_ptr_disp32(R::V0, R::V3, region(index, DEADLINE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, idle);

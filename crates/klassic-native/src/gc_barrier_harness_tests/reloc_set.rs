@@ -3,7 +3,9 @@
 use super::{H, Src};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
-use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_scan_budget};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_full_collection, emit_scan_budget,
+};
 use crate::portable_asm::{PortableAsm, Reg as R};
 
 const PAGE: u64 = HEAP_PAGE_BYTES;
@@ -150,4 +152,146 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
         assert_eq!(output.get("unmarked"), 0, "{text}");
         assert_eq!(output.get("full"), 0, "{text}");
     }
+}
+
+const PIN_ROOT: u32 = 20;
+const PINNED: u32 = 21;
+const YOUNG: u32 = 22;
+const PINNED_AGAIN: u32 = 23;
+
+/// V0 = `pin_begin` of the RootCell in `slot` for `bytes` read bytes.
+fn pin(h: &mut H, slot: u32, bytes: u64) {
+    h.g.load_rbp_slot(R::V0, super::slot_offset(slot));
+    h.g.mov_imm64(R::V1, bytes);
+    h.g.call_label(h.l.pin_begin);
+}
+
+fn unpin(h: &mut H, slot: u32) {
+    h.value(Src::Raw(slot));
+    h.g.call_label(h.l.pin_end);
+}
+
+/// Step 4.3: as `probe`, but a scoped pin holds the middle source's page.
+/// The sparse set opens without that page (the other two still move),
+/// a Young object and a span across a page are not pinnable, and a full
+/// flip leaves the pinned bytes alone until the pin ends: the half it
+/// left stays dirty, and the next reclamation job zeroes it.
+fn pinned_probe(g: &mut NativeCodeGenerator, _: u64) {
+    let mut h = H::begin(g);
+    h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+    h.root(HOLDER);
+    for i in 0..SOURCES {
+        h.alloc(2, 16, FIRST_SOURCE + i);
+        h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
+        h.root(FIRST_SOURCE + i);
+        h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER + i);
+        h.root(FIRST_FILLER + i);
+    }
+    collect(&mut h);
+    collect(&mut h);
+    for i in 0..SOURCES {
+        h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
+    }
+    for _ in 0..2 * SOURCES {
+        h.pop_root();
+    }
+    h.alloc(2, PAGE, BOUNDARY);
+    h.root(BOUNDARY);
+    h.load_barriered(Src::Root(HOLDER), 1);
+    h.keep(PIN_ROOT);
+    h.root(PIN_ROOT);
+    pin(&mut h, PIN_ROOT, 16);
+    h.keep(PINNED);
+    h.report("pinned", |h| h.value(Src::Raw(PINNED)));
+    h.report("held", |h| h.value(Src::Imm(0)));
+    h.report_counter("held_count", Counter::PinsHeld);
+    // Not pinnable: a Young object, and a span across a page boundary.
+    h.alloc(2, 16, YOUNG);
+    h.root(YOUNG);
+    h.report("young", |h| pin(h, YOUNG, 16));
+    h.report("spanning", |h| pin(h, HOLDER, 2 * PAGE));
+    for i in 0..SOURCES {
+        h.report(&format!("before{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i)
+        });
+    }
+    h.mark_start();
+    h.drain_marks();
+    collect(&mut h);
+    emit_collection(h.g, &h.l);
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+    h.report_counter("excluded", Counter::PinsExcluded);
+    h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+    for i in 0..SOURCES {
+        h.report(&format!("after{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i)
+        });
+    }
+    unpin(&mut h, PINNED);
+    h.report_counter("held_after", Counter::PinsHeld);
+    // A full flip moves the pinned object; its old bytes stay until the
+    // pin ends.
+    pin(&mut h, PIN_ROOT, 16);
+    h.keep(PINNED_AGAIN);
+    h.report("pinned_again", |h| h.value(Src::Raw(PINNED_AGAIN)));
+    emit_full_collection(h.g, &h.l);
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+    h.report_counter("deferred", Counter::PinsDeferred);
+    h.report_counter("dirty", Counter::PinsDirtyHalf);
+    h.report("kept_bytes", |h| {
+        h.value(Src::Raw(PINNED_AGAIN));
+        h.g.load_ptr_disp32(R::V0, R::V0, 8);
+    });
+    h.report("moved", |h| {
+        h.value(Src::Root(PIN_ROOT));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(PINNED_AGAIN));
+        h.g.sub_reg_reg(R::V0, R::V1);
+    });
+    unpin(&mut h, PINNED_AGAIN);
+    collect(&mut h);
+    h.report_counter("deferred_zeroed", Counter::PinsDeferredZeroed);
+    h.report_counter("dirty_after", Counter::PinsDirtyHalf);
+    h.report("zeroed_bytes", |h| {
+        h.value(Src::Raw(PINNED_AGAIN));
+        h.g.load_ptr_disp32(R::V0, R::V0, 8);
+    });
+    h.report("value", |h| {
+        h.value(Src::Root(PIN_ROOT));
+        h.g.load_ptr_disp32(R::V0, R::V0, 8);
+    });
+    h.report_counter("taken", Counter::PinsTaken);
+    h.report_counter("refused", Counter::PinsRefused);
+    h.report_counter("held_end", Counter::PinsHeld);
+    h.report_counter("held_end_second", Counter::PinsHeldSecond);
+}
+
+#[test]
+fn a_pinned_page_is_not_selected_and_is_released_on_every_exit() {
+    let output = super::observe(super::run_configured(pinned_probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("pinned"), output.get("before1"), "{text}");
+    assert_eq!(output.get("held_count"), 1, "{text}");
+    assert_eq!(output.get("young"), 0, "{text}");
+    assert_eq!(output.get("spanning"), 0, "{text}");
+    assert!(output.get("excluded") >= 1, "{text}");
+    assert_eq!(output.get("after1"), output.get("before1"), "{text}");
+    assert_ne!(output.get("after0"), output.get("before0"), "{text}");
+    assert_ne!(output.get("after2"), output.get("before2"), "{text}");
+    assert_eq!(output.get("held_after"), 0, "{text}");
+    assert_eq!(output.get("pinned_again"), output.get("after1"), "{text}");
+    assert_eq!(output.get("deferred"), 1, "{text}");
+    assert_ne!(output.get("dirty"), 0, "{text}");
+    assert_eq!(output.get("kept_bytes"), SCALAR as i64 + 2, "{text}");
+    assert_ne!(output.get("moved"), 0, "{text}");
+    assert_eq!(output.get("deferred_zeroed"), 1, "{text}");
+    assert_eq!(output.get("dirty_after"), 0, "{text}");
+    assert_eq!(output.get("zeroed_bytes"), 0, "{text}");
+    assert_eq!(output.get("value"), SCALAR as i64 + 2, "{text}");
+    assert_eq!(output.get("taken"), 2, "{text}");
+    assert_eq!(output.get("refused"), 2, "{text}");
+    assert_eq!(output.get("held_end"), 0, "{text}");
+    assert_eq!(output.get("held_end_second"), 0, "{text}");
 }

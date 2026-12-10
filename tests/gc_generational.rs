@@ -1967,12 +1967,31 @@ fn blocked_stderr_does_not_hold_up_a_collection() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn assert_collection_completes_with_full_output(setup: &str, write: &str, fills_stderr: bool) {
+    collection_completes_with_full_output("", setup, write, fills_stderr);
+}
+
+/// As `assert_collection_completes_with_full_output`; returns the JSON GC
+/// summary and every byte of the stream the program kept full.
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn collection_completes_with_full_output(
+    prelude: &str,
+    setup: &str,
+    write: &str,
+    fills_stderr: bool,
+) -> (String, Vec<u8>) {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
 
     let source = r#"
+PRELUDE
 def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + "x", n - 1)
 mutable writes = 0
 mutable finished = false
@@ -1996,6 +2015,7 @@ finished = true
 SIGNAL
 "#;
     let source = source
+        .replace("PRELUDE", prelude)
         .replace("SETUP", setup)
         .replace("WRITE", write)
         .replace(
@@ -2048,17 +2068,50 @@ SIGNAL
         "collected\n"
     );
     assert!(output.status.success());
-    let logs = if fills_stderr {
-        &output.stderr
+    let (logs, filled) = if fills_stderr {
+        (&output.stderr, output.stdout)
     } else {
-        &remainder
+        (&remainder, output.stdout)
     };
     let logs = String::from_utf8_lossy(logs);
     let summary = logs
         .lines()
         .find(|line| line.starts_with("{\"collector\""))
-        .unwrap();
-    assert!(json_gc_summary(summary)["collections"] >= 20, "{summary}");
+        .unwrap()
+        .to_owned();
+    assert!(json_gc_summary(&summary)["collections"] >= 20, "{summary}");
+    (summary, filled)
+}
+
+/// Step 4.3: once the message is promoted, each blocked write of it runs
+/// under a scoped pin straight from the heap (`pins.rs`) instead of a
+/// copy. Collections, full ones included, still complete while the pipe
+/// is full, every pin is released, and every line arrives intact.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_pinned_heap_string_write_does_not_hold_up_a_collection() {
+    // A string field of an enum is a heap string.
+    let (summary, written) = collection_completes_with_full_output(
+        "enum Box { case B(s: String) }",
+        // Stress collections during the setup promote the message first.
+        "val message = B(grow(\"managed\", 20))\n    mutable j = 0\n    while (j < 50) { val t = B(grow(\"a\", 3)); j += 1 }",
+        "message match { case B(s) => println(s) }",
+        false,
+    );
+    let fields = json_gc_summary(&summary);
+    assert!(fields["pins_taken"] >= 1, "{summary}");
+    let expected = format!("managed{}", "x".repeat(20));
+    let text = String::from_utf8_lossy(&written);
+    let mut lines = text.lines().peekable();
+    let mut count = 0;
+    while let Some(line) = lines.next() {
+        if lines.peek().is_none() && !text.ends_with('\n') {
+            break;
+        }
+        assert_eq!(line, expected, "line {count}");
+        count += 1;
+    }
+    assert!(count >= 1, "{summary}");
 }
 
 #[cfg(any(

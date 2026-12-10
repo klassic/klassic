@@ -194,6 +194,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::mark::drain(a, g, &super::lane::OLD, true);
         a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     }
+    super::pins::before_full_flip(a, l);
     super::reclaim::reset_old_candidate(a, true);
     super::store_rt_imm(a, super::sparse_old::FREE, 0);
     // The sparse list names pages of the half this flip leaves. Forget it

@@ -41702,9 +41702,11 @@ impl NativeCodeGenerator {
         self.asm.ret();
     }
 
-    /// Write from a stack buffer while retaining only a RootCell and the
-    /// byte offset across each blocking syscall. A pause can move the
-    /// string while the kernel is writing the previous chunk.
+    /// Write a heap string while retaining a RootCell and the byte offset
+    /// across each blocking syscall. An Old string is pinned (`pins.rs`)
+    /// and written in place; otherwise each chunk is copied to a stack
+    /// buffer first, since a pause can move the string while the kernel
+    /// is writing the previous chunk.
     fn emit_parallel_heap_write(
         &mut self,
         entry: TextLabel,
@@ -41727,6 +41729,45 @@ impl NativeCodeGenerator {
         self.asm.call_label(labels.root_adopt);
         self.asm.sub_reg_imm32(Reg::Rsp, bytes);
         self.asm.mov_imm64(Reg::Rbx, 8);
+        // An Old string is written in place under a scoped pin; anything
+        // else is copied out chunk by chunk below.
+        let pinned = self.asm.create_text_label();
+        let pinned_write = self.asm.create_text_label();
+        let unpin = self.asm.create_text_label();
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, bytes);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
+        self.asm.add_reg_imm32(Reg::Rcx, 8);
+        self.asm.call_label(labels.pin_begin);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, chunk);
+        self.asm.store_ptr_disp32(Reg::Rsp, 0, Reg::Rax);
+        self.asm.bind_text_label(pinned);
+        self.asm.test_reg_reg(Reg::R13, Reg::R13);
+        self.asm.jcc_label(Condition::Equal, unpin);
+        self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsp, 0);
+        self.asm.add_reg_reg(Reg::Rsi, Reg::Rbx);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::R13);
+        self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
+        self.asm.bind_text_label(pinned_write);
+        if self.is_windows {
+            let write = self.windows_runtime().win_write;
+            Self::emit_blocking_win_call_with(&mut self.asm, write, Some(threads));
+        } else {
+            self.emit_syscall_number(PlatformSyscall::Write);
+            Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+            self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
+            self.asm.jcc_label(Condition::Equal, pinned_write);
+        }
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::LessEqual, unpin);
+        self.asm.add_reg_reg(Reg::Rbx, Reg::Rax);
+        self.asm.sub_reg_reg(Reg::R13, Reg::Rax);
+        self.asm.jmp_label(pinned);
+        // Every exit of the pinned loop (done, error, EOF) ends the pin.
+        self.asm.bind_text_label(unpin);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        self.asm.call_label(labels.pin_end);
+        self.asm.jmp_label(done);
         self.asm.bind_text_label(chunk);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);

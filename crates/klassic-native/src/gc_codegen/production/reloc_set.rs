@@ -13,7 +13,8 @@
 //!
 //! The opening rendezvous (`sparse_old::open`) copies the table into the
 //! relocation set (`old_reloc_pages`, by candidate index). It excludes a
-//! page whose row saturated since the walk, then the highest-live pages
+//! page whose row saturated since the walk or that a scoped pin holds
+//! (`pins.rs`), then the highest-live pages
 //! until every live byte of the set fits the Old half beside what Old
 //! already holds (and the Young survivors of a combined flip), so each
 //! evacuation copy fits. Then it records each page's entry
@@ -333,7 +334,12 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     old_inbound::row_address(a, g, R::V6);
     a.atomic_load_acquire(R::V0, R::V6);
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, keep);
+    let excluded = a.create_text_label();
+    a.jcc_label(C::NotEqual, excluded);
+    // So does a pin (`pins.rs`).
+    super::pins::if_pinned(a, g, excluded);
+    a.jmp_label(keep);
+    a.bind_text_label(excluded);
     a.mov_imm64(R::V8, 0);
     a.jmp_label(record);
     a.bind_text_label(keep);

@@ -80,22 +80,10 @@ pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         }
     }
     // After a full collection the old Old half is garbage: zero it so the
-    // next flip bump-allocates over clean memory (padding compares equal).
+    // next flip bump-allocates over clean memory (padding compares equal),
+    // unless scoped pins still hold it (`pins.rs`).
     let (cursor, limit) = pair(3);
-    let young_only = a.create_text_label();
-    a.mov_imm64(R::V1, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, young_only);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_FROM));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM_END));
-    a.sub_reg_reg(R::V1, R::V2);
-    a.shr_reg_imm8(R::V1, 3);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V2, R::V0);
-    a.store_ptr_disp32(R::V3, cursor, R::V2);
-    a.bind_text_label(young_only);
-    a.store_ptr_disp32(R::V3, limit, R::V1);
+    super::pins::zero_old_half(a, g, cursor, limit);
     // ... and so are the remembered-slot bits of that half (one bit per
     // 8-byte word; both half boundaries are multiples of 512 bytes, so its
     // bitmap words are its own).
