@@ -282,7 +282,10 @@ pub(super) struct Runtime {
     pub(super) pad_after_mutator_slot: [u64; 8],
     pub(super) page_help_dirty: u64,
     pub(super) page_help_pages: u64,
-    pub(super) pad_after_page_help: [u64; 8],
+    /// Set by the finish before it checks the claim slots: a claim that
+    /// sees it backs out (`page_help.rs`).
+    pub(super) page_help_finishing: u64,
+    pub(super) pad_after_page_help: [u64; 7],
     /// The workers' Old promotion buffers (`old_lab.rs`), each on its own
     /// cache lines.
     pub(super) old_lab_worker: OldLab,

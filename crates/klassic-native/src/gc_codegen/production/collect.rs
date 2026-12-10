@@ -405,8 +405,11 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_some() {
         super::director::open(a);
     }
+    // Released: Young page claims read the phase's state without the lock
+    // once they see it open (`page_help.rs`).
+    super::lea_rt(a, R::V1, super::RT_PHASE_OPEN);
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_PHASE_OPEN), R::V0);
+    a.atomic_store_release(R::V1, R::V0);
     super::worker::open_phase(a, l);
     clear_scratch(a, l);
 }
@@ -525,6 +528,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     a.bind_text_label(l.finish);
+    let finish_done = a.create_text_label();
     // With a worker, or with other mutators to publish copies, the closing
     // pass is budgeted and hands any remainder back (step 8b): a single
     // mutator with a worker no longer runs an unbounded closing pass.
@@ -532,18 +536,18 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let resume = bounded.then(|| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, closed);
+    a.jcc_label(C::Equal, finish_done);
     if l.worker.is_some() {
         // The helper may still hold encoded field words from Young
         // from-space. It needs the lock to publish them into the mark
         // queues. Keep the phase open and let the next pass remap them.
         a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, closed);
+        a.jcc_label(C::NotEqual, finish_done);
         // A page the second worker claimed may still be scanning.
-        super::page_help::if_inflight(a, closed);
+        super::page_help::if_inflight(a, finish_done);
         // Every Old buffer is closed, so its chunk is scanned whole.
-        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), closed);
+        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), finish_done);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
@@ -643,10 +647,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // slot and weak handle has been resolved, and the caller has stopped
     // the mutators, which reread their masks when released.
     super::masks::publish(a);
+    a.bind_text_label(finish_done);
+    super::page_help::finished(a, l);
     a.bind_text_label(closed);
     a.ret();
     if let Some(resume) = resume {
         a.bind_text_label(resume);
+        super::page_help::finished(a, l);
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_WORKER_DONE), R::V0);
         a.ret();

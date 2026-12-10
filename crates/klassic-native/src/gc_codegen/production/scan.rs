@@ -94,6 +94,56 @@ fn store_frontier<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, curs
     a.store_ptr_disp32(R::V0, d(g.layout.young_scan_top), R::V1);
 }
 
+/// Move Young page `page`'s scanned frontier from `from` to `to` by CAS,
+/// or jump to `lost` when another scanner moved it first. A frontier of
+/// an earlier epoch reads as the page start (`load_frontiers`), so it is
+/// replaced whatever it holds. `page`, `from` and `to` are V1, V2 or V9
+/// and survive; clobbers V0 and V6-V8.
+pub(super) fn claim_frontier<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    page: R,
+    from: R,
+    to: R,
+    lost: E::TextLabel,
+) {
+    let swap = a.create_text_label();
+    a.mov_reg_reg(R::V7, page);
+    top_slot(a, R::V7);
+    a.add_reg_imm32(R::V7, d(g.layout.young_scan_top));
+    a.atomic_load_acquire(R::V8, R::V7);
+    a.load_ptr_disp32(R::V6, R::V3, d(RT_YOUNG_SCAN_EPOCH));
+    a.mov_reg_reg(R::V0, R::V8);
+    a.shr_reg_imm8(R::V0, 32);
+    a.shl_reg_imm8(R::V0, 32);
+    a.cmp_reg_reg(R::V0, R::V6);
+    a.jcc_label(C::NotEqual, swap);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.or_reg_reg(R::V0, from);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::NotEqual, lost);
+    a.bind_text_label(swap);
+    a.or_reg_reg(R::V6, to);
+    a.mov_reg_reg(R::V0, R::V8);
+    a.atomic_compare_exchange(R::V7, R::V6);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::NotEqual, lost);
+}
+
+/// With claimers (`page_help.rs`): V1 = the object's offset, which the
+/// chain's cursor `page` stands on. Claim the object by moving the page's
+/// frontier past it before scanning it, or go back to `lost`. Clobbers
+/// V0, V2 and V6-V9.
+fn claim_object<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, lost: E::TextLabel) {
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, R::V1);
+    a.load_ptr_disp32(R::V8, R::V8, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::copy::footprint(a, R::V2, R::V8);
+    a.add_reg_reg(R::V2, R::V1);
+    a.load_ptr_disp32(R::V9, R::V3, d(page));
+    claim_frontier(a, g, R::V9, R::V1, R::V2, lost);
+}
+
 /// Take one unit from the scan budget, or jump to `paused`. Records that
 /// this pass made progress. Clobbers V9.
 pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
@@ -248,6 +298,9 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(a_in);
     a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
     spend(a, paused);
+    if concurrent {
+        claim_object(a, g, RT_CS_PAGE, a_page);
+    }
     scan_young_object(
         a,
         l,
@@ -258,7 +311,9 @@ fn emit_cheney<E: PortableAsm>(
         paused,
     );
     a.bind_text_label(a_scanned);
-    store_frontier(a, g, RT_CS_PAGE, RT_CS_OFF);
+    if !concurrent {
+        store_frontier(a, g, RT_CS_PAGE, RT_CS_OFF);
+    }
     a.jmp_label(a_page);
     a.bind_text_label(a_done);
     rewind_chain_a(a);
@@ -285,6 +340,9 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(b_in);
     a.store_ptr_disp32(R::V3, d(RT_CB_OFF), R::V1);
     spend(a, paused);
+    if concurrent {
+        claim_object(a, g, RT_CB_PAGE, b_page);
+    }
     scan_young_object(
         a,
         l,
@@ -295,7 +353,9 @@ fn emit_cheney<E: PortableAsm>(
         paused,
     );
     a.bind_text_label(b_scanned);
-    store_frontier(a, g, RT_CB_PAGE, RT_CB_OFF);
+    if !concurrent {
+        store_frontier(a, g, RT_CB_PAGE, RT_CB_OFF);
+    }
     a.jmp_label(b_page);
     a.bind_text_label(b_done);
 
