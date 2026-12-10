@@ -147,6 +147,9 @@ pub(super) struct Runtime {
     pub(super) barrier_wait_max: u64,
     /// Allocation-stall steps' waits for the collector lock (`stall.rs`).
     pub(super) stall_lock_waits: u64,
+    /// Mutator TLAB pages bound during background phases (`alloc.rs`).
+    pub(super) alloc_pages_phase_open: u64,
+    pub(super) alloc_pages_mark_active: u64,
     pub(super) stall_lock_wait_total: u64,
     pub(super) stall_lock_wait_max: u64,
     pub(super) old_scan: u64,

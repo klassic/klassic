@@ -1674,6 +1674,16 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             "{mutators} mutators: {stats:?}"
         );
         assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
+        // G02: the mutators keep allocating while relocation phases are
+        // open and while Old marks run.
+        assert!(
+            stats["alloc_pages_phase_open"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(
+            stats["alloc_pages_mark_active"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
         assert!(
             stats["full_collections"] > 0,
             "{mutators} mutators: {stats:?}"

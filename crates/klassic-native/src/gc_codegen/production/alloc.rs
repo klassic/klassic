@@ -365,7 +365,36 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::NotEqual, l.fail);
     super::threads::BIND_PAGE.load(a, R::V0);
     threads::TLAB_PAGE.store(a, R::V0);
+    count_background_page(a, l);
     a.jmp_label(attempt);
+}
+
+/// Pages bound for a mutator's own allocation (not for a copy it makes)
+/// while a relocation phase is open, and while an Old mark is active:
+/// evidence that the mutators progress during the background phases
+/// (G02). Clobbers V0 and V1.
+pub(super) const PHASE_PAGES: usize = offset_of!(Runtime, alloc_pages_phase_open);
+pub(super) const MARK_PAGES: usize = offset_of!(Runtime, alloc_pages_mark_active);
+
+fn count_background_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.worker.is_none() {
+        return;
+    }
+    let done = a.create_text_label();
+    let mark = a.create_text_label();
+    threads::COPY_TOP.load(a, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, mark);
+    copy::bump(a, PHASE_PAGES, R::V1);
+    a.bind_text_label(mark);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    copy::bump(a, MARK_PAGES, R::V1);
+    a.bind_text_label(done);
 }
 
 /// Add the published footprint of an about-to-close Young page. The

@@ -250,6 +250,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("max_barrier_wait_ns", offset_of!(Runtime, barrier_wait_max)),
         ("stall_lock_waits", offset_of!(Runtime, stall_lock_waits)),
+        ("alloc_pages_phase_open", super::alloc::PHASE_PAGES),
+        ("alloc_pages_mark_active", super::alloc::MARK_PAGES),
         (
             "total_stall_lock_wait_ns",
             offset_of!(Runtime, stall_lock_wait_total),
