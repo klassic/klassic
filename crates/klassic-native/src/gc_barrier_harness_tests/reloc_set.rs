@@ -176,7 +176,7 @@ fn unpin(h: &mut H, slot: u32) {
 /// a Young object and a span across a page are not pinnable, and a full
 /// flip leaves the pinned bytes alone until the pin ends: the half it
 /// left stays dirty, and the next reclamation job zeroes it.
-fn pinned_probe(g: &mut NativeCodeGenerator, _: u64) {
+fn pinned_probe(g: &mut NativeCodeGenerator, full_after_unpin: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
     h.root(HOLDER);
@@ -251,13 +251,25 @@ fn pinned_probe(g: &mut NativeCodeGenerator, _: u64) {
         h.g.sub_reg_reg(R::V0, R::V1);
     });
     unpin(&mut h, PINNED_AGAIN);
-    collect(&mut h);
+    if full_after_unpin == 0 {
+        collect(&mut h);
+    } else {
+        // The next flip is full and no job has zeroed the dirty half yet:
+        // the allocation stall zeroes it before the stop.
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+    }
     h.report_counter("deferred_zeroed", Counter::PinsDeferredZeroed);
     h.report_counter("dirty_after", Counter::PinsDirtyHalf);
-    h.report("zeroed_bytes", |h| {
-        h.value(Src::Raw(PINNED_AGAIN));
-        h.g.load_ptr_disp32(R::V0, R::V0, 8);
-    });
+    h.report_counter("flip_zeroed", Counter::PinsFlipZeroed);
+    h.report_counter("stall_steps", Counter::PinsStallSteps);
+    if full_after_unpin == 0 {
+        h.report("zeroed_bytes", |h| {
+            h.value(Src::Raw(PINNED_AGAIN));
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+    }
     h.report("value", |h| {
         h.value(Src::Root(PIN_ROOT));
         h.g.load_ptr_disp32(R::V0, R::V0, 8);
@@ -270,7 +282,19 @@ fn pinned_probe(g: &mut NativeCodeGenerator, _: u64) {
 
 #[test]
 fn a_pinned_page_is_not_selected_and_is_released_on_every_exit() {
-    let output = super::observe(super::run_configured(pinned_probe, 0, false, true, false));
+    for full_after_unpin in [0, 1] {
+        check_pinned(full_after_unpin);
+    }
+}
+
+fn check_pinned(full_after_unpin: u64) {
+    let output = super::observe(super::run_configured(
+        pinned_probe,
+        full_after_unpin,
+        false,
+        true,
+        false,
+    ));
     let text = output.text();
     assert_eq!(output.get("pinned"), output.get("before1"), "{text}");
     assert_eq!(output.get("held_count"), 1, "{text}");
@@ -288,7 +312,15 @@ fn a_pinned_page_is_not_selected_and_is_released_on_every_exit() {
     assert_ne!(output.get("moved"), 0, "{text}");
     assert_eq!(output.get("deferred_zeroed"), 1, "{text}");
     assert_eq!(output.get("dirty_after"), 0, "{text}");
-    assert_eq!(output.get("zeroed_bytes"), 0, "{text}");
+    // No stop zeroes the dirty half.
+    assert_eq!(output.get("flip_zeroed"), 0, "{text}");
+    if full_after_unpin == 0 {
+        assert_eq!(output.get("zeroed_bytes"), 0, "{text}");
+        // A Young flip leaves the half to the reclamation job.
+        assert_eq!(output.get("stall_steps"), 0, "{text}");
+    } else {
+        assert!(output.get("stall_steps") > 0, "{text}");
+    }
     assert_eq!(output.get("value"), SCALAR as i64 + 2, "{text}");
     assert_eq!(output.get("taken"), 2, "{text}");
     assert_eq!(output.get("refused"), 2, "{text}");

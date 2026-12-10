@@ -628,6 +628,10 @@ pub(super) struct Runtime {
     pub(super) pins_deferred: u64,
     pub(super) pins_deferred_zeroed: u64,
     pub(super) pins_flip_zeroed: u64,
+    /// Qwords of the dirty half the allocation stall has already zeroed,
+    /// and the stall steps that zeroed part of one.
+    pub(super) pins_dirty_done: u64,
+    pub(super) pins_stall_steps: u64,
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).

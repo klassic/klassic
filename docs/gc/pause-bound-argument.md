@@ -37,9 +37,9 @@ stops the world:
 
 | # | Stop kind | Entry |
 |---|---|---|
-| 1 | Young or Full flip (relocation start) | `collect.rs:72` |
-| 2 | Old-only relocation open | `collect.rs:308` |
-| 3 | Phase finish from an allocation quantum | `collect.rs:492` |
+| 1 | Young or Full flip (relocation start) | `collect.rs:84` |
+| 2 | Old-only relocation open | `collect.rs:322` |
+| 3 | Phase finish from an allocation quantum | `collect.rs:506` |
 | 4 | Phase finish with rendezvous (stall, worker hand-off) | `worker.rs:179` |
 | 5 | Old mark finish | `mark.rs:581` |
 | 6 | Old mark start | `mark.rs:624` |
@@ -220,18 +220,33 @@ Old half in the stop, as do builds without a worker. `--gc-log` reports
 `--gc-uncommit-delay-ms=0` every recommitted page was prepared
 (`uncommit_recommits_released_pages_before_reuse`).
 
-### 4.4 Zeroing an Old half that pins kept dirty (open)
+### 4.4 Zeroing an Old half that pins kept dirty (closed)
 
 A scoped pin (`pins.rs`, step 4.3) never delays a stop: a sparse set
 leaves the pinned page out, and a full flip moves the pinned object while
 its old bytes stay in the half it leaves. When that phase finishes with
 pins still held there, its reclamation job does not zero the half; the
-first job opened after the pins end does (`pins_deferred_zeroed`). If the
-next full flip comes before any such job, its stop zeroes the half itself
-(`pins_flip_zeroed`), work proportional to the Old half; if a pin still
-holds that half, the program fails as a runtime invariant, since a pin
-would have outlived two full collections. Both need a pinned write that
-spans a full collection, which no measured workload does.
+first job opened after the pins end does (`pins_deferred_zeroed`).
+
+The next full flip used to zero the half in its stop when no such job
+had run yet. Now the allocation stall before a full flip treats a dirty
+half as pending work (`pins::if_stall_pending`, `stall.rs`): once its
+pins are gone it zeroes the half in 64 KiB steps under the collector
+lock, releasing the lock between steps (`pins::stall_step`,
+`pins_stall_steps`), and while pins remain it waits for them. That is
+an allocation wait, not a stop. A Young flip does not wait, and leaves
+the half to the next job. Since pins only end in a half that was left,
+and the stall leaves only with no phase and no job open, the full flip
+finds the half clean: `before_full_flip` keeps its zeroing and its
+invariant failure only as a fallback that no stall path reaches.
+`a_pinned_page_is_not_selected_and_is_released_on_every_exit` runs a full
+flip right after the pin ends and checks `pins_flip_zeroed = 0` and
+`pins_stall_steps > 0`, and a Young flip with `pins_stall_steps = 0`.
+
+A full flip can therefore wait for a pinned write to finish. The pinned
+writes are blocking heap-string writes (step 4.3); a reader that stops
+reading while the program needs a full collection delays that
+allocation, not other threads' safepoints.
 
 ## 5. Waits that are not work
 
@@ -253,8 +268,6 @@ Every stop does O(threads) work plus a constant, except:
 
 - a recommit call in a full flip that `prepare` did not predict (4.3),
   a kernel cost;
-- zeroing an Old half that scoped pins kept dirty, in a full flip that
-  follows before any reclamation job could (4.4);
 - the two waits in section 5.
 
 Nothing in a stop grows with the live set, the stack depth or the
@@ -266,7 +279,10 @@ development-host run is still to do.
 
 ## 7. Status
 
-Step 8b's holes 4.1, 4.2 and 4.3 are closed. What a stop can still do
+Step 8b's holes 4.1, 4.2 and 4.3 are closed, and so is 4.4 (step 9).
+`gc_stop_table_tests::every_stop_is_in_the_stop_kind_table` checks that
+the table in section 1 lists every `threads::stop` call per file and that
+section 2 bounds each kind by O(threads) plus a constant. What a stop can still do
 beyond O(threads) plus a constant is the fallback of a full flip that
 `prepare` did not predict (marking the root window and recommitting the
 Old half in the stop), bounded by the 2 GiB heap cap. Step 8b is not

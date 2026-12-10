@@ -8,6 +8,8 @@ mod gc_codegen;
 mod gc_load_fast_tests;
 mod gc_model;
 #[cfg(test)]
+mod gc_stop_table_tests;
+#[cfg(test)]
 mod gc_store_fast_tests;
 #[cfg(test)]
 mod gc_windows_tests;

@@ -17,10 +17,16 @@
 //!   recorded as dirty (`Runtime::pins_dirty_half`). A later job zeroes it
 //!   once its pins are gone (`zero_old_half`); pins in a half only end
 //!   after it was left, since `pin_begin` only pins the current half.
-//!   Should the next full flip need the dirty half before that, it zeroes
-//!   the half in its stop if no pin remains (`before_full_flip`), and
-//!   fails as a runtime invariant if one does: a pin would have to outlive
-//!   two full collections.
+//!   When the coming flip is full and the half is still dirty, the
+//!   allocation stall before it does not leave that to a job: once the pins
+//!   are gone it zeroes the half itself in bounded steps under the
+//!   collector lock (`stall_step`, 64 KiB per lock hold, like the worker's
+//!   reclamation), and while they remain it waits. A Young flip does not
+//!   wait. The full flip therefore finds the half clean. Only a pin that
+//!   ends inside the stop itself (a blocked writer finishing) leaves work
+//!   there: the flip then zeroes the rest of the half (`before_full_flip`),
+//!   and fails as a runtime invariant if a pin still holds it, since a pin
+//!   would have outlived two full collections.
 //!
 //! `pin_begin` takes a RootCell, not an address, so that the caller keeps
 //! the object reachable and the pin names its current copy: it reads the
@@ -44,6 +50,8 @@ pub(super) const EXCLUDED: usize = offset_of!(Runtime, pins_excluded);
 pub(super) const DEFERRED: usize = offset_of!(Runtime, pins_deferred);
 pub(super) const DEFERRED_ZEROED: usize = offset_of!(Runtime, pins_deferred_zeroed);
 pub(super) const FLIP_ZEROED: usize = offset_of!(Runtime, pins_flip_zeroed);
+pub(super) const DIRTY_DONE: usize = offset_of!(Runtime, pins_dirty_done);
+pub(super) const STALL_STEPS: usize = offset_of!(Runtime, pins_stall_steps);
 const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 
 /// Old heap offset in `reg` -> the address of its page's pin count.
@@ -242,9 +250,7 @@ pub(super) fn zero_old_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry, cursor:
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, set);
     super::store_rt_imm(a, DIRTY, 0);
-    a.mov_imm64(R::V1, g.old_half / 8);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V2, R::V0);
+    rest_of_dirty(a, g, R::V2, R::V2);
     a.store_ptr_disp32(R::V3, cursor, R::V2);
     super::copy::bump(a, DEFERRED_ZEROED, R::V0);
     a.bind_text_label(set);
@@ -275,12 +281,91 @@ pub(super) fn before_full_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabe
     a.atomic_load_acquire(R::V0, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, l.fail);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V7, R::V2);
-    a.mov_imm64(R::V1, g.old_half / 8);
+    rest_of_dirty(a, g, R::V2, R::V7);
     a.call_label(l.zero);
     super::store_rt_imm(a, DIRTY, 0);
     super::copy::bump(a, FLIP_ZEROED, R::V0);
     a.pop_reg(R::V1);
     a.bind_text_label(clean);
+}
+
+/// `half` = the dirty half's heap offset -> `dst` = the first qword the
+/// stall has not zeroed, V1 = the qwords left; resets the stall's
+/// progress. Clobbers V0; `dst` may be `half`.
+fn rest_of_dirty<E: PortableAsm>(a: &mut E, g: &HeapGeometry, half: R, dst: R) {
+    a.load_ptr_disp32(R::V0, R::V3, d(DIRTY_DONE));
+    a.mov_imm64(R::V1, g.old_half / 8);
+    a.sub_reg_reg(R::V1, R::V0);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, half);
+    a.load_ptr_disp32(dst, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(dst, R::V0);
+    super::store_rt_imm(a, DIRTY_DONE, 0);
+}
+
+/// Jump to `pending` when the coming flip is full and an Old half is still
+/// dirty: the stall zeroes it, or waits for its pins to end. A Young flip
+/// leaves it to the next reclamation job. V3 = runtime; clobbers V0, V1,
+/// V2.
+pub(super) fn if_stall_pending<E: PortableAsm>(a: &mut E, g: &HeapGeometry, pending: E::TextLabel) {
+    let clean = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(DIRTY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, clean);
+    super::stall::unless_full(a, g, clean);
+    a.jmp_label(pending);
+    a.bind_text_label(clean);
+}
+
+/// In the allocation stall, lock held, no phase or reclamation job open,
+/// when the coming flip is full: zero up to 64 KiB of a dirty half whose
+/// pins are gone, or wait while pins remain; either way jump to `next`,
+/// which releases the lock. Falls through when there is nothing to do.
+/// V3 = runtime; clobbers V0, V1, V2, V7.
+pub(super) fn stall_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E::TextLabel) {
+    let g = &l.geo;
+    let nothing = a.create_text_label();
+    let pinned = a.create_text_label();
+    let fits = a.create_text_label();
+    a.load_ptr_disp32(R::V2, R::V3, d(DIRTY));
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, nothing);
+    super::stall::unless_full(a, g, nothing);
+    a.load_ptr_disp32(R::V2, R::V3, d(DIRTY));
+    a.sub_reg_imm32(R::V2, 1);
+    a.mov_reg_reg(R::V0, R::V2);
+    half_entry(a, g, R::V0);
+    a.atomic_load_acquire(R::V0, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, pinned);
+    // V7 = next qword, V1 = min(left, chunk).
+    a.load_ptr_disp32(R::V0, R::V3, d(DIRTY_DONE));
+    a.mov_imm64(R::V1, g.old_half / 8);
+    a.sub_reg_reg(R::V1, R::V0);
+    a.cmp_reg_imm32(R::V1, super::reclaim::WORKER_CHUNK as i32);
+    a.jcc_label(C::Below, fits);
+    a.mov_imm64(R::V1, super::reclaim::WORKER_CHUNK);
+    a.bind_text_label(fits);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V2);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V0);
+    a.push_reg(R::V1);
+    a.push_reg(R::V1);
+    a.call_label(l.zero);
+    a.pop_reg(R::V1);
+    a.pop_reg(R::V1);
+    a.load_ptr_disp32(R::V0, R::V3, d(DIRTY_DONE));
+    a.add_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(DIRTY_DONE), R::V0);
+    super::copy::bump(a, STALL_STEPS, R::V1);
+    a.cmp_reg_imm32(R::V0, imm(g.old_half / 8));
+    a.jcc_label(C::Below, next);
+    super::store_rt_imm(a, DIRTY, 0);
+    super::store_rt_imm(a, DIRTY_DONE, 0);
+    super::copy::bump(a, DEFERRED_ZEROED, R::V0);
+    a.jmp_label(next);
+    a.bind_text_label(pinned);
+    a.jmp_label(next);
+    a.bind_text_label(nothing);
 }

@@ -177,6 +177,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pins_deferred", super::pins::DEFERRED),
         ("pins_deferred_zeroed", super::pins::DEFERRED_ZEROED),
         ("pins_flip_zeroed", super::pins::FLIP_ZEROED),
+        ("pins_stall_steps", super::pins::STALL_STEPS),
         ("old_inbound_swept", epoch_wrap::INBOUND_SWEPT),
         ("weak_handles", RT_WEAK_LEN),
         ("weak_capacity", weak::CAPACITY_COUNTER),
