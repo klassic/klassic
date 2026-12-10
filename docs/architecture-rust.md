@@ -3382,3 +3382,5 @@ The Cheney scan no longer yields the CPU while it holds the collector lock: at a
 Young page claims (`page_help.rs`) no longer take the collector lock: a claimer marks its slot in flight, checks the finish's flag, and moves the page's scanned frontier to the published top by CAS, and with claimers the primary Cheney scan claims each Young object the same way before it scans it. A claim marks the pass dirty after its scan, and the finish raises its flag before it reads the slots, so a phase never closes under a claim. Only the promoted Old range is still claimed under the lock.
 
 With page claimers the primary Cheney scan checks its budget, claims the object by CAS, and only then charges the budget: a claim another scanner won costs no budget and records no progress, so a lost race no longer forces another pass.
+
+Old-range page_help claims take no lock either: a claimer walks the ready objects at the shared Old scan frontier and moves it past them by CAS, and with claimers the primary scans a promoted Old object through its own cursor (`old_scan_cursor`) after moving the shared frontier past it by CAS. No claim takes the collector lock now.

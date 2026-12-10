@@ -26,6 +26,9 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
+/// The primary's cursor in the promoted Old range when claimers share
+/// `RT_OLD_SCAN`.
+const OLD_CURSOR: usize = std::mem::offset_of!(super::Runtime, old_scan_cursor);
 pub(super) const RESUME_A: u8 = 1;
 pub(super) const RESUME_B: u8 = 2;
 pub(super) const RESUME_OLD: u8 = 3;
@@ -377,20 +380,29 @@ fn emit_cheney<E: PortableAsm>(
     let old_done = a.create_text_label();
     let old_next_object = a.create_text_label();
     a.bind_text_label(old_object);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
+    super::lea_rt(a, R::V0, RT_OLD_SCAN);
+    a.atomic_load_acquire(R::V0, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, old_done);
     // The scan starts at the Old frontier of the opening rendezvous, above
-    // every page of a sparse relocation set (`reloc_set.rs`).
+    // every page of a sparse relocation set (`reloc_set.rs`). With
+    // claimers the frontier is shared: the primary claims the object at
+    // it by CAS and scans it through its own cursor (`OLD_CURSOR`).
+    if concurrent {
+        a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V0);
+    }
     let old = OldScan {
-        cursor: RT_OLD_SCAN,
+        cursor: if concurrent { OLD_CURSOR } else { RT_OLD_SCAN },
+        claim: concurrent.then_some((RT_OLD_SCAN, old_object)),
         resume: (RESUME_OLD, old_field),
         next_object: old_next_object,
     };
     scan_old_object(a, l, fwd, concurrent, &old, paused);
     a.bind_text_label(old_next_object);
-    advance(a, RT_OLD_SCAN);
+    if !concurrent {
+        advance(a, RT_OLD_SCAN);
+    }
     a.jmp_label(old_object);
     a.bind_text_label(old_done);
 
@@ -406,6 +418,7 @@ fn emit_cheney<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, window_done);
     let window = OldScan {
         cursor: super::old_window::SCAN,
+        claim: None,
         resume: (RESUME_WINDOW, window_field),
         next_object: window_next_object,
     };
@@ -423,6 +436,7 @@ fn emit_cheney<E: PortableAsm>(
     super::old_holes::next(a, hole_done);
     let hole = OldScan {
         cursor: super::old_holes::CURSOR,
+        claim: None,
         resume: (RESUME_HOLE, hole_field),
         next_object: hole_next_object,
     };
@@ -450,6 +464,9 @@ fn emit_cheney<E: PortableAsm>(
 /// An Old object the Cheney pass scans: its header offset is in `[cursor]`.
 struct OldScan<T> {
     cursor: usize,
+    /// The shared frontier to move past the object by CAS before scanning
+    /// it, and where to go when another scanner moved it first.
+    claim: Option<(usize, T)>,
     /// Resume kind and the label of the field loop it resumes.
     resume: (u8, T),
     next_object: T,
@@ -497,6 +514,21 @@ fn scan_old_object<E: PortableAsm>(
         super::old_lab::waiting_at(a, l, s.cursor, check);
         a.jmp_label(paused);
         a.bind_text_label(ready);
+    }
+    if let Some((frontier, lost)) = s.claim {
+        has_budget(a, paused);
+        a.load_ptr_disp32(R::V1, R::V3, d(s.cursor));
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+        a.add_reg_reg(R::V2, R::V1);
+        a.load_ptr_disp32(R::V2, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+        super::copy::footprint(a, R::V6, R::V2);
+        a.add_reg_reg(R::V6, R::V1);
+        a.mov_reg_reg(R::V0, R::V1);
+        super::lea_rt(a, R::V1, frontier);
+        a.mov_reg_reg(R::V2, R::V0);
+        a.atomic_compare_exchange(R::V1, R::V6);
+        a.cmp_reg_reg(R::V0, R::V2);
+        a.jcc_label(C::NotEqual, lost);
     }
     spend(a, paused);
     a.load_ptr_disp32(R::V0, R::V3, d(s.cursor));

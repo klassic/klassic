@@ -285,7 +285,11 @@ pub(super) struct Runtime {
     /// Set by the finish before it checks the claim slots: a claim that
     /// sees it backs out (`page_help.rs`).
     pub(super) page_help_finishing: u64,
-    pub(super) pad_after_page_help: [u64; 7],
+    /// With claimers, the header offset of the promoted Old object the
+    /// primary claimed and scans; `old_scan` is then the shared frontier
+    /// claims move by CAS (`scan.rs`).
+    pub(super) old_scan_cursor: u64,
+    pub(super) pad_after_page_help: [u64; 6],
     /// The workers' Old promotion buffers (`old_lab.rs`), each on its own
     /// cache lines.
     pub(super) old_lab_worker: OldLab,
