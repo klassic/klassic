@@ -629,12 +629,11 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
         Reg::X12,
         Reg::X16,
     ];
-    // Lock waiters on Mach-O have no address wait yet. They spin briefly
-    // with the `yield` hint, which covers an ordinary lock hold, and then
-    // sleep for a microsecond. `sched_yield` is not used: on Darwin it
-    // depresses the caller's priority for a whole scheduling quantum, so
-    // a mutator that waited for the worker's lock once lost about 10 ms.
-    asm.bind(hooks.lock_wait);
+    // relax: spin briefly with the `yield` hint, which covers an ordinary
+    // wait for another thread's step, then sleep for a microsecond.
+    // `sched_yield` is not used: on Darwin it depresses the caller's
+    // priority for a whole scheduling quantum, so a mutator that waited
+    // for the worker once lost about 10 ms.
     asm.bind(hooks.relax);
     asm.push_frame_record();
     for reg in caller_saved {
@@ -654,9 +653,46 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
     }
     asm.pop_frame_record();
     asm.ret();
-    asm.bind(hooks.lock_wake);
-    asm.ret();
+    // The collector lock's address wait on its `serving` word (x1 = address,
+    // x7 = observed value), like the Linux futex: `__ulock_wait` sleeps
+    // until `lock_wake` or ULOCK_WAIT_US pass, unless the word's low half
+    // already differs; `__ulock_wake` wakes every waiter. Both keep every
+    // register.
+    for (entry, wake) in [(hooks.lock_wait, false), (hooks.lock_wake, true)] {
+        asm.bind(entry);
+        asm.push_frame_record();
+        for reg in caller_saved {
+            asm.push(reg);
+        }
+        let op = UL_COMPARE_AND_WAIT | ULF_NO_ERRNO | if wake { ULF_WAKE_ALL } else { 0 };
+        if wake {
+            asm.mov_imm64(Reg::X2, 0);
+        } else {
+            // Only the low 32 bits are compared: `mov w2, w7`.
+            asm.word(0x2a00_03e0 | (7 << 16) | 2);
+            asm.mov_imm64(Reg::X3, ULOCK_WAIT_US);
+        }
+        asm.mov_imm64(Reg::X0, op);
+        asm.call_import(if wake {
+            ImportSymbol::UlockWake
+        } else {
+            ImportSymbol::UlockWait
+        });
+        for reg in caller_saved.into_iter().rev() {
+            asm.pop(reg);
+        }
+        asm.pop_frame_record();
+        asm.ret();
+    }
 }
+
+/// `__ulock_wait` / `__ulock_wake` (Darwin `sys/ulock.h`): compare and wait
+/// on a 32-bit word, report errors as negative results, wake all waiters.
+const UL_COMPARE_AND_WAIT: u64 = 1;
+const ULF_NO_ERRNO: u64 = 0x0100_0000;
+const ULF_WAKE_ALL: u64 = 0x0000_0100;
+/// The longest lock wait between two checks, as on Linux (1 ms).
+const ULOCK_WAIT_US: u64 = 1000;
 
 /// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
 /// kept by the target).

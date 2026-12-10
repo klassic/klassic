@@ -219,12 +219,16 @@ def run(path, argv=None, trace=False):
             suspended.extend(parked)
             parked.clear()
             uc.reg_write(UC_ARM64_REG_X0, 0)
-        elif symbol in ('_sched_yield', '_usleep'):
+        elif symbol in ('_sched_yield', '_usleep', '___ulock_wait'):
+            # Threads run one at a time, so an address wait is a yield: the
+            # waiter re-checks its word when it runs again.
             if symbol == '_usleep':
                 state['clock'] += 1000 * uc.reg_read(UC_ARM64_REG_X0)
             uc.reg_write(UC_ARM64_REG_X0, 0)
             if suspended:
                 resume(True)
+        elif symbol == '___ulock_wake':
+            uc.reg_write(UC_ARM64_REG_X0, 0)
         elif symbol == '_pthread_detach':
             uc.reg_write(UC_ARM64_REG_X0, 0)
         else:
