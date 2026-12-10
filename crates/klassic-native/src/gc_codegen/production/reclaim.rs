@@ -285,7 +285,7 @@ pub(super) fn set_paced_budget<E: PortableAsm>(a: &mut E) {
 pub(super) fn paced_quantum<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let out = a.create_text_label();
     super::pace::arm(a);
-    super::pace::assist_begin(a, l);
+    super::pace::assist_begin(a, l, super::pace::Kind::Reclamation);
     set_paced_budget(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_BUDGET));
     super::pace::set_left(a, R::V0);

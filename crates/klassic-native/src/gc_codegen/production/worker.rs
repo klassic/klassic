@@ -337,7 +337,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::pause::begin(a, l);
     lock(a, l);
     super::pace::arm(a);
-    super::pace::assist_begin(a, l);
+    super::pace::assist_begin(a, l, super::pace::Kind::Mark);
     // The worker had the lock in between.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
@@ -401,7 +401,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     super::pause::begin(a, l);
     lock(a, l);
     super::pace::arm(a);
-    super::pace::assist_begin(a, l);
+    super::pace::assist_begin(a, l, super::pace::Kind::Relocation);
     // The worker had the lock in between.
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);

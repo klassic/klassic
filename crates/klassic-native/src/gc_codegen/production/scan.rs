@@ -237,9 +237,10 @@ pub(super) fn emit_cheneys<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
 /// budget ran out or a concurrent promotion has not published its
 /// descriptor. A later quantum can resume inside the same object. The
 /// scan runs under the collector lock and never yields the CPU there: at
-/// an unpublished promotion it ends the quantum, so the lock is released
-/// for the copier, and a caller that made no progress relaxes after its
-/// unlock (`worker.rs`).
+/// an unpublished promotion, or at a field whose referent's promotion
+/// stripe another copier holds (`copy::if_promotion_busy`), it ends the
+/// quantum, so the lock is released for the copier, and a caller that
+/// made no progress relaxes after its unlock (`worker.rs`).
 fn emit_cheney<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -560,6 +561,7 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, next_field);
+    super::copy::if_promotion_busy(a, l, R::V1, field_paused);
     let lost = a.create_text_label();
     forward_field(a, fwd);
     a.mov_reg_reg(R::V1, R::V0);
@@ -639,6 +641,7 @@ fn scan_young_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, next_field);
+    super::copy::if_promotion_busy(a, l, R::V1, field_paused);
     let young_flip = a.create_text_label();
     a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V6, R::V6);

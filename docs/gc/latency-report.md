@@ -141,8 +141,26 @@ collects about 37 times per 5 GiB allocated. It is listed as below the
   256 MiB cells and 7-10 ms in the high-occupancy cells (`h256M-l18`,
   `h32M-l15`). Every assist work loop checks its 50 us deadline every
   32 units. The overruns grow when the process has fewer CPUs, which points
-  at lock-holder preemption rather than unbounded work. They are not
-  yet attributed in full.
+  at lock-holder preemption rather than unbounded work.
+  - Attribution (2026-12-10). `--gc-log` now splits the longest hold and
+    the overruns by quantum kind (`assist_max_ns_<kind>`,
+    `assist_overruns_<kind>`). In `h32M-l15` and `h256M-l18` almost all
+    overruns are allocation relocation quanta, and inside them the scan
+    of the Old objects promoted during the collection. Measured with the
+    thread CPU clock instead of the monotonic clock, about 93% of those
+    overruns vanish: the holder was descheduled. The rest spun under the
+    collector lock on a promotion stripe that another copier held
+    (`sched_yield` in a loop, about 650,000 yields in 35,000 waits per
+    run), because that copier had been descheduled.
+  - Fix: a scan that holds the collector lock checks the referent's
+    promotion stripe first and, if it is held, ends its quantum and
+    resumes at the same field later (`copy::if_promotion_busy`), as it
+    already did at an unpublished promotion. Overruns per run fell from
+    470-542 to 97-137 in `h32M-l15` and from 246-390 to 92-177 in
+    `h256M-l18` (four runs each, A/B against the previous build, wall
+    and CPU time within noise). What remains is the lock holder's own
+    descheduling, up to a scheduler slice (3-9 ms) on this 4-CPU
+    container.
 - **Allocation stalls.** `h256M-l18` and `h32M-l15` run a full collection
   on nearly every Young flip (303 and 2,417 full collections). Their
   stalls reach 143 ms and 25 ms, because the mutator must finish the Old
@@ -193,4 +211,5 @@ delay return idle pages).
 - Per-mutator total stop time (stop + park + stall + assist) as a
   distribution, and MMU curves: Step 8c. The pause samples carry no
   timestamps yet, so windows cannot be formed from them.
-- An attribution of the remaining collector-lock overruns.
+- Lock-holder descheduling inside assists: the remaining overruns need a
+  host with more CPUs than threads to separate from collector work.

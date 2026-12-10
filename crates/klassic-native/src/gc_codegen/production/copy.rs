@@ -433,6 +433,36 @@ fn promotion_lock_address<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     a.add_reg_imm32(R::V7, d(super::RT_PROMOTE_LOCKS));
 }
 
+/// For a thread that holds the collector lock: jump to `busy` when the
+/// promotion stripe of the object at heap offset `offset` is held, so the
+/// caller ends its quantum instead of waiting under the collector lock for
+/// a promoter another thread runs, which the scheduler may have preempted.
+/// A stripe taken after the check is waited for as before. Clobbers V8 and
+/// V9.
+pub(super) fn if_promotion_busy<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    offset: R,
+    busy: E::TextLabel,
+) {
+    if l.worker.is_none() {
+        return;
+    }
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, offset);
+    a.mov_reg_reg(R::V9, R::V8);
+    a.shr_reg_imm8(R::V8, 4);
+    a.shr_reg_imm8(R::V9, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.xor_reg_reg(R::V8, R::V9);
+    a.and_reg_imm32(R::V8, (super::runtime::PROMOTE_LOCKS - 1) as i32);
+    a.shl_reg_imm8(R::V8, 3);
+    a.add_reg_reg(R::V8, R::V3);
+    a.add_reg_imm32(R::V8, d(super::RT_PROMOTE_LOCKS));
+    a.atomic_load_acquire(R::V8, R::V8);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::NotEqual, busy);
+}
+
 fn promotion_unlock<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     promotion_lock_address(a, c);
     a.mov_imm64(R::V8, 0);

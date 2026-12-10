@@ -48,7 +48,11 @@
 //! release or to a phase finish it starts, whichever is first (`assists`,
 //! `assist_total_ns`, `assist_max_ns`, and `assist_overruns` for holds
 //! longer than four budgets; lock wait and a finish rendezvous are pause
-//! time, `pause.rs`). A quantum overruns by at most one chunk of work, but
+//! time, `pause.rs`). `assist_max_ns_<kind>` and `assist_overruns_<kind>`
+//! split the longest hold and the overruns by what the quantum worked on
+//! (`Kind`): `relocation`, `mark`, `reclamation`, and the stall steps'
+//! `stall_relocation`, `stall_reclamation`, `stall_young` and
+//! `stall_old`. A quantum overruns by at most one chunk of work, but
 //! a thread preempted while it holds the lock, or a first-touch page fault
 //! inside a copy, adds time the budget cannot cut. It also reports `retire_latency_ns`: the
 //! longest interval from a relocation phase's close (`finish` opens the
@@ -96,6 +100,11 @@ pub(super) struct State {
     assists: u64,
     /// Assists longer than `OVERRUN_BUDGETS` budgets (collector lock).
     overruns: u64,
+    /// The open quantum's kind (`Kind`), and the longest hold and the
+    /// overruns of each kind (collector lock).
+    assist_kind: u64,
+    kind_max: [u64; KINDS],
+    kind_overruns: [u64; KINDS],
     /// `--gc-log` retirement latency: the open job's phase close time,
     /// then the longest, total and count. Collector lock: `finish` and
     /// `reclaim_step` both run under it.
@@ -116,10 +125,55 @@ pub(super) const ASSIST_MAX: usize = STATE + offset_of!(State, assist_max);
 pub(super) const ASSIST_TOTAL: usize = STATE + offset_of!(State, assist_total);
 pub(super) const ASSISTS: usize = STATE + offset_of!(State, assists);
 pub(super) const OVERRUNS: usize = STATE + offset_of!(State, overruns);
+const ASSIST_KIND: usize = STATE + offset_of!(State, assist_kind);
+const KIND_MAX: usize = STATE + offset_of!(State, kind_max);
+const KIND_OVERRUNS: usize = STATE + offset_of!(State, kind_overruns);
 const RETIRE_START: usize = STATE + offset_of!(State, retire_start);
 pub(super) const RETIRE_MAX: usize = STATE + offset_of!(State, retire_max);
 pub(super) const RETIRE_TOTAL: usize = STATE + offset_of!(State, retire_total);
 pub(super) const RETIRES: usize = STATE + offset_of!(State, retires);
+
+/// What a mutator quantum works on, for the per-kind `--gc-log` figures.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    /// An allocation relocation quantum (Cheney scan or boundary walk).
+    Relocation = 0,
+    /// An allocation mark quantum (`worker::mark_handoff`).
+    Mark,
+    /// An allocation reclamation quantum.
+    Reclamation,
+    /// A stall step over the open relocation phase.
+    StallRelocation,
+    /// A stall step over the reclamation job.
+    StallReclamation,
+    /// A stall step over pins or the Young lane.
+    StallYoung,
+    /// A stall step over the Old trace (Full trace or Old assist).
+    StallOld,
+}
+const KINDS: usize = 7;
+const KIND_NAMES: [&str; KINDS] = [
+    "relocation",
+    "mark",
+    "reclamation",
+    "stall_relocation",
+    "stall_reclamation",
+    "stall_young",
+    "stall_old",
+];
+
+/// The per-kind `--gc-log` entries: the longest hold and the overruns.
+pub(super) fn kind_stats() -> impl Iterator<Item = (String, usize)> {
+    (0..KINDS).flat_map(|k| {
+        [
+            (format!("assist_max_ns_{}", KIND_NAMES[k]), KIND_MAX + 8 * k),
+            (
+                format!("assist_overruns_{}", KIND_NAMES[k]),
+                KIND_OVERRUNS + 8 * k,
+            ),
+        ]
+    })
+}
 
 /// Registers a platform clock read may clobber besides V0.
 const KEPT: [R; 8] = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
@@ -274,14 +328,25 @@ pub(super) fn unspent<E: PortableAsm>(a: &mut E, budget: usize, dst: R, scratch:
     a.add_reg_reg(dst, scratch);
 }
 
-/// `--gc-log`: a mutator quantum starts (collector lock held). Preserves
-/// every register but V0.
-pub(super) fn assist_begin<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+/// `--gc-log`: a mutator quantum of `kind` starts (collector lock held).
+/// Preserves every register but V0.
+pub(super) fn assist_begin<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, kind: Kind) {
     if !l.timing {
         return;
     }
     monotonic_ns(a);
     a.store_ptr_disp32(R::V3, d(ASSIST_START), R::V0);
+    assist_kind(a, l, kind);
+}
+
+/// `--gc-log`: the open quantum turns out to work on `kind` (collector
+/// lock held). Preserves every register but V0.
+pub(super) fn assist_kind<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, kind: Kind) {
+    if !l.timing {
+        return;
+    }
+    a.mov_imm64(R::V0, kind as u64);
+    a.store_ptr_disp32(R::V3, d(ASSIST_KIND), R::V0);
 }
 
 /// `--gc-log`: the quantum `assist_begin` opened ends; a second call is a
@@ -294,7 +359,7 @@ pub(super) fn assist_end<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a,
         ASSIST_START,
         [ASSIST_TOTAL, ASSIST_MAX, ASSISTS],
-        Some(OVERRUNS),
+        Some((OVERRUNS, ASSIST_KIND)),
         l.pause_samples.then_some(l.stall_sample),
     );
 }
@@ -330,7 +395,7 @@ fn close<E: PortableAsm>(
     a: &mut E,
     start: usize,
     [total, max, count]: [usize; 3],
-    overruns: Option<usize>,
+    overruns: Option<(usize, usize)>,
     sample: Option<E::TextLabel>,
 ) {
     let done = a.create_text_label();
@@ -347,12 +412,27 @@ fn close<E: PortableAsm>(
     a.add_reg_reg(R::V1, R::V0);
     a.store_ptr_disp32(R::V3, d(total), R::V1);
     super::copy::bump(a, count, R::V1);
-    if let Some(overruns) = overruns {
+    if let Some((overruns, kind)) = overruns {
         let within = a.create_text_label();
+        let kept = a.create_text_label();
+        // V1 = the kind's slot address, less the arrays' offsets.
+        a.push_reg(R::V2);
+        a.load_ptr_disp32(R::V1, R::V3, d(kind));
+        a.shl_reg_imm8(R::V1, 3);
+        a.add_reg_reg(R::V1, R::V3);
+        a.load_ptr_disp32(R::V2, R::V1, d(KIND_MAX));
+        a.cmp_reg_reg(R::V2, R::V0);
+        a.jcc_label(C::AboveOrEqual, kept);
+        a.store_ptr_disp32(R::V1, d(KIND_MAX), R::V0);
+        a.bind_text_label(kept);
         a.cmp_reg_imm32(R::V0, imm(OVERRUN_BUDGETS * BUDGET_NS + 1));
         a.jcc_label(C::Below, within);
+        a.load_ptr_disp32(R::V2, R::V1, d(KIND_OVERRUNS));
+        a.add_reg_imm32(R::V2, 1);
+        a.store_ptr_disp32(R::V1, d(KIND_OVERRUNS), R::V2);
         super::copy::bump(a, overruns, R::V1);
         a.bind_text_label(within);
+        a.pop_reg(R::V2);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(max));
     a.cmp_reg_reg(R::V1, R::V0);

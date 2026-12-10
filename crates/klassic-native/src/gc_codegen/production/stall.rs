@@ -155,7 +155,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::worker::lock(a, l);
     // Each lock hold is one quantum of the time budget (`pace.rs`).
     super::pace::arm(a);
-    super::pace::assist_begin(a, l);
+    super::pace::assist_begin(a, l, super::pace::Kind::StallRelocation);
     let reclaim = a.create_text_label();
     let mark = a.create_text_label();
     let next = a.create_text_label();
@@ -203,6 +203,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::worker::request_work(a);
     a.jmp_label(released);
     a.bind_text_label(reclaim);
+    super::pace::assist_kind(a, l, super::pace::Kind::StallReclamation);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mark);
@@ -217,11 +218,13 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     );
     a.jmp_label(next);
     a.bind_text_label(mark);
+    super::pace::assist_kind(a, l, super::pace::Kind::StallYoung);
     super::pins::stall_step(a, l, next);
     // The Young lane runs to completion: the flip consumes its cut.
     super::young_lane::stall_step(a, l, super::pace::STALL_CAP, next);
     if let Some(w) = &l.worker {
         let complete = a.create_text_label();
+        super::pace::assist_kind(a, l, super::pace::Kind::StallOld);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, finished);

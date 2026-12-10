@@ -252,6 +252,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("retire_latency_ns", pace::RETIRE_MAX),
     ]
     .into_iter()
+    .map(|(name, offset)| (name.to_string(), offset))
+    .chain(pace::kind_stats())
     .map(move |(name, offset)| {
         let label = if json {
             format!(",\"{name}\":")

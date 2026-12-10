@@ -488,7 +488,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let scanned = a.create_text_label();
     super::pause::begin(a, l);
     super::pace::arm(a);
-    super::pace::assist_begin(a, l);
+    super::pace::assist_begin(a, l, super::pace::Kind::Relocation);
     super::old_boundary::paced_step(a, l, super::QUANTUM_OBJECTS, more);
     let cheney = l.cheney;
     super::pace::run(
