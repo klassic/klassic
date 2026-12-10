@@ -26,11 +26,11 @@ const X28_AFTER: u32 = 32;
 const BEFORE: u32 = 40;
 const WORDS: usize = 6;
 
-fn call(e: &mut Emitter, label: super::super::Label) {
+pub(super) fn call(e: &mut Emitter, label: super::super::Label) {
     e.asm.branch(label, BranchKind::Link);
 }
 
-fn runtime(e: &mut Emitter, dst: Reg) {
+pub(super) fn runtime(e: &mut Emitter, dst: Reg) {
     let PortDataAddr::Bss(cell) = e.gc_gen.as_ref().expect("runtime").data.runtime else {
         unreachable!("runtime pointer lives in __bss");
     };
@@ -39,7 +39,7 @@ fn runtime(e: &mut Emitter, dst: Reg) {
 }
 
 /// Print `name=1` when `reg` is nonzero, else `name=0`.
-fn report(e: &mut Emitter, name: &str, reg: Reg) {
+pub(super) fn report(e: &mut Emitter, name: &str, reg: Reg) {
     let zero = e.asm.new_label();
     let done = e.asm.new_label();
     e.asm.branch(zero, BranchKind::CompareZero(reg));
@@ -223,14 +223,15 @@ fn emulator_python() -> Option<PathBuf> {
     })
 }
 
-#[test]
-fn a_foreign_pthread_attaches_allocates_and_detaches() {
-    let image = super::super::emit_macho_gc_harness(probe);
+/// Write `image` to a temporary file and run it: natively on Apple
+/// Silicon, elsewhere through `tools/run-macho-aarch64.py` when a Python
+/// with unicorn is available (otherwise `None`, after a note).
+pub(super) fn run_image(image: Vec<u8>, name: &str) -> Option<std::process::Output> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let path = std::env::temp_dir().join(format!(
-        "klassic-macho-attach-{}-{nanos}",
+        "klassic-macho-{name}-{}-{nanos}",
         std::process::id()
     ));
     std::fs::write(&path, image).expect("write the Mach-O image");
@@ -240,21 +241,31 @@ fn a_foreign_pthread_attaches_allocates_and_detaches() {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        Command::new(&path).output().expect("run the Mach-O image")
+        Some(Command::new(&path).output().expect("run the Mach-O image"))
     } else if let Some(python) = emulator_python() {
         let script =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/run-macho-aarch64.py");
-        Command::new(python)
-            .arg(script)
-            .arg(&path)
-            .output()
-            .expect("run the emulator")
+        Some(
+            Command::new(python)
+                .arg(script)
+                .arg(&path)
+                .output()
+                .expect("run the emulator"),
+        )
     } else {
-        let _ = std::fs::remove_file(&path);
-        eprintln!("note: no Python with unicorn; the attach image was built but not executed");
-        return;
+        eprintln!("note: no Python with unicorn; the {name} image was built but not executed");
+        None
     };
     let _ = std::fs::remove_file(&path);
+    output
+}
+
+#[test]
+fn a_foreign_pthread_attaches_allocates_and_detaches() {
+    let image = super::super::emit_macho_gc_harness(probe);
+    let Some(output) = run_image(image, "attach") else {
+        return;
+    };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");

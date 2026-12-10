@@ -1033,3 +1033,7 @@ impl PortableAsm for FlagAsm<'_> {
 #[cfg(test)]
 #[path = "macos_attach_harness.rs"]
 mod attach_harness;
+
+#[cfg(test)]
+#[path = "macos_identity_harness.rs"]
+mod identity_harness;

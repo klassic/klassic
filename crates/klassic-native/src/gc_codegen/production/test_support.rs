@@ -574,8 +574,10 @@ pub(crate) fn emit_is_old<E: PortableAsm>(a: &mut E) {
     let no = a.create_text_label();
     let end = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
-    a.sub_reg_reg(R::V0, R::V1);
+    // Compare first: a plain AArch64 `sub` sets no flags.
+    a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, no);
+    a.sub_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V1, g.young_end);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, no);
