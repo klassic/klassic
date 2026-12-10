@@ -14873,6 +14873,39 @@ pub(crate) fn emit_macho_program(
     lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
 ) -> Result<Vec<u8>, Diagnostic> {
+    emit_macho_program_with(expr, lowered_enums, lowered_enum_table, config, None)
+}
+
+/// A machine-code harness program on the Mach-O path: the real
+/// generational runtime of a build that can spawn mutators, with `body`
+/// emitted where the program's statements would be.
+#[cfg(test)]
+fn emit_macho_gc_harness(body: fn(&mut Emitter)) -> Vec<u8> {
+    let expr =
+        klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
+    let config = crate::NativeCompilerConfig {
+        target: crate::NativeTarget::MacosAarch64,
+        gc_generational: true,
+        ..Default::default()
+    };
+    emit_macho_program_with(
+        &expr,
+        Default::default(),
+        LoweredEnumTable::default(),
+        config,
+        Some(body),
+    )
+    .expect("harness program compiles")
+}
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn emit_macho_program_with(
+    expr: &Expr,
+    lowered_enums: std::collections::HashSet<String>,
+    lowered_enum_table: LoweredEnumTable,
+    config: crate::NativeCompilerConfig,
+    test_body: Option<fn(&mut Emitter)>,
+) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter {
         lowered_enums,
         lowered_enum_table,
@@ -14887,7 +14920,8 @@ pub(crate) fn emit_macho_program(
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational
-            && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
+            && (test_body.is_some()
+                || crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()]))),
         fallback_backend_available: config.fallback_backend_available,
         ..Emitter::default()
     };
@@ -14929,7 +14963,10 @@ pub(crate) fn emit_macho_program(
     let frame_patch = emitter.asm.sub_sp_placeholder();
     emitter.asm.mov_fp_sp();
 
-    emitter.statement(expr)?;
+    match test_body {
+        Some(body) => body(&mut emitter),
+        None => emitter.statement(expr)?,
+    }
     // The queued `thread` bodies, in the order they were handed over. They run
     // inside the program's own frame, so anything they closed over is still
     // where they left it.

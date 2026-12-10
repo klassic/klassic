@@ -550,6 +550,7 @@ impl Emitter {
             mutators::emit_protocol(&mut self.asm, threads, l, runtime.data.runtime);
             mutators::emit_spawn(&mut self.asm, threads, l, runtime.data.runtime);
             mutators::emit_heap_write(&mut self.asm, threads, l);
+            mutators::emit_attach(&mut self.asm, threads, l, runtime.data.runtime);
         }
         emit_root_hook(&mut self.asm, l);
         let mut flags = FlagAsm(&mut self.asm);
@@ -992,3 +993,7 @@ impl PortableAsm for FlagAsm<'_> {
         self.0.cycle_counter_rate();
     }
 }
+
+#[cfg(test)]
+#[path = "macos_attach_harness.rs"]
+mod attach_harness;

@@ -12,6 +12,12 @@ pub(super) struct Mutators {
     pub block: Label,
     pub unblock: Label,
     pub heap_write: Label,
+    /// A pthread the runtime did not start becomes a mutator: x0 = 1, or 0
+    /// when no record is free. Its own x28 is kept in the record and x28
+    /// then points at the record, until `detach` gives it back.
+    pub attach: Label,
+    /// An attached pthread stops being a mutator and gets its x28 back.
+    pub detach: Label,
     child: Label,
     yield_cpu: Label,
     resume_event: DataLabel,
@@ -30,6 +36,8 @@ impl Mutators {
             block: a.new_label(),
             unblock: a.new_label(),
             heap_write: a.new_label(),
+            attach: a.new_label(),
+            detach: a.new_label(),
             child: a.new_label(),
             yield_cpu: a.new_label(),
             resume_event: a.reserve_data_cells(size_of::<gc_macos::ParkEvent>() / 8),
@@ -375,25 +383,7 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     push(a, &CALLER);
     call(a, t.block);
     runtime(a, Reg::X3, data);
-    address(a, Reg::X1, Reg::X3, o.gate_next);
-    let take = a.new_label();
-    let wait = a.new_label();
-    let taken = a.new_label();
-    a.bind(take);
-    PortableAsm::atomic_load_acquire(a, P::V0, P::V1);
-    a.mov_reg(Reg::X4, Reg::X0);
-    a.add_reg_imm(Reg::X2, Reg::X0, 1);
-    PortableAsm::atomic_compare_exchange(a, P::V1, P::V2);
-    a.cmp_reg(Reg::X0, Reg::X4);
-    a.branch(take, BranchKind::Conditional(Cond::Ne));
-    address(a, Reg::X1, Reg::X3, o.gate_serving);
-    a.bind(wait);
-    PortableAsm::atomic_load_acquire(a, P::V0, P::V1);
-    a.cmp_reg(Reg::X0, Reg::X4);
-    a.branch(taken, BranchKind::Conditional(Cond::Eq));
-    call(a, t.yield_cpu);
-    a.branch(wait, BranchKind::Unconditional);
-    a.bind(taken);
+    take_gate(a, t);
     call(a, t.unblock);
     ret(a, &CALLER);
 
@@ -462,6 +452,169 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.bind(joined);
     call(a, t.unblock);
     ret(a, &CALLER[..2]);
+}
+
+/// Take a ticket of the registry gate and wait for its turn (x3 =
+/// runtime). Clobbers x0-x2 and x4; needs no thread record, so a pthread
+/// that is not a mutator yet can take it.
+fn take_gate(a: &mut Assembler, t: Mutators) {
+    let o = thread_offsets();
+    address(a, Reg::X1, Reg::X3, o.gate_next);
+    let take = a.new_label();
+    let wait = a.new_label();
+    let taken = a.new_label();
+    a.bind(take);
+    PortableAsm::atomic_load_acquire(a, P::V0, P::V1);
+    a.mov_reg(Reg::X4, Reg::X0);
+    a.add_reg_imm(Reg::X2, Reg::X0, 1);
+    PortableAsm::atomic_compare_exchange(a, P::V1, P::V2);
+    a.cmp_reg(Reg::X0, Reg::X4);
+    a.branch(take, BranchKind::Conditional(Cond::Ne));
+    address(a, Reg::X1, Reg::X3, o.gate_serving);
+    a.bind(wait);
+    PortableAsm::atomic_load_acquire(a, P::V0, P::V1);
+    a.cmp_reg(Reg::X0, Reg::X4);
+    a.branch(taken, BranchKind::Conditional(Cond::Eq));
+    call(a, t.yield_cpu);
+    a.branch(wait, BranchKind::Unconditional);
+    a.bind(taken);
+}
+
+/// Attach and detach (completion plan step 4.4): a pthread the runtime
+/// did not start borrows a free record, as `spawn` gives one to a child,
+/// and x28 points at it until `detach`; the thread's own x28 is kept in
+/// the record. The record is published under the registry gate, which
+/// excludes a rendezvous, so the thread then enters the heap through
+/// `unblock` like a spawned child. Both preserve every register but x0
+/// and x28.
+pub(super) fn emit_attach(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data: PortDataAddr) {
+    let o = thread_offsets();
+    let root_bytes = (1u64 << 16) * o.cell_bytes as u64;
+    let saved = [
+        Reg::X1,
+        Reg::X2,
+        Reg::X3,
+        Reg::X4,
+        Reg::X5,
+        Reg::X6,
+        Reg::X7,
+        Reg::X8,
+        Reg::X9,
+        Reg::X10,
+        Reg::X11,
+        Reg::X12,
+        Reg::X16,
+        Reg::X19,
+        Reg::X20,
+    ];
+    let refused = a.new_label();
+    let attached = a.new_label();
+    a.bind(t.attach);
+    push(a, &saved);
+    runtime(a, Reg::X3, data);
+    take_gate(a, t);
+    runtime(a, Reg::X19, data);
+    address(a, Reg::X20, Reg::X19, o.threads + o.record_bytes);
+    let find = a.new_label();
+    let found = a.new_label();
+    a.mov_imm64(Reg::X8, 1);
+    a.bind(find);
+    a.ldr_imm(Reg::X0, Reg::X20, o.state as u32);
+    a.branch(found, BranchKind::CompareZero(Reg::X0));
+    a.add_reg_imm(Reg::X20, Reg::X20, o.record_bytes as u32);
+    a.add_reg_imm(Reg::X8, Reg::X8, 1);
+    a.cmp_imm(Reg::X8, MAX_THREADS as u32);
+    a.branch(find, BranchKind::Conditional(Cond::Cc));
+    a.branch(refused, BranchKind::Unconditional);
+    a.bind(found);
+    let known = a.new_label();
+    a.add_reg_imm(Reg::X8, Reg::X8, 1);
+    load(a, Reg::X0, Reg::X19, o.high);
+    a.cmp_reg(Reg::X0, Reg::X8);
+    a.branch(known, BranchKind::Conditional(Cond::Hs));
+    address(a, Reg::X9, Reg::X19, o.high);
+    a.str_imm(Reg::X8, Reg::X9, 0);
+    a.bind(known);
+    // No captured cells: the thread pushes its own roots.
+    mapped(a, o.cells, root_bytes, l.map, refused);
+    a.ldr_imm(Reg::X0, Reg::X20, o.cells as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.top as u32);
+    a.mov_imm64(Reg::X1, root_bytes);
+    a.add_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.str_imm(Reg::X0, Reg::X20, o.limit as u32);
+    a.mov_imm64(Reg::X0, 0);
+    for field in [o.snap, o.mark_snap, o.young_mark_snap, o.random] {
+        a.str_imm(Reg::X0, Reg::X20, field as u32);
+    }
+    // The registry gate excludes a rendezvous: the runtime's bad masks are
+    // current until the record is published.
+    for (field, current) in [
+        (o.load_bad, o.runtime_load_bad),
+        (o.store_bad, o.runtime_store_bad),
+        (o.field_color, o.runtime_field_color),
+        (o.heap_base, o.runtime_heap_base),
+    ] {
+        load(a, Reg::X0, Reg::X19, current);
+        a.str_imm(Reg::X0, Reg::X20, field as u32);
+    }
+    for field in [o.self_ptr, o.context_id] {
+        a.str_imm(Reg::X20, Reg::X20, field as u32);
+    }
+    a.mov_imm64(Reg::X0, u64::from(crate::gc_abi::ABI_VERSION));
+    a.str_imm(Reg::X0, Reg::X20, o.context_abi as u32);
+    a.str_imm(Reg::X28, Reg::X20, o.foreign_fs as u32);
+    a.mov_imm64(Reg::X0, 0);
+    publish(a, Reg::X20, o.running, Reg::X0);
+    a.mov_imm64(Reg::X0, 1);
+    publish(a, Reg::X20, o.state, Reg::X0);
+    address(a, Reg::X9, Reg::X19, o.live);
+    a.ldr_imm(Reg::X0, Reg::X9, 0);
+    a.add_reg_imm(Reg::X0, Reg::X0, 1);
+    publish(a, Reg::X9, 0, Reg::X0);
+    a.mov_reg(Reg::X28, Reg::X20);
+    call(a, t.hooks.leave_gate);
+    call(a, t.unblock);
+    a.mov_imm64(Reg::X0, 1);
+    a.branch(attached, BranchKind::Unconditional);
+    a.bind(refused);
+    call(a, t.hooks.leave_gate);
+    a.mov_imm64(Reg::X0, 0);
+    a.bind(attached);
+    ret(a, &saved);
+
+    // detach: as a spawned child's exit, but the thread lives on with its
+    // own x28.
+    a.bind(t.detach);
+    push(a, &saved);
+    call(a, t.hooks.enter_gate);
+    runtime(a, Reg::X3, data);
+    call(a, l.close_tlab);
+    let clear = a.new_label();
+    let cleared = a.new_label();
+    a.bind(clear);
+    a.ldr_imm(Reg::X0, Reg::X28, o.cells as u32);
+    a.ldr_imm(Reg::X1, Reg::X28, o.top as u32);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(cleared, BranchKind::Conditional(Cond::Hs));
+    call(a, l.root_pop);
+    a.branch(clear, BranchKind::Unconditional);
+    a.bind(cleared);
+    call(a, l.flush_satb);
+    call(a, l.flush_remembered);
+    runtime(a, Reg::X3, data);
+    a.ldr_imm(Reg::X20, Reg::X28, o.foreign_fs as u32);
+    a.mov_imm64(Reg::X0, 0);
+    publish(a, Reg::X28, o.state, Reg::X0);
+    publish(a, Reg::X28, o.running, Reg::X0);
+    address(a, Reg::X9, Reg::X3, o.live);
+    a.ldr_imm(Reg::X0, Reg::X9, 0);
+    a.sub_reg_imm(Reg::X0, Reg::X0, 1);
+    publish(a, Reg::X9, 0, Reg::X0);
+    call(a, t.hooks.leave_gate);
+    // From here on the record may be another thread's.
+    a.mov_reg(Reg::X28, Reg::X20);
+    a.mov_imm64(Reg::X0, 0);
+    ret(a, &saved);
 }
 
 fn mapped(a: &mut Assembler, field: i32, bytes: u64, map: Label, failed: Label) {
