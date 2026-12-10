@@ -22,9 +22,16 @@ def read_samples(path, warmup, warmup_parks):
     pauses = [row for row in events if row["event"] == "pause"]
     parks = [row for row in events if row["event"] == "park"]
     if summary["pause_samples_dropped"] or summary["global_stops"] != len(pauses):
-        raise ValueError(f"{path}: pause samples are incomplete")
+        raise ValueError(
+            f"{path}: pause samples are incomplete: global_stops="
+            f"{summary['global_stops']}, pause events={len(pauses)}, "
+            f"pause_samples={summary.get('pause_samples')}, "
+            f"dropped={summary['pause_samples_dropped']}")
     if summary.get("park_samples_dropped", 0) or summary.get("park_samples", 0) != len(parks):
-        raise ValueError(f"{path}: park samples are incomplete")
+        raise ValueError(
+            f"{path}: park samples are incomplete: park_samples="
+            f"{summary.get('park_samples', 0)}, park events={len(parks)}, "
+            f"dropped={summary.get('park_samples_dropped', 0)}")
     for metric, counter in (
         ("safepoint_ns", "safepoint_total_ns"),
         ("stopped_ns", "stopped_total_ns"),
