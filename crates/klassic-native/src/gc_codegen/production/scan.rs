@@ -266,6 +266,10 @@ fn emit_cheney<E: PortableAsm>(
     a.jcc_label(C::Equal, roots);
     a.mov_imm64(R::V1, 0);
     a.store_ptr_disp32(R::V3, d(RT_CS_RESUME), R::V1);
+    // A resumed pass does not rewind chain A, so it must not complete the
+    // scan on its own: count it as progress and let a full pass follow.
+    a.mov_imm64(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(RT_PROGRESS), R::V1);
     for (kind, fields) in [
         (RESUME_A, a_fields),
         (RESUME_B, b_fields),

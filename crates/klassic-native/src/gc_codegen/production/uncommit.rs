@@ -369,8 +369,9 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jmp_label(reschedule);
     a.bind_text_label(released);
     a.mov_imm64(R::V10, 1);
-    // due = the earliest deadline of a region with pages left, or 0 when
-    // none has any (or the min heap allows no further release).
+    // due = the earliest deadline of a region with pages left (1 for an
+    // armed region not yet stamped), or 0 when none has any (or the min
+    // heap allows no further release).
     a.bind_text_label(reschedule);
     let store = a.create_text_label();
     a.mov_imm64(R::V2, 0);
@@ -383,10 +384,20 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, region(index, DONE));
         a.cmp_reg_imm32(R::V0, imm(pages(&l.geo, index)));
         a.jcc_label(C::AboveOrEqual, skip);
+        let take = a.create_text_label();
+        let dated = a.create_text_label();
         a.load_ptr_disp32(R::V0, R::V3, region(index, DEADLINE));
         a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, dated);
+        // Armed but not yet stamped: the reclamation job or a phase was
+        // still open. Keep the worker coming back (due 1) until it can
+        // stamp the deadline; dropping `due` here would leave the region
+        // committed until the next phase re-arms it.
+        a.load_ptr_disp32(R::V0, R::V3, region(index, ARMED));
+        a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, skip);
-        let take = a.create_text_label();
+        a.mov_imm64(R::V0, 1);
+        a.bind_text_label(dated);
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, take);
         a.cmp_reg_reg(R::V0, R::V2);

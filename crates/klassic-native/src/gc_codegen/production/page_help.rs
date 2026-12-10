@@ -228,7 +228,7 @@ fn emit_claimer<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Claimer
         announce(a, &s, clear_idle);
         claim_old(a, &s, clear_idle, old_lost);
         scan_old_range(a, l, &s, c.forward);
-        store_rt_imm(a, DIRTY, 1);
+        mark_dirty(a);
         a.jmp_label(release);
         a.bind_text_label(old_lost);
         set_inflight(a, &s, 0);
@@ -264,7 +264,7 @@ fn emit_claimer<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Claimer
     scan_range(a, l, &s, c.forward);
     // After the scan and before the slot clears: a pass that sees the
     // slot idle also sees that it must rescan for this claim's copies.
-    store_rt_imm(a, DIRTY, 1);
+    mark_dirty(a);
     a.bind_text_label(release);
     set_inflight(a, &s, 0);
     super::copy::bump(a, PAGES, R::V0);
@@ -288,14 +288,25 @@ fn emit_claimer<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Claimer
 fn announce<E: PortableAsm>(a: &mut E, s: &Slot, out: E::TextLabel) {
     set_inflight(a, s, 1);
     a.atomic_fence();
+    // FINISHING first: the finish closes the phase before it lowers
+    // FINISHING with release, so a claimer that sees it lowered also sees
+    // the phase closed when it reads PHASE_OPEN and the flags after it.
+    lea_rt(a, R::V1, FINISHING);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, out);
     lea_rt(a, R::V1, RT_PHASE_OPEN);
     a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
     check_phase(a, out);
-    a.load_ptr_disp32(R::V0, R::V3, d(FINISHING));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, out);
+}
+
+/// Publishes a claim's copies to the pass that consumes `DIRTY` in `join`.
+fn mark_dirty<E: PortableAsm>(a: &mut E) {
+    lea_rt(a, R::V1, DIRTY);
+    a.mov_imm64(R::V0, 1);
+    a.atomic_store_release(R::V1, R::V0);
 }
 
 /// Store `value` into the slot's in-flight word with release order.
@@ -560,10 +571,14 @@ pub(super) fn join<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, paused);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(DIRTY));
+    // Acquire-consume DIRTY so the rescan sees the claim's copies; the CAS
+    // keeps a mark that lands between the load and the clear.
+    lea_rt(a, R::V1, DIRTY);
+    a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    store_rt_imm(a, DIRTY, 0);
+    a.mov_imm64(R::V2, 0);
+    a.atomic_compare_exchange(R::V1, R::V2);
     a.jmp_label(rescan);
     a.bind_text_label(done);
 }

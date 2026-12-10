@@ -148,10 +148,13 @@ static void thread_identity(bool stale){
     kg_lock(&kg_runtime);KgThreadJob *control=kgt_find_locked(&kg_runtime,old);
     thread_reuse_address=control->control.allocation;thread_reuse_bytes=(size_t)control->control.bytes;kg_unlock(&kg_runtime);
     assert(kg_thread_join(old)==41);real_thread_metadata=kg_runtime.os.metadata;kg_runtime.os.metadata.map=thread_reuse_map;
-    KgMutatorThread *fresh=kg_thread_start(simple_callback,argument,NULL);kg_runtime.os.metadata.map=real_thread_metadata.map;
+    KgMutatorThread *fresh=kg_thread_start(simple_callback,argument,NULL);
     kg_lock(&kg_runtime);assert(fresh&&old!=fresh&&thread_reuse_mapped&&kgt_find_locked(&kg_runtime,fresh)->control.allocation==thread_reuse_address);kg_unlock(&kg_runtime);
     if(stale){fputs("actual joined OS control address reused with distinct launch serial\n",stderr);(void)kg_thread_join(old);abort();}
-    assert(kg_thread_join(fresh)==41);kg_root_release(argument);complete_shutdown();
+    /* Restore the map only once `fresh` has finished: its detach reads the
+     * metadata ops, and the reuse hook already defers to the real map. */
+    assert(kg_thread_join(fresh)==41);kg_runtime.os.metadata.map=real_thread_metadata.map;
+    kg_root_release(argument);complete_shutdown();
     puts("public launch: actual joined control address reused, new serial joins once and all backing returns PASS");
 }
 static uint64_t forbidden_detach(const RootCell *argument,void *unused){(void)argument;(void)unused;kg_thread_detach();abort();}
