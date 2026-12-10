@@ -833,4 +833,17 @@ Thirty runs per side of `latency-stall-burst` under `--gc-verify` on the same 4-
 
 The change removes the runs that formed nothing. The median does not move: in most runs some run of every round was already free of remembered slots.
 
-The one remaining run with 11 full collections had no rejection: its page walks found no dead page at all (`old_dead_pages=0`). Every Old mark in it finished before the round's tree died, so the cause is the mark's timing, not the remembered slots.
+The one remaining run with 11 full collections had no rejection: its page walks found no dead page at all (`old_dead_pages=0`), so its cause is not the remembered slots.
+
+Temporary counters at the flip's collection decision (not kept) showed where the remaining full collections come from: in twelve runs, 81 of 86 full flips were decided while an Old mark was active, four while a validated mark had not yet been consumed, and one with an Old mark start pending. Each round's first Old mark starts while the round's new tree is being promoted, when the previous tree is still referenced, so it finds no dead page. The second mark, which would find the dead tree, is still running when the next round's promotions no longer fit, and the full flip abandons it.
+
+One change was measured and reverted: when the stall before such a flip had drained the Old mark, finish it in its own rendezvous and run the reclamation job it opens inside the stall, so the decision sees the new runs. Six interleaved runs per side without `--gc-verify`:
+
+| measure | previous HEAD | finish in the stall |
+|---|---:|---:|
+| full collections | 7-8 | 3-5 |
+| total stall | 0.88-1.08 s | 1.12-1.38 s |
+| max stall | 82-119 ms | 92-127 ms |
+| wall | 3.56-4.09 s | 3.78-4.28 s |
+
+The full collections fall, but the stall grows by about a fifth: the page walk that forms the runs, which makes about a million dead pointer objects RawBytes, then runs while the mutator waits. On this workload a full collection costs the mutator less stall than that walk.
