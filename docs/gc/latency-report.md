@@ -208,8 +208,8 @@ delay return idle pages).
 ## Not covered yet
 
 - The reference-host run (owner decision 2) and the hosted runners.
-- Per-mutator total stop time (stop + park + stall + assist) as a
-  distribution, and MMU curves: Step 8c. The pause samples carry no
-  timestamps yet, so windows cannot be formed from them.
+- MMU curves and per-mutator time stopped (stop + park + stall + assist)
+  are measured on the container in `pause-bound-argument.md` 8.4
+  (`step8c.py`, `mmu.py`); the development-host repeat is open.
 - Lock-holder descheduling inside assists: the remaining overruns need a
   host with more CPUs than threads to separate from collector work.
