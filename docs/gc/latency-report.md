@@ -93,13 +93,14 @@ hold by a mutator quantum.
 `h32M-l16` does not run: its live tree is 131,071 nodes of 128 bytes
 each (measured: a depth-14 tree allocates 4,194,192 bytes for 32,767
 nodes), about 16 MiB, and a 32 MiB heap's Old half is 12 MiB, of which
-11.6 MiB is usable outside the relocation reserve. The tree cannot fit.
+11.6 MiB is usable outside the relocation reserve. The tree cannot fit. The program stops with
+`klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)`.
+This is a capacity limit, not a latency result.
+
 `h32M-l15` (about 8 MiB) fits, but then less than one 4 MiB Young
 footprint is left for promotion, so 201 of its 205 collections flip Old
 too (`collect.rs` flips Old when Old use plus the Young footprint reaches
-the capacity). The program stops with `klassic gc:
-out of memory (--gc=generational live data exceeds an Old semispace)`.
-This is a capacity limit, not a latency result.
+the capacity).
 
 ## Misses
 
