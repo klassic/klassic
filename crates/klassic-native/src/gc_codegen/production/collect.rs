@@ -580,6 +580,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, no_full);
+    super::admission::full_collected(a, g);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);

@@ -422,6 +422,108 @@ println(total)
     let _ = fs::remove_file(input);
 }
 
+/// G12 step 5.4: a live set beyond the stated bound is reported even when
+/// only full collections measure it.  The held tree fills most of an Old
+/// semispace of a 32 MiB heap, so the collector falls back to full
+/// collections before an Old mark finishes its page walk.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn admission_control_reports_live_set_beyond_the_bound() {
+    let source = r#"enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+enum Chain { case End; case Link(value: Int, next: Chain) }
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed) else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+def chain(n: Int): Chain = {
+  mutable c = End
+  mutable i = 0
+  while (i < n) { c = Link(i, c); i += 1 }
+  c
+}
+def chainSum(start: Chain): Int = {
+  mutable c = start
+  mutable s = 0
+  mutable going = true
+  while (going) {
+    c match {
+      case End => going = false
+      case Link(v, next) => { s += v; c = next }
+    }
+  }
+  s
+}
+def churn(input: String, rounds: Int): Int = {
+  mutable i = 0
+  mutable acc = 0
+  while (i < rounds) {
+    acc += length(input + input)
+    i += 1
+  }
+  acc
+}
+def work(input: String, rounds: Int, depth: Int): Int =
+  if (depth <= 0) churn(input, rounds) else {
+    val mine = input + "y"
+    val below = work(input, rounds, depth - 1)
+    below + length(mine)
+  }
+mutable seed = "x"
+mutable n = 0
+while (n < 10) { seed = seed + seed; n += 1 }
+val input = seed
+val held = build(15, 0)
+val r0 = work(input, 100000, 10)
+println(r0)
+println(total(held))
+"#;
+    let input = write_source("admission_live", source);
+    for (bound, violated) in [("1048576", true), ("33554432", false)] {
+        let output = temp_path("admission_live", "bin");
+        let live_flag = format!("--gc-live-bound={bound}");
+        let built = build(
+            &[
+                "--gc=generational",
+                "--gc-log-format=json",
+                "--gc-hard-max=33554432",
+                &live_flag,
+            ],
+            &input,
+            &output,
+        );
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = run_built(&output, &[], Some(std::time::Duration::from_secs(120)));
+        let _ = fs::remove_file(output);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"204810250\n737280\n", "{stderr}");
+        let mut lines = stderr.lines();
+        let summary = json_gc_summary(lines.next().expect("summary"));
+        assert!(summary["full_collections"] >= 2, "{stderr}");
+        let event = lines.find(|line| line.contains(r#""event":"assumption_violation""#));
+        if violated {
+            // Every full collection measures the live set, not only the
+            // Old page walks.
+            assert!(
+                summary["assumption_violations"] > summary["old_page_walks"],
+                "{stderr}"
+            );
+            assert!(summary["assumption_live_bytes"] > 1048576, "{stderr}");
+            assert!(event.is_some(), "{stderr}");
+        } else {
+            assert_eq!(summary["assumption_violations"], 0, "{stderr}");
+            assert!(event.is_none(), "{stderr}");
+        }
+    }
+    let _ = fs::remove_file(input);
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
 fn windows_generational_emits_a_json_summary() {

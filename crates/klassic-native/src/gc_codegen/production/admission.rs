@@ -9,6 +9,8 @@
 //! - Live set: each completed Old page walk sums the marked bytes the
 //!   validated mark charged to the Old pages (each object counts once, on
 //!   its header page). A sum above L is a violation.
+//!   A full collection checks the occupied size of the Old half it copied
+//!   into instead (`full_collected`).
 //! - Allocation rate: the relocation director measures the time from a
 //!   Young phase's opening to the next collection request, in which the
 //!   mutator allocates its half of a Young semispace. An interval shorter
@@ -101,6 +103,24 @@ pub(super) fn close_walk<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V3, d(LIVE), R::V1);
     a.bind_text_label(kept);
     a.bind_text_label(done);
+}
+
+/// A full collection finished (V3 = runtime, phase finish): everything in
+/// the new Old half was copied there because it was reachable, so its
+/// occupied size is the live set this collection measured. Full
+/// collections never run the Old page walk, so without this a program
+/// that collects fully on every flip, the case the bound exists for,
+/// would never be checked. Clobbers V0 and V1.
+pub(super) fn full_collected<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.assumptions.live_bytes == 0 {
+        return;
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(WALK_LIVE), R::V0);
+    close_walk(a, g);
+    super::store_rt_imm(a, WALK_LIVE, 0);
 }
 
 /// A collection request measured `interval`, the time to exhaustion:
