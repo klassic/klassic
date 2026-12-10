@@ -439,10 +439,25 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.sub_reg_imm8(R::V2, 1);
     a.jmp_label(records);
     a.bind_text_label(done);
+    // The strong-handle record (`handles.rs`) is always live.
+    super::lea_rt(a, R::V0, HANDLE_RECORD);
+    a.load_ptr_disp32(R::V1, R::V0, TH_TOP);
+    a.store_ptr_disp32(R::V0, snap_field, R::V1);
+    a.add_reg_imm32(R::V1, size_of::<RootCell>() as i32);
+    a.store_ptr_disp32(R::V0, TH_ROOT_WMARK, R::V1);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
     a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
 }
+
+/// The strong-handle pseudo record, which `peek` visits as record
+/// `MAX_THREADS` after the mutator records.
+const HANDLE_RECORD: usize = std::mem::offset_of!(super::Runtime, handle_record);
+const _: () = assert!(
+    HANDLE_RECORD
+        == std::mem::offset_of!(super::Runtime, threads)
+            + (MAX_THREADS as usize) * (1 << RECORD_SHIFT)
+);
 
 /// V2 = the next snapshotted cell of the cursor, without consuming it, or
 /// jump to `done` when every record is exhausted. Clobbers V0, V1.
@@ -457,11 +472,19 @@ pub(super) fn peek<E: PortableAsm>(
     let have = a.create_text_label();
     let next_record = a.create_text_label();
     let found = a.create_text_label();
+    let in_range = a.create_text_label();
     a.bind_text_label(entry);
     a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, done);
+    a.jcc_label(C::Below, in_range);
+    // Past the mutators: the handle record (`MAX_THREADS`), then done.
+    a.cmp_reg_imm32(R::V0, MAX_THREADS as i32);
+    a.jcc_label(C::Above, done);
+    a.jcc_label(C::Equal, in_range);
+    a.mov_imm64(R::V0, MAX_THREADS);
+    a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
+    a.bind_text_label(in_range);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, RECORD_SHIFT);
     a.add_reg_reg(R::V1, R::V3);

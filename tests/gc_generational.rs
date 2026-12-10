@@ -457,7 +457,8 @@ println(total)
 /// Step 8c: `--gc-survival-rate-bound` bounds what Young cycles copy per
 /// second rather than what the program allocates. A tree churn allocates
 /// fast but its trees die young; a growing chain keeps everything it
-/// allocates. With S = 1 both report their measured survival rate, and
+/// allocates (it restarts every 300000 links, so its live size stays well
+/// inside an Old half however the flips fall). With S = 1 both report their measured survival rate, and
 /// the chain's is several times the churn's although the churn allocates
 /// faster. With an unreachable S neither reports anything.
 #[test]
@@ -477,9 +478,12 @@ println(total)
 def head(c: Chain): Int = c match { case End => 0; case Link(v, _) => v }
 mutable c: Chain = End
 mutable i = 0
-while (i < 700000) {
+mutable k = 0
+while (i < 900000) {
+  if (k == 300000) { c = End; k = 0 } else { k = k }
   c = Link(i, c)
   i = i + 1
+  k = k + 1
 }
 println(head(c))
 "#;
@@ -519,7 +523,7 @@ println(head(c))
     let (churned, text) = run("survival_churn", churn, "1", "3271200\n");
     assert!(churned["assumption_violations"] >= 1, "{text}");
     assert!(text.contains(r#""event":"assumption_violation""#), "{text}");
-    let (kept, text) = run("survival_chain", chain, "1", "699999\n");
+    let (kept, text) = run("survival_chain", chain, "1", "899999\n");
     assert!(kept["assumption_violations"] >= 1, "{text}");
     assert!(
         kept["assumption_survival_rate"] > 3 * churned["assumption_survival_rate"],
@@ -527,7 +531,7 @@ println(head(c))
     );
     for (tag, source, stdout) in [
         ("survival_churn_ok", churn, "3271200\n"),
-        ("survival_chain_ok", chain, "699999\n"),
+        ("survival_chain_ok", chain, "899999\n"),
     ] {
         let (summary, text) = run(tag, source, "1000000000000000", stdout);
         assert_eq!(summary["assumption_violations"], 0, "{text}");

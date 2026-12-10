@@ -609,6 +609,15 @@ pub(super) struct Runtime {
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     pub(super) threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
+    /// The strong-handle pseudo record (`handles.rs`): it must follow the
+    /// mutator records, as record `MAX_THREADS`.
+    pub(super) handle_record: [u64; threads::RECORD_WORDS],
+    /// The handle cells (cell 0 is never a handle), the one-based free
+    /// list head, the writers' lock and the live handle count.
+    pub(super) handle_cells: [u64; handles::HANDLE_WORDS],
+    pub(super) handle_free: u64,
+    pub(super) handle_lock: u64,
+    pub(super) handles_live: u64,
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).

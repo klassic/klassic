@@ -33,6 +33,7 @@ mod epoch_wrap;
 mod events;
 mod fields;
 mod geometry;
+mod handles;
 mod identity;
 mod lane;
 mod mark;
@@ -308,6 +309,13 @@ pub(crate) struct Labels<T> {
     pub weak_new: T,
     pub weak_get: T,
     pub weak_alive: T,
+    /// Strong handles (`handles.rs`). `handle_new`: V0 = payload address
+    /// -> V0 = handle (all ones: the table is full). `handle_get`: V0 =
+    /// handle -> V0 = payload address or null. `handle_free`: V0 = handle.
+    /// Each preserves every other register.
+    pub handle_new: T,
+    pub handle_get: T,
+    pub handle_free: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
     pub forward_cell_entry: T,
@@ -450,6 +458,9 @@ impl<T: Copy> Labels<T> {
             weak_new: create(),
             weak_get: create(),
             weak_alive: create(),
+            handle_new: create(),
+            handle_get: create(),
+            handle_free: create(),
             forward_cell_entry: create(),
             literals: backend.literals,
             zero: create(),
@@ -662,6 +673,7 @@ pub(crate) fn emit<E: PortableAsm>(
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
+    handles::emit_handles(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
     pause::emit_stall_sample(a, l);

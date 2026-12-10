@@ -892,3 +892,119 @@ fn heap_verification_rejects_corrupt_young_and_old_headers() {
         assert!(stderr.contains("runtime invariant violated"), "{stderr}");
     }
 }
+
+/// Step 4.3: a strong handle is the only reference to a record while it
+/// is relocated (mode 0: a Young flip and a promotion), while an Old mark
+/// and a Young flip run (mode 1), and across a full collection (mode 2).
+/// The handle table is a root source the collector visits concurrently,
+/// like a mutator's cells: no stop walks it. A freed handle reads as null,
+/// also after later collections, and its cell is reused first.
+#[test]
+fn a_handle_keeps_its_referent_across_relocation() {
+    use crate::portable_asm::Reg as R;
+    const HANDLE: u32 = 20;
+    const SECOND: u32 = 21;
+
+    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Root(A));
+        h.g.call_label(h.l.handle_new);
+        h.keep(HANDLE);
+        h.report("handle", |h| h.value(Src::Raw(HANDLE)));
+        // The handle is now the record's only reference.
+        h.pop_root();
+        match mode {
+            0 => {
+                h.gc_until(1);
+                h.gc_until(2);
+                h.settle();
+            }
+            1 => {
+                h.gc_more(2);
+                h.settle();
+                h.mark_start();
+                h.drain_marks();
+                h.gc_more(1);
+                h.settle();
+            }
+            _ => {
+                emit_full_collection(h.g, &h.l);
+                h.settle();
+            }
+        }
+        h.report("payload", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.handle_get);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+        h.report("moved", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.handle_get);
+            h.g.mov_reg_reg(R::V1, R::V0);
+            h.value(Src::Raw(A_RAW));
+            h.g.sub_reg_reg(R::V0, R::V1);
+        });
+        h.report("old", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.handle_get);
+            emit_is_old(h.g);
+        });
+        h.report_counter("live", Counter::HandlesLive);
+        h.value(Src::Raw(HANDLE));
+        h.g.call_label(h.l.handle_free);
+        h.report_counter("live_after_free", Counter::HandlesLive);
+        h.report("freed", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.handle_get);
+        });
+        h.gc_more(2);
+        h.settle();
+        h.report("freed_later", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(h.l.handle_get);
+        });
+        // A fresh record takes the freed cell.
+        rooted_record(&mut h, B, B_RAW, MAGIC_A + 1);
+        h.value(Src::Root(B));
+        h.g.call_label(h.l.handle_new);
+        h.keep(SECOND);
+        h.report("reused", |h| {
+            h.value(Src::Raw(SECOND));
+            h.g.mov_reg_reg(R::V1, R::V0);
+            h.value(Src::Raw(HANDLE));
+            h.g.sub_reg_reg(R::V0, R::V1);
+        });
+        h.report("second_payload", |h| {
+            h.value(Src::Raw(SECOND));
+            h.g.call_label(h.l.handle_get);
+            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+        });
+        h.report("invalid", |h| {
+            h.g.mov_imm64(R::V0, 4000);
+            h.g.call_label(h.l.handle_get);
+        });
+    }
+
+    for mode in 0..3 {
+        let output = run(probe, mode, false);
+        let text = output.text();
+        assert_eq!(output.get("handle"), 1, "mode {mode}: {text}");
+        assert_eq!(output.get("payload"), MAGIC_A as i64, "mode {mode}: {text}");
+        assert_ne!(output.get("moved"), 0, "mode {mode}: {text}");
+        if mode < 2 {
+            assert_eq!(output.get("old"), 1, "mode {mode}: {text}");
+        }
+        assert_eq!(output.get("live"), 1, "mode {mode}: {text}");
+        assert_eq!(output.get("live_after_free"), 0, "mode {mode}: {text}");
+        assert_eq!(output.get("freed"), 0, "mode {mode}: {text}");
+        assert_eq!(output.get("freed_later"), 0, "mode {mode}: {text}");
+        assert_eq!(output.get("reused"), 0, "mode {mode}: {text}");
+        assert_eq!(
+            output.get("second_payload"),
+            (MAGIC_A + 1) as i64,
+            "mode {mode}: {text}"
+        );
+        assert_eq!(output.get("invalid"), 0, "mode {mode}: {text}");
+    }
+}
