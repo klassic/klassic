@@ -60,3 +60,44 @@ fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
         "no Old mark crossed a Young flip in {RUNS} runs"
     );
 }
+
+/// Under `--gc-stress` every allocation is a Young flip. A stress flip gets
+/// the same Old quantum and forced completion as an exhaustion flip, so an
+/// Old mark still finishes within eight Young flips; before, it spanned
+/// about 100,000 of them here.
+#[test]
+fn an_old_mark_finishes_within_eight_stress_flips() {
+    let source = include_str!("old_mark_stress.kl");
+    let expected = evaluate("old_mark_stress_eval", source);
+    let input = write_source("old_mark_stress", source);
+    let executable = temp_path("old_mark_stress", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &["--gc-stress", "--gc-log-format=json"],
+        &input,
+        &executable,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // Whether an Old mark starts depends on the worker's progress: every
+    // run must keep the bound, and one of up to `RUNS` must complete one.
+    const RUNS: usize = 5;
+    let mut completed = false;
+    for _ in 0..RUNS {
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(120)));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+        let gc = json_gc_summary(&stderr);
+        assert!(gc["old_mark_young_cycles_max"] <= 8, "{gc:?}");
+        if gc["old_marks_completed"] > 0 {
+            completed = true;
+            break;
+        }
+    }
+    let _ = fs::remove_file(executable);
+    assert!(completed, "no Old mark completed in {RUNS} runs");
+}

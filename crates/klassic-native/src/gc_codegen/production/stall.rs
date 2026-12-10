@@ -110,7 +110,9 @@ fn unless_pending<E: PortableAsm>(
         a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, target);
-        if cause == Cause::YoungExhausted {
+        // A stress flip is a Young flip too: it gets the Old quantum and
+        // the forced completion that bound an Old mark's Young flips.
+        if matches!(cause, Cause::YoungExhausted | Cause::StressFlip) {
             let young = a.create_text_label();
             unless_full(a, g, young);
             a.jmp_label(pending);
@@ -234,7 +236,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         // A Full flip needs the completed trace. A Young flip gives an
         // overdue trace one bounded quantum, sized by its backlog and spent
         // in time-bounded lock holds, while mutators still run.
-        if cause == Cause::YoungExhausted {
+        // A stress flip is a Young flip too: it gets the Old quantum and
+        // the forced completion that bound an Old mark's Young flips.
+        if matches!(cause, Cause::YoungExhausted | Cause::StressFlip) {
             let young = a.create_text_label();
             unless_full(a, g, young);
             trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);

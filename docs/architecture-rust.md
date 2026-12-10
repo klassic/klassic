@@ -3436,3 +3436,5 @@ Scanner threads now also start on Windows: the PE backend gates each scanner spa
 Mach-O starts the scanner threads too: each spawn is gated on `sysconf(_SC_NPROCESSORS_ONLN)` (four or more online CPUs) and uses `pthread_create`, and the scanners share the `usleep` park, which keeps no per-thread state.
 
 The Young flip's stop now runs a mark-end check before deciding the Young lane's cut (`young_lane::mark_end_check`, `collect.rs`): if the SATB buffers the parked mutators published gave the lane new work, the stop releases the mutators and the collect path returns to the allocation stall, which drains the lane in time-bounded steps while the mutators run, and then stops again; after two such returns in one flip the cut is abandoned as before. `--gc-log` counts the returns as `young_mark_returns`.
+
+A `--gc-stress` flip (`stall::Cause::StressFlip`) now takes the same Old quantum and forced completion as an exhaustion flip, so the eight-flip bound on an Old mark holds under stress too; before, an Old mark there spanned about 100,000 Young flips (`old_mark_bound::an_old_mark_finishes_within_eight_stress_flips`).

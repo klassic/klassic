@@ -1,0 +1,22 @@
+// An Old mark under --gc-stress (old_mark_bound.rs): a 32,768-leaf tree
+// stays live while 4,096-leaf trees are replaced, every allocation a
+// Young flip.
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+val keep = build(15, 0)
+mutable held = build(12, 0)
+mutable i = 0
+mutable sum = 0
+while (i < 40) {
+  held = build(12, i)
+  sum += total(held)
+  i += 1
+}
+println(total(keep))
+println(sum)
