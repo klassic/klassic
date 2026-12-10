@@ -277,12 +277,17 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         a.jcc_label(C::AboveOrEqual, full);
         threads::COPY_TOP.load(a, R::V9);
         a.test_reg_reg(R::V9, R::V9);
-        a.jcc_label(C::Equal, claim);
+        let mutator = a.create_text_label();
+        a.jcc_label(C::Equal, mutator);
         // A copy leaves the final free page available for a new object.
         a.mov_reg_reg(R::V9, R::V2);
         a.sub_reg_reg(R::V9, R::V1);
         a.cmp_reg_imm32(R::V9, 2);
         a.jcc_label(C::Below, full);
+        a.jmp_label(claim);
+        // A mutator's own allocation stops at the Young capacity.
+        a.bind_text_label(mutator);
+        super::young_cap::if_reached(a, &l.geo, full);
         a.bind_text_label(claim);
         a.mov_reg_reg(R::V8, R::V0);
         a.mov_reg_reg(R::V6, R::V0);

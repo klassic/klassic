@@ -297,3 +297,57 @@ fn gc_workers_limits_the_collector_threads() {
     }
     let _ = fs::remove_file(input);
 }
+
+/// G12 / completion plan step 5.2: with a soft max the Young capacity
+/// follows the room it leaves beside Old. 40 MiB leaves 160 of a
+/// semispace's 256 pages at startup (`latency-old-pressure` promotes
+/// little and keeps about them); under `latency-stall-burst` the capacity
+/// shrinks as promotions fill Old (by at most an eighth a flip, never
+/// below 64 pages), returns to the whole semispace when Old alone leaves
+/// no room for 64, and grows back when full collections empty Old. Without a soft max the mutators
+/// claim the whole semispace and the capacity is not managed.
+#[test]
+fn young_capacity_follows_the_soft_max() {
+    const SEMISPACE_PAGES: u64 = 256;
+    let pressure = include_str!("../../docs/gc/repro/latency-old-pressure.kl");
+    let pressure_out = include_str!("../../docs/gc/repro/latency-old-pressure.expected");
+    let default = run_stats("young_cap_off", &[], pressure, pressure_out);
+    assert_eq!(default["young_capacity_pages"], 0, "{default:?}");
+    let soft = run_stats(
+        "young_cap_on",
+        &["--gc-soft-max=41943040", "--gc-uncommit-delay-ms=50"],
+        pressure,
+        pressure_out,
+    );
+    // The mutators stop at the capacity, so the same allocation takes
+    // more Young flips. Its survivors mostly stay Young, so the capacity
+    // stays near the startup value (it shrinks only if a loaded host
+    // makes the tenuring age promote).
+    assert!(soft["collections"] > default["collections"], "{soft:?}");
+    assert!(soft["young_capacity_pages"] <= 160, "{soft:?}");
+    assert!(
+        soft["young_capacity_min_pages"] <= soft["young_capacity_pages"]
+            && soft["young_capacity_min_pages"] >= SEMISPACE_PAGES / 4,
+        "{soft:?}"
+    );
+
+    let burst = include_str!("../../docs/gc/repro/latency-stall-burst.kl");
+    let burst_out = include_str!("../../docs/gc/repro/latency-stall-burst.expected");
+    let soft = run_stats(
+        "young_cap_burst",
+        &["--gc-soft-max=41943040"],
+        burst,
+        burst_out,
+    );
+    assert!(soft["full_collections"] > 0, "{soft:?}");
+    assert!(soft["young_capacity_shrinks"] > 0, "{soft:?}");
+    assert!(soft["young_capacity_grows"] > 0, "{soft:?}");
+    assert!(soft["young_capacity_min_pages"] < 160, "{soft:?}");
+    assert!(
+        soft["young_capacity_min_pages"] >= SEMISPACE_PAGES / 4,
+        "{soft:?}"
+    );
+    // When Old alone leaves less than the smallest capacity, the soft max
+    // cannot be met and the capacity is the whole semispace again.
+    assert!(soft["young_capacity_pages"] <= SEMISPACE_PAGES, "{soft:?}");
+}

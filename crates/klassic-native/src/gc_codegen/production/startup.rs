@@ -107,6 +107,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     );
     store_rt_imm(a, RT_SPACE_END, g.half);
     store_rt_imm(a, RT_BOUNDS, g.half << 32);
+    super::young_cap::init(a, g);
     store_rt_imm(a, RT_OLD_TOP, g.young_end);
     store_rt_imm(a, RT_OLD_BASE, g.young_end);
     store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);

@@ -150,6 +150,11 @@ pub(super) struct Runtime {
     /// Mutator TLAB pages bound during background phases (`alloc.rs`).
     pub(super) alloc_pages_phase_open: u64,
     pub(super) alloc_pages_mark_active: u64,
+    /// Young capacity within the soft max (`young_cap.rs`).
+    pub(super) young_cap_pages: u64,
+    pub(super) young_cap_min_pages: u64,
+    pub(super) young_cap_shrinks: u64,
+    pub(super) young_cap_grows: u64,
     pub(super) stall_lock_wait_total: u64,
     pub(super) stall_lock_wait_max: u64,
     pub(super) old_scan: u64,

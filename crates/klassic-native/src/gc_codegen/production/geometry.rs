@@ -101,6 +101,9 @@ pub(crate) struct HeapGeometry {
     /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
     /// idle pages stay committed.
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
+    /// `--gc-soft-max` when below the hard max: it bounds the Young
+    /// capacity (`young_cap.rs`).
+    pub(crate) young_soft_max: Option<u64>,
     /// `--gc-live-bound` and `--gc-alloc-rate-bound` (`admission.rs`).
     pub(crate) assumptions: super::admission::Assumptions,
     /// Scanner threads a build may start (`--gc-workers` less the primary
@@ -220,6 +223,7 @@ impl HeapGeometry {
             old_trigger_step: old_half / 8,
             hard_max: 0,
             uncommit: None,
+            young_soft_max: None,
             assumptions: super::admission::Assumptions::default(),
             scanners: super::scanner::MAX,
             // A larger object could never be allocated below the reserve.

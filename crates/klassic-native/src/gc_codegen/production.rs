@@ -79,6 +79,7 @@ mod threads;
 mod uncommit;
 mod weak;
 mod worker;
+mod young_cap;
 mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;

@@ -138,6 +138,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
     a.or_reg_reg(R::V1, R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_BOUNDS), R::V1);
+    super::young_cap::at_flip(a, g);
     if l.worker.is_some() {
         a.mov_imm64(R::V0, 0);
         a.store_ptr_disp32(R::V3, d(super::RT_W_PAGE), R::V0);

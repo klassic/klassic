@@ -103,6 +103,7 @@ impl HeapGeometry {
             self.mark_trigger_cap = scale(self.mark_trigger_cap).max(self.mark_trigger_pages);
             self.old_trigger = scale(self.old_trigger).max(1);
             self.old_trigger_step = scale(self.old_trigger_step).max(1);
+            self.young_soft_max = Some(soft_max);
         }
         self.uncommit = uncommit_delay_ns.map(|delay_ns| UncommitPolicy { delay_ns, min_heap });
         Ok(self)

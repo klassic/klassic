@@ -252,6 +252,10 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("stall_lock_waits", offset_of!(Runtime, stall_lock_waits)),
         ("alloc_pages_phase_open", super::alloc::PHASE_PAGES),
         ("alloc_pages_mark_active", super::alloc::MARK_PAGES),
+        ("young_capacity_pages", super::young_cap::CAP),
+        ("young_capacity_min_pages", super::young_cap::MIN),
+        ("young_capacity_shrinks", super::young_cap::SHRINKS),
+        ("young_capacity_grows", super::young_cap::GROWS),
         (
             "total_stall_lock_wait_ns",
             offset_of!(Runtime, stall_lock_wait_total),
