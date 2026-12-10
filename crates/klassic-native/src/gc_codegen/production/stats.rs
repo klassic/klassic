@@ -54,6 +54,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_runs_formed", super::old_runs::FORMED),
         ("old_run_bytes", super::old_runs::BYTES),
         ("old_runs_rejected", super::old_runs::REJECTED),
+        ("old_run_entries_purged", super::old_runs::PURGED),
         ("old_run_dead_heads", super::old_runs::DEAD_HEADS),
         ("old_neutralized", super::old_runs::NEUTRALIZED),
         ("old_windows_opened", super::old_window::OPENED),

@@ -189,7 +189,7 @@ pub(super) fn remset_roots<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V0, R::V0, 0);
-    super::remset::checked_entry(a, l, false);
+    super::remset::checked_entry(a, l, false, next);
     a.atomic_load_acquire(R::V0, R::V0);
     super::fields::young_field_offset(a, g, R::V0, R::V2, next);
     a.call_label(mark_ref);

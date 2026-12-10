@@ -16,7 +16,10 @@
 //!   allocation the extent pool offers by itself is left to the pool.
 //! - A run whose remembered-slot bits (`rbits`) are all clear holds no slot
 //!   of either remembered set, so no entry can later read the bytes of an
-//!   object placed there. Otherwise the run waits for a later mark.
+//!   object placed there. A slot of a dead holder can stay remembered while
+//!   its Young referent lives; with the previous set consumed, such entries
+//!   of the current set are replaced by tombstones and their bits cleared
+//!   (`purge_entries`). A run with a bit still set waits for a later mark.
 //! - The run `[S, E)` is rewritten as at most three published RawBytes
 //!   objects: a head filler up to the first page boundary, a page-aligned
 //!   core, and a tail filler from the last page boundary. Only the core,
@@ -26,9 +29,11 @@
 //!   other object, so advancing their inbound incarnations drops every
 //!   inbound entry whose holder slot lies there; the fillers keep theirs.
 use super::{
-    HeapGeometry, MAX_PAYLOAD, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_RC_BUDGET, Runtime,
+    HeapGeometry, MAX_PAYLOAD, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_RC_BUDGET, RT_REMSET_BASE,
+    RT_REMSET_EPOCH, RT_REMSET_LEN, RT_REMSET_PREV_LEN, Runtime,
     copy::{self, HEADER},
     d, mark, reclaim,
+    remset::{ENTRY_OFFSET_BITS, forget},
 };
 use crate::gc_abi::{HEAP_PAGE_BYTES, OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -44,6 +49,8 @@ pub(super) const CLIP: usize = offset_of!(Runtime, old_run_clip);
 pub(super) const FORMED: usize = offset_of!(Runtime, old_runs_formed);
 pub(super) const BYTES: usize = offset_of!(Runtime, old_run_bytes);
 pub(super) const REJECTED: usize = offset_of!(Runtime, old_runs_rejected);
+/// Current-set entries dropped because their slot lay in a run.
+pub(super) const PURGED: usize = offset_of!(Runtime, old_run_entries_purged);
 pub(super) const NEUTRALIZED: usize = offset_of!(Runtime, old_neutralized);
 /// The header a paused `neutralize_page` resumes at, or 0.
 pub(super) const NEUTRALIZE_AT: usize = offset_of!(Runtime, old_neutralize_at);
@@ -356,20 +363,130 @@ pub(super) fn filler<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::starts::publish(a, g, true);
 }
 
+/// Jump to `found` when a slot bit of [RUN_S, RUN_E) is set. Bits of the
+/// neighbours sharing the first and last bit word are masked off. Clobbers
+/// V0, V1, V2, V6, V7.
+fn find_remembered<E: PortableAsm>(a: &mut E, g: &HeapGeometry, found: E::TextLabel) {
+    let word = a.create_text_label();
+    let not_first = a.create_text_label();
+    let not_last = a.create_text_label();
+    let clean = a.create_text_label();
+    a.load_ptr_disp32(R::V6, R::V3, d(RUN_S));
+    a.shr_reg_imm8(R::V6, 9);
+    a.load_ptr_disp32(R::V7, R::V3, d(RUN_E));
+    a.sub_reg_imm8(R::V7, 1);
+    a.shr_reg_imm8(R::V7, 9);
+    a.bind_text_label(word);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::Above, clean);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.load_ptr_disp32(R::V0, R::V0, d(g.layout.rbits as usize));
+    // First word: only the bits at or above S's slot.
+    a.load_ptr_disp32(R::V1, R::V3, d(RUN_S));
+    a.mov_reg_reg(R::V2, R::V1);
+    a.shr_reg_imm8(R::V2, 9);
+    a.cmp_reg_reg(R::V6, R::V2);
+    a.jcc_label(C::NotEqual, not_first);
+    a.shr_reg_imm8(R::V1, 3);
+    a.and_reg_imm32(R::V1, 63);
+    a.mov_imm64(R::V2, u64::MAX);
+    a.shl_reg_count(R::V2);
+    a.and_reg_reg(R::V0, R::V2);
+    a.bind_text_label(not_first);
+    // Last word: only the bits at or below the slot before E.
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::NotEqual, not_last);
+    a.load_ptr_disp32(R::V1, R::V3, d(RUN_E));
+    a.sub_reg_imm8(R::V1, 1);
+    a.shr_reg_imm8(R::V1, 3);
+    a.and_reg_imm32(R::V1, 63);
+    a.mov_imm64(R::V2, 63);
+    a.sub_reg_reg(R::V2, R::V1);
+    a.mov_reg_reg(R::V1, R::V2);
+    a.mov_imm64(R::V2, u64::MAX);
+    a.shr_reg_count(R::V2);
+    a.and_reg_reg(R::V0, R::V2);
+    a.bind_text_label(not_last);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, found);
+    a.add_reg_imm32(R::V6, 1);
+    a.jmp_label(word);
+    a.bind_text_label(clean);
+}
+
+/// The most current-set entries `purge_entries` reads in one close.
+pub(super) const PURGE_LIMIT: i32 = 4096;
+
+/// Drop every current-set entry whose slot lies in [RUN_S, RUN_E): the
+/// holders there are dead, so nothing records those slots again. Each is
+/// replaced by a tombstone (the epoch tag with slot offset 0, which is in
+/// Young page 0 and never an Old slot; `remset::checked_entry` skips it)
+/// by a CAS, then its slot bit is cleared. Mutators append concurrently,
+/// but only slots of live holders. With an unconsumed previous set, or a
+/// current set longer than `PURGE_LIMIT`, nothing is dropped and control
+/// goes to `keep`. Clobbers V0, V1, V2, V6, V7, V8, V9, V10, V11.
+fn purge_entries<E: PortableAsm>(a: &mut E, g: &HeapGeometry, keep: E::TextLabel) {
+    let entry = a.create_text_label();
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_PREV_LEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, keep);
+    a.load_ptr_disp32(R::V11, R::V3, d(RT_REMSET_LEN));
+    a.cmp_reg_imm32(R::V11, PURGE_LIMIT);
+    a.jcc_label(C::Above, keep);
+    a.load_ptr_disp32(R::V10, R::V3, d(RT_REMSET_BASE));
+    a.add_reg_reg(R::V10, R::V3);
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_REMSET_EPOCH));
+    a.shl_reg_imm8(R::V7, ENTRY_OFFSET_BITS);
+    a.bind_text_label(entry);
+    a.test_reg_reg(R::V11, R::V11);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V10, 0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
+    a.shl_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
+    a.cmp_reg_reg(R::V2, R::V7);
+    a.jcc_label(C::NotEqual, next);
+    a.mov_reg_reg(R::V6, R::V0);
+    a.shl_reg_imm8(R::V6, ENTRY_OFFSET_BITS);
+    a.shr_reg_imm8(R::V6, ENTRY_OFFSET_BITS);
+    a.load_ptr_disp32(R::V1, R::V3, d(RUN_S));
+    a.cmp_reg_reg(R::V6, R::V1);
+    a.jcc_label(C::Below, next);
+    a.load_ptr_disp32(R::V1, R::V3, d(RUN_E));
+    a.cmp_reg_reg(R::V6, R::V1);
+    a.jcc_label(C::AboveOrEqual, next);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.mov_reg_reg(R::V1, R::V7);
+    a.atomic_compare_exchange(R::V10, R::V1);
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, next);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V6, R::V0);
+    forget(a, g, R::V6);
+    copy::bump(a, PURGED, R::V0);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V10, 8);
+    a.sub_reg_imm8(R::V11, 1);
+    a.jmp_label(entry);
+    a.bind_text_label(done);
+}
+
 /// Close the open run at the page boundary in V8 (the first page that owns
 /// a marked header, or the end of the walk). Preserves V8; clobbers the
 /// other caller-saved registers.
 pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let reject = a.create_text_label();
-    let rbits = a.create_text_label();
     let clean = a.create_text_label();
     let head_ok = a.create_text_label();
     let tail_ok = a.create_text_label();
     let no_head = a.create_text_label();
     let no_tail = a.create_text_label();
     let entries = a.create_text_label();
-    let entries_done = a.create_text_label();
     let pages = a.create_text_label();
     let pages_done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(FIRST));
@@ -491,25 +608,17 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.push_reg(R::V8);
     a.push_reg(R::V9);
 
-    // No slot of either remembered set may lie in [S, E): check whole
-    // slot-bit words, conservatively including the neighbours' slots.
-    a.load_ptr_disp32(R::V6, R::V3, d(RUN_S));
-    a.shr_reg_imm8(R::V6, 9);
-    a.load_ptr_disp32(R::V7, R::V3, d(RUN_E));
-    a.sub_reg_imm8(R::V7, 1);
-    a.shr_reg_imm8(R::V7, 9);
-    a.bind_text_label(rbits);
-    a.cmp_reg_reg(R::V6, R::V7);
-    a.jcc_label(C::Above, clean);
-    a.mov_reg_reg(R::V0, R::V6);
-    a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V0, R::V0, d(g.layout.rbits as usize));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, entries_done);
-    a.add_reg_imm32(R::V6, 1);
-    a.jmp_label(rbits);
-    a.bind_text_label(entries_done);
+    // No slot of either remembered set may lie in [S, E). A slot left by a
+    // dead holder is dropped from the current set first (`purge`).
+    let purge = a.create_text_label();
+    let remembered = a.create_text_label();
+    find_remembered(a, g, purge);
+    a.jmp_label(clean);
+    a.bind_text_label(purge);
+    purge_entries(a, g, remembered);
+    find_remembered(a, g, remembered);
+    a.jmp_label(clean);
+    a.bind_text_label(remembered);
     // A remembered slot remains: leave the run to a later mark.
     a.pop_reg(R::V9);
     a.pop_reg(R::V8);

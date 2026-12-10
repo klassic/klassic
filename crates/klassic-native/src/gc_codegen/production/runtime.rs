@@ -202,6 +202,7 @@ pub(super) struct Runtime {
     pub(super) old_runs_formed: u64,
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
+    pub(super) old_run_entries_purged: u64,
     pub(super) old_neutralized: u64,
     /// The next header offset `neutralize_page` visits on a page whose
     /// walk ran out of budget, or 0 (`old_runs::neutralize_page`).

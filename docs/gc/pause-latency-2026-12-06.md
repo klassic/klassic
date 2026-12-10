@@ -815,3 +815,22 @@ Step 5.4 reports runs beyond the Step 8c assumptions instead of degrading silent
 | `latency-stall-burst` | 66-70 violations, live set 33.5 MB, shortest interval 18-20 ms | none |
 
 At R = 100 MB/s a half semispace must last at least 168 ms, which only `latency-live-burst` allocates slowly enough for; the burst's live tree of about 33.5 MB exceeds a 16 MiB live bound. The pause and stall figures of the sections above are therefore conditional on L and R of about these sizes on this host; the detection is how a run shows that it left them.
+
+## Update 2026-12-10: dropping a dead run's remembered slots
+
+The last of the steps listed for G04, G10 and G12 was to drop the remembered slots in a run before it is reused. A run was rejected whenever a slot bit (`rbits`) inside it was set, and a dead holder's slot can stay remembered for many cycles: when its Young referent is still reachable through another path, every relocation scan forwards the slot and keeps the entry. In `latency-stall-burst` a run of such rejections (`old_runs_rejected` 8-11 in a run) left no run to take promotions, and that run had 11 full collections. `dead_old_runs_take_promotions_that_would_have_forced_full_collections` failed in about one run of eight.
+
+`old_runs::close` now drops those entries itself (`purge_entries`). When the previous set is consumed (`remset_prev_len` 0) and the current set has at most 4,096 entries, it walks the current set. Each entry of the current epoch whose slot lies in the run is replaced by a CAS with a tombstone, the epoch tag with slot offset 0. Offset 0 is in Young page 0 and is never an Old slot. Then the entry's slot bit is cleared, and the run is checked again. Mutators append concurrently, but only slots of live holders, and a mutator that writes a reserved index after the read makes the CAS fail. Every consumer (`remset::checked_entry`: the relocation scan, the Young lane's remembered roots, `--gc-verify`) skips a tombstone. The bit check now masks the neighbours' slots in the first and last bit word instead of rejecting the run for them. `--gc-log` reports `old_run_entries_purged`.
+
+Thirty runs per side of `latency-stall-burst` under `--gc-verify` on the same 4-core host:
+
+| measure | previous HEAD | this change |
+|---|---:|---:|
+| `old_runs_rejected` per run | 0-10 | 0 |
+| `old_run_entries_purged` per run | - | 0-26 |
+| full collections per run | 6-11 (median 8) | 5-11 (median 8) |
+| runs with no run formed (11 full collections) | 4 | 1 |
+
+The change removes the runs that formed nothing. The median does not move: in most runs some run of every round was already free of remembered slots.
+
+The one remaining run with 11 full collections had no rejection: its page walks found no dead page at all (`old_dead_pages=0`). Every Old mark in it finished before the round's tree died, so the cause is the mark's timing, not the remembered slots.

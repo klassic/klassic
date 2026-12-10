@@ -192,7 +192,7 @@ pub(super) fn slot_bit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, slot: R, wor
 /// Forget that `slot` (preserved) is in a set: clear its slot bit, by a
 /// CAS because mutators set bits of the same word while the scan runs.
 /// Clobbers V0, V1, V2, V8, V9.
-fn forget<E: PortableAsm>(a: &mut E, g: &HeapGeometry, slot: R) {
+pub(super) fn forget<E: PortableAsm>(a: &mut E, g: &HeapGeometry, slot: R) {
     let retry = a.create_text_label();
     slot_bit(a, g, slot, R::V8, R::V9);
     a.mov_imm64(R::V0, u64::MAX);
@@ -281,8 +281,15 @@ pub(super) fn decode_entry<E: PortableAsm>(a: &mut E) {
 }
 
 /// Validate the current or previous set's stamp before dereferencing its
-/// slot. Only these two epochs can have entries with outstanding work.
-pub(super) fn checked_entry<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, previous: bool) {
+/// slot. Only these two epochs can have entries with outstanding work. A
+/// tombstone (slot offset 0, left by `old_runs::purge_entries`) goes to
+/// `skip`.
+pub(super) fn checked_entry<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    previous: bool,
+    skip: E::TextLabel,
+) {
     a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
     if previous {
         a.sub_reg_imm8(R::V1, 1);
@@ -293,6 +300,10 @@ pub(super) fn checked_entry<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>,
     a.shl_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::NotEqual, l.fail);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.shl_reg_imm8(R::V2, ENTRY_OFFSET_BITS);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, skip);
     decode_entry(a);
 }
 
@@ -369,7 +380,7 @@ fn scan_entry<E: PortableAsm>(
     a.sub_reg_reg(R::V7, R::V1);
     a.add_reg_reg(R::V0, R::V7);
     a.load_ptr_disp32(R::V0, R::V0, 0);
-    checked_entry(a, l, true);
+    checked_entry(a, l, true, next);
     a.mov_reg_reg(R::V7, R::V0);
     a.store_ptr_disp32(R::V3, d(scan.slot), R::V7);
     // The entry leaves the set; a kept one is appended afresh below.
