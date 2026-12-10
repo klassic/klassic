@@ -2059,3 +2059,50 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn long_ordering_uses_exact_i64_comparison() {
+    // Values just above 2^53: f64 cannot distinguish them, but i64 can.
+    // The evaluator previously promoted Long to Double before ordering, which
+    // made adjacent large Long values compare equal (both round to the same f64).
+    let above = 9_007_199_254_740_993i64; // 2^53 + 1
+    let base = 9_007_199_254_740_992i64; // 2^53
+    let src = format!(
+        "val a = {above}L\nval b = {base}L\nprintln(a > b)\nprintln(b < a)\nprintln(a >= a)\nprintln(a <= b)"
+    );
+    let result = evaluate_text("<expr>", &src).expect("should evaluate");
+    // We just want it to evaluate; the printed output is what matters.
+    // Check the returned value isn't an error, and separately verify via
+    // direct expression evaluation.
+    drop(result);
+
+    assert_eq!(
+        evaluate_text("<expr>", &format!("{above}L > {base}L")).unwrap(),
+        Value::Bool(true),
+        "9007199254740993L > 9007199254740992L should be true"
+    );
+    assert_eq!(
+        evaluate_text("<expr>", &format!("{above}L < {base}L")).unwrap(),
+        Value::Bool(false),
+        "9007199254740993L < 9007199254740992L should be false"
+    );
+    assert_eq!(
+        evaluate_text("<expr>", &format!("{above}L >= {above}L")).unwrap(),
+        Value::Bool(true),
+        "equal longs should satisfy >="
+    );
+    assert_eq!(
+        evaluate_text("<expr>", "9223372036854775807L > 9223372036854775806L").unwrap(),
+        Value::Bool(true),
+        "i64::MAX > i64::MAX-1 should be true"
+    );
+    assert_eq!(
+        evaluate_text(
+            "<expr>",
+            "(-9223372036854775808L) < (-9223372036854775807L)"
+        )
+        .unwrap(),
+        Value::Bool(true),
+        "i64::MIN < i64::MIN+1 should be true"
+    );
+}
