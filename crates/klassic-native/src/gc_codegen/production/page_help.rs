@@ -6,10 +6,9 @@
 //! scan. While a Young flip's phase is open, two claimers take work off
 //! that scan: the second worker (the reclaimer, between its other jobs)
 //! and the primary worker itself, before it takes the lock for a scan
-//! step. Each has its own slot. A claimer marks its slot in flight, then
-//! either takes a page of either to-space chain that the Cheney scan has
-//! not reached, moving the page's scanned frontier to the published one
-//! by CAS without the lock, or, under the lock, takes up to 256 KiB of
+//! step. Each has its own slot. A claimer either takes a page of either to-space chain that the Cheney scan has
+//! not reached, marking its slot in flight and then moving the page's
+//! scanned frontier to the published one by CAS without the lock, or, under the lock, takes up to 256 KiB of
 //! initialized objects from the promoted Old range, moving the Old scan
 //! frontier past them. It scans the range without the lock, forwarding
 //! Young referents through its own copier and healing each slot by CAS
@@ -185,21 +184,9 @@ fn emit_claimer<E: PortableAsm>(
     let found = a.create_text_label();
     let old_range = a.create_text_label();
     let release = a.create_text_label();
+    let lost = a.create_text_label();
     a.bind_text_label(c.entry);
     check_phase(a, idle);
-    // Announce the claim before looking at the phase again: the finish
-    // sets FINISHING before it reads the slots, so either it sees this
-    // slot in flight or this claim sees FINISHING (`if_inflight`).
-    set_inflight(a, &s, 1);
-    a.atomic_fence();
-    lea_rt(a, R::V1, RT_PHASE_OPEN);
-    a.atomic_load_acquire(R::V0, R::V1);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, clear_idle);
-    check_phase(a, clear_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(FINISHING));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, clear_idle);
     // Chain A top-down, down to the primary's page.
     a.bind_text_label(search);
     a.load_ptr_disp32(R::V9, R::V3, d(RT_NEXT_PAGE));
@@ -239,7 +226,7 @@ fn emit_claimer<E: PortableAsm>(
     // from the front.
     a.bind_text_label(old_range);
     if c.limit.is_some() {
-        a.jmp_label(clear_idle);
+        a.jmp_label(idle);
     } else {
         a.call_label(c.lock);
         check_phase(a, unlock_idle);
@@ -249,16 +236,41 @@ fn emit_claimer<E: PortableAsm>(
         a.jmp_label(release);
     }
 
-    // V9 = page, V1 = scanned frontier, V2 = published frontier. Move
-    // the page's frontier past the claim by CAS; another scanner that
-    // moved it first sends the search round again.
+    // V9 = page with unscanned objects. Announce the claim, then look at
+    // the phase again: the finish sets FINISHING before it reads the
+    // slots, so either it sees this slot in flight or this claim sees
+    // FINISHING (`if_inflight`). The slot is in flight only from here on,
+    // so a search that finds nothing never holds up the primary's pass.
     a.bind_text_label(found);
+    set_inflight(a, &s, 1);
+    a.atomic_fence();
+    lea_rt(a, R::V1, RT_PHASE_OPEN);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, clear_idle);
+    check_phase(a, clear_idle);
+    a.load_ptr_disp32(R::V0, R::V3, d(FINISHING));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, clear_idle);
+    // The search may predate this phase: the page must lie in its
+    // to-space, and its frontiers are read again (V1 = scanned frontier,
+    // V2 = published frontier).
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.cmp_reg_reg(R::V9, R::V0);
+    a.jcc_label(C::Below, lost);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
+    a.cmp_reg_reg(R::V9, R::V0);
+    a.jcc_label(C::AboveOrEqual, lost);
+    a.mov_reg_reg(R::V0, R::V9);
+    super::scan::load_frontiers(a, g);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, lost);
     if let Some(limit) = c.limit {
         bound_claim(a, limit);
     }
     a.store_ptr_disp32(R::V3, d(s.cursor), R::V1);
     a.store_ptr_disp32(R::V3, d(s.end), R::V2);
-    super::scan::claim_frontier(a, g, R::V9, R::V1, R::V2, search);
+    super::scan::claim_frontier(a, g, R::V9, R::V1, R::V2, lost);
     scan_range(a, l, &s, c.forward);
     // After the scan and before the slot clears: a pass that sees the
     // slot idle also sees that it must rescan for this claim's copies.
@@ -268,8 +280,13 @@ fn emit_claimer<E: PortableAsm>(
     super::copy::bump(a, PAGES, R::V0);
     a.mov_imm64(R::V0, 1);
     a.ret();
+    // Another scanner moved the frontier first: search again.
+    a.bind_text_label(lost);
+    set_inflight(a, &s, 0);
+    a.jmp_label(search);
     a.bind_text_label(unlock_idle);
     a.call_label(unlock);
+    a.jmp_label(idle);
     a.bind_text_label(clear_idle);
     set_inflight(a, &s, 0);
     a.bind_text_label(idle);
@@ -417,6 +434,9 @@ fn claim_old<E: PortableAsm>(a: &mut E, s: &Slot, none: E::TextLabel) {
     a.store_ptr_disp32(R::V3, d(s.end), R::V9);
     a.store_ptr_disp32(R::V3, d(RT_OLD_SCAN), R::V9);
     store_rt_imm(a, DIRTY, 1);
+    lea_rt(a, R::V1, s.inflight);
+    a.mov_imm64(R::V0, 1);
+    a.atomic_store_release(R::V1, R::V0);
 }
 
 /// Scan the promoted Old objects at [cursor, end) of the slot, as the primary does:
