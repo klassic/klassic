@@ -12,7 +12,8 @@ time-to-safepoint and park figures here are worse than a dedicated host
 would show. The figures are useful for comparing cells with each other.
 They do not replace the reference-host run, which is still to do.
 
-- Collector: the direct ELF backend at `fb47a1f` (release build), with
+- Collector: the direct ELF backend at `d16d164` (release build; the
+  first matrix, at `fb47a1f`, is summarized under "Earlier matrix"), with
   `--gc=generational --gc-log-format=json --gc-pause-samples`.
 - Each cell repeats runs until it has 10,000 global stops after warmup, or
   until its wall-time budget (240 s) is spent.
@@ -73,21 +74,21 @@ hold by a mutator quantum.
 
 | Axis | Cell | Runs | Stops | Stopped p50 / p99 / p99.9 / max (us) | To safepoint p99 / p99.9 / max (us) | Park p99.9 / max (us) | Stalls, max (ms) | Assist max (us) | Wall s / CPU s per run | Peak RSS MiB | Stop p99.9 <= 1 ms | Safepoint p99.9 <= 1 ms |
 |---|---|---:|---:|---|---|---|---|---:|---|---:|---|---|
-| heap | `h32M-l14-m2-s100-tree-string` | 3 | 14,095 | 1.7 / 16.3 / 48.6 / 303.3 | 18.9 / 736.9 / 5,812.9 | 2,216.4 / 3,331.7 | 536, 2.55 | 658.1 | 6.79 / 15.24 | 45 | met | met |
-| heap | `h256M-l14-m2-s100-tree-string` | 18 | 12,438 | 1.5 / 18.0 / 46.9 / 459.9 | 56.3 / 1,457.5 / 4,140.5 | 258.6 / 3,892.6 | 1, 0.07 | 494.3 | 3.96 / 9.04 | 102 | met | MISS |
-| heap | `h2048M-l14-m2-s100-tree-string` | 30 | 5,555 (below 10k) | 1.6 / 15.2 / 74.4 / 476.9 | 30.5 / 717.0 / 2,860.3 | 486.1 / 486.1 | 0, 0.00 | 31.3 | 3.51 / 7.27 | 300 | met | met |
-| live_depth | `h256M-l10-m2-s100-tree-string` | 18 | 12,312 | 1.3 / 14.3 / 30.1 / 176.7 | 19.7 / 934.5 / 7,135.9 | 1,082.4 / 1,730.3 | 0, 0.00 | 19.1 | 3.07 / 5.95 | 99 | met | met |
-| live_depth | `h256M-l18-m2-s100-tree-string` | 2 | 13,489 | 0.3 / 8.7 / 26.6 / 84.4 | 8.0 / 46.9 / 4,587.0 | 1,156.3 / 5,434.6 | 308, 143.11 | 10,171.5 | 32.11 / 84.61 | 236 | met | met |
-| occupancy | `h32M-l12-m2-s100-tree-string` | 2 | 10,186 | 1.4 / 14.1 / 33.4 / 456.3 | 26.8 / 1,333.6 / 5,274.0 | 258.4 / 1,052.1 | 97, 1.02 | 1,166.3 | 5.05 / 9.42 | 42 | met | MISS |
-| occupancy | `h32M-l15-m2-s100-tree-string` | 2 | 16,647 | 0.8 / 10.8 / 31.4 / 68.6 | 9.3 / 85.2 / 3,270.9 | 2,860.3 / 3,781.5 | 2420, 24.87 | 7,035.8 | 33.37 / 81.08 | 62 | met | met |
+| heap | `h32M-l14-m2-s100-tree-string` | 3 | 14,087 | 1.4 / 15.8 / 38.5 / 440.5 | 12.2 / 260.7 / 2,281.3 | 269.9 / 1,114.9 | 61, 3.68 | 712.3 | 6.50 / 12.76 | 45 | met | met |
+| heap | `h256M-l14-m2-s100-tree-string` | 18 | 12,317 | 1.3 / 12.5 / 26.5 / 349.8 | 5.9 / 305.5 / 1,453.5 | 226.4 / 226.4 | 3, 1.11 | 108.0 | 2.39 / 5.34 | 102 | met | met |
+| heap | `h2048M-l14-m2-s100-tree-string` | 30 | 5,103 (below 10k) | 1.7 / 9.9 / 27.9 / 52.5 | 6.1 / 246.3 / 1,256.4 | 242.2 / 242.2 | 0, 0.00 | 51.6 | 2.05 / 4.33 | 299 | met | met |
+| live_depth | `h256M-l10-m2-s100-tree-string` | 18 | 12,298 | 1.3 / 12.9 / 22.5 / 105.1 | 5.7 / 211.5 / 1,642.3 | 1,668.1 / 1,668.1 | 0, 0.00 | 70.1 | 2.14 / 4.01 | 98 | met | met |
+| live_depth | `h256M-l18-m2-s100-tree-string` | 9 | 5,834 (below 10k) | 1.8 / 16.8 / 40.5 / 75.6 | 13.6 / 52.3 / 164.3 | 125.1 / 125.1 | 1370, 112.82 | 4,042.6 | 29.71 / 92.23 | 244 | met | met |
+| occupancy | `h32M-l12-m2-s100-tree-string` | 3 | 14,162 | 1.4 / 12.5 / 34.4 / 655.4 | 8.6 / 443.5 / 2,130.0 | 396.8 / 667.9 | 69, 0.63 | 140.6 | 4.36 / 6.94 | 42 | met | met |
+| occupancy | `h32M-l15-m2-s100-tree-string` | 2 | 11,032 | 1.5 / 9.1 / 30.3 / 684.9 | 17.6 / 118.0 / 1,561.1 | 6,097.1 / 6,097.1 | 2424, 12.72 | 3,911.4 | 27.96 / 72.56 | 67 | met | met |
 | occupancy | `h32M-l16-m2-s100-tree-string` | - | - | out of memory: the live tree does not fit an Old half | | | | | | | n/a | n/a |
-| mutators | `h256M-l14-m1-s100-tree-string` | 18 | 12,714 | 1.6 / 15.9 / 30.3 / 1,046.8 | 0.0 / 0.0 / 0.0 | 0.0 / 0.0 | 1, 13.01 | 109.4 | 4.75 / 6.84 | 102 | met | met |
-| mutators | `h256M-l14-m8-s100-tree-string` | 18 | 12,402 | 1.6 / 17.5 / 40.5 / 513.1 | 64.9 / 1,663.4 / 6,665.4 | 2,541.2 / 2,710.0 | 14, 2.22 | 276.0 | 3.66 / 8.40 | 103 | met | MISS |
-| stack | `h256M-l14-m2-s1000-tree-string` | 18 | 12,636 | 1.3 / 16.1 / 46.8 / 789.8 | 119.0 / 1,994.4 / 11,783.6 | 2,095.1 / 4,108.6 | 4, 3.22 | 1,227.3 | 3.33 / 7.68 | 105 | met | MISS |
-| stack | `h256M-l14-m2-s5000-tree-string` | 18 | 12,811 | 1.4 / 16.8 / 45.8 / 288.9 | 50.8 / 2,096.5 / 6,444.4 | 602.6 / 1,269.8 | 6, 2.57 | 707.5 | 3.72 / 8.98 | 114 | met | MISS |
-| graph | `h256M-l14-m2-s100-chain-string` | 18 | 12,537 | 1.5 / 16.8 / 50.3 / 223.8 | 65.4 / 1,931.6 / 25,419.3 | 3,121.0 / 17,658.7 | 4, 5.13 | 1,667.5 | 3.66 / 8.36 | 105 | met | MISS |
-| alloc | `h256M-l14-m2-s100-tree-enum` | 20 | 12,962 | 1.7 / 17.4 / 42.0 / 390.7 | 69.9 / 2,280.4 / 44,419.5 | 190.9 / 290.0 | 0, 0.00 | 86.8 | 8.14 / 18.62 | 103 | met | MISS |
-| writer | `h256M-l14-m2-s100-tree-string-w` | 10 | 11,435 | 1.3 / 16.6 / 48.2 / 203.0 | 49.4 / 1,193.7 / 13,824.1 | 3,317.9 / 13,852.4 | 31, 3.62 | 485.0 | 4.52 / 12.60 | 103 | met | MISS |
+| mutators | `h256M-l14-m1-s100-tree-string` | 18 | 12,847 | 1.6 / 12.9 / 30.6 / 1,277.2 | 0.0 / 0.0 / 0.0 | 0.0 / 0.0 | 6, 0.22 | 239.8 | 2.75 / 4.36 | 102 | met | met |
+| mutators | `h256M-l14-m8-s100-tree-string` | 18 | 12,356 | 1.5 / 16.2 / 29.5 / 214.9 | 21.6 / 139.9 / 2,700.4 | 1,189.5 / 1,189.5 | 15, 0.79 | 699.8 | 2.48 / 5.69 | 103 | met | met |
+| stack | `h256M-l14-m2-s1000-tree-string` | 18 | 12,347 | 1.5 / 15.4 / 26.6 / 38.9 | 9.0 / 208.6 / 1,656.1 | 1,110.0 / 1,110.0 | 7, 0.69 | 608.8 | 2.56 / 5.91 | 104 | met | met |
+| stack | `h256M-l14-m2-s5000-tree-string` | 19 | 12,952 | 1.3 / 12.3 / 24.8 / 49.2 | 9.4 / 967.0 / 3,608.1 | 183.7 / 183.7 | 29, 1.21 | 422.0 | 2.44 / 5.69 | 114 | met | met |
+| graph | `h256M-l14-m2-s100-chain-string` | 18 | 12,356 | 1.4 / 13.7 / 27.7 / 63.8 | 8.2 / 196.3 / 621.2 | 301.0 / 301.0 | 0, 0.00 | 119.6 | 2.41 / 5.24 | 104 | met | met |
+| alloc | `h256M-l14-m2-s100-tree-enum` | 20 | 13,000 | 1.9 / 17.1 / 30.4 / 102.9 | 12.6 / 422.4 / 2,127.3 | 785.5 / 785.5 | 0, 0.00 | 86.9 | 9.06 / 19.75 | 102 | met | met |
+| writer | `h256M-l14-m2-s100-tree-string-w` | 14 | 11,979 | 1.4 / 13.0 / 26.6 / 717.6 | 26.3 / 637.1 / 1,765.2 | 817.9 / 1,306.9 | 19, 3.86 | 270.9 | 2.85 / 7.34 | 102 | met | met |
 
 `h32M-l16` does not run: about 6 MiB of live tree, plus promoted garbage,
 does not fit a 32 MiB heap's Old half. The program stops with `klassic gc:
@@ -96,33 +97,43 @@ This is a capacity limit, not a latency result.
 
 ## Misses
 
-The stop itself meets p99.9 <= 1 ms in every cell that runs, with p99.9
-between 27 and 75 us. One stop in the whole matrix exceeded 1 ms: 1.05 ms,
-in the single-mutator cell.
+None among the cells that run. The stop meets p99.9 <= 1 ms everywhere
+(p99.9 22-41 us); one stop in the whole matrix exceeded 1 ms (1.28 ms, in
+the single-mutator cell). Time to safepoint, what a mutator waits for,
+also meets it everywhere: p99.9 from 52 us (`h256M-l18`) to 967 us
+(`h256M-l14-m2-s5000`, the closest to the target; a repeat of that cell
+gave 500 and 868 us). Its maximum still exceeds 1 ms in most cells (up to
+3.6 ms).
 
-These cells miss the target when time to safepoint is counted, which is
-what a mutator waits for:
+The worst mutator slot's park p99.9 exceeds 1 ms in five cells
+(`h256M-l10` 1.7 ms, `h32M-l15` 6.1 ms, `h256M-l14-m8` 1.2 ms,
+`h256M-l14-m2-s1000` 1.1 ms; `writer` 0.8 ms with a 1.3 ms maximum). A
+park includes the stop and the time that mutator waited for the others.
 
-| Cell | To-safepoint p99.9 | Park p99.9 (worst slot) |
-|---|---:|---:|
-| `h256M-l14-m2-s100-tree-string` (base) | 1.46 ms | 0.26 ms |
-| `h256M-l14-m8-s100-tree-string` | 1.66 ms | 2.54 ms |
-| `h256M-l14-m2-s1000-tree-string` | 1.99 ms | 2.10 ms |
-| `h256M-l14-m2-s5000-tree-string` | 2.10 ms | 0.60 ms |
-| `h256M-l14-m2-s100-chain-string` | 1.93 ms | 3.12 ms |
-| `h256M-l14-m2-s100-tree-enum` | 2.28 ms | 0.19 ms |
-| `h256M-l14-m2-s100-tree-string-w` | 1.19 ms | 3.32 ms |
-| `h32M-l12-m2-s100-tree-string` | 1.33 ms | 0.26 ms |
+Two cells are below the 10,000-sample target and are listed as such, not
+as passes: the 2 GiB heap (5,103 stops: its 128 MiB Young semispace
+collects rarely) and `h256M-l18` (5,834: each run takes about 30 s).
 
-In the remaining cells the park p99.9 of one mutator slot also exceeds
-1 ms (`h32M-l14` 2.2 ms, `h256M-l10` 1.1 ms, `h256M-l18` 1.2 ms, `h32M-l15`
-2.9 ms), although their to-safepoint p99.9 is below 1 ms.
+### Earlier matrix (`fb47a1f`)
 
-The 2 GiB cell has only 5,555 samples: its 128 MiB Young semispace
-collects about 37 times per 5 GiB allocated. It is listed as below the
-10,000-sample target, not as a pass.
+The first matrix met the stop target everywhere too, but time to
+safepoint missed it in eight cells (1.19-2.28 ms at p99.9: the base cell,
+`m8`, `s1000`, `s5000`, `chain`, `enum`, `writer` and `h32M-l12`). The
+changes since then that bear on it are the lock-free SATB and root
+barriers, the end of collector-lock waits inside scans on promotion
+stripes, and the scanner threads.
 
-## What the misses come from
+### Lowering the collector threads' priority (tried, not kept)
+
+Giving the collector threads nice +10 at spawn (Linux `setpriority`) was
+measured against the same build on six cells, twice for four of them.
+Time to safepoint p99.9 fell in the base cell (0.32-0.55 to 0.21-0.26
+ms), `m8` (0.37 to 0.08 ms) and `chain` (0.91 to 0.20 ms), but rose in
+`s5000` both times (0.50 / 0.87 to 1.13 / 1.78 ms), past the target. A
+collector thread that holds the collector lock at the lower priority can
+keep a mutator waiting for that lock from its poll. It was not kept.
+
+## What the earlier misses came from
 
 - **Time to safepoint.** The stopping mutator waits for each other
   mutator to reach a poll (`pause-bound-argument.md` section 5). On this
@@ -182,9 +193,9 @@ The stop does not grow with any of the three:
 
 | Variable | Values | Stopped p99.9 (us) | Stopped max (us) |
 |---|---|---|---|
-| heap | 32 MiB / 256 MiB / 2 GiB | 48.6 / 46.9 / 74.4 | 303 / 460 / 477 |
-| live depth (2^(l+1) nodes) | 10 / 14 / 18 | 30.1 / 46.9 / 26.6 | 177 / 460 / 84 |
-| stack depth | 100 / 1000 / 5000 | 46.9 / 46.8 / 45.8 | 460 / 790 / 289 |
+| heap | 32 MiB / 256 MiB / 2 GiB | 38.5 / 26.5 / 27.9 | 441 / 350 / 53 |
+| live depth (2^(l+1) nodes) | 10 / 14 / 18 | 22.5 / 26.5 / 40.5 | 105 / 350 / 76 |
+| stack depth | 100 / 1000 / 5000 | 26.5 / 26.6 / 24.8 | 350 / 39 / 49 |
 
 The variation is within run-to-run noise: a second matrix run on the same
 build gave a base p99.9 of 113 us with fewer samples. No column rises with

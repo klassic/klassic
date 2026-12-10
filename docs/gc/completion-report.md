@@ -7,10 +7,10 @@ in the mandated layout: a Young semispace pair, two Old halves, the
 
 **Status in one line.** Every contract row G01-G15 is met in the sense of
 `g01-g15-status.md` (an implementation path, named tests and passing
-runs), and the global stop meets p99.9 <= 1 ms in every measured cell.
-The section 11 latency qualification on the reference machine (owner
-decision 2: the development host) has **not** been run, and time to
-safepoint misses 1 ms at p99.9 in eight container cells. By section 11
+runs). In the 4-CPU container matrix at `d16d164`, the global stop and
+time to safepoint both meet p99.9 <= 1 ms in every cell that runs. The
+section 11 latency qualification on the reference machine (owner
+decision 2: the development host) has **not** been run, so by section 11
 this is "functionally implemented, latency not qualified on the
 reference machine"; it is **not** a full release.
 
@@ -73,11 +73,13 @@ job was cancelled without a runner and re-run.
 
 The figures are in `latency-report.md`; in short:
 
-- Global stop p99.9: 27-75 us in every container cell; 22.8 / 23.5 / 24.3 us
-  on the Linux / Windows / Apple Silicon hosted runners. One stop in the
-  container matrix exceeded 1 ms (1.05 ms).
-- Time to safepoint p99.9: above 1 ms (1.19-2.28 ms) in eight container
-  cells, attributed to scheduling pressure on 4 CPUs.
+- Global stop p99.9: 22-41 us in every container cell (matrix at
+  `d16d164`); 22.8 / 23.5 / 24.3 us on the Linux / Windows / Apple Silicon
+  hosted runners. One stop in the container matrix exceeded 1 ms (1.28 ms).
+- Time to safepoint p99.9: 52-967 us in every container cell (the earlier
+  matrix at `fb47a1f` missed 1 ms in eight cells); its maximum still
+  exceeds 1 ms in most cells, and the worst mutator's park p99.9 exceeds
+  1 ms in five cells. Two cells are below 10,000 samples.
 - Allocation stalls: up to 143 ms in the high-occupancy cells; of a stall,
   the wait for the collector lock is 4-6% (`stall_lock_waits`), the rest is
   the stalled mutator's copying.
@@ -93,7 +95,8 @@ The figures are in `latency-report.md`; in short:
 - **Reference-host latency qualification** (Step 8, 8b and 8c repeats on
   the development host). The host's folders are not offered to cloud
   sessions, so it could not be run from here.
-- **Time to safepoint p99.9 <= 1 ms** in eight container cells.
+- **Park p99.9** of the worst mutator above 1 ms in five container
+  cells, and two cells below the 10,000-sample target.
 - **Limits recorded in the status rows**: the primary worker's Cheney scan
   steps take the collector lock; an Old-only phase is scanned by the
   primary alone; Young relocation is the Cheney evacuation; the generations
