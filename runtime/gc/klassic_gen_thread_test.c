@@ -67,9 +67,11 @@ static void launch_owners(unsigned count){
 }
 static uint64_t simple_callback(const RootCell *argument,void *unused){(void)unused;return argument_value(argument);}
 static bool (*real_thread_create)(KgThreadJob *),(*real_thread_join)(KgThreadJob *);
-static unsigned fail_create,fail_join,fail_control_unmap;
+static unsigned fail_create,fail_join;
+/* Read by a launched thread's detach while the main thread arms them. */
+static _Atomic unsigned fail_control_unmap;
 static NativeMetadataOps real_thread_metadata;
-static uintptr_t control_unmap_target;
+static _Atomic uintptr_t control_unmap_target;
 static bool create_failure(KgThreadJob *job){
     assert(atomic_load(&kg_current_context(&kg_runtime)->state)==GC_BLOCKED_NATIVE&&job->control.stage==2&&job->startup_root&&job->startup_root->active);
     if(fail_create){fail_create--;return false;}return real_thread_create(job);
@@ -85,9 +87,12 @@ static bool thread_control_unmap(void *address,size_t bytes){
 static void launch_failures(void){
     RootCell *argument=launch_argument();real_thread_create=kg_thread_create_native;real_thread_join=kg_thread_join_native;
     kg_thread_create_native=create_failure;kg_thread_join_native=join_failure;fail_create=fail_join=1;
+    /* Install the unmap hook before the thread exists: its detach reads the
+     * metadata ops. The hook defers to the real unmap until it is armed. */
+    real_thread_metadata=kg_runtime.os.metadata;kg_runtime.os.metadata.unmap=thread_control_unmap;
     KgMutatorThread *thread=kg_thread_start(simple_callback,argument,NULL);assert(thread&&!fail_create);
     kg_lock(&kg_runtime);control_unmap_target=kgt_find_locked(&kg_runtime,thread)->control.allocation;kg_unlock(&kg_runtime);
-    real_thread_metadata=kg_runtime.os.metadata;kg_runtime.os.metadata.unmap=thread_control_unmap;fail_control_unmap=1;
+    fail_control_unmap=1;
     assert(kg_thread_join(thread)==41&&!fail_join&&!fail_control_unmap);kg_root_release(argument);complete_shutdown();
     puts("public launch: actual Native creation/join/control-unmap failures retain roots and receipts through retry PASS");
 }
