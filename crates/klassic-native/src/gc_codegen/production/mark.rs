@@ -619,11 +619,10 @@ fn emit_mark_start<E: PortableAsm>(
     let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
-    let not_now = a.create_text_label();
     a.bind_text_label(entry);
-    // A busy lock would make the stop below give up: start at a later
-    // allocation without stopping anyone.
-    super::worker::if_busy(a, l, not_now);
+    // A busy lock would make the stop below give up: wait for a turn of
+    // it first, without stopping anyone.
+    super::worker::wait_while_busy(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Nothing is open, so the worker is idle and the lock free; if it is
@@ -692,6 +691,5 @@ fn emit_mark_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
-    a.bind_text_label(not_now);
     a.ret();
 }

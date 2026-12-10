@@ -3372,3 +3372,7 @@ The Apple Silicon heap-string writer pins an Old string and writes it straight f
 The GC machine-code harness now also builds a PE and runs on the Windows x86-64 host: the identity test (Young relocation, promotion, full collection) and the weak-table growth test execute there, while the remaining harness tests are compiled on Windows and marked ignored until they are brought over.
 
 Windows x86-64 now has generational attach/detach: `attach` saves the thread's own value of the mutator TLS slot in the record and binds the slot to the record, and `detach` binds the saved value back once the thread has left the registry. The harness's attach test runs on Windows with a `CreateThread` thread that sets its own slot value first.
+
+An Apple Silicon child thread now pops its captured RootCells through `root_pop` and flushes its SATB buffer before its record is freed, as the x86-64 `exit` leaf does, so a captured value that a pending root snapshot has not yet visited is recorded instead of being dropped when a later spawn reuses the record.
+
+The mark starts no longer put themselves off when the collector lock is busy: the mutator first waits for a turn of the lock and releases it, without stopping anyone, and then stops and takes it with `try_lock`. Skipping the start had let a short program cross its Young trigger while the worker held the lock and end without the mark it was due (`soft_max_starts_marks_earlier` on the Windows runner), and the wait still keeps a stop from only finding the lock taken.

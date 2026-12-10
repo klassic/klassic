@@ -184,21 +184,29 @@ pub(super) fn finish_with_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::Te
     super::threads::start(a, l);
 }
 
-/// V0 = 1 when the collector lock was free and is now held (always 1
-/// without a worker), else 0. Never waits. Clobbers V1, V2, V8.
-/// Jump to `busy` when the collector lock is held or queued for
-/// (`next != serving`). A hint read without the lock: a stop that would
-/// only find `try_lock` failing is not worth making. Clobbers V0, V1.
-pub(super) fn if_busy<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, busy: E::TextLabel) {
+/// Before a stop that will `try_lock`: while the collector lock is held
+/// or queued for (`next != serving`, read without the lock), wait for a
+/// turn of it and release it again, so the stop does not only find
+/// `try_lock` failing. Only this mutator waits, before anyone is stopped;
+/// the start itself is not put off, so a trigger crossed while a GC thread
+/// holds the lock still starts its mark at this allocation. Clobbers the
+/// registers `lock` and `unlock` clobber.
+pub(super) fn wait_while_busy<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
     }
+    let free = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_SERVING));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_LOCK_NEXT));
     a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::NotEqual, busy);
+    a.jcc_label(C::Equal, free);
+    lock(a, l);
+    unlock(a, l);
+    a.bind_text_label(free);
 }
 
+/// V0 = 1 when the collector lock was free and is now held (always 1
+/// without a worker), else 0. Never waits. Clobbers V1, V2, V8.
 pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     match &l.worker {
         Some(w) => a.call_label(w.try_lock),

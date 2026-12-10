@@ -630,6 +630,22 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     call(a, t.hooks.enter_gate);
     runtime(a, Reg::X3, data);
     call(a, l.close_tlab);
+    // The captured cells outlive the entry's own scopes. Pop them through
+    // `root_pop`, which records a value a pending root snapshot has not
+    // visited yet, and flush that record before the record is freed: a
+    // later spawn resets the record's cells and snapshot fields.
+    let clear = a.new_label();
+    let cleared = a.new_label();
+    a.bind(clear);
+    a.ldr_imm(Reg::X0, Reg::X28, o.cells as u32);
+    a.ldr_imm(Reg::X1, Reg::X28, o.top as u32);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(cleared, BranchKind::Conditional(Cond::Hs));
+    call(a, l.root_pop);
+    a.branch(clear, BranchKind::Unconditional);
+    a.bind(cleared);
+    call(a, l.flush_satb);
+    runtime(a, Reg::X3, data);
     a.mov_imm64(Reg::X0, 0);
     publish(a, Reg::X28, o.state, Reg::X0);
     publish(a, Reg::X28, o.running, Reg::X0);
