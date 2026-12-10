@@ -1,7 +1,8 @@
 //! The third collector thread: page claims beside the Cheney scan.
 //!
-//! Linux and Windows hosts with at least four CPUs (the process's
-//! affinity mask) start a third collector thread next to
+//! Hosts with at least four CPUs (the process's affinity mask on Linux
+//! and Windows, the online count on macOS) start a third collector
+//! thread next to
 //! the primary worker and the reclamation worker. It only claims ranges
 //! of a relocation phase's scan (`page_help.rs`, its own slot), as the
 //! other two do between their jobs: to-space pages of either chain and

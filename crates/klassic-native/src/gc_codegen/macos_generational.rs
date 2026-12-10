@@ -68,7 +68,9 @@ impl Emitter {
         let hooks = WorkerHooks {
             spawn: asm.new_label(),
             spawn_reclaimer: asm.new_label(),
-            spawn_scanners: None,
+            // Scanner threads park on the shared `usleep` park, which
+            // keeps no per-thread state.
+            spawn_scanners: Some(std::array::from_fn(|_| asm.new_label())),
             park_scanners: None,
             park,
             park_reclaimer: park,
@@ -560,6 +562,19 @@ impl Emitter {
                 hooks.spawn_reclaimer,
                 l.reclaim_worker_entry().unwrap(),
             );
+            for (i, spawn) in hooks.spawn_scanners.into_iter().flatten().enumerate() {
+                // `--gc-workers` leaves this scanner out: its spawn
+                // answers 0 (not alive) without starting a thread.
+                if i >= l.geo.scanners {
+                    self.asm.bind(spawn);
+                    self.asm.mov_imm64(Reg::X0, 0);
+                    self.asm.ret();
+                    continue;
+                }
+                let inner = self.asm.new_label();
+                emit_cpu_gate(&mut self.asm, spawn, inner, 4);
+                emit_worker_spawn(&mut self.asm, inner, l.scanner_entry(i).unwrap());
+            }
             emit_worker_wait(&mut self.asm, hooks);
         }
         for (legacy, inner) in runtime.wrapped {
@@ -583,6 +598,29 @@ impl Emitter {
         );
         self.gc_gen = Some(runtime);
     }
+}
+
+/// `gate`: continue at `spawn` when at least `cpus` CPUs are online
+/// (`sysconf(_SC_NPROCESSORS_ONLN)`), else answer x0 = 0, as the Linux
+/// and Windows gates do with the process's affinity mask.
+fn emit_cpu_gate(asm: &mut Assembler, gate: Label, spawn: Label, cpus: u32) {
+    /// Darwin's `_SC_NPROCESSORS_ONLN`.
+    const SC_NPROCESSORS_ONLN: u64 = 58;
+    asm.bind(gate);
+    asm.push_frame_record();
+    asm.push(Reg::X3);
+    asm.mov_imm64(Reg::X0, SC_NPROCESSORS_ONLN);
+    asm.call_import(ImportSymbol::Sysconf);
+    asm.pop(Reg::X3);
+    asm.pop_frame_record();
+    // A failed call answers -1: fewer than `cpus`.
+    asm.cmp_imm(Reg::X0, cpus);
+    let few = asm.new_label();
+    asm.branch(few, BranchKind::Conditional(Cond::Lt));
+    asm.branch(spawn, BranchKind::Unconditional);
+    asm.bind(few);
+    asm.mov_imm64(Reg::X0, 0);
+    asm.ret();
 }
 
 fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {

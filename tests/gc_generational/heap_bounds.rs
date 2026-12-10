@@ -248,10 +248,14 @@ fn heap_bound_combinations_are_build_errors() {
 
 /// Direct ELF and PE start the first scanner on a host the process may
 /// run on four or more CPUs of (`sched_getaffinity`,
-/// `GetProcessAffinityMask`), and none below that.
-#[cfg(all(
-    any(target_os = "linux", target_os = "windows"),
-    target_arch = "x86_64"
+/// `GetProcessAffinityMask`), Mach-O on a host with four or more online
+/// CPUs (`sysconf`), and none below that.
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
 fn the_first_scanner_starts_on_hosts_with_four_cpus() {
