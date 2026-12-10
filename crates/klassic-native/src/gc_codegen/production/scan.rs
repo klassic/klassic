@@ -144,6 +144,13 @@ fn claim_object<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, lost: 
     claim_frontier(a, g, R::V9, R::V1, R::V2, lost);
 }
 
+/// Jump to `paused` when the scan budget is spent. Clobbers V9.
+fn has_budget<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_BUDGET));
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, paused);
+}
+
 /// Take one unit from the scan budget, or jump to `paused`. Records that
 /// this pass made progress. Clobbers V9.
 pub(super) fn spend<E: PortableAsm>(a: &mut E, paused: E::TextLabel) {
@@ -297,10 +304,13 @@ fn emit_cheney<E: PortableAsm>(
     a.jmp_label(a_page);
     a.bind_text_label(a_in);
     a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
-    spend(a, paused);
     if concurrent {
+        // Claim before charging: a claim another scanner won costs no
+        // budget and records no progress, so it adds no pass.
+        has_budget(a, paused);
         claim_object(a, g, RT_CS_PAGE, a_page);
     }
+    spend(a, paused);
     scan_young_object(
         a,
         l,
@@ -339,10 +349,13 @@ fn emit_cheney<E: PortableAsm>(
     a.jmp_label(b_page);
     a.bind_text_label(b_in);
     a.store_ptr_disp32(R::V3, d(RT_CB_OFF), R::V1);
-    spend(a, paused);
     if concurrent {
+        // Claim before charging: a claim another scanner won costs no
+        // budget and records no progress, so it adds no pass.
+        has_budget(a, paused);
         claim_object(a, g, RT_CB_PAGE, b_page);
     }
+    spend(a, paused);
     scan_young_object(
         a,
         l,
