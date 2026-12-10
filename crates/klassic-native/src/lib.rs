@@ -4650,9 +4650,11 @@ struct GenerationalThreads {
     /// The main thread waits for every other thread to end.
     join: TextLabel,
     /// A thread the runtime did not start becomes a mutator: rax = 1, or
-    /// 0 when no record is free (Linux x86-64; elsewhere always 0).
+    /// 0 when no record is free (x86-64 Linux and Windows; elsewhere
+    /// always 0).
     attach: TextLabel,
-    /// An attached thread stops being a mutator and gets its own FS back.
+    /// An attached thread stops being a mutator and gets its own FS base
+    /// (Linux) or mutator TLS slot value (Windows) back.
     detach: TextLabel,
     too_many_text: DataLabel,
 }
@@ -41438,19 +41440,14 @@ impl NativeCodeGenerator {
             self.asm.syscall();
         }
 
-        // ---- attach and detach: a thread the runtime did not start (Linux
-        // x86-64) borrows a free record, as `spawn` gives one to a child,
-        // and FS points at it until `detach`; the thread's own FS base is
-        // kept in the record. The record is published under the registry
+        // ---- attach and detach: a thread the runtime did not start borrows
+        // a free record, as `spawn` gives one to a child, and FS (Linux) or
+        // the mutator TLS slot (Windows) points at it until `detach`; the
+        // thread's own FS base or slot value is kept in the record. The record is published under the registry
         // gate, which excludes a rendezvous, so the thread then enters
         // the heap through `unblock` like a spawned child. ----
         self.asm.bind_text_label(t.attach);
-        if windows_tls.is_some() {
-            self.asm.mov_imm64(Reg::Rax, 0);
-            self.asm.ret();
-            self.asm.bind_text_label(t.detach);
-            self.asm.ret();
-        } else {
+        {
             const ARCH_PRCTL: u64 = 158;
             const SET_FS: u64 = 0x1002;
             const GET_FS: u64 = 0x1003;
@@ -41550,16 +41547,27 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rax, u64::from(gc_abi::ABI_VERSION));
             self.asm.store_ptr_disp32(Reg::R15, o.context_abi, Reg::Rax);
             self.asm.store_ptr_disp32(Reg::R15, o.context_id, Reg::R15);
-            // Keep the thread's FS base, then point FS at the record.
-            self.asm.mov_imm64(Reg::Rdi, GET_FS);
-            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
-            self.asm.add_reg_imm32(Reg::Rsi, o.foreign_fs);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
-            self.asm.mov_imm64(Reg::Rdi, SET_FS);
-            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
+            if let Some(tls) = windows_tls {
+                // Keep the thread's own value of the mutator TLS slot, then
+                // bind the slot to the record.
+                self.asm.mov_data_addr(Reg::Rax, tls.index);
+                self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+                self.asm.load_windows_tls_slot(Reg::Rax);
+                self.asm.store_ptr_disp32(Reg::R15, o.foreign_fs, Reg::Rax);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.call_label(tls.bind);
+            } else {
+                // Keep the thread's FS base, then point FS at the record.
+                self.asm.mov_imm64(Reg::Rdi, GET_FS);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.add_reg_imm32(Reg::Rsi, o.foreign_fs);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+                self.asm.mov_imm64(Reg::Rdi, SET_FS);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+            }
             if hooks.is_some() {
                 release(&mut self.asm, windows_sleep, &o);
             }
@@ -41614,10 +41622,15 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
             park_word(&mut self.asm, windows_sleep, o.live, WAKE);
             // From here on the record may be another thread's.
-            self.asm.mov_imm64(Reg::Rdi, SET_FS);
-            self.asm.mov_reg_reg(Reg::Rsi, Reg::R14);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
+            if let Some(tls) = windows_tls {
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R14);
+                self.asm.call_label(tls.bind);
+            } else {
+                self.asm.mov_imm64(Reg::Rdi, SET_FS);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R14);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+            }
             for reg in saved.iter().rev() {
                 self.asm.pop_reg(*reg);
             }

@@ -56,8 +56,8 @@ pub(super) const TH_SNAP: i32 = 32;
 pub(super) const TH_MSNAP: i32 = 40;
 /// Its machine stack mapping.
 const TH_STACK: i32 = 48;
-/// The FS base an attached foreign thread had before `attach` (Linux;
-/// `detach` restores it). The offset once held the direct AArch64
+/// The FS base (Linux) or mutator TLS slot value (Windows) an attached
+/// foreign thread had before `attach`; `detach` restores it. The offset once held the direct AArch64
 /// compiler's raw shadow stack, which RootCells replaced.
 const TH_FOREIGN_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.

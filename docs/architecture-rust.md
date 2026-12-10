@@ -3370,3 +3370,5 @@ Old and Young mark starts now check the collector lock word before stopping the 
 The Apple Silicon heap-string writer pins an Old string and writes it straight from the heap, as the x86-64 writer does, releasing the pin on every exit of its loop; Young strings still go through the native stack buffer. The pinned-write test now runs on Linux, Windows and macOS.
 
 The GC machine-code harness now also builds a PE and runs on the Windows x86-64 host: the identity test (Young relocation, promotion, full collection) and the weak-table growth test execute there, while the remaining harness tests are compiled on Windows and marked ignored until they are brought over.
+
+Windows x86-64 now has generational attach/detach: `attach` saves the thread's own value of the mutator TLS slot in the record and binds the slot to the record, and `detach` binds the saved value back once the thread has left the registry. The harness's attach test runs on Windows with a `CreateThread` thread that sets its own slot value first.
