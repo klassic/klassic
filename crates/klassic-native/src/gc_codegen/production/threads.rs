@@ -56,8 +56,10 @@ pub(super) const TH_SNAP: i32 = 32;
 pub(super) const TH_MSNAP: i32 = 40;
 /// Its machine stack mapping.
 const TH_STACK: i32 = 48;
-// Offset 56 is unused: it held the direct AArch64 compiler's raw
-// shadow stack, which RootCells replaced.
+/// The FS base an attached foreign thread had before `attach` (Linux;
+/// `detach` restores it). The offset once held the direct AArch64
+/// compiler's raw shadow stack, which RootCells replaced.
+const TH_FOREIGN_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
 /// Its private data base, used by managed code through FS.
@@ -300,6 +302,7 @@ pub(crate) struct ThreadOffsets {
     /// Records `[0, high)` are the only ones ever used.
     pub high: i32,
     pub cell_bytes: i32,
+    pub foreign_fs: i32,
 }
 
 pub(crate) fn thread_offsets() -> ThreadOffsets {
@@ -342,6 +345,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         live: d(RT_LIVE_THREADS),
         high: d(RT_THREAD_HIGH),
         cell_bytes: size_of::<RootCell>() as i32,
+        foreign_fs: TH_FOREIGN_FS,
     }
 }
 

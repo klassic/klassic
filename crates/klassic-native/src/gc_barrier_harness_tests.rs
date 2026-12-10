@@ -523,6 +523,43 @@ fn run_built(
     epoch_stress: bool,
     geometry: crate::gc_codegen::production::HeapGeometry,
 ) -> std::process::Output {
+    run_built_with(
+        body,
+        arg,
+        worker_thread,
+        verify,
+        discard,
+        epoch_stress,
+        geometry,
+        false,
+    )
+}
+
+/// `run` for a body that starts mutator threads of its own.
+pub(super) fn run_with_mutators(body: fn(&mut NativeCodeGenerator, u64), arg: u64) -> Observed {
+    observe(run_built_with(
+        body,
+        arg,
+        false,
+        true,
+        false,
+        false,
+        Default::default(),
+        true,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_built_with(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+    discard: bool,
+    epoch_stress: bool,
+    geometry: crate::gc_codegen::production::HeapGeometry,
+    mutators: bool,
+) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
@@ -537,6 +574,7 @@ fn run_built(
         body,
         arg,
         no_worker_thread: !worker_thread,
+        mutators,
     });
     let object = generator.compile(&expr).expect("harness program compiles");
     let bytes = write_executable_for_target(target, object);
@@ -557,6 +595,9 @@ fn run_built(
             Err(error) => panic!("run harness: {error}"),
         })
         .expect("harness ran");
+    if let Some(keep) = std::env::var_os("KLASSIC_HARNESS_KEEP") {
+        let _ = std::fs::copy(&path, keep);
+    }
     let _ = std::fs::remove_file(&path);
     output
 }
@@ -647,6 +688,7 @@ fn a_reclaimed_young_page_is_zeroed_when_it_is_bound_again() {
     }
 }
 
+mod attach;
 mod colors;
 mod epochs;
 mod free_runs;

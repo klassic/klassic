@@ -4601,6 +4601,9 @@ struct GcTestProgram {
     /// `spawn` fails, so no worker thread runs and the harness is
     /// deterministic (the worker-build code is still emitted).
     no_worker_thread: bool,
+    /// Build the registry gate and rendezvous as a program that spawns
+    /// threads does, so the body can start mutators of its own.
+    mutators: bool,
 }
 
 /// The M-G1 `--gc=generational` routines' labels and data.
@@ -4640,6 +4643,11 @@ struct GenerationalThreads {
     unblock: TextLabel,
     /// The main thread waits for every other thread to end.
     join: TextLabel,
+    /// A thread the runtime did not start becomes a mutator: rax = 1, or
+    /// 0 when no record is free (Linux x86-64; elsewhere always 0).
+    attach: TextLabel,
+    /// An attached thread stops being a mutator and gets its own FS back.
+    detach: TextLabel,
     too_many_text: DataLabel,
 }
 
@@ -5904,6 +5912,10 @@ impl NativeCodeGenerator {
     fn compile(mut self, expr: &Expr) -> Result<ObjectFile, Diagnostic> {
         self.can_spawn_mutators = self.gc_generational
             && expr_references_any_name(expr, &HashSet::from(["thread".to_owned()]));
+        #[cfg(test)]
+        if self.gc_test.is_some_and(|test| test.mutators) {
+            self.can_spawn_mutators = self.gc_generational;
+        }
         self.predeclare_record_schemas(expr);
         self.register_generic_enums(expr);
         self.predeclare_top_level_functions(expr);
@@ -40529,6 +40541,8 @@ impl NativeCodeGenerator {
             block: self.asm.create_text_label(),
             unblock: self.asm.create_text_label(),
             join: self.asm.create_text_label(),
+            attach: self.asm.create_text_label(),
+            detach: self.asm.create_text_label(),
             too_many_text: self.asm.data_label_with_bytes(TOO_MANY_THREADS_TEXT),
         });
         self.gc_gen = Some(GenerationalRuntime {
@@ -41416,6 +41430,192 @@ impl NativeCodeGenerator {
             self.asm.mov_imm64(Reg::Rdi, 0);
             self.asm.mov_imm64(Reg::Rax, 60); // exit (this thread only)
             self.asm.syscall();
+        }
+
+        // ---- attach and detach: a thread the runtime did not start (Linux
+        // x86-64) borrows a free record, as `spawn` gives one to a child,
+        // and FS points at it until `detach`; the thread's own FS base is
+        // kept in the record. The record is published under the registry
+        // gate, which excludes a rendezvous, so the thread then enters
+        // the heap through `unblock` like a spawned child. ----
+        self.asm.bind_text_label(t.attach);
+        if windows_tls.is_some() {
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm.ret();
+            self.asm.bind_text_label(t.detach);
+            self.asm.ret();
+        } else {
+            const ARCH_PRCTL: u64 = 158;
+            const SET_FS: u64 = 0x1002;
+            const GET_FS: u64 = 0x1003;
+            let find = self.asm.create_text_label();
+            let found = self.asm.create_text_label();
+            let refused = self.asm.create_text_label();
+            let have_cells = self.asm.create_text_label();
+            let attached = self.asm.create_text_label();
+            for reg in saved {
+                self.asm.push_reg(reg);
+            }
+            load_runtime(&mut self.asm, runtime);
+            if hooks.is_some() {
+                take_ticket(&mut self.asm, o.gate_next);
+                self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
+                wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
+            }
+            self.asm.mov_reg_reg(Reg::R15, Reg::Rbx);
+            self.asm.add_reg_imm32(Reg::R15, o.threads + o.record_bytes);
+            self.asm
+                .mov_imm64(Reg::Rcx, gc_codegen::production::MAX_THREADS - 1);
+            self.asm.bind_text_label(find);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.state);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, found);
+            self.asm.add_reg_imm32(Reg::R15, o.record_bytes);
+            self.asm.sub_reg_imm8(Reg::Rcx, 1);
+            self.asm.jcc_label(Condition::NotEqual, find);
+            self.asm.jmp_label(refused);
+            self.asm.bind_text_label(found);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, have_cells);
+            self.asm.mov_imm64(Reg::Rdi, chunk as u64);
+            self.asm.call_label(map);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, refused);
+            self.asm.store_ptr_disp32(Reg::R15, o.cells, Reg::Rax);
+            self.asm.bind_text_label(have_cells);
+            let seen = self.asm.create_text_label();
+            self.asm.mov_reg_reg(Reg::Rax, Reg::R15);
+            self.asm.sub_reg_reg(Reg::Rax, Reg::Rbx);
+            self.asm.sub_reg_imm32(Reg::Rax, o.threads);
+            self.asm
+                .shr_reg_imm8(Reg::Rax, o.record_bytes.trailing_zeros() as u8);
+            self.asm.add_reg_imm32(Reg::Rax, 1);
+            self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rbx, o.high);
+            self.asm.cmp_reg_reg(Reg::Rcx, Reg::Rax);
+            self.asm.jcc_label(Condition::AboveOrEqual, seen);
+            self.asm.store_ptr_disp32(Reg::Rbx, o.high, Reg::Rax);
+            self.asm.bind_text_label(seen);
+            // A private data region, as a spawned child's, copied from the
+            // main thread's (the attached thread has no spawner).
+            let have_data = self.asm.create_text_label();
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.data);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, have_data);
+            self.asm
+                .mov_imm64(Reg::Rdi, (data_bytes as u64).next_multiple_of(4096));
+            self.asm.call_label(map);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, refused);
+            self.asm.store_ptr_disp32(Reg::R15, o.data, Reg::Rax);
+            self.asm.bind_text_label(have_data);
+            self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+            self.asm
+                .load_ptr_disp32(Reg::Rsi, Reg::Rbx, o.threads + o.data);
+            self.asm.mov_imm64(Reg::Rcx, data_bytes as u64);
+            self.asm.rep_movsb();
+            // No captured cells: the thread pushes its own roots.
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
+            self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
+            self.asm.add_reg_imm32(Reg::Rax, chunk);
+            self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rax);
+            self.asm.mov_imm64(Reg::Rax, 0);
+            for field in [o.snap, o.mark_snap, o.young_mark_snap, o.floor] {
+                self.asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+            }
+            for (field, current) in [
+                (o.load_bad, o.runtime_load_bad),
+                (o.store_bad, o.runtime_store_bad),
+                (o.field_color, o.runtime_field_color),
+                (o.heap_base, o.runtime_heap_base),
+            ] {
+                self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
+                self.asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+            }
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+            self.asm.add_reg_imm32(Reg::Rax, 1);
+            self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
+            self.asm.mov_imm64(Reg::Rax, 1);
+            self.asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rax);
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm.store_ptr_disp32(Reg::R15, o.running, Reg::Rax);
+            self.asm.store_ptr_disp32(Reg::R15, o.random, Reg::Rax);
+            self.asm.store_ptr_disp32(Reg::R15, o.self_ptr, Reg::R15);
+            self.asm.mov_imm64(Reg::Rax, u64::from(gc_abi::ABI_VERSION));
+            self.asm.store_ptr_disp32(Reg::R15, o.context_abi, Reg::Rax);
+            self.asm.store_ptr_disp32(Reg::R15, o.context_id, Reg::R15);
+            // Keep the thread's FS base, then point FS at the record.
+            self.asm.mov_imm64(Reg::Rdi, GET_FS);
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+            self.asm.add_reg_imm32(Reg::Rsi, o.foreign_fs);
+            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+            self.asm.syscall();
+            self.asm.mov_imm64(Reg::Rdi, SET_FS);
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+            self.asm.syscall();
+            if hooks.is_some() {
+                release(&mut self.asm, windows_sleep, &o);
+            }
+            self.asm.call_label(t.unblock);
+            self.asm.mov_imm64(Reg::Rax, 1);
+            self.asm.jmp_label(attached);
+            self.asm.bind_text_label(refused);
+            if hooks.is_some() {
+                release(&mut self.asm, windows_sleep, &o);
+            }
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm.bind_text_label(attached);
+            for reg in saved.iter().rev() {
+                self.asm.pop_reg(*reg);
+            }
+            self.asm.ret();
+
+            // detach: as `exit`, but the thread lives on with its own FS.
+            let clear = self.asm.create_text_label();
+            let cleared = self.asm.create_text_label();
+            self.asm.bind_text_label(t.detach);
+            for reg in saved {
+                self.asm.push_reg(reg);
+            }
+            if let Some(h) = hooks {
+                self.asm.call_label(h.enter_gate);
+            }
+            load_runtime(&mut self.asm, runtime);
+            self.asm.call_label(labels.close_tlab);
+            self.asm.load_local_mutator_word(Reg::R15, o.self_ptr);
+            self.asm.bind_text_label(clear);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
+            self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.top);
+            self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+            self.asm.jcc_label(Condition::AboveOrEqual, cleared);
+            self.asm.call_label(labels.root_pop);
+            self.asm.jmp_label(clear);
+            self.asm.bind_text_label(cleared);
+            if hooks.is_some() {
+                self.asm.call_label(labels.flush_satb);
+            }
+            self.asm.load_ptr_disp32(Reg::R14, Reg::R15, o.foreign_fs);
+            self.asm.mov_imm64(Reg::Rdx, 0);
+            self.asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rdx);
+            self.asm.store_ptr_disp32(Reg::R15, o.running, Reg::Rdx);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+            self.asm.sub_reg_imm8(Reg::Rax, 1);
+            self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
+            if hooks.is_some() {
+                release(&mut self.asm, windows_sleep, &o);
+            }
+            self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
+            park_word(&mut self.asm, windows_sleep, o.live, WAKE);
+            // From here on the record may be another thread's.
+            self.asm.mov_imm64(Reg::Rdi, SET_FS);
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::R14);
+            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+            self.asm.syscall();
+            for reg in saved.iter().rev() {
+                self.asm.pop_reg(*reg);
+            }
+            self.asm.ret();
         }
 
         // ---- block and unblock: leave and re-enter the managed heap. ----
