@@ -59,7 +59,8 @@ println(tidy)   // KLASSIC
 Strings also order lexicographically by code point, so `<`, `<=`, `>`,
 and `>=` work on text and `std.list.sort` can sort it:
 
-```kl
+```klassic
+import std.list.{sort}
 println("apple" < "banana")   // true
 println(sort(["banana", "apple"]))   // [apple, banana]
 ```
