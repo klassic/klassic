@@ -239,7 +239,7 @@ fn check_arm(load_bad: u32, heap_base: u32, verify: bool) {
 }
 
 /// Check an AArch64 fast-path fixture (the sequence, a `ret`, then the
-/// slow and check targets): no exclusive or LSE access, no `svc`/`blr`,
+/// slow and check targets): no exclusive (only ordered `ldar`/`stlr`) or LSE access, no `svc`/`blr`,
 /// branches stay in the sequence, the only call on the hit path is the
 /// check, and the miss calls the slow target once. Returns the hit path's
 /// `ldr`/`str` (unsigned offset) counts, frame and spill pushes excluded.
@@ -263,7 +263,13 @@ pub(crate) fn check_arm_hit(
             (at as i64 + i64::from(signed) * 4) as usize
         };
         // Load/store exclusive, LSE atomics and system calls never appear.
-        assert_ne!(w & 0x3f00_0000, 0x0800_0000, "exclusive at {at:#x}");
+        // The ordered forms (`ldar`/`stlr`, bit 23 set) share the class and
+        // are allowed: a release store publishes the value.
+        let ordered = w & 0x3f80_0000 == 0x0880_0000;
+        assert!(
+            ordered || w & 0x3f00_0000 != 0x0800_0000,
+            "exclusive at {at:#x}"
+        );
         assert_ne!(w & 0x3b20_0c00, 0x3820_0000, "LSE atomic at {at:#x}");
         assert_ne!(w & 0xffe0_001f, 0xd400_0001, "svc at {at:#x}");
         assert_ne!(w & 0xffff_fc1f, 0xd63f_0000, "blr at {at:#x}");
@@ -282,7 +288,7 @@ pub(crate) fn check_arm_hit(
         if w & 0xffc0_0000 == 0xf940_0000 {
             loads += 1;
         }
-        if w & 0xffc0_0000 == 0xf900_0000 {
+        if w & 0xffc0_0000 == 0xf900_0000 || w & 0xffff_fc00 == 0xc89f_fc00 {
             stores += 1;
         }
     }

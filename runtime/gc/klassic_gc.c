@@ -686,8 +686,9 @@ uint64_t klassic_gc_load_barrier_slow(uint64_t value, void **slot) {
          * store wins; the read still returns/marks its own resolved observation.
          * Retrying with CAS's updated expected would overwrite that store. */
         uint64_t expected=value;
+        /* Release: a reader that sees the healed slot also sees the copy. */
         (void)__atomic_compare_exchange_n((uint64_t *)slot,&expected,
-            raw|gc_good_color,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+            raw|gc_good_color,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
         if (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == GC_PHASE_MARK) {
             mark_visit((void *)raw);
         }
@@ -708,7 +709,9 @@ void *klassic_gc_read(void **slot) {
      * the slow-path call poll-free in between. Hand-written mutators poll via
      * klassic_gc_alloc or an explicit klassic_gc_safepoint() at their loop tops
      * and must re-derive heap pointers from rooted slots afterwards. */
-    uint64_t value = __atomic_load_n((uint64_t *)slot, __ATOMIC_RELAXED);
+    /* Acquire pairs with the release publication in klassic_gc_write and
+     * the heals, so the object's initialising stores are visible. */
+    uint64_t value = __atomic_load_n((uint64_t *)slot, __ATOMIC_ACQUIRE);
     if (value & gc_bad_mask) {
         return (void *)klassic_gc_load_barrier_slow(value, slot);
     }
@@ -733,7 +736,7 @@ void klassic_gc_write(void **slot, void *value) {
     require_attached();
     uint64_t raw=(uint64_t)value;
     if(__atomic_load_n(&g_phase,__ATOMIC_RELAXED)!=GC_PHASE_MARK) {
-        __atomic_store_n((uint64_t *)slot,raw?(raw|gc_good_color):0,__ATOMIC_RELAXED);
+        __atomic_store_n((uint64_t *)slot,raw?(raw|gc_good_color):0,__ATOMIC_RELEASE);
         return;
     }
     /* Running owners cannot change phase without polling. This path does no
@@ -753,7 +756,7 @@ void klassic_gc_write(void **slot, void *value) {
         // Failure returns the competing value. Protect it on the next attempt
         // before overwriting it; never turn this into an unconditional store.
     } while(!__atomic_compare_exchange_n((uint64_t *)slot,&previous,desired,0,
-        __ATOMIC_RELAXED,__ATOMIC_RELAXED));
+        __ATOMIC_RELEASE,__ATOMIC_RELAXED));
 }
 
 /* Worklist push/pop/empty under the data lock -- the worklist is raced
@@ -840,7 +843,7 @@ static void gc_trace(uint64_t budget) {
             GC_TEST_HOOK(GC_TEST_BEFORE_TRACE_HEAL,(void *)raw);
             uint64_t expected=v;
             (void)__atomic_compare_exchange_n((uint64_t *)field,&expected,
-                raw|gc_good_color,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+                raw|gc_good_color,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
             mark_visit((void *)raw);
         }
         g_trace_cursor++;

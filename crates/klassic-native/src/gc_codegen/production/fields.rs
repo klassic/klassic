@@ -528,16 +528,18 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         }
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, unlock);
-        // A non-null observation excludes fast-path changes.
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        // A non-null observation excludes fast-path changes. Release
+        // publishes the value's initialising stores before the reference
+        // (a plain store on x86-64, `stlr` on AArch64).
+        a.atomic_store_release(R::V7, R::V6);
         a.bind_text_label(unlock);
         a.call_label(w.unlock);
         a.jmp_label(stored);
         a.bind_text_label(direct);
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.atomic_store_release(R::V7, R::V6);
         a.bind_text_label(stored);
     } else {
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.atomic_store_release(R::V7, R::V6);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);

@@ -1291,8 +1291,9 @@ impl Assembler {
         self.lsr_imm(Reg::X16, Reg::X16, 48);
         self.orr_reg(Reg::X17, Reg::X17, Reg::X16);
         self.bind(store);
-        // A plain store, as `field_store` outside marking.
-        self.str_imm(Reg::X17, Reg::X5, 0);
+        // A release store, as `field_store` outside marking: the value's
+        // initialising stores become visible before the reference.
+        self.word(0xc89f_fc00 | ((Reg::X5 as u32) << 5) | Reg::X17 as u32); // stlr x17, [x5]
         self.branch(done, BranchKind::Unconditional);
         let hit_range = start..self.code.len();
         self.bind(miss);

@@ -1,0 +1,21 @@
+# Memory-ordering review (completion plan step 9)
+
+A separate reviewer, given only the code, reviewed the mutator/collector
+shared-state protocols on the x86-64 and AArch64 direct paths, the C
+runtime and the LLVM backend. Each finding and its resolution:
+
+| # | Finding | Path | Status |
+|---|---------|------|--------|
+| 1 | The AArch64 inline store fast path published a reference with a plain `str`, so another core could see the reference before the object's initialising stores. | `aarch64.rs` field-store fast path | Fixed: `stlr x17, [x5]`. The null-slot path already used `stlxr`. |
+| 2 | `field_store` (slow path) wrote the final slot with a plain store on the direct, no-worker and locked-replacement paths. | `production/fields.rs` | Fixed: `atomic_store_release` (plain `mov` on x86-64, `stlr` on AArch64). |
+| 3 | `add_shared_word` / `increment_shared_word` locked the read-modify-write only when the program could spawn mutators, but collector workers and scanners update the same words (`RT_YOUNG_SURVIVED`, heal counters) in every generational build. | `portable_asm.rs` (x86-64) | Fixed: generational builds always use `lock add` / `lock inc`. The AArch64 adapter already used exclusive pairs. |
+| 4 | The C runtime published new objects with relaxed stores and CAS, and read slots with relaxed loads. | `runtime/gc/klassic_gc.c` `klassic_gc_write`, `klassic_gc_read` | Fixed: release publication (store and CAS success order), acquire read. |
+| 5 | The C load-barrier and trace heals installed to-space pointers with relaxed CAS. | `klassic_gc.c` heal sites | Fixed: release on success. |
+| 6 | The LLVM barrier load was `monotonic`, so it did not pair with the runtime's release publication. | `llvm.rs` `barrier_load` | Fixed: `load atomic ... acquire` (still a plain `mov` on x86-64). |
+| 7 | `request_work` bumped `RT_WORK_SEQ` with a plain load/add/store; two mutators could lose a bump (latency only). | `production/worker.rs` | Fixed: `increment_shared_word`. |
+
+Checked and found correct: the x86-64 stop/unblock handshake fences, the
+collector ticket lock, the AArch64 rendezvous (`dmb` on both sides,
+`stlr` stop, acquire unblock), the copy claim CAS and `OBJECT_PUBLISHED`
+release stores, the AArch64 load fast path `dmb`, pins' CAS-and-fence
+counters, the helper/payload lease handoffs, and the C handshake flag.

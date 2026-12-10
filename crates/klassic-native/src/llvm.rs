@@ -857,10 +857,13 @@ impl Emitter {
     /// (stripped) pointer as an `i64` operand.
     fn barrier_load(&mut self, slot: &str) -> String {
         let value = self.fresh();
-        // Atomic (relaxed): the background GC thread may recolor this field
+        // Atomic: the background GC thread may recolor this field
         // concurrently during a concurrent mark, so a plain load would race.
+        // Acquire pairs with the runtime's release publication and heals, so
+        // the referent's initialising stores are visible (a plain `mov` on
+        // x86-64).
         self.emit(&format!(
-            "{value} = load atomic i64, ptr {slot} monotonic, align 8"
+            "{value} = load atomic i64, ptr {slot} acquire, align 8"
         ));
         let bad_mask = self.fresh();
         self.emit(&format!("{bad_mask} = load i64, ptr @gc_bad_mask"));

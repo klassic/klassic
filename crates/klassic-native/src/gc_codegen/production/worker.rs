@@ -199,9 +199,8 @@ pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// with a timeout instead and sees the new sequence number (at once if it
 /// has not gone to sleep yet, else within about a millisecond).
 pub(super) fn request_work<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORK_SEQ));
-    a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WORK_SEQ), R::V0);
+    // Several mutators may ask at once: an atomic increment loses no bump.
+    a.increment_shared_word(R::V3, d(RT_WORK_SEQ), R::V0);
 }
 
 /// In `collect`, once the pause opened a phase: hand it to the worker.

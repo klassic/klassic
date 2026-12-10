@@ -500,7 +500,9 @@ impl PortableAsm for crate::NativeCodeGenerator {
         }
     }
     fn add_shared_word(&mut self, base: Reg, disp: i32, value: Reg, scratch: Reg) {
-        if self.can_spawn_mutators {
+        // Collector workers and scanners update these words too, so a
+        // generational build always locks the read-modify-write.
+        if self.can_spawn_mutators || self.gc_generational {
             self.asm.lock_add_disp32(base.into(), disp, value.into());
         } else {
             self.load_ptr_disp32(scratch, base, disp);
@@ -509,7 +511,7 @@ impl PortableAsm for crate::NativeCodeGenerator {
         }
     }
     fn increment_shared_word(&mut self, base: Reg, disp: i32, scratch: Reg) {
-        if self.can_spawn_mutators {
+        if self.can_spawn_mutators || self.gc_generational {
             self.asm.lock_increment_disp32(base.into(), disp);
         } else {
             self.load_ptr_disp32(scratch, base, disp);
