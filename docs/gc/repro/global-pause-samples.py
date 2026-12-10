@@ -11,7 +11,9 @@ def read_samples(path, warmup, warmup_parks):
     with path.open(encoding="utf-8") as log:
         summary = json.loads(next(log))
         # Per-cycle records (`"event":"cycle"`) follow the summary too.
-        events = [row for row in map(json.loads, log) if row.get("event") != "cycle"]
+        # Stall samples (allocation stalls and assists) are for `mmu.py`.
+        events = [row for row in map(json.loads, log)
+                  if row.get("event") not in ("cycle", "stall")]
     if summary["collector"] != "generational" or summary["event"] != "summary":
         raise ValueError(f"{path}: expected a generational GC summary")
     if any(row["collector"] != "generational" or row["event"] not in ("pause", "park")

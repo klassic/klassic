@@ -144,6 +144,7 @@ const fn round_up(value: u64, align: u64) -> u64 {
 
 const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
+const STALL_SAMPLE_CAPACITY: u64 = 262_144;
 /// A pause or park sample: two duration words, then the monotonic time in
 /// nanoseconds at which it ended (`end_ns`), so windows can be formed for
 /// minimum mutator utilization (step 8c). The fourth word pads to a power
@@ -164,12 +165,24 @@ pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     )
 }
 
+pub(crate) fn stall_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
+    (
+        d(g.layout.stall_samples as usize),
+        d(offset_of!(Runtime, stall_sample_len)),
+    )
+}
+
 pub(crate) const PAUSE_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"pause","version":1,"safepoint_ns":"#;
 pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
 pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
+/// An allocation stall or a pacing assist: the time a mutator spent doing
+/// collector work instead of its own (step 8c).
+pub(crate) const STALL_SAMPLE_START: &[u8] =
+    br#"{"collector":"generational","event":"stall","version":1,"mutator_slot":"#;
+pub(crate) const STALL_SAMPLE_DURATION: &[u8] = br#", "stall_ns":"#;
 pub(crate) const SAMPLE_END_NS: &[u8] = br#", "end_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 /// Maximum pending mark work items.
@@ -329,6 +342,7 @@ pub(crate) struct Labels<T> {
     verify_masks: T,
     pub(crate) park_clock: T,
     pub(crate) park_end: T,
+    pub(crate) stall_sample: T,
     pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
     /// `--gc-epoch-stress`: start the epochs near their wrap points
@@ -456,6 +470,7 @@ impl<T: Copy> Labels<T> {
             verify_masks: create(),
             park_clock: create(),
             park_end: create(),
+            stall_sample: create(),
             summarize_old_mark: create(),
             verify_heap: false,
             epoch_stress: false,
@@ -649,6 +664,7 @@ pub(crate) fn emit<E: PortableAsm>(
     weak::emit_weak(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
+    pause::emit_stall_sample(a, l);
     roots::emit_verify(a, l, data.runtime);
     masks::emit_verify(a, l);
     // drain: consumed = published (the journal has no consumer in M-G1).

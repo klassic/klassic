@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Minimum mutator utilization (MMU) from `--gc-pause-samples` logs.
 
-Each pause and park sample carries `end_ns`, the monotonic time it ended.
-For each mutator slot this script takes the time it could not run:
+Each pause, park and stall sample carries `end_ns`, the monotonic time it ended.
+For each mutator slot this script takes the time it could not run for itself:
 
 - every global stop, from its request to its release
   (`end_ns - safepoint_ns - stopped_ns` to `end_ns`), counted against
   every mutator, which is pessimistic for a mutator that was still running
   while the stop waited for others;
-- the slot's own parks (`end_ns - park_ns` to `end_ns`).
+- the slot's own parks (`end_ns - park_ns` to `end_ns`);
+- the slot's allocation stalls and pacing assists (`stall` samples,
+  `end_ns - stall_ns` to `end_ns`): collector work done on the mutator.
 
 For each window length w, MMU(w) is the smallest fraction of any window
-[t, t + w) inside the run that is free of those intervals. Allocation
-stalls and assists are not in the samples. They are reported as totals
-from the summary, and an MMU figure here is an upper bound with respect
-to them.
+[t, t + w) inside the run that is free of those intervals. A run whose
+summary reports dropped samples (`dropped` in the result) gives an upper
+bound.
 
     mmu.py run-1.jsonl [run-2.jsonl ...] [--windows 1,2,5,10,20,50,100]
 """
@@ -77,6 +78,8 @@ def load(path):
     for r in rows:
         if r["event"] == "park":
             parks.setdefault(r["mutator_slot"], []).append((r["end_ns"] - r["park_ns"], r["end_ns"]))
+        elif r["event"] == "stall":
+            parks.setdefault(r["mutator_slot"], []).append((r["end_ns"] - r["stall_ns"], r["end_ns"]))
     return summary, stops, parks
 
 
@@ -111,6 +114,7 @@ def main():
             "stalls": summary.get("stalls"),
             "stall_total_ms": round(summary.get("total_stall_ns", 0) / 1e6, 3),
             "assist_total_ms": round(summary.get("assist_total_ns", 0) / 1e6, 3),
+            "dropped": {k: v for k, v in summary.items() if k.endswith("_samples_dropped") and v},
             "slots": per_slot,
             "worst_mmu": [min((s["mmu"][i] for s in per_slot.values()
                                if s["mmu"][i] is not None), default=None)

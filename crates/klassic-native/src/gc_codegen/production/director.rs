@@ -92,7 +92,7 @@ pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &super::HeapGeometry) {
     super::pace::monotonic_ns(a);
     a.sub_reg_reg(R::V0, R::V2);
     average(a, INTERVAL, R::V0);
-    super::admission::exhausted(a, g, R::V0);
+    super::admission::exhausted(a, g);
     a.bind_text_label(done);
 }
 

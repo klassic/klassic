@@ -253,6 +253,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_TOTAL));
         a.add_reg_reg(R::V1, R::V0);
         a.store_ptr_disp32(R::V3, d(RT_STALL_TOTAL), R::V1);
+        if l.pause_samples {
+            a.call_label(l.stall_sample);
+        }
         let keep = a.create_text_label();
         a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_MAX));
         a.cmp_reg_reg(R::V1, R::V0);

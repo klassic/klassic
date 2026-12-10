@@ -307,3 +307,63 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.pop_reg(R::V3);
     a.ret();
 }
+
+/// `l.stall_sample`: V0 = the nanoseconds an allocation stall or a pacing
+/// assist just took, V3 = runtime. With `--gc-pause-samples` it records the
+/// calling mutator's slot, that duration and the time it ended, so MMU
+/// windows count collector work done on a mutator (step 8c). Preserves
+/// every register.
+pub(super) fn emit_stall_sample<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
+    a.bind_text_label(l.stall_sample);
+    if !l.pause_samples {
+        a.ret();
+        return;
+    }
+    let retry = a.create_text_label();
+    let full = a.create_text_label();
+    let done = a.create_text_label();
+    a.push_reg(R::V3);
+    for reg in SAVED {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(R::V6, R::V0); // duration
+    super::pace::monotonic_ns(a);
+    a.mov_reg_reg(R::V8, R::V0); // end timestamp
+    let (samples, len) = super::stall_sample_offsets(g);
+    a.mov_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, len);
+    a.bind_text_label(retry);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, super::STALL_SAMPLE_CAPACITY as i32);
+    a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.add_reg_imm32(R::V2, 1);
+    a.atomic_compare_exchange(R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::NotEqual, retry);
+    a.shl_reg_imm8(R::V7, super::PAUSE_SAMPLE_BYTES.trailing_zeros() as u8);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, samples);
+    if l.mutators.is_some() {
+        a.load_mutator_word(R::V2, R::V3, 0, super::threads::TH_SELF);
+        a.sub_reg_reg(R::V2, R::V3);
+        a.sub_reg_imm32(R::V2, d(super::RT_THREADS));
+        a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
+    } else {
+        a.mov_imm64(R::V2, 0);
+    }
+    a.store_ptr_disp32(R::V7, 0, R::V2);
+    a.store_ptr_disp32(R::V7, 8, R::V6);
+    a.store_ptr_disp32(R::V7, 16, R::V8);
+    a.jmp_label(done);
+    a.bind_text_label(full);
+    a.increment_shared_word(R::V3, d(offset_of!(Runtime, stall_samples_dropped)), R::V1);
+    a.bind_text_label(done);
+    for reg in SAVED.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.pop_reg(R::V3);
+    a.ret();
+}

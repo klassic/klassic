@@ -105,6 +105,7 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut stopped = 0;
     let mut safepoint = 0;
     let mut parks = 0;
+    let mut stalls = 0;
     for event in events {
         if let Some(park) = event.strip_prefix(
             r#"{"collector":"generational","event":"park","version":1,"mutator_slot":"#,
@@ -119,6 +120,20 @@ fn assert_pause_samples(stderr: &str) -> u64 {
             // Start and end can fall on the same tick of the platform clock.
             duration.parse::<u64>().expect("park duration");
             parks += 1;
+            continue;
+        }
+        if let Some(stall) = event.strip_prefix(
+            r#"{"collector":"generational","event":"stall","version":1,"mutator_slot":"#,
+        ) {
+            let (slot, rest) = stall
+                .strip_suffix('}')
+                .and_then(|fields| fields.split_once(r#", "stall_ns":"#))
+                .expect("stall sample");
+            let (duration, end) = rest.split_once(r#", "end_ns":"#).expect("stall end time");
+            end.parse::<u64>().expect("stall end time");
+            assert!(slot.parse::<u64>().expect("mutator slot") < 64);
+            duration.parse::<u64>().expect("stall duration");
+            stalls += 1;
             continue;
         }
         if !event.starts_with(r#"{"collector":"generational","event":"pause","#) {
@@ -147,6 +162,8 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     assert_eq!(summary["stopped_total_ns"], stopped);
     assert_eq!(summary["park_samples_dropped"], 0);
     assert_eq!(summary["park_samples"], parks);
+    // Logs written before stall samples existed have no such field.
+    assert_eq!(summary.get("stall_samples").copied().unwrap_or(0), stalls);
     assert!(count > 0);
     parks
 }

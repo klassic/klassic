@@ -399,7 +399,8 @@ impl Emitter {
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                SAMPLE_END_NS, park_sample_offsets, pause_sample_offsets,
+                SAMPLE_END_NS, STALL_SAMPLE_DURATION, STALL_SAMPLE_START, park_sample_offsets,
+                pause_sample_offsets, stall_sample_offsets,
             };
             let geometry = self.gc_geometry;
             self.emit_generational_timing_samples(
@@ -411,6 +412,11 @@ impl Emitter {
                 cell,
                 park_sample_offsets(&geometry),
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION, SAMPLE_END_NS],
+            );
+            self.emit_generational_timing_samples(
+                cell,
+                stall_sample_offsets(&geometry),
+                [STALL_SAMPLE_START, STALL_SAMPLE_DURATION, SAMPLE_END_NS],
             );
         }
     }

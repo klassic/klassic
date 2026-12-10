@@ -295,6 +295,7 @@ pub(super) fn assist_end<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         ASSIST_START,
         [ASSIST_TOTAL, ASSIST_MAX, ASSISTS],
         Some(OVERRUNS),
+        l.pause_samples.then_some(l.stall_sample),
     );
 }
 
@@ -314,7 +315,13 @@ pub(super) fn retire_close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     if !l.timing {
         return;
     }
-    close(a, RETIRE_START, [RETIRE_TOTAL, RETIRE_MAX, RETIRES], None);
+    close(
+        a,
+        RETIRE_START,
+        [RETIRE_TOTAL, RETIRE_MAX, RETIRES],
+        None,
+        None,
+    );
 }
 
 /// Fold `now - [start]` into `[total, max, count]` (and `overruns`) and
@@ -324,6 +331,7 @@ fn close<E: PortableAsm>(
     start: usize,
     [total, max, count]: [usize; 3],
     overruns: Option<usize>,
+    sample: Option<E::TextLabel>,
 ) {
     let done = a.create_text_label();
     let keep = a.create_text_label();
@@ -351,5 +359,8 @@ fn close<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, keep);
     a.store_ptr_disp32(R::V3, d(max), R::V0);
     a.bind_text_label(keep);
+    if let Some(sample) = sample {
+        a.call_label(sample);
+    }
     a.bind_text_label(done);
 }

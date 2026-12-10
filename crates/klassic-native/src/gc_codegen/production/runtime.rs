@@ -93,6 +93,8 @@ pub(super) struct Runtime {
     pub(super) pause_samples_dropped: u64,
     pub(super) park_sample_len: u64,
     pub(super) park_samples_dropped: u64,
+    pub(super) stall_sample_len: u64,
+    pub(super) stall_samples_dropped: u64,
     /// Keeps the words around it off this cache line (`isolate`).
     pub(super) pad_before_budget: [u64; 8],
     pub(super) budget: u64,

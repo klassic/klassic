@@ -194,6 +194,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             "park_samples_dropped",
             offset_of!(Runtime, park_samples_dropped),
         ),
+        ("stall_samples", offset_of!(Runtime, stall_sample_len)),
+        (
+            "stall_samples_dropped",
+            offset_of!(Runtime, stall_samples_dropped),
+        ),
         ("max_pause_ns", RT_PAUSE_MAX),
         ("min_pause_ns", RT_PAUSE_MIN_INVERSE),
         ("total_pause_ns", RT_PAUSE_TOTAL),

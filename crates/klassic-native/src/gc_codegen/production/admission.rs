@@ -12,10 +12,12 @@
 //!   A full collection checks the occupied size of the Old half it copied
 //!   into instead (`full_collected`).
 //! - Allocation rate: the relocation director measures the time from a
-//!   Young phase's opening to the next collection request, in which the
-//!   mutator allocates its half of a Young semispace. An interval shorter
-//!   than that half takes at R is a violation; the bound is converted to
-//!   that interval at build time.
+//!   Young phase's opening to the next collection request, and the
+//!   mutators' Young pages closed since the flip that opened it say how
+//!   many bytes they allocated in that time. More than R bytes per second
+//!   is a violation. (The mutators get the whole semispace less the
+//!   survivors, not a fixed half, so a room fixed at build time would
+//!   under-report a rate up to twice R.)
 //!
 //! `--gc-log` reports `assumption_violations`, the largest live set over L
 //! (`assumption_live_bytes`) and the shortest interval under R's
@@ -30,9 +32,8 @@ use std::mem::offset_of;
 pub(crate) struct Assumptions {
     /// The live-set bound L in bytes.
     pub(crate) live_bytes: u64,
-    /// The shortest time to exhaustion the rate bound R allows: the
-    /// mutator's half of a Young semispace at R bytes per second.
-    pub(crate) min_exhaustion_ns: u64,
+    /// The allocation-rate bound R in bytes per second.
+    pub(crate) alloc_rate: u64,
 }
 
 impl HeapGeometry {
@@ -49,15 +50,9 @@ impl HeapGeometry {
                 self.heap_bytes
             ));
         }
-        let min_exhaustion_ns = if alloc_rate == 0 {
-            0
-        } else {
-            let room = u128::from(self.young_semi_bytes / 2);
-            (room * 1_000_000_000 / u128::from(alloc_rate)).max(1) as u64
-        };
         self.assumptions = Assumptions {
             live_bytes,
-            min_exhaustion_ns,
+            alloc_rate,
         };
         Ok(self)
     }
@@ -123,16 +118,37 @@ pub(super) fn full_collected<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, WALK_LIVE, 0);
 }
 
-/// A collection request measured `interval`, the time to exhaustion:
-/// compare it with the one R allows. Clobbers V1.
-pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &HeapGeometry, interval: R) {
-    if g.assumptions.min_exhaustion_ns == 0 {
+/// A collection request measured V0, the time to exhaustion in ns: the
+/// mutators allocated the Young bytes they closed since the flip in it.
+/// More than R bytes per second is a violation: bytes * 10^9 > R * V0.
+/// The requester closed its own page before requesting. Clobbers V0-V2.
+pub(super) fn exhausted<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.assumptions.alloc_rate == 0 {
         return;
     }
     let done = a.create_text_label();
     let record = a.create_text_label();
-    a.mov_imm64(R::V1, g.assumptions.min_exhaustion_ns);
-    a.cmp_reg_reg(interval, R::V1);
+    let interval = R::V2;
+    a.push_reg(R::V0);
+    // At most a Young semispace of bytes: the product fits 64 bits.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.mov_imm64(R::V1, 1_000_000_000);
+    a.mul_unsigned_wide(R::V1);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.pop_reg(R::V0);
+    a.push_reg(R::V0);
+    a.push_reg(R::V1);
+    a.mov_imm64(R::V1, g.assumptions.alloc_rate);
+    a.mul_unsigned_wide(R::V1);
+    a.pop_reg(R::V1);
+    // R * interval beyond 64 bits exceeds any allocated bytes * 10^9.
+    let fits = a.create_text_label();
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, fits);
+    a.mov_imm64(R::V0, u64::MAX);
+    a.bind_text_label(fits);
+    a.pop_reg(interval);
+    a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     bump(a, VIOLATIONS, R::V1);
     a.load_ptr_disp32(R::V1, R::V3, d(EXHAUSTION));
