@@ -1,6 +1,7 @@
 //! The third collector thread: page claims beside the Cheney scan.
 //!
-//! Hosts with at least four CPUs start a third collector thread next to
+//! Linux and Windows hosts with at least four CPUs (the process's
+//! affinity mask) start a third collector thread next to
 //! the primary worker and the reclamation worker. It only claims ranges
 //! of a relocation phase's scan (`page_help.rs`, its own slot), as the
 //! other two do between their jobs: to-space pages of either chain and
@@ -70,7 +71,7 @@ pub(super) fn emit<E: PortableAsm>(
     );
     a.pop_reg(R::V6);
     lea_rt(a, R::V7, RT_WORK_SEQ);
-    a.call_label(w.hooks.park);
+    a.call_label(w.hooks.park_scanners.map_or(w.hooks.park, |park| park[i]));
     load_runtime(a, runtime);
     a.jmp_label(top);
 }

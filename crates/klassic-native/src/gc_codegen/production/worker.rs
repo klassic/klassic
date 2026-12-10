@@ -49,6 +49,9 @@ pub(crate) struct WorkerHooks<T> {
     /// also answers 0 on a host with fewer than four CPUs. Backends
     /// without them run two collector threads.
     pub spawn_scanners: Option<[T; super::scanner::MAX]>,
+    /// Each scanner's park, with `park`'s contract, on backends whose
+    /// park keeps per-thread state; `None` parks every scanner on `park`.
+    pub park_scanners: Option<[T; super::scanner::MAX]>,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,

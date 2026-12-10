@@ -40561,9 +40561,12 @@ impl NativeCodeGenerator {
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 spawn_reclaimer: self.asm.create_text_label(),
-                // Scanner threads on Linux only; they park on the shared
-                // futex like the primary worker.
-                spawn_scanners: (!self.is_windows)
+                // Scanner threads park on the work sequence: on Linux on
+                // the primary worker's futex, on Windows each in its own
+                // `WaitOnAddress` park (`emit_generational_windows_scanner_park`).
+                spawn_scanners: Some(std::array::from_fn(|_| self.asm.create_text_label())),
+                park_scanners: self
+                    .is_windows
                     .then(|| std::array::from_fn(|_| self.asm.create_text_label())),
                 park,
                 park_reclaimer: if self.is_windows {
@@ -40671,6 +40674,23 @@ impl NativeCodeGenerator {
             if self.is_windows {
                 for (spawn, entry) in entries {
                     self.emit_generational_windows_worker_spawn(spawn, entry);
+                }
+                for (i, spawn) in hooks.spawn_scanners.into_iter().flatten().enumerate() {
+                    if i >= self.gc_geometry.scanners {
+                        self.asm.bind_text_label(spawn);
+                        self.asm.mov_imm64(Reg::Rax, 0);
+                        self.asm.ret();
+                        continue;
+                    }
+                    let inner = self.asm.create_text_label();
+                    self.emit_generational_windows_cpu_gate(spawn, inner, 4);
+                    self.emit_generational_windows_worker_spawn(
+                        inner,
+                        runtime.labels.scanner_entry(i).unwrap(),
+                    );
+                }
+                for park in hooks.park_scanners.into_iter().flatten() {
+                    self.emit_generational_windows_scanner_park(park);
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
@@ -40814,6 +40834,75 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(failed);
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.bind_text_label(done);
+        self.emit_win_shim_epilogue();
+    }
+
+    /// `gate`: continue at `spawn` when the process may run on at least
+    /// `cpus` CPUs (`GetProcessAffinityMask`), else answer rax = 0, as
+    /// `emit_generational_linux_cpu_gate` does with `sched_getaffinity`.
+    fn emit_generational_windows_cpu_gate(&mut self, gate: TextLabel, spawn: TextLabel, cpus: i32) {
+        let bit = self.asm.create_text_label();
+        let counted = self.asm.create_text_label();
+        let few = self.asm.create_text_label();
+        self.asm.bind_text_label(gate);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        // Shadow space plus the two output masks.
+        self.emit_win_shim_align_stack(0x30);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rcx, u64::MAX); // GetCurrentProcess()
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsp);
+        self.asm.add_reg_imm32(Reg::Rdx, 0x20); // lpProcessAffinityMask
+        self.asm.mov_reg_reg(Reg::R8, Reg::Rsp);
+        self.asm.add_reg_imm32(Reg::R8, 0x28); // lpSystemAffinityMask
+        self.asm.call_import(ImportSymbol::GetProcessAffinityMask);
+        // A failed call counts no CPUs.
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
+        self.asm.jcc_label(Condition::Equal, counted);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rsp, 0x20);
+        self.asm.bind_text_label(bit);
+        self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
+        self.asm.jcc_label(Condition::Equal, counted);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdx);
+        self.asm.sub_reg_imm8(Reg::Rcx, 1);
+        self.asm.and_reg_reg(Reg::Rdx, Reg::Rcx);
+        self.asm.add_reg_imm32(Reg::Rax, 1);
+        self.asm.jmp_label(bit);
+        self.asm.bind_text_label(counted);
+        self.emit_win_shim_restore_registers();
+        self.asm.leave();
+        self.asm.cmp_reg_imm32(Reg::Rax, cpus);
+        self.asm.jcc_label(Condition::Below, few);
+        self.asm.jmp_label(spawn);
+        self.asm.bind_text_label(few);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.ret();
+    }
+
+    /// A scanner's park (rdi = u32 address, rsi = expected): sleep while
+    /// the word is unchanged, through `WaitOnAddress` with a millisecond
+    /// timeout. Nothing wakes it (`worker::request_work` makes no system
+    /// call); unlike the primary worker's park it never spins, so an idle
+    /// scanner leaves its CPU to the mutators, and a late scanner only
+    /// claims less of a phase.
+    fn emit_generational_windows_scanner_park(&mut self, park: TextLabel) {
+        const WAIT_MILLISECONDS: u64 = 1;
+        self.asm.bind_text_label(park);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi); // Address
+        // CompareAddress = the saved copy of rsi (rbp - 32): its low
+        // four bytes are the expected u32.
+        self.asm.lea_reg_rbp_neg_disp32(Reg::Rdx, 32);
+        self.asm.mov_imm64(Reg::R8, 4);
+        self.asm.mov_imm64(Reg::R9, WAIT_MILLISECONDS);
+        self.emit_win_shim_align_stack(0x20);
+        self.asm.call_import(ImportSymbol::WaitOnAddress);
         self.emit_win_shim_epilogue();
     }
 
@@ -45740,12 +45829,13 @@ enum ImportSymbol {
     TlsGetValue,
     CreateEventA,
     SetEvent,
+    GetProcessAffinityMask,
     WaitOnAddress,
     WakeByAddressAll,
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 39] = [
+    const ALL: [ImportSymbol; 40] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -45783,6 +45873,7 @@ impl ImportSymbol {
         ImportSymbol::TlsGetValue,
         ImportSymbol::CreateEventA,
         ImportSymbol::SetEvent,
+        ImportSymbol::GetProcessAffinityMask,
         ImportSymbol::WaitOnAddress,
         ImportSymbol::WakeByAddressAll,
     ];
@@ -45827,6 +45918,7 @@ impl ImportSymbol {
             ImportSymbol::TlsGetValue => "TlsGetValue",
             ImportSymbol::CreateEventA => "CreateEventA",
             ImportSymbol::SetEvent => "SetEvent",
+            ImportSymbol::GetProcessAffinityMask => "GetProcessAffinityMask",
             ImportSymbol::WaitOnAddress => "WaitOnAddress",
             ImportSymbol::WakeByAddressAll => "WakeByAddressAll",
         }

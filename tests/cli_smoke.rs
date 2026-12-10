@@ -26921,6 +26921,7 @@ fn build_target_windows_x86_64_emits_pe() {
             "TlsGetValue",
             "CreateEventA",
             "SetEvent",
+            "GetProcessAffinityMask",
         ]
     );
     // The second descriptor imports the address wait of the collector

@@ -69,6 +69,7 @@ impl Emitter {
             spawn: asm.new_label(),
             spawn_reclaimer: asm.new_label(),
             spawn_scanners: None,
+            park_scanners: None,
             park,
             park_reclaimer: park,
             relax: asm.new_label(),

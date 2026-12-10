@@ -246,6 +246,23 @@ fn heap_bound_combinations_are_build_errors() {
     }
 }
 
+/// Direct ELF and PE start the first scanner on a host the process may
+/// run on four or more CPUs of (`sched_getaffinity`,
+/// `GetProcessAffinityMask`), and none below that.
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+#[test]
+fn the_first_scanner_starts_on_hosts_with_four_cpus() {
+    const OUTPUT: &str = "98317890\nidle\n";
+    let stats = run_stats("workers_four", &["--gc-workers=4"], CHURN_THEN_IDLE, OUTPUT);
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let expected = u64::from(cpus >= 4);
+    assert_eq!(stats["scanner_started"], expected, "{cpus} CPUs: {stats:?}");
+    assert_eq!(stats["reclaim_worker_started"], 1, "{stats:?}");
+}
+
 #[test]
 fn gc_workers_limits_the_collector_threads() {
     const OUTPUT: &str = "98317890\nidle\n";
