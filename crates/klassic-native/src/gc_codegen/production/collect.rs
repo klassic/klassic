@@ -66,6 +66,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.worker.is_some() {
         super::director::exhausted(a, &l.geo);
     }
+    let resume = a.create_text_label();
+    let stalled = a.create_text_label();
+    a.bind_text_label(stalled);
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
     if l.worker.is_some() {
@@ -91,7 +94,18 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // collection that reaches here some other way.
     a.call_label(l.finish);
     a.call_label(l.reclaim_all);
-    // Every SATB buffer is published: the Young lane's cut is decided here.
+    // Every SATB buffer is published: the mark-end check returns to
+    // concurrent marking if they gave the Young lane work, else the
+    // lane's cut is decided here.
+    let flip = a.create_text_label();
+    super::young_lane::mark_end_check(a, l, resume);
+    a.jmp_label(flip);
+    a.bind_text_label(resume);
+    super::worker::unlock(a, l);
+    super::threads::start(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+    a.jmp_label(stalled);
+    a.bind_text_label(flip);
     super::young_lane::at_flip(a, l);
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.

@@ -137,6 +137,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("young_marks_completed", super::young_lane::COMPLETED),
         ("young_marks_abandoned", super::young_lane::ABANDONED),
         ("young_marked", super::young_lane::MARKED),
+        ("young_mark_returns", super::young_lane::RETURNS),
         ("mark_drains", RT_MARK_DRAINS),
         ("unmarked_copied", RT_UNMARKED),
         ("remset_dropped", RT_REMSET_DROPPED),

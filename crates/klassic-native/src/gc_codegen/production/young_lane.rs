@@ -62,6 +62,12 @@ pub(super) const STARTED: usize = offset_of!(Runtime, young_marks_started);
 pub(super) const COMPLETED: usize = offset_of!(Runtime, young_marks_completed);
 pub(super) const ABANDONED: usize = offset_of!(Runtime, young_marks_abandoned);
 pub(super) const MARKED: usize = offset_of!(Runtime, young_marked);
+/// Flip stops that found the lane's work unfinished and returned to
+/// concurrent marking (`mark_end_check`), in all and for the coming flip.
+pub(super) const RETURNS: usize = offset_of!(Runtime, young_mark_returns);
+const RETURNS_NOW: usize = offset_of!(Runtime, young_mark_returns_now);
+/// Returns to concurrent marking one flip may make before it abandons.
+const MAX_RETURNS: i32 = 2;
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
 /// `lit_mark` value that sends the literal cells to the Young lane.
 pub(super) const LITERALS_TO_YOUNG: u64 = 2;
@@ -209,23 +215,7 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    for field in [
-        YOUNG.roots_pending,
-        YOUNG.count,
-        YOUNG.young_stack_len,
-        YOUNG.old_stack_len,
-    ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, abandon);
-    }
-    let (cursor, end) = YOUNG
-        .remset_roots
-        .expect("the Young lane has remembered roots");
-    a.load_ptr_disp32(R::V0, R::V3, d(cursor));
-    a.load_ptr_disp32(R::V1, R::V3, d(end));
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, abandon);
+    if_work_left(a, abandon);
     store_rt_imm(a, YOUNG.active, 0);
     store_rt_imm(a, YOUNG.done, 0);
     store_rt_imm(a, YOUNG.valid, 1);
@@ -234,6 +224,66 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(abandon);
     abandon_active(a);
     a.bind_text_label(done);
+}
+
+/// Jump to `target` while an active lane has work left: pending roots,
+/// work-stack entries, a helper's count, or remembered roots not yet
+/// scanned. Clobbers V0, V1.
+fn if_work_left<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    for field in [
+        YOUNG.roots_pending,
+        YOUNG.count,
+        YOUNG.young_stack_len,
+        YOUNG.old_stack_len,
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, target);
+    }
+    let (cursor, end) = YOUNG
+        .remset_roots
+        .expect("the Young lane has remembered roots");
+    a.load_ptr_disp32(R::V0, R::V3, d(cursor));
+    a.load_ptr_disp32(R::V1, R::V3, d(end));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, target);
+    a.bind_text_label(done);
+}
+
+/// In the flip's stop, before `at_flip` (lock held, mutators stopped,
+/// every SATB buffer published): the mark-end check. When the buffers
+/// the stop published gave the lane new work, return to concurrent
+/// marking instead of abandoning the cut: jump to `resume`, whose code
+/// releases the stop and runs the stall again, which drains the lane in
+/// time-bounded steps while the mutators run. At most `MAX_RETURNS` times
+/// per flip; after that `at_flip` abandons the lane as before. Falls
+/// through to the flip. Clobbers V0, V1.
+pub(super) fn mark_end_check<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    resume: E::TextLabel,
+) {
+    if l.worker.is_none() {
+        return;
+    }
+    let flip = a.create_text_label();
+    let work = a.create_text_label();
+    if_work_left(a, work);
+    a.jmp_label(flip);
+    a.bind_text_label(work);
+    a.load_ptr_disp32(R::V0, R::V3, d(RETURNS_NOW));
+    a.cmp_reg_imm32(R::V0, MAX_RETURNS);
+    a.jcc_label(C::AboveOrEqual, flip);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(RETURNS_NOW), R::V0);
+    bump(a, RETURNS, R::V0);
+    a.jmp_label(resume);
+    a.bind_text_label(flip);
+    store_rt_imm(a, RETURNS_NOW, 0);
 }
 
 /// Give up an active lane (lock held, mutators stopped): its marks are
