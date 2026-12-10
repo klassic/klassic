@@ -614,10 +614,6 @@ fn run_built_with(
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn leased_young_payload_delays_page_retirement() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::gc_codegen::production::test_support::{emit_collection, emit_payload_lease_probe};
@@ -657,10 +653,6 @@ fn leased_young_payload_delays_page_retirement() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_reclaimed_young_page_is_zeroed_when_it_is_bound_again() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::gc_codegen::production::test_support::emit_collection;

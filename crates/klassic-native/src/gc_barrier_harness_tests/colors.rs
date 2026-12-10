@@ -17,10 +17,6 @@ const FIELDS: [&str; 3] = ["initial", "young_started", "old_started"];
 /// the relocation's new remap color keeps both mark parities. A second
 /// Young start flips only the Young parity back.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn mark_colors_alternate_per_lane_cycle() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

@@ -3386,3 +3386,5 @@ With page claimers the primary Cheney scan checks its budget, claims the object 
 Old-range page_help claims take no lock either: a claimer walks the ready objects at the shared Old scan frontier and moves it past them by CAS, and with claimers the primary scans a promoted Old object through its own cursor (`old_scan_cursor`) after moving the shared frontier past it by CAS. No claim takes the collector lock now.
 
 The Old mark bound test (`old_mark_bound.rs`, `docs/gc/repro/mark-young-overlap.kl`) now runs on every direct target, not only Linux x86-64.
+
+The machine-code GC harness now runs every test on Windows x86-64 (PE) as on Linux, except `frame_roots_use_the_main_mutators_tls_record`, which reads the FS base with `arch_prctl`.

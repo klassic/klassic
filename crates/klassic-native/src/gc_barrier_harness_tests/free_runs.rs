@@ -83,10 +83,6 @@ fn mark_and_age(h: &mut H) {
 /// the Old Cheney cursor. Their children are copied in the same phase and
 /// stay Young: the phase's hole list must forward and remember them.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_record_and_a_list_promoted_into_a_free_run_keep_their_young_referents() {
     const LARGE: u64 = HEAP_PAGE_BYTES * 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -140,10 +136,6 @@ fn a_record_and_a_list_promoted_into_a_free_run_keep_their_young_referents() {
 /// register Young children. A later mark must not offer either extent
 /// again while the objects live.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_large_record_and_list_reuse_exact_extents_and_remember_their_fields() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -207,10 +199,6 @@ fn a_large_record_and_list_reuse_exact_extents_and_remember_their_fields() {
 /// A dead large record found in an exact extent is not offered again:
 /// its slots may still be remembered, so only RawBytes become extents.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_dead_large_record_in_a_reused_extent_is_not_offered_again() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -243,10 +231,6 @@ fn a_dead_large_record_in_a_reused_extent_is_not_offered_again() {
 /// page-aligned core the pool offers, so a later allocation reuses its
 /// pages without a full collection.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_dead_large_record_alone_becomes_a_reusable_run() {
     const GUARD_BYTES: u64 = HEAP_PAGE_BYTES + HEAP_PAGE_BYTES / 2;
     const RECORD_BYTES: u64 = HEAP_PAGE_BYTES * 4;

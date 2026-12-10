@@ -64,10 +64,6 @@ fn remembered(word: i64) -> u64 {
 /// recorded) and leaves the slot uncertified. Values stored by hits stay
 /// alive through the remembered set across the flips.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_certified_slot_skips_reregistration_until_the_next_flip() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -186,10 +182,6 @@ fn a_certified_slot_skips_reregistration_until_the_next_flip() {
 /// `field_store` runs SATB. Once the Old lane finishes, the slot (certified
 /// again by the marking-time store, same epoch) hits again.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn marking_sends_every_store_to_the_slow_path() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -313,10 +305,6 @@ fn assert_race(o: &Observed, stores: i64, hold_marks: bool) {
 /// referent would be freed) and an Old referent must miss (verify checks
 /// each hit).
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_only_old_to_young_reference_races_promotion_and_the_remset_flip() {
     const ROUNDS: u64 = 800;
     const RESTORES: u64 = 4;
@@ -353,10 +341,6 @@ fn an_only_old_to_young_reference_races_promotion_and_the_remset_flip() {
 /// must win or be re-decided, never be overwritten by a stale heal, and
 /// the slot must stay remembered.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn self_heal_races_a_real_update_of_the_same_slot() {
     const ROUNDS: u64 = 1500;
 

@@ -17,10 +17,6 @@ const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {
     use crate::gc_codegen::production::test_support::emit_object_identity;
     use crate::portable_asm::Reg as R;
@@ -99,10 +95,6 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_dead_old_extent_can_supply_three_smaller_allocations() {
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
     // The middle object's 32-byte header straddles a page boundary.
@@ -181,10 +173,6 @@ fn a_dead_old_extent_can_supply_three_smaller_allocations() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
     // The right header begins 16 bytes before a page boundary.
@@ -271,10 +259,6 @@ fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
     use crate::gc_codegen::production::test_support::emit_object_identity;
 
@@ -380,10 +364,6 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
     const DEAD: u64 = HEAP_PAGE_BYTES * 4;
     const LIVE: u64 = HEAP_PAGE_BYTES * 2;
@@ -424,10 +404,6 @@ fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
     const MIB: u64 = 1024 * 1024;
     const LATE_HOLDER: u32 = 4;
@@ -509,10 +485,6 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;
@@ -552,10 +524,6 @@ fn old_reuse_discards_a_newly_prepared_extent_again() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
     const DEAD_HANDLE: u32 = 4;
     const LIVE_HANDLE: u32 = 5;
@@ -626,10 +594,6 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -670,10 +634,6 @@ fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
 /// The Old lane leaves Young unmarked, and reusing a Young half does not
 /// disturb its Old marks. A survivor promoted while it traces is black.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_old_trace_keeps_its_marks_across_young_half_reuse() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -710,10 +670,6 @@ fn an_old_trace_keeps_its_marks_across_young_half_reuse() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -761,10 +717,6 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
     use crate::portable_asm::Reg as R;
 
@@ -897,10 +849,6 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     use crate::gc_codegen::production::test_support::{
         emit_object_identity, emit_old_copy_lease_probe,
@@ -1223,10 +1171,6 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_full_satb_buffer_publishes_without_losing_referents() {
     use crate::gc_codegen::production::test_support::SATB_CAPACITY;
     const FIELDS: u32 = SATB_CAPACITY + 4;
@@ -1256,10 +1200,6 @@ fn a_full_satb_buffer_publishes_without_losing_referents() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1279,10 +1219,6 @@ fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_unfinished_old_mark_survives_a_young_collection() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1318,10 +1254,6 @@ fn an_unfinished_old_mark_survives_a_young_collection() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
     fn probe(g: &mut NativeCodeGenerator, field: u64) {
         let mut h = H::begin(g);
@@ -1385,10 +1317,6 @@ fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
 /// The Old lane ignores a Young root, so either slice order traces the Old
 /// holder and no order marks the Young child.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_old_lane_queues_no_young_holder_in_either_slice_order() {
     const YOUNG_HOLDER: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, assist: u64) {
@@ -1438,10 +1366,6 @@ fn the_old_lane_queues_no_young_holder_in_either_slice_order() {
 /// read their fields before the flip, and nothing will trace them later.
 /// The partial Old record A keeps the trace active across both flips.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_promotion_during_an_old_trace_is_born_black() {
     const Y: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -1485,10 +1409,6 @@ fn a_promotion_during_an_old_trace_is_born_black() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1531,10 +1451,6 @@ fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
     const OTHER_YOUNG: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -1610,10 +1526,6 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1646,10 +1558,6 @@ fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_mark_quantum_can_resume_inside_a_large_object() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1673,10 +1581,6 @@ fn a_mark_quantum_can_resume_inside_a_large_object() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_second_mark_worker_resumes_its_cursor_across_young_flips() {
     fn probe(g: &mut NativeCodeGenerator, primary_takes_over: u64) {
         let mut h = H::begin(g);
@@ -1723,10 +1627,6 @@ fn the_second_mark_worker_resumes_its_cursor_across_young_flips() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -1796,10 +1696,6 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn satb_prebarrier_marks_the_overwritten_referent() {
     let o = run(overwrite_while_marking, 0, false);
     assert_eq!(o.get("mark_active"), 1, "{}", o.text());
@@ -1829,10 +1725,6 @@ fn satb_prebarrier_marks_the_overwritten_referent() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn without_the_prebarrier_the_same_overwrite_loses_the_object() {
     // Negative control: identical program, but the store bypasses
     // `field_store`. B is live (a post-snapshot root holds it) yet the mark
@@ -1888,10 +1780,6 @@ fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
     let o = run(overwrites_that_do_not_mark, 0, false);
     assert_eq!(o.get("b_marked_without_cycle"), 0, "{}", o.text());
@@ -1926,10 +1814,6 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
 /// new root and drops Y, so Y dies at the flip: only the from-space walk
 /// of Y still offers O.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
     use crate::portable_asm::Reg as R;
     const O: u32 = 4;

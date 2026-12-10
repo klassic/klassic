@@ -21,10 +21,6 @@ const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn relocation_resumes_inside_a_large_object() {
     fn probe(g: &mut NativeCodeGenerator, mode: u64) {
         let mut h = H::begin(g);
@@ -71,10 +67,6 @@ fn relocation_resumes_inside_a_large_object() {
 /// once the survivors of age one alone (a phase shift, set directly)
 /// would fill the to-space reserve, the next flip promotes from age one.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn tenuring_age_follows_survival_rate() {
     fn probe(g: &mut NativeCodeGenerator, shift: u64) {
         let mut h = H::begin(g);
@@ -128,10 +120,6 @@ fn tenuring_age_follows_survival_rate() {
 /// Step 5.2: a phase opens predicted late when the average phase outlasts
 /// the average time to exhaustion, and the prediction ends with the phase.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_director_predicts_a_phase_late_when_phases_outlast_exhaustion() {
     fn probe(g: &mut NativeCodeGenerator, late: u64) {
         let mut h = H::begin(g);
@@ -162,10 +150,6 @@ fn the_director_predicts_a_phase_late_when_phases_outlast_exhaustion() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn helpers_scale_with_backlog_and_park_when_idle() {
     // The scanners past the first claim only while the director is
     // engaged: two phases in a row predicted late engage it, and a phase
@@ -306,10 +290,6 @@ fn the_weak_table_grows_by_chunks_and_reports_full_at_its_bound() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn admission_control_reports_live_set_beyond_the_bound() {
     use crate::gc_codegen::production::HeapGeometry;
 
@@ -436,10 +416,6 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn mutator_scan_waits_for_a_resolved_promotion() {
     fn probe(g: &mut NativeCodeGenerator, descriptor_written: u64) {
         let mut h = H::begin(g);
@@ -453,10 +429,7 @@ fn mutator_scan_waits_for_a_resolved_promotion() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
+#[cfg_attr(windows, ignore = "reads the FS base with arch_prctl (Linux)")]
 fn frame_roots_use_the_main_mutators_tls_record() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -527,10 +500,6 @@ fn relocate_a_root(g: &mut NativeCodeGenerator, arg: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_relocation_pause_leaves_frame_roots_to_the_load_barrier() {
     let o = run(relocate_a_root, 0, false);
     assert_eq!(o.get("phase_open_after_pause"), 1, "{}", o.text());
@@ -547,10 +516,6 @@ fn the_relocation_pause_leaves_frame_roots_to_the_load_barrier() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_relocation_scan_moves_a_root_the_mutator_never_reads() {
     let o = run(relocate_a_root, 1, false);
     assert_eq!(o.get("cell_is_stale_after_pause"), 1, "{}", o.text());
@@ -600,10 +565,6 @@ fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     let o = run(lose_roots_while_marking, 0, false);
     // Mark start is constant work: no root is marked in the pause.
@@ -619,10 +580,6 @@ fn a_root_cell_that_loses_a_reference_before_the_marker_visits_it_marks_it() {
     assert_eq!(o.get("marked_after_late_store"), 3, "{}", o.text());
 }
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn barriers_reject_interiors_and_retired_payloads() {
     use crate::gc_codegen::production::test_support::emit_collection;
     use crate::portable_asm::{PortableAsm, Reg as R};
@@ -664,10 +621,6 @@ fn barriers_reject_interiors_and_retired_payloads() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_large_allocation_retries_after_the_full_relocation_closes() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -691,10 +644,6 @@ fn a_large_allocation_retries_after_the_full_relocation_closes() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn young_promotion_reserve_excludes_unused_page_tails() {
     use crate::gc_abi::ObjectHeader;
     use crate::gc_codegen::production::test_support::emit_collection;
@@ -732,10 +681,6 @@ fn young_promotion_reserve_excludes_unused_page_tails() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn canceled_old_copy_protects_both_pages_of_a_split_header() {
     use crate::gc_codegen::production::test_support::{
         emit_canceled_old_header, emit_old_header_tag,
@@ -756,10 +701,6 @@ fn canceled_old_copy_protects_both_pages_of_a_split_header() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn remembered_field_colors_follow_the_young_epoch() {
     use crate::gc_abi::REMEMBERED_MASK;
     use crate::gc_codegen::production::test_support::emit_collection;
@@ -794,10 +735,6 @@ fn remembered_field_colors_follow_the_young_epoch() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
     use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};
@@ -864,10 +801,6 @@ fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
     use crate::gc_codegen::production::test_support::emit_collection;
     use crate::portable_asm::{PortableAsm, Reg as R};
@@ -907,10 +840,6 @@ fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::portable_asm::{PortableAsm, Reg as R};
@@ -934,10 +863,6 @@ fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn heap_verification_rejects_corrupt_young_and_old_headers() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
     use crate::portable_asm::{PortableAsm, Reg as R};
@@ -976,10 +901,6 @@ fn heap_verification_rejects_corrupt_young_and_old_headers() {
 /// like a mutator's cells: no stop walks it. A freed handle reads as null,
 /// also after later collections, and its cell is reused first.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_handle_keeps_its_referent_across_relocation() {
     use crate::portable_asm::Reg as R;
     const HANDLE: u32 = 20;
@@ -1095,10 +1016,6 @@ fn a_handle_keeps_its_referent_across_relocation() {
 /// reads the relocated record, and a handle freed in the second chunk is
 /// reused first.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn the_handle_table_grows_into_mapped_chunks() {
     use crate::portable_asm::{Condition as C, Reg as R};
     const LAST: u32 = 20;

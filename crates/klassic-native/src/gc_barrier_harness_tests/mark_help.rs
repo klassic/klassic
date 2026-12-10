@@ -23,10 +23,6 @@ fn finished(h: &mut H<'_>, name: &str) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn termination_waits_for_the_helpers_inflight_batch() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

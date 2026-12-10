@@ -112,10 +112,6 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn three_old_pages_move_in_one_phase_and_are_reused() {
     for discard in [false, true] {
         let output = super::observe(super::run_configured(probe, 0, false, true, discard));
@@ -285,10 +281,6 @@ fn pinned_probe(g: &mut NativeCodeGenerator, full_after_unpin: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_pinned_page_is_not_selected_and_is_released_on_every_exit() {
     for full_after_unpin in [0, 1] {
         check_pinned(full_after_unpin);

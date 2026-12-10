@@ -64,10 +64,6 @@ fn only_the_slot_keeps(h: &mut H, field: u32, name: &str) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_stale_batch_is_rerecorded_at_the_current_epoch() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -107,10 +103,6 @@ fn a_stale_batch_is_rerecorded_at_the_current_epoch() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_stale_batch_drops_slots_overwritten_with_old_or_null() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -148,10 +140,6 @@ fn a_stale_batch_drops_slots_overwritten_with_old_or_null() {
 /// are dropped unread, and the collection itself registered the moved
 /// slot, which keeps Y alive.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_stale_batch_from_before_an_old_move_is_dropped_unread() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -210,10 +198,6 @@ fn racing_rerecord(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows harness covers identity and weak growth first"
-)]
 fn a_stale_batch_is_rerecorded_while_the_worker_scans_the_same_slots() {
     let o = observe(run_output(racing_rerecord, 0, true, true));
     for field in [0, 7] {
