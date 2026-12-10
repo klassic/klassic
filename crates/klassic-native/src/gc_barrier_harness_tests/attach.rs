@@ -153,6 +153,10 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_foreign_thread_attaches_allocates_and_detaches() {
     let output = super::run_with_mutators(probe, 0);
     let text = output.text();

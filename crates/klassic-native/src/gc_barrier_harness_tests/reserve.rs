@@ -97,6 +97,10 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
     let g = HeapGeometry::default();
     for discard in [false, true] {
@@ -157,6 +161,10 @@ fn remembered_overflow(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_full_remembered_set_is_an_honest_metadata_oom() {
     let output = super::run_configured(remembered_overflow, 0, false, false, false);
     let stdout = String::from_utf8_lossy(&output.stdout);

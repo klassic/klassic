@@ -24,6 +24,10 @@ fn young(h: &mut H, slot: u32, magic: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_slot() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     const FIELD: u32 = (HEAP_PAGE_BYTES / 8) as u32;
@@ -65,6 +69,10 @@ fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_sl
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
     const DELAYED: u32 = 6;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -118,6 +126,10 @@ fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -140,6 +152,10 @@ fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -181,6 +197,10 @@ fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
 /// published entry carries the epoch of the set it is in. An entry that
 /// does not is corruption, and the scan fails before using its slot.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_corrupted_published_entry_fails_before_use() {
     use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
 
@@ -204,6 +224,10 @@ fn a_corrupted_published_entry_fails_before_use() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_full_mutator_buffer_publishes_without_losing_slots() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -268,6 +292,10 @@ fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn only_old_to_young_stores_register_and_a_slot_registers_once() {
     let o = run(registration, 0, false);
     assert_eq!(o.get("x_old"), 1, "{}", o.text());
@@ -349,6 +377,10 @@ fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn entries_flip_survive_while_young_and_are_dropped_when_old_or_dead() {
     let o = run(lifecycle, 0, false);
     // X.f0 and the nulled X.f1 are both registered going in.
@@ -409,6 +441,10 @@ fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn an_old_mark_does_not_drop_the_entry_of_a_dead_holder() {
     let o = run(dead_holder, 0, false);
     assert_eq!(o.get("len_before"), 1, "{}", o.text());
@@ -464,6 +500,10 @@ fn full_collection(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot() {
     let o = run(full_collection, 0, false);
     assert_eq!(o.get("x_old_before"), 1, "{}", o.text());
@@ -484,6 +524,10 @@ fn a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_full_collection_heals_edges_in_both_directions() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -551,6 +595,10 @@ fn racing_stores(g: &mut NativeCodeGenerator, _arg: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn stores_racing_with_the_worker_keep_the_sets_bounded_and_the_values_alive() {
     let o = run(racing_stores, 0, true);
     assert_eq!(o.get("a_magic"), MAGIC_A as i64, "{}", o.text());

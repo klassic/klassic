@@ -23,6 +23,10 @@ const MAGIC: u64 = 0x5eed;
 /// unmarked, and its cut is validated by the next flip and consumed by the
 /// relocation: no copied Young object is unmarked and no entry is dropped.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn young_lane_marks_through_remembered_slots() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
@@ -105,6 +109,10 @@ fn young_lane_marks_through_remembered_slots() {
 /// touches the other's stacks or counters. The flip validates the Young
 /// lane and the Old trace continues across it.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn young_lane_runs_while_an_old_mark_is_active() {
     const P: u32 = 7;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -204,6 +212,10 @@ fn overwrite_young_while_both_lanes_trace(g: &mut NativeCodeGenerator, arg: u64)
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn an_overwritten_young_reference_reaches_only_the_young_lane() {
     let o = run(overwrite_young_while_both_lanes_trace, 0, false);
     let text = o.text();
@@ -223,6 +235,10 @@ fn an_overwritten_young_reference_reaches_only_the_young_lane() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn without_the_prebarrier_the_young_lane_loses_an_overwritten_referent() {
     let o = run(overwrite_young_while_both_lanes_trace, 1, false);
     let text = o.text();
@@ -239,6 +255,10 @@ fn without_the_prebarrier_the_young_lane_loses_an_overwritten_referent() {
 /// record is still buffered when the Young lane finishes at the flip: the
 /// flush routes it to the Old lane, which marks B once drained.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn an_overwritten_old_reference_survives_a_young_lane_finish() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

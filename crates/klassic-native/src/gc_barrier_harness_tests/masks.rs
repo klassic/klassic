@@ -60,6 +60,10 @@ pub(super) fn assert_masks(output: &Observed, name: &str) -> (u64, u64) {
 /// checks them. A word stored with the current colors tests zero, the word
 /// from before the flip has a stale remap color.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn bad_masks_follow_each_color_change() {
     const STAGES: [&str; 7] = [
         "initial", "young", "both", "finished", "flip", "closed", "young2",
@@ -159,6 +163,10 @@ fn bad_masks_follow_each_color_change() {
 /// color with a CAS (offset, mark and remembered bits unchanged), so the
 /// next load hits. A second load does not recolor again.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn settled_slow_load_recolors_a_stale_remap_word() {
     const B: u32 = 2;
 

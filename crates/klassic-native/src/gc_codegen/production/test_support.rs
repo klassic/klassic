@@ -10,7 +10,10 @@ use super::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
 pub(crate) use super::masks::{BadMask, expected as expected_masks, load_bad_mask};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
 pub(crate) use super::reclaim::emit_payload_lease_probe;
 /// Entries of a mutator's private SATB buffer.
 pub(crate) const SATB_CAPACITY: u32 = super::threads::SATB_CAPACITY as u32;

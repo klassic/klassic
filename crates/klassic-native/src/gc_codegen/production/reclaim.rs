@@ -744,7 +744,11 @@ fn claim_payload<E: PortableAsm>(a: &mut E, index: usize, clear: E::TextLabel) {
 /// Drive the real primary step while a synthetic helper holds the last
 /// TLAB page's payload lease. The harness inspects the outstanding payload
 /// before it calls the release half of this probe.
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
 pub(crate) fn emit_payload_lease_probe<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,

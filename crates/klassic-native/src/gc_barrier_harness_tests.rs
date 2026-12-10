@@ -21,6 +21,7 @@ use crate::{
     TextLabel, write_executable_for_target,
 };
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
@@ -560,7 +561,12 @@ fn run_built_with(
     geometry: crate::gc_codegen::production::HeapGeometry,
     mutators: bool,
 ) -> std::process::Output {
+    // The same runtime runs on both x86-64 hosts: Linux writes an ELF and
+    // Windows a PE whose OS calls go through the import table.
+    #[cfg(target_os = "linux")]
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
+    #[cfg(windows)]
+    let target = NativeTargetContext::for_target(NativeTarget::WindowsX86_64);
     let source = SourceFile::new("<gc-harness>", "1");
     let expr =
         klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
@@ -581,8 +587,13 @@ fn run_built_with(
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir().join(format!("klassic-harness-{}-{nanos}", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "klassic-harness-{}-{nanos}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
     std::fs::write(&path, bytes).expect("write harness executable");
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let output = (0..50)
         .find_map(|attempt| match Command::new(&path).output() {
@@ -603,6 +614,10 @@ fn run_built_with(
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn leased_young_payload_delays_page_retirement() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::gc_codegen::production::test_support::{emit_collection, emit_payload_lease_probe};
@@ -642,6 +657,10 @@ fn leased_young_payload_delays_page_retirement() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_reclaimed_young_page_is_zeroed_when_it_is_bound_again() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::gc_codegen::production::test_support::emit_collection;

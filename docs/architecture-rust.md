@@ -3368,3 +3368,5 @@ The strong-handle table now grows: each further 1024 handles get their own pseud
 Old and Young mark starts now check the collector lock word before stopping the world: when the lock is held or queued for, `try_lock` inside the stop would fail anyway, so the allocation retries later without a stop. On Apple Silicon a deep recursion kept the worker's lock busy and the futile stop-and-release ran some 18,000 times per run, which made the maximum pause grow with stack depth.
 
 The Apple Silicon heap-string writer pins an Old string and writes it straight from the heap, as the x86-64 writer does, releasing the pin on every exit of its loop; Young strings still go through the native stack buffer. The pinned-write test now runs on Linux, Windows and macOS.
+
+The GC machine-code harness now also builds a PE and runs on the Windows x86-64 host: the identity test (Young relocation, promotion, full collection) and the weak-table growth test execute there, while the remaining harness tests are compiled on Windows and marked ignored until they are brought over.

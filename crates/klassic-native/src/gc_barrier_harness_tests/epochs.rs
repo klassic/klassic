@@ -29,6 +29,10 @@ fn collect(h: &mut H) {
 /// reference to a fresh Young record CHILD, so the previous remembered set
 /// holds a slot inside the moving page.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() {
     const HOLDER: u32 = 4;
     const DEAD_HOLDER: u32 = 5;
@@ -127,6 +131,10 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
 /// and the liveness tag restart after clearing their tables, and the
 /// relocation scan's frontiers are cleared.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn colors_and_epochs_survive_wrap_harness() {
     const X: u32 = 0;
     const Y: u32 = 1;
@@ -202,6 +210,10 @@ fn colors_and_epochs_survive_wrap_harness() {
 /// words whose tag is not the new epoch, keeps current ones, and the wrap
 /// only restarts the epoch at 1.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn advancing_a_mark_epoch_sweeps_stale_bitmap_words() {
     const OLD_SPACE: usize = 2;
     const TOP: u64 = u32::MAX as u64;
@@ -251,6 +263,10 @@ fn advancing_a_mark_epoch_sweeps_stale_bitmap_words() {
 /// whose holder page has moved on, so the incarnation's wrap needs no
 /// pass over the rows (`epoch_wrap::sweep_inbound`).
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn advancing_a_holder_incarnation_sweeps_stale_inbound_entries() {
     const HOLDER: u64 = 3;
     const NOW: u64 = 9;

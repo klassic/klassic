@@ -21,6 +21,10 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows harness covers identity and weak growth first"
+)]
 fn a_quantum_ends_at_its_time_budget_its_work_or_a_wait() {
     let output = super::run(probe, 0, false);
     let text = output.text();
