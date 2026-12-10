@@ -76,9 +76,9 @@ hold by a mutator quantum.
 |---|---|---:|---:|---|---|---|---|---:|---|---:|---|---|
 | heap | `h32M-l14-m2-s100-tree-string` | 3 | 14,087 | 1.4 / 15.8 / 38.5 / 440.5 | 12.2 / 260.7 / 2,281.3 | 269.9 / 1,114.9 | 61, 3.68 | 712.3 | 6.50 / 12.76 | 45 | met | met |
 | heap | `h256M-l14-m2-s100-tree-string` | 18 | 12,317 | 1.3 / 12.5 / 26.5 / 349.8 | 5.9 / 305.5 / 1,453.5 | 226.4 / 226.4 | 3, 1.11 | 108.0 | 2.39 / 5.34 | 102 | met | met |
-| heap | `h2048M-l14-m2-s100-tree-string` | 30 | 5,103 (below 10k) | 1.7 / 9.9 / 27.9 / 52.5 | 6.1 / 246.3 / 1,256.4 | 242.2 / 242.2 | 0, 0.00 | 51.6 | 2.05 / 4.33 | 299 | met | met |
+| heap | `h2048M-l14-m2-s100-tree-string` | 70 | 11,907 | 1.7 / 11.5 / 29.9 / 85.0 | 7.2 / 202.9 / 1,662.7 | 811.6 / 811.6 | 0, 0.00 | 55.8 | 2.06 / 4.34 | 300 | met | met |
 | live_depth | `h256M-l10-m2-s100-tree-string` | 18 | 12,298 | 1.3 / 12.9 / 22.5 / 105.1 | 5.7 / 211.5 / 1,642.3 | 1,668.1 / 1,668.1 | 0, 0.00 | 70.1 | 2.14 / 4.01 | 98 | met | met |
-| live_depth | `h256M-l18-m2-s100-tree-string` | 9 | 5,834 (below 10k) | 1.8 / 16.8 / 40.5 / 75.6 | 13.6 / 52.3 / 164.3 | 125.1 / 125.1 | 1370, 112.82 | 4,042.6 | 29.71 / 92.23 | 244 | met | met |
+| live_depth | `h256M-l18-m2-s100-tree-string` | 20 | 14,189 | 1.6 / 16.7 / 37.8 / 3,305.0 | 12.1 / 52.9 / 1,380.5 | 1,117.3 / 1,117.3 | 3049, 142.72 | 4,266.5 | 29.96 / 91.89 | 244 | met | met |
 | occupancy | `h32M-l12-m2-s100-tree-string` | 3 | 14,162 | 1.4 / 12.5 / 34.4 / 655.4 | 8.6 / 443.5 / 2,130.0 | 396.8 / 667.9 | 69, 0.63 | 140.6 | 4.36 / 6.94 | 42 | met | met |
 | occupancy | `h32M-l15-m2-s100-tree-string` | 2 | 11,032 | 1.5 / 9.1 / 30.3 / 684.9 | 17.6 / 118.0 / 1,561.1 | 6,097.1 / 6,097.1 | 2424, 12.72 | 3,911.4 | 27.96 / 72.56 | 67 | met | met |
 | occupancy | `h32M-l16-m2-s100-tree-string` | - | - | out of memory: the live tree does not fit an Old half | | | | | | | n/a | n/a |
@@ -98,21 +98,22 @@ This is a capacity limit, not a latency result.
 ## Misses
 
 None among the cells that run. The stop meets p99.9 <= 1 ms everywhere
-(p99.9 22-41 us); one stop in the whole matrix exceeded 1 ms (1.28 ms, in
-the single-mutator cell). Time to safepoint, what a mutator waits for,
-also meets it everywhere: p99.9 from 52 us (`h256M-l18`) to 967 us
+(p99.9 22-41 us). Two stops in the whole matrix exceeded 1 ms: 1.28 ms in
+the single-mutator cell and 3.3 ms in `h256M-l18` (one of 14,189). Time to safepoint, what a mutator waits for,
+also meets it everywhere: p99.9 from 53 us (`h256M-l18`) to 967 us
 (`h256M-l14-m2-s5000`, the closest to the target; a repeat of that cell
 gave 500 and 868 us). Its maximum still exceeds 1 ms in most cells (up to
 3.6 ms).
 
-The worst mutator slot's park p99.9 exceeds 1 ms in five cells
+The worst mutator slot's park p99.9 exceeds 1 ms in six cells
 (`h256M-l10` 1.7 ms, `h32M-l15` 6.1 ms, `h256M-l14-m8` 1.2 ms,
-`h256M-l14-m2-s1000` 1.1 ms; `writer` 0.8 ms with a 1.3 ms maximum). A
+`h256M-l14-m2-s1000` 1.1 ms, `h256M-l18` 1.1 ms; `writer` 0.8 ms with a 1.3 ms maximum). A
 park includes the stop and the time that mutator waited for the others.
 
-Two cells are below the 10,000-sample target and are listed as such, not
-as passes: the 2 GiB heap (5,103 stops: its 128 MiB Young semispace
-collects rarely) and `h256M-l18` (5,834: each run takes about 30 s).
+Every cell has at least 10,000 stops after warmup. The 2 GiB heap (its
+128 MiB Young semispace collects rarely) and `h256M-l18` (each run takes
+about 30 s) first fell short (5,103 and 5,834 stops in 240 s) and were
+re-run with a 900 s budget (70 and 20 runs); the table shows those runs.
 
 ### Earlier matrix (`fb47a1f`)
 
