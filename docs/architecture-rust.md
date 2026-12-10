@@ -3394,3 +3394,5 @@ A page claim now reads the finish's flag (acquire) before the open phase and its
 Delayed uncommit keeps the worker's due time while a region is armed but could not be stamped (the reclamation job or a phase was still open); it used to drop it, so a program that went idle right after a phase kept every page committed.
 
 The Windows worker spawn honors the harness setting that keeps the worker from starting, as the Linux spawn does; without it the real worker and reclamation worker ran beside the harness steps on PE and raced them.
+
+Harness tests of a mutator's private SATB or remembered buffer run through `run_buffered`, which on Windows builds the TLS variant (a program that can spawn mutators): a single-mutator PE has no private buffers and records each store under the collector's lock. `old_reuse_discards_a_newly_prepared_extent_again` stays Linux-only because immediate discard is.

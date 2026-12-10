@@ -485,6 +485,10 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "immediate discard (--gc-discard-retired) is Linux x86-64 only; the CLI rejects it elsewhere"
+)]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;
@@ -1191,7 +1195,7 @@ fn a_full_satb_buffer_publishes_without_losing_referents() {
         h.g.call_label(h.l.flush_satb);
         h.report_counter("published_after_flush", Counter::Marked);
     }
-    let output = run(probe, 0, false);
+    let output = super::run_buffered(probe, 0, false);
     assert_eq!(
         output.get("published_on_overflow"),
         i64::from(SATB_CAPACITY)
@@ -1213,7 +1217,7 @@ fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
         emit_collection(h.g, &h.l);
         h.report("published", |h| h.marked(Src::Raw(B)));
     }
-    let output = run(probe, 0, false);
+    let output = super::run_buffered(probe, 0, false);
     assert_eq!(output.get("private"), 0);
     assert_eq!(output.get("published"), 1);
 }
@@ -1697,7 +1701,7 @@ fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
 
 #[test]
 fn satb_prebarrier_marks_the_overwritten_referent() {
-    let o = run(overwrite_while_marking, 0, false);
+    let o = super::run_buffered(overwrite_while_marking, 0, false);
     assert_eq!(o.get("mark_active"), 1, "{}", o.text());
     // B is only reachable through A.f0 and A has not been traced yet.
     assert_eq!(o.get("b_marked_at_start"), 0);

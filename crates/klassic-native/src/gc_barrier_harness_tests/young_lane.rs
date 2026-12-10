@@ -205,7 +205,7 @@ fn overwrite_young_while_both_lanes_trace(g: &mut NativeCodeGenerator, arg: u64)
 
 #[test]
 fn an_overwritten_young_reference_reaches_only_the_young_lane() {
-    let o = run(overwrite_young_while_both_lanes_trace, 0, false);
+    let o = super::run_buffered(overwrite_young_while_both_lanes_trace, 0, false);
     let text = o.text();
     assert_eq!(o.get("b_marked_before_flush"), 0, "{text}");
     assert_eq!(o.get("b_marked_after_flush"), 1, "{text}");
@@ -272,7 +272,7 @@ fn an_overwritten_old_reference_survives_a_young_lane_finish() {
         h.report_counter("unmarked_copied", Counter::Unmarked);
         h.report("b_magic", |h| h.load(Src::Root(B_AGAIN), 1));
     }
-    let o = run(probe, 0, false);
+    let o = super::run_buffered(probe, 0, false);
     let text = o.text();
     assert_eq!(o.get("b_marked_before_flip"), 0, "{text}");
     assert_eq!(o.get("young_marked_before_flip"), 0, "{text}");

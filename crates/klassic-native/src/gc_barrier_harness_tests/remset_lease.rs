@@ -3,7 +3,7 @@
 //! (`production/remset_lease.rs`). The harness holds its own batch back
 //! from the flushes a collection runs, which production code never does,
 //! so the flush after the collection finds a stale batch.
-use super::{H, Src, observe, run, run_output};
+use super::{H, Src, observe};
 use crate::NativeCodeGenerator;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_hold_remembered_batch,
@@ -84,7 +84,7 @@ fn a_stale_batch_is_rerecorded_at_the_current_epoch() {
         only_the_slot_keeps(&mut h, 0, "retained");
         h.report_counter("unmarked_copied", Counter::Unmarked);
     }
-    let o = run(probe, 0, false);
+    let o = super::run_buffered(probe, 0, false);
     let stamped = o.get("epoch_stamped");
     let now = o.get("epoch_now");
     assert_eq!(now, stamped + 1, "{}", o.text());
@@ -125,7 +125,7 @@ fn a_stale_batch_drops_slots_overwritten_with_old_or_null() {
         h.report("nulled", |h| h.load(Src::Root(X), 0));
         h.report("old_kept", |h| h.field_is(Src::Root(X), 1, Src::Root(W)));
     }
-    let o = run(probe, 0, false);
+    let o = super::run_buffered(probe, 0, false);
     assert_eq!(o.get("w_old"), 1, "{}", o.text());
     assert_eq!(o.get("rerecorded"), 1, "{}", o.text());
     assert_eq!(o.get("stale_dropped"), 2, "{}", o.text());
@@ -152,7 +152,7 @@ fn a_stale_batch_from_before_an_old_move_is_dropped_unread() {
         h.report_counter("stale_dropped", Counter::RemsetStaleDropped);
         only_the_slot_keeps(&mut h, 0, "retained");
     }
-    let o = run(probe, 0, false);
+    let o = super::run_buffered(probe, 0, false);
     assert!(o.get("full_collections") >= 1, "{}", o.text());
     assert_eq!(o.get("rerecorded"), 0, "{}", o.text());
     assert_eq!(o.get("stale_dropped"), 1, "{}", o.text());
@@ -199,7 +199,7 @@ fn racing_rerecord(g: &mut NativeCodeGenerator, _: u64) {
 
 #[test]
 fn a_stale_batch_is_rerecorded_while_the_worker_scans_the_same_slots() {
-    let o = observe(run_output(racing_rerecord, 0, true, true));
+    let o = observe(super::run_output_buffered(racing_rerecord, 0, true, true));
     for field in [0, 7] {
         assert_eq!(
             o.get(&format!("magic{field}")),

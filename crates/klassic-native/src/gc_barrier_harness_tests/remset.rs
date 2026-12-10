@@ -133,7 +133,7 @@ fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
         h.report_counter("entries_at_flip", Counter::RemsetFlipped);
         h.report("retained", |h| h.deref_field(Src::Root(X), 0, 1));
     }
-    let output = run(probe, 0, false);
+    let output = super::run_buffered(probe, 0, false);
     assert_eq!(output.get("registered_before_pause"), 0);
     assert_eq!(output.get("entries_at_flip"), 1);
     assert_eq!(output.get("retained"), MAGIC_Y as i64);
@@ -221,7 +221,7 @@ fn a_full_mutator_buffer_publishes_without_losing_slots() {
         h.report_counter("entries_at_flip", Counter::RemsetFlipped);
         h.report("retained", |h| h.deref_field(Src::Root(X), 19, 1));
     }
-    let output = run(probe, 0, false);
+    let output = super::run_buffered(probe, 0, false);
     assert_eq!(output.get("published_on_overflow"), 16);
     assert_eq!(output.get("entries_at_flip"), 20);
     assert_eq!(output.get("retained"), MAGIC_Y as i64);

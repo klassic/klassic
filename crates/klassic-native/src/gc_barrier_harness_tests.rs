@@ -438,6 +438,38 @@ pub(super) fn run(
     observe(run_output(body, arg, worker_thread, false))
 }
 
+/// `run` for a test of a mutator's private SATB or remembered buffer. On
+/// Windows only a build that can spawn mutators keeps those buffers in
+/// TLS (`mutator_uses_tls`); a single-mutator PE records each store under
+/// the collector's lock instead. So on Windows this builds the TLS
+/// variant; on Linux every build already has the buffers.
+pub(super) fn run_buffered(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+) -> Observed {
+    observe(run_output_buffered(body, arg, worker_thread, false))
+}
+
+/// `run_output` with the private buffers of `run_buffered`.
+pub(super) fn run_output_buffered(
+    body: fn(&mut NativeCodeGenerator, u64),
+    arg: u64,
+    worker_thread: bool,
+    verify: bool,
+) -> std::process::Output {
+    run_built_with(
+        body,
+        arg,
+        worker_thread,
+        verify,
+        false,
+        false,
+        Default::default(),
+        cfg!(windows),
+    )
+}
+
 fn run_with_discard(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
     observe(run_configured(body, 0, false, false, true))
 }
