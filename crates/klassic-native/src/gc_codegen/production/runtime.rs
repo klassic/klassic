@@ -477,6 +477,8 @@ pub(super) struct Runtime {
     pub(super) old_boundary_field: u64,
     pub(super) old_boundary_count: u64,
     pub(super) old_boundary_objects: u64,
+    /// Phase closes the pending walk deferred (`collect::finish`).
+    pub(super) old_boundary_holds: u64,
     /// The Young lane (`young_lane.rs`), laid out like the Old lane's
     /// words above. Every word is written under the collector lock (in a
     /// stop or a quantum). The helper words stay zero: the second worker

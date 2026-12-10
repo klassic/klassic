@@ -551,7 +551,16 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
-        super::old_boundary::if_pending(a, resume.expect("a worker build resumes"));
+        let held = a.create_text_label();
+        let walked = a.create_text_label();
+        super::old_boundary::if_pending(a, held);
+        a.jmp_label(walked);
+        a.bind_text_label(held);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::old_boundary::HOLDS));
+        a.add_reg_imm32(R::V0, 1);
+        a.store_ptr_disp32(R::V3, d(super::old_boundary::HOLDS), R::V0);
+        a.jmp_label(resume.expect("a worker build resumes"));
+        a.bind_text_label(walked);
     }
     a.call_label(l.flush_satb_locked);
     // Other mutators may have published copies since the worker's last

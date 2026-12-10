@@ -59,6 +59,7 @@ const OFFSET: usize = offset_of!(Runtime, old_boundary_offset);
 const FIELD: usize = offset_of!(Runtime, old_boundary_field);
 const COUNT: usize = offset_of!(Runtime, old_boundary_count);
 pub(super) const OBJECTS: usize = offset_of!(Runtime, old_boundary_objects);
+pub(super) const HOLDS: usize = offset_of!(Runtime, old_boundary_holds);
 
 /// At the Old mark start, with mutators stopped and the lock held.
 /// Clobbers V0 and V1.

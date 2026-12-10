@@ -55,6 +55,7 @@ fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
     assert!(gc["old_boundary_objects"] > 0, "{gc:?}");
+    assert!(gc.contains_key("old_boundary_holds"), "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
     assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
 }
