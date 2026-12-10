@@ -3420,3 +3420,5 @@ A second code-only memory-ordering review of the collector changes since `3cb8e3
 Direct generational builds take `--gc-workers=<n>` (2 to 4, default 4): the collector starts its primary and reclamation workers and at most n - 2 scanner threads, so `--gc-workers=2` runs with no scanner; values outside the range fail the build with a diagnostic from `production/bounds.rs`, and C/LLVM or evaluator runs reject the flag.
 
 `--gc-log` reports `old_boundary_holds`, the relocation-phase closes that `collect::finish` deferred because the Old lane's Young boundary walk was still pending; it is 0 in the five latency and Old-mark workloads measured on Linux.
+
+`old_mark_bound` checks the eight-flip bound in every run but requires an Old mark that crosses a Young flip in only one of up to five runs: a fast macOS runner finished all 57 marks of one run between flips.

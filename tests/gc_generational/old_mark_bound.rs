@@ -26,23 +26,37 @@ fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
-    let _ = fs::remove_file(executable);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
-    let gc = json_gc_summary(&stderr);
-    eprintln!("{gc:?}");
-    // Old marks ran across Young cycles and the writes were remembered.
-    assert!(gc["old_marks_completed"] > 0, "{gc:?}");
-    assert!(gc["mark_young_overlaps"] > 0, "{gc:?}");
-    assert!(gc["remset_flipped"] > 0, "{gc:?}");
-    // A host fast enough to finish every Old mark within the background
-    // flips never needs the backlog-sized quanta; a mark that crossed a
-    // fifth flip was overdue at the stall before it.
-    if gc["old_mark_young_cycles_max"] >= 5 {
-        assert!(gc["old_mark_overdue_assists"] > 0, "{gc:?}");
+    // Whether an Old mark crosses a Young flip depends on how fast the
+    // host marks: a fast runner can finish every mark between two flips.
+    // Every run must keep the bound; at least one of up to `RUNS` must
+    // show the overlap the bound is about.
+    const RUNS: usize = 5;
+    let mut overlapped = false;
+    for _ in 0..RUNS {
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+        let gc = json_gc_summary(&stderr);
+        eprintln!("{gc:?}");
+        assert!(gc["old_marks_completed"] > 0, "{gc:?}");
+        // A host fast enough to finish every Old mark within the background
+        // flips never needs the backlog-sized quanta; a mark that crossed a
+        // fifth flip was overdue at the stall before it.
+        if gc["old_mark_young_cycles_max"] >= 5 {
+            assert!(gc["old_mark_overdue_assists"] > 0, "{gc:?}");
+        }
+        assert!(gc["old_mark_young_cycles_max"] <= 8, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        // Old marks ran across Young cycles and the writes were remembered.
+        if gc["mark_young_overlaps"] > 0 && gc["remset_flipped"] > 0 {
+            overlapped = true;
+            break;
+        }
     }
-    assert!(gc["old_mark_young_cycles_max"] <= 8, "{gc:?}");
-    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+    let _ = fs::remove_file(executable);
+    assert!(
+        overlapped,
+        "no Old mark crossed a Young flip in {RUNS} runs"
+    );
 }
