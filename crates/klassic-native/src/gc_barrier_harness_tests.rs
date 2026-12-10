@@ -388,10 +388,13 @@ impl<'a> H<'a> {
     }
 
     /// `name=value` on stdout, `value` computed into V0 by `compute`.
+    /// The writes are raw, like the runtime's own diagnostics: in a build
+    /// that can spawn mutators an ordinary output write publishes a blocked
+    /// state, which flushes the private buffers a test is observing.
     pub(super) fn report(&mut self, name: &str, compute: impl FnOnce(&mut Self)) {
         let text = format!("{name}=");
         let label = self.g.asm.data_label_with_bytes(text.as_bytes());
-        self.g.emit_write_data(1, label, text.len());
+        self.g.emit_write_data_raw(1, label, text.len());
         self.reload();
         compute(self);
         self.g.mov_reg_reg(R::V7, R::V0);
@@ -399,7 +402,7 @@ impl<'a> H<'a> {
         self.g.mov_imm64(R::V2, 0);
         self.g.call_label(self.print_i64);
         let newline = self.g.newline;
-        self.g.emit_write_data(1, newline, 1);
+        self.g.emit_write_data_raw(1, newline, 1);
         self.reload();
     }
 

@@ -3396,3 +3396,5 @@ Delayed uncommit keeps the worker's due time while a region is armed but could n
 The Windows worker spawn honors the harness setting that keeps the worker from starting, as the Linux spawn does; without it the real worker and reclamation worker ran beside the harness steps on PE and raced them.
 
 Harness tests of a mutator's private SATB or remembered buffer run through `run_buffered`, which on Windows builds the TLS variant (a program that can spawn mutators): a single-mutator PE has no private buffers and records each store under the collector's lock. `old_reuse_discards_a_newly_prepared_extent_again` stays Linux-only because immediate discard is.
+
+The harness `report` writes raw, like the runtime's diagnostics: in a build that can spawn mutators an ordinary output write publishes a blocked state, which flushed the private buffers the buffer tests observe. With that, every harness test also passes on Linux in the mutator build.
