@@ -3037,6 +3037,16 @@ mod old_lane;
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
+#[path = "gc_generational/old_mark_bound.rs"]
+mod old_mark_bound;
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[path = "gc_generational/epochs.rs"]
 mod epochs;
 

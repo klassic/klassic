@@ -3384,3 +3384,5 @@ Young page claims (`page_help.rs`) no longer take the collector lock: a claimer 
 With page claimers the primary Cheney scan checks its budget, claims the object by CAS, and only then charges the budget: a claim another scanner won costs no budget and records no progress, so a lost race no longer forces another pass.
 
 Old-range page_help claims take no lock either: a claimer walks the ready objects at the shared Old scan frontier and moves it past them by CAS, and with claimers the primary scans a promoted Old object through its own cursor (`old_scan_cursor`) after moving the shared frontier past it by CAS. No claim takes the collector lock now.
+
+The Old mark bound test (`old_mark_bound.rs`, `docs/gc/repro/mark-young-overlap.kl`) now runs on every direct target, not only Linux x86-64.
