@@ -327,3 +327,91 @@ fn check_pinned(full_after_unpin: u64) {
     assert_eq!(output.get("held_end"), 0, "{text}");
     assert_eq!(output.get("held_end_second"), 0, "{text}");
 }
+
+const RACE_ROOT: u32 = 24;
+const RACE_PINNED: u32 = 25;
+
+/// Section 6 of the instructions: a pin requested just after selection.
+/// As `probe`, but a RootCell also names the middle source, and the pin is
+/// requested while the sparse set holding its page is open and before the
+/// source has been copied. `pin_begin` reads the cell through the root load
+/// barrier, which copies the object, so the pin counts the canonical
+/// destination's page, never the selected source's.
+fn pin_after_selection_probe(g: &mut NativeCodeGenerator, _: u64) {
+    let mut h = H::begin(g);
+    h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+    h.root(HOLDER);
+    for i in 0..SOURCES {
+        h.alloc(2, 16, FIRST_SOURCE + i);
+        h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
+        h.root(FIRST_SOURCE + i);
+        h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER + i);
+        h.root(FIRST_FILLER + i);
+    }
+    collect(&mut h);
+    collect(&mut h);
+    for i in 0..SOURCES {
+        h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
+    }
+    for _ in 0..2 * SOURCES {
+        h.pop_root();
+    }
+    h.alloc(2, PAGE, BOUNDARY);
+    h.root(BOUNDARY);
+    h.load_barriered(Src::Root(HOLDER), 1);
+    h.keep(RACE_ROOT);
+    h.root(RACE_ROOT);
+    h.report("before", |h| h.load_barriered(Src::Root(HOLDER), 1));
+    h.mark_start();
+    h.drain_marks();
+    collect(&mut h);
+    // The next flip opens the set; the pin comes before any copy.
+    emit_collection(h.g, &h.l);
+    h.report_counter("limit_open", Counter::SparseLimit);
+    pin(&mut h, RACE_ROOT, 16);
+    h.keep(RACE_PINNED);
+    h.report("pinned", |h| h.value(Src::Raw(RACE_PINNED)));
+    h.report_counter("held", Counter::PinsHeld);
+    h.report("pinned_value", |h| {
+        h.value(Src::Raw(RACE_PINNED));
+        h.g.load_ptr_disp32(R::V0, R::V0, 8);
+    });
+    h.settle();
+    h.g.call_label(h.l.reclaim_all);
+    h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+    h.report_counter("excluded", Counter::PinsExcluded);
+    h.report("after", |h| h.load_barriered(Src::Root(HOLDER), 1));
+    h.report("root_after", |h| h.value(Src::Root(RACE_ROOT)));
+    unpin(&mut h, RACE_PINNED);
+    h.report_counter("held_end", Counter::PinsHeld);
+    h.report_counter("taken", Counter::PinsTaken);
+    h.report_counter("refused", Counter::PinsRefused);
+    h.report_counter("unmarked", Counter::Unmarked);
+}
+
+#[test]
+fn a_pin_after_selection_holds_the_canonical_destination() {
+    let output = super::observe(super::run_configured(
+        pin_after_selection_probe,
+        0,
+        false,
+        true,
+        false,
+    ));
+    let text = output.text();
+    assert_ne!(output.get("limit_open"), 0, "{text}");
+    // The selected source was never handed out: the pin names the copy
+    // that every later load returns.
+    assert_ne!(output.get("pinned"), output.get("before"), "{text}");
+    assert_eq!(output.get("pinned"), output.get("after"), "{text}");
+    assert_eq!(output.get("pinned"), output.get("root_after"), "{text}");
+    assert_eq!(output.get("pinned_value"), SCALAR as i64 + 2, "{text}");
+    assert_eq!(output.get("held"), 1, "{text}");
+    assert_eq!(output.get("taken"), 1, "{text}");
+    assert_eq!(output.get("refused"), 0, "{text}");
+    // The set was chosen before the pin: all three pages moved.
+    assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+    assert_eq!(output.get("excluded"), 0, "{text}");
+    assert_eq!(output.get("held_end"), 0, "{text}");
+    assert_eq!(output.get("unmarked"), 0, "{text}");
+}
