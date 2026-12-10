@@ -166,22 +166,26 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 }
 
 pub(super) fn emit_cheneys<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let relax = l.worker.as_ref().map(|worker| worker.hooks.relax);
-    emit_cheney(a, l, l.cheney, l.forward, relax);
+    let concurrent = l.worker.is_some();
+    emit_cheney(a, l, l.cheney, l.forward, concurrent);
     if let Some(w) = &l.worker {
-        emit_cheney(a, l, w.wcheney, w.wforward, relax);
+        emit_cheney(a, l, w.wcheney, w.wforward, concurrent);
     }
 }
 
 /// `cheney` (V3 = runtime): V0 = 1 when the scan is complete, 0 when the
 /// budget ran out or a concurrent promotion has not published its
-/// descriptor. A later quantum can resume inside the same object.
+/// descriptor. A later quantum can resume inside the same object. The
+/// scan runs under the collector lock and never yields the CPU there: at
+/// an unpublished promotion it ends the quantum, so the lock is released
+/// for the copier, and a caller that made no progress relaxes after its
+/// unlock (`worker.rs`).
 fn emit_cheney<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     entry: E::TextLabel,
     fwd: E::TextLabel,
-    relax: Option<E::TextLabel>,
+    concurrent: bool,
 ) {
     let g = &l.geo;
     let pass = a.create_text_label();
@@ -311,7 +315,7 @@ fn emit_cheney<E: PortableAsm>(
         resume: (RESUME_OLD, old_field),
         next_object: old_next_object,
     };
-    scan_old_object(a, l, fwd, relax, &old, paused);
+    scan_old_object(a, l, fwd, concurrent, &old, paused);
     a.bind_text_label(old_next_object);
     advance(a, RT_OLD_SCAN);
     a.jmp_label(old_object);
@@ -332,7 +336,7 @@ fn emit_cheney<E: PortableAsm>(
         resume: (RESUME_WINDOW, window_field),
         next_object: window_next_object,
     };
-    scan_old_object(a, l, fwd, relax, &window, paused);
+    scan_old_object(a, l, fwd, concurrent, &window, paused);
     a.bind_text_label(window_next_object);
     advance(a, super::old_window::SCAN);
     a.jmp_label(window_object);
@@ -349,7 +353,7 @@ fn emit_cheney<E: PortableAsm>(
         resume: (RESUME_HOLE, hole_field),
         next_object: hole_next_object,
     };
-    scan_old_object(a, l, fwd, relax, &hole, paused);
+    scan_old_object(a, l, fwd, concurrent, &hole, paused);
     a.bind_text_label(hole_next_object);
     super::old_holes::advance(a);
     a.jmp_label(hole_object);
@@ -385,7 +389,7 @@ fn scan_old_object<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     fwd: E::TextLabel,
-    relax: Option<E::TextLabel>,
+    concurrent: bool,
     s: &OldScan<E::TextLabel>,
     paused: E::TextLabel,
 ) {
@@ -394,7 +398,7 @@ fn scan_old_object<E: PortableAsm>(
     let fields = a.create_text_label();
     let next_field = a.create_text_label();
     let field_paused = a.create_text_label();
-    if let Some(relax) = relax {
+    if concurrent {
         let ready = a.create_text_label();
         let pending = a.create_text_label();
         let check = a.create_text_label();
@@ -418,7 +422,6 @@ fn scan_old_object<E: PortableAsm>(
         a.bind_text_label(pending);
         // A worker's Old buffer tail: close it and look again (`old_lab.rs`).
         super::old_lab::waiting_at(a, l, s.cursor, check);
-        a.call_label(relax);
         a.jmp_label(paused);
         a.bind_text_label(ready);
     }

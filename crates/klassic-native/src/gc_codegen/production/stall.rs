@@ -176,6 +176,17 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         |a| a.call_label(cheney),
         scanned,
     );
+    // A step that spent nothing of its chunk waits for a copy another
+    // thread has not published: give the CPU away once the lock is free.
+    if let Some(w) = &l.worker {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_BUDGET));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, next);
+        super::pace::assist_end(a, l);
+        super::worker::unlock(a, l);
+        a.call_label(w.hooks.relax);
+        a.jmp_label(step);
+    }
     a.jmp_label(next);
     a.bind_text_label(scanned);
     // The finish is a pause of its own, not part of this assist or of the

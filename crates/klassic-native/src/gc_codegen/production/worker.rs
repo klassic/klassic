@@ -660,7 +660,15 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_WORKER_DONE), R::V0);
     a.bind_text_label(scanned);
+    // A quantum that spent nothing waited for a copy another thread has
+    // not published: give the CPU away, but only once the lock is free.
+    let progressed = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_BUDGET));
     a.call_label(w.unlock);
+    a.cmp_reg_imm32(R::V1, WORKER_QUANTUM as i32);
+    a.jcc_label(C::NotEqual, progressed);
+    a.call_label(w.hooks.relax);
+    a.bind_text_label(progressed);
     a.jmp_label(top);
     // No phase to scan: reclaim the space the last one evacuated, one
     // bounded step per lock hold, so a pause never waits for more.
