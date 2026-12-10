@@ -90,8 +90,14 @@ hold by a mutator quantum.
 | alloc | `h256M-l14-m2-s100-tree-enum` | 20 | 13,000 | 1.9 / 17.1 / 30.4 / 102.9 | 12.6 / 422.4 / 2,127.3 | 785.5 / 785.5 | 0, 0.00 | 86.9 | 9.06 / 19.75 | 102 | met | met |
 | writer | `h256M-l14-m2-s100-tree-string-w` | 14 | 11,979 | 1.4 / 13.0 / 26.6 / 717.6 | 26.3 / 637.1 / 1,765.2 | 817.9 / 1,306.9 | 19, 3.86 | 270.9 | 2.85 / 7.34 | 102 | met | met |
 
-`h32M-l16` does not run: about 6 MiB of live tree, plus promoted garbage,
-does not fit a 32 MiB heap's Old half. The program stops with `klassic gc:
+`h32M-l16` does not run: its live tree is 131,071 nodes of 128 bytes
+each (measured: a depth-14 tree allocates 4,194,192 bytes for 32,767
+nodes), about 16 MiB, and a 32 MiB heap's Old half is 12 MiB, of which
+11.6 MiB is usable outside the relocation reserve. The tree cannot fit.
+`h32M-l15` (about 8 MiB) fits, but then less than one 4 MiB Young
+footprint is left for promotion, so 201 of its 205 collections flip Old
+too (`collect.rs` flips Old when Old use plus the Young footprint reaches
+the capacity). The program stops with `klassic gc:
 out of memory (--gc=generational live data exceeds an Old semispace)`.
 This is a capacity limit, not a latency result.
 
