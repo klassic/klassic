@@ -90,6 +90,7 @@ pub(crate) enum Counter {
     RemsetStaleDropped,
     RemsetRemapped,
     EpochWraps,
+    OldInboundSwept,
     MarkTag,
     YoungScanEpoch,
     ReservePhases,
@@ -176,6 +177,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetStaleDropped => super::remset_lease::STALE_DROPPED,
         Counter::RemsetRemapped => super::remset_remap::REMAPPED,
         Counter::EpochWraps => super::epoch_wrap::WRAPS,
+        Counter::OldInboundSwept => super::epoch_wrap::INBOUND_SWEPT,
         Counter::MarkTag => super::epoch_wrap::MARK_TAG,
         Counter::YoungScanEpoch => super::RT_YOUNG_SCAN_EPOCH,
         Counter::ReservePhases => super::reserve::PHASES,
@@ -187,6 +189,79 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
 pub(crate) fn emit_mark_epoch<E: PortableAsm>(a: &mut E, space: usize) {
     let offset = std::mem::offset_of!(super::Runtime, mark_epochs) + space * 8;
     a.load_ptr_disp32(R::V0, R::V3, d(offset));
+}
+
+/// Set space `space`'s mark epoch to `value` (no sweep).
+pub(crate) fn emit_set_mark_epoch<E: PortableAsm>(a: &mut E, space: usize, value: u64) {
+    super::epoch_wrap::epoch_address(a, space);
+    a.mov_imm64(R::V0, value);
+    a.store_ptr_disp32(R::V2, 0, R::V0);
+}
+
+/// Advance space `space`'s mark epoch as a lane start or flip does.
+pub(crate) fn emit_advance_mark_epoch<E: PortableAsm>(a: &mut E, space: usize) {
+    super::epoch_wrap::epoch_address(a, space);
+    super::epoch_wrap::advance_mark_epoch(a, &HeapGeometry::default());
+}
+
+/// Bitmap word `index` of space `space`: store `value` there, or with
+/// `None` load it into V0.
+pub(crate) fn emit_mark_word<E: PortableAsm>(
+    a: &mut E,
+    space: usize,
+    index: u64,
+    value: Option<u64>,
+) {
+    super::epoch_wrap::bitmap_word_address(a, &HeapGeometry::default(), space, index);
+    match value {
+        Some(value) => {
+            a.mov_imm64(R::V0, value);
+            a.store_ptr_disp32(R::V7, 0, R::V0);
+        }
+        None => a.load_ptr_disp32(R::V0, R::V7, 0),
+    }
+}
+
+/// Inbound row entry `index` of Old page `row`: store a holder slot on
+/// Old page `holder` tagged with incarnation `tag` there, or with `None`
+/// load the entry into V0.
+pub(crate) fn emit_inbound_entry<E: PortableAsm>(
+    a: &mut E,
+    row: u64,
+    index: u64,
+    value: Option<(u64, u64)>,
+) {
+    let g = HeapGeometry::default();
+    let offset = g.layout.old_inbound_rows
+        + row * super::old_inbound::ROW_BYTES
+        + super::old_inbound::ENTRY_BASE as u64
+        + index * 8;
+    super::lea_rt(a, R::V7, offset as usize);
+    match value {
+        Some((holder, tag)) => {
+            a.mov_imm64(R::V0, (tag << 32) | inbound_slot(&g, holder));
+            a.store_ptr_disp32(R::V7, 0, R::V0);
+        }
+        None => a.load_ptr_disp32(R::V0, R::V7, 0),
+    }
+}
+
+fn inbound_slot(g: &HeapGeometry, holder: u64) -> u64 {
+    g.young_end + holder * crate::gc_abi::HEAP_PAGE_BYTES + 16
+}
+
+/// Set Old page `holder`'s inbound holder incarnation to `value`.
+pub(crate) fn emit_set_inbound_incarnation<E: PortableAsm>(a: &mut E, holder: u64, value: u64) {
+    let g = HeapGeometry::default();
+    a.mov_imm64(R::V7, inbound_slot(&g, holder));
+    super::old_inbound::epoch_address(a, &g, R::V7);
+    a.mov_imm64(R::V0, value);
+    a.store_ptr_disp32(R::V7, 0, R::V0);
+}
+
+/// Sweep inbound entries as one holder incarnation advance does.
+pub(crate) fn emit_sweep_inbound<E: PortableAsm>(a: &mut E) {
+    super::epoch_wrap::sweep_inbound(a, &HeapGeometry::default());
 }
 
 /// Try to retire Young space before the mark helper has published its batch.

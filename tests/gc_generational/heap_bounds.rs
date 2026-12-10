@@ -111,6 +111,12 @@ fn uncommit_recommits_released_pages_before_reuse() {
     );
     assert!(young["collections"] > 1, "{young:?}");
     assert!(young["recommitted_pages"] > 0, "{young:?}");
+    // The thread that requests each flip recommits before the stop
+    // (Step 8b hole 4.3), so the flips themselves find nothing released.
+    assert_eq!(
+        young["recommit_prepared_pages"], young["recommitted_pages"],
+        "{young:?}"
+    );
     assert_eq!(young["objects"], young["published"], "{young:?}");
     // Short-lived Young strings first, so the run flips at least three
     // times on every host whatever the Old marks manage to reclaim.

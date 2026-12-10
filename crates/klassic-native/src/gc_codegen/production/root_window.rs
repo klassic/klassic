@@ -29,7 +29,9 @@
 //! `prepare` did not cover (an unpredicted full flip, a sparse relocation
 //! set of at most 16 pages), and the closing clears nothing. Without a
 //! worker the opening marks and the closing clears, inside the stops.
-use super::{HeapGeometry, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, Runtime, d};
+use super::{
+    HeapGeometry, Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, Runtime, d,
+};
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -183,9 +185,11 @@ fn clear<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// when a full flip may follow, the Old half in use. A full flip is
 /// possible when it was forced or when Old cannot take a semispace of
 /// promotions; one this misses is marked by `open`, and one this marks in
-/// vain only sends that phase's Old roots through `root_load`. Clobbers
-/// V0-V2 and V6-V9.
-pub(super) fn prepare<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// vain only sends that phase's Old roots through `root_load`. It also
+/// recommits the regions the flip would recommit (`uncommit::prepare`).
+/// Clobbers the caller-saved registers and V6-V9.
+pub(super) fn prepare<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let done = a.create_text_label();
     let young_only = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
@@ -202,6 +206,8 @@ pub(super) fn prepare<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V3, d(YOUNG), R::V0);
     a.store_ptr_disp32(R::V3, d(YOUNG + 8), R::V1);
     mark(a, g);
+    // The flip's recommit is done here too (hole 4.3, `uncommit.rs`).
+    super::uncommit::prepare(a, l, super::uncommit::PREPARE_YOUNG);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     let full = a.create_text_label();
@@ -220,6 +226,7 @@ pub(super) fn prepare<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V3, d(OLD), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD + 8), R::V1);
     mark(a, g);
+    super::uncommit::prepare(a, l, super::uncommit::PREPARE_OLD);
     a.bind_text_label(young_only);
     a.bind_text_label(done);
 }

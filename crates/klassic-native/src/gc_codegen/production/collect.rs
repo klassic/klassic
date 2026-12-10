@@ -74,7 +74,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
             a.push_reg(reg);
         }
         super::worker::lock(a, l);
-        super::root_window::prepare(a, &l.geo);
+        super::root_window::prepare(a, l);
         super::worker::unlock(a, l);
         for reg in [R::V9, R::V8, R::V7, R::V6] {
             a.pop_reg(reg);

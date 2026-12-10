@@ -67,6 +67,9 @@ pub(super) struct State {
     committed: u64,
     uncommitted_pages: u64,
     recommitted_pages: u64,
+    /// Of `recommitted_pages`, those recommitted by `prepare` before a
+    /// flip's stop rather than inside it.
+    prepared_pages: u64,
     failures: u64,
     regions: [Region; 2],
 }
@@ -76,6 +79,7 @@ const DUE: usize = STATE + offset_of!(State, due);
 pub(super) const COMMITTED: usize = STATE + offset_of!(State, committed);
 pub(super) const UNCOMMITTED_PAGES: usize = STATE + offset_of!(State, uncommitted_pages);
 pub(super) const RECOMMITTED_PAGES: usize = STATE + offset_of!(State, recommitted_pages);
+pub(super) const PREPARED_PAGES: usize = STATE + offset_of!(State, prepared_pages);
 pub(super) const FAILURES: usize = STATE + offset_of!(State, failures);
 
 fn region(index: usize, field: usize) -> i32 {
@@ -149,6 +153,18 @@ fn flip<E: PortableAsm>(
     if l.geo.uncommit.is_none() {
         return;
     }
+    recommit(a, l, index);
+    idle_base(a);
+    a.store_ptr_disp32(R::V3, region(index, BASE), R::V0);
+    a.mov_imm64(R::V0, 0);
+    for field in [DONE, DEADLINE, ARMED] {
+        a.store_ptr_disp32(R::V3, region(index, field), R::V0);
+    }
+}
+
+/// Recommit the released pages of region `index` (lock held) and account
+/// them; V1 = the pages recommitted. Clobbers the caller-saved registers.
+fn recommit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, index: usize) {
     let committed = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     a.test_reg_reg(R::V1, R::V1);
@@ -171,14 +187,36 @@ fn flip<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
+    a.shr_reg_imm8(R::V1, PAGE_SHIFT);
     a.bind_text_label(committed);
-    idle_base(a);
-    a.store_ptr_disp32(R::V3, region(index, BASE), R::V0);
+}
+
+/// Step 8b hole 4.3. Before a flip's stop (collector lock held, no phase
+/// open, mutators running): recommit the idle Young semispace, which the
+/// flip makes the allocation space, and, if `old` (a full flip is
+/// predicted), the idle Old half. The region keeps its base but is no
+/// longer idle (no deadline, not armed), so the worker releases nothing
+/// until the flip, which then finds no released page and makes no call.
+/// A flip that does not follow (another thread flipped first) only
+/// leaves the region committed until its own flip resets it. Clobbers
+/// the caller-saved registers.
+pub(super) fn prepare<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, index: usize) {
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    recommit(a, l, index);
+    a.load_ptr_disp32(R::V0, R::V3, d(PREPARED_PAGES));
+    a.add_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(PREPARED_PAGES), R::V0);
     a.mov_imm64(R::V0, 0);
     for field in [DONE, DEADLINE, ARMED] {
         a.store_ptr_disp32(R::V3, region(index, field), R::V0);
     }
 }
+
+/// Region indices for `prepare`.
+pub(super) const PREPARE_YOUNG: usize = YOUNG;
+pub(super) const PREPARE_OLD: usize = OLD;
 
 /// In `reclaim::open_job` (lock held): a relocation phase finished, so
 /// every region that is not already idle is armed. Clobbers V0, V1.

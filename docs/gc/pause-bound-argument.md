@@ -169,27 +169,56 @@ pages, and a full flip that `prepare` did not predict (an epoch-wrap
 full, or Old growing past the prediction between `prepare` and the stop)
 falls back to marking in the stop.
 
-### 4.2 Epoch wraps
+### 4.2 Epoch wraps (closed)
 
-About once per 2^32 events (`epoch_wrap.rs`), a stop clears what an epoch
-counter normally retires for free:
+About once per 2^32 events (`epoch_wrap.rs`), a stop used to clear what an
+epoch counter normally retires for free: a whole space's mark bitmap, the
+Young scan-frontier table, the two per-Old-page mark tables, or (at a
+holder incarnation wrap) the header word of every inbound row. Each of
+those tables is now swept a few words per advance instead:
 
-- `clear_space_bitmap` clears semispace / 512 or old_half / 512 words in
-  a flip or a mark start;
-- `scan_epoch` clears one word per Young page;
-- `mark_tag` clears two words per Old page;
-- `inbound_incarnation` visits every Old page's inbound row from
-  `finish`.
+- `advance_mark_epoch` zeroes the next 4 bitmap words of the space whose
+  tag is neither 0 nor current (`sweep_space_bitmap`);
+- `scan_epoch` clears the next 2 saved frontiers with a stale tag;
+- `mark_tag` zeroes the next 2 page-table words whose tag is neither 0
+  nor the coming tag;
+- `retire` removes the next 4 inbound row entries whose holder page's
+  incarnation has moved on (`sweep_inbound`).
+
+A pass over any table takes far fewer than 2^32 advances (the largest is
+old pages * 128 / 4 inbound entries for the 2 GiB cap), so a stale tag is
+gone long before its counter can come back to it, and the wrap itself
+only restarts the counter. Every sweep writes with a compare-and-swap
+against the stale value, so a concurrent writer of a current tag wins.
+The work per advance is a constant. The harness tests
+`advancing_a_mark_epoch_sweeps_stale_bitmap_words` and
+`advancing_a_holder_incarnation_sweeps_stale_inbound_entries` check the
+sweeps; `--gc-log` reports `old_inbound_swept`.
 
 The remembered-set wrap is turned into an ordinary forced Full collection
-(`epoch_wrap.rs:128-136`). `--gc-epoch-stress` starts the counters near
-the wrap so that these paths are tested (`heap_bounds.rs`).
+(`epoch_wrap.rs`), which is the existing full-flip stop, not extra work.
+`--gc-epoch-stress` starts the counters near the wrap so that these paths
+are tested (`heap_bounds.rs`, `tests/gc_generational/epochs.rs`).
 
-### 4.3 Recommit in the flip
+### 4.3 Recommit in the flip (closed)
 
-On Windows and Mach-O, `uncommit::at_young_flip` (`uncommit.rs:143-180`)
-recommits the idle semispace with one system call. The kernel's cost may
-grow with the bytes recommitted. On Linux the flip makes no call.
+On Windows and Mach-O, `uncommit::at_young_flip` used to recommit the idle
+semispace (and `at_old_flip` the idle Old half) with one system call
+inside the stop, and the kernel's cost may grow with the bytes
+recommitted. On Linux the flip makes no call.
+
+With a worker, the thread that requests a flip now recommits before the
+stop, in `root_window::prepare` under the collector lock with no phase
+open (`uncommit::prepare`): the idle Young semispace always, and the idle
+Old half when a full flip is predicted. The region keeps its base but is
+no longer idle (no deadline, not armed), so the reclamation worker
+releases nothing more before the flip, and the flip finds no released
+page and makes no call. A full flip that `prepare` did not predict (an
+epoch-wrap full, or Old growing past the prediction) still recommits the
+Old half in the stop, as do builds without a worker. `--gc-log` reports
+`recommit_prepared_pages` next to `recommitted_pages`; with
+`--gc-uncommit-delay-ms=0` every recommitted page was prepared
+(`uncommit_recommits_released_pages_before_reuse`).
 
 ## 5. Waits that are not work
 
@@ -209,9 +238,8 @@ the stop:
 
 Every stop does O(threads) work plus a constant, except:
 
-- the epoch wraps (4.2), once per 2^32 events, bounded by the heap
-  geometry;
-- the recommit call (4.3), a kernel cost;
+- a recommit call in a full flip that `prepare` did not predict (4.3),
+  a kernel cost;
 - the two waits in section 5.
 
 Nothing in a stop grows with the live set, the stack depth or the
@@ -223,10 +251,12 @@ development-host run is still to do.
 
 ## 7. Status
 
-Step 8b is not done. The completion plan asks for no open hole: 4.1 is
-closed, and 4.2 and 4.3 remain. Each is bounded by the 2 GiB heap cap, but not by a
-constant. The empirical tables are flat on the container, but they still
-have to be repeated on the development host.
+Step 8b's holes 4.1, 4.2 and 4.3 are closed. What a stop can still do
+beyond O(threads) plus a constant is the fallback of a full flip that
+`prepare` did not predict (marking the root window and recommitting the
+Old half in the stop), bounded by the 2 GiB heap cap. Step 8b is not
+done: the empirical tables are flat on the container, but they still have
+to be repeated on the development host.
 
 ## 8. Conditional allocation-stall bound (Step 8c)
 

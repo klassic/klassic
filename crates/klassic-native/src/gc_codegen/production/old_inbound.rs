@@ -17,10 +17,10 @@ use std::mem::offset_of;
 
 const ROW_SHIFT: u8 = 11;
 pub(super) const ROW_BYTES: u64 = 1 << ROW_SHIFT;
-const ENTRIES: i32 = 128;
+pub(super) const ENTRIES: i32 = 128;
 const ENTRIES_SHIFT: u8 = 7;
 const _: () = assert!(ENTRIES == 1 << ENTRIES_SHIFT);
-const ENTRY_BASE: i32 = 8;
+pub(super) const ENTRY_BASE: i32 = 8;
 const PROBES: i32 = 8;
 pub(super) const INDEXED: usize = offset_of!(Runtime, old_sparse_indexed_cycles);
 pub(super) const SLOTS: usize = offset_of!(Runtime, old_sparse_indexed_slots);
@@ -36,7 +36,7 @@ pub(super) fn row_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
     page_address(a, g, reg, ROW_SHIFT, g.layout.old_inbound_rows);
 }
 
-fn epoch_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
+pub(super) fn epoch_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
     page_address(a, g, reg, 3, g.layout.old_inbound_epochs);
 }
 
@@ -156,9 +156,10 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     epoch_address(a, g, R::V1);
     a.load_ptr_disp32(R::V2, R::V1, 0);
     a.add_reg_imm32(R::V2, 1);
-    // A 32-bit wrap saturates every row first (`epoch_wrap.rs`).
+    // A 32-bit wrap restarts at 0 (`epoch_wrap.rs`).
     super::epoch_wrap::inbound_incarnation(a, g);
     a.atomic_store_release(R::V1, R::V2);
+    super::epoch_wrap::sweep_inbound(a, g);
 }
 
 /// The rows of the closed set are retired.

@@ -383,6 +383,19 @@ pub(super) struct Runtime {
     pub(super) old_reuse_pointer_objects: u64,
     /// Liveness epochs of the two Young and two Old semispaces.
     pub(super) mark_epochs: [u64; 4],
+    /// Per space, the next bitmap word `epoch_wrap::sweep_space_bitmap`
+    /// visits.
+    pub(super) mark_sweep_cursors: [u64; 4],
+    /// The next Young page whose saved scan frontier
+    /// `epoch_wrap::scan_epoch` visits.
+    pub(super) scan_sweep_cursor: u64,
+    /// The next word of the per-Old-page mark tables
+    /// `epoch_wrap::mark_tag` visits.
+    pub(super) tag_sweep_cursor: u64,
+    /// The next inbound row entry `epoch_wrap::sweep_inbound` visits.
+    pub(super) inbound_sweep_cursor: u64,
+    /// Stale inbound row entries removed by `epoch_wrap::sweep_inbound`.
+    pub(super) old_inbound_swept: u64,
     pub(super) retired_mark_cycle: u64,
     pub(super) cb_page: u64,
     pub(super) cb_off: u64,

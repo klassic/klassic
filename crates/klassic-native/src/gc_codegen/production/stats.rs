@@ -31,6 +31,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("reserve_used_max", reserve::USED_MAX),
         ("uncommitted_pages", uncommit::UNCOMMITTED_PAGES),
         ("recommitted_pages", uncommit::RECOMMITTED_PAGES),
+        ("recommit_prepared_pages", uncommit::PREPARED_PAGES),
         ("uncommit_failures", uncommit::FAILURES),
         ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
         (
@@ -168,6 +169,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("remset_stale_dropped", remset_lease::STALE_DROPPED),
         ("remset_remapped", remset_remap::REMAPPED),
         ("epoch_wraps", epoch_wrap::WRAPS),
+        ("old_inbound_swept", epoch_wrap::INBOUND_SWEPT),
         ("weak_handles", RT_WEAK_LEN),
         ("weak_capacity", weak::CAPACITY_COUNTER),
         ("weak_cleared", RT_WEAK_CLEARED),

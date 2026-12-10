@@ -4,7 +4,10 @@
 use super::{H, Src, observe, run_configured, run_epoch_stressed};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
-use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_mark_epoch};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_advance_mark_epoch, emit_collection, emit_inbound_entry, emit_mark_epoch,
+    emit_mark_word, emit_set_inbound_incarnation, emit_set_mark_epoch, emit_sweep_inbound,
+};
 use crate::portable_asm::PortableAsm;
 use std::mem::size_of;
 
@@ -47,9 +50,9 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         h.report_counter("wraps_start", Counter::EpochWraps);
         h.alloc(2, 2 * PAGE - HEADER, HOLDER);
         h.root(HOLDER);
-        // One page: two whole dead pages would form a dead run, and
-        // retiring them under the epoch stress wraps the incarnation,
-        // which saturates every inbound row, SOURCE's included.
+        // One page: two whole dead pages would form a dead run whose
+        // retirement under the epoch stress would change the layout the
+        // sparse selection below depends on.
         h.alloc(2, PAGE - HEADER, DEAD_HOLDER);
         h.alloc(2, 16, SOURCE);
         h.root(SOURCE);
@@ -193,4 +196,97 @@ fn colors_and_epochs_survive_wrap_harness() {
     }
     // Remembered set, scan frontiers, the tag and four mark epochs.
     assert!(output.get("wraps") >= 7, "{text}");
+}
+
+/// Step 8b, hole 4.2: advancing a mark epoch zeroes the next few bitmap
+/// words whose tag is not the new epoch, keeps current ones, and the wrap
+/// only restarts the epoch at 1.
+#[test]
+fn advancing_a_mark_epoch_sweeps_stale_bitmap_words() {
+    const OLD_SPACE: usize = 2;
+    const TOP: u64 = u32::MAX as u64;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report("setup", |h| {
+            emit_set_mark_epoch(h.g, OLD_SPACE, TOP - 1);
+            emit_mark_word(h.g, OLD_SPACE, 0, Some((3 << 32) | 1));
+            emit_mark_word(h.g, OLD_SPACE, 1, Some((TOP << 32) | 2));
+            emit_mark_word(h.g, OLD_SPACE, 2, Some(5));
+            emit_mark_word(h.g, OLD_SPACE, 6, Some((7 << 32) | 4));
+            emit_advance_mark_epoch(h.g, OLD_SPACE);
+            emit_mark_epoch(h.g, OLD_SPACE);
+        });
+        h.report("stale", |h| emit_mark_word(h.g, OLD_SPACE, 0, None));
+        h.report("current", |h| emit_mark_word(h.g, OLD_SPACE, 1, None));
+        h.report("untagged", |h| emit_mark_word(h.g, OLD_SPACE, 2, None));
+        h.report("unvisited", |h| emit_mark_word(h.g, OLD_SPACE, 6, None));
+        h.report_counter("wraps_before", Counter::EpochWraps);
+        h.report("wrapped", |h| {
+            emit_advance_mark_epoch(h.g, OLD_SPACE);
+            emit_mark_epoch(h.g, OLD_SPACE);
+        });
+        h.report_counter("wraps_after", Counter::EpochWraps);
+        h.report("swept_late", |h| emit_mark_word(h.g, OLD_SPACE, 6, None));
+    }
+
+    let output = observe(run_configured(probe, 0, false, false, false));
+    let text = output.text();
+    assert_eq!(output.get("setup"), TOP as i64, "{text}");
+    assert_eq!(output.get("stale"), 0, "{text}");
+    assert_eq!(output.get("current"), ((TOP << 32) | 2) as i64, "{text}");
+    assert_eq!(output.get("untagged"), 5, "{text}");
+    assert_eq!(output.get("unvisited"), (7 << 32) | 4, "{text}");
+    assert_eq!(output.get("wrapped"), 1, "{text}");
+    assert_eq!(
+        output.get("wraps_after"),
+        output.get("wraps_before") + 1,
+        "{text}"
+    );
+    // The second advance visited words 4 to 7.
+    assert_eq!(output.get("swept_late"), 0, "{text}");
+}
+
+/// A holder incarnation advance removes the next four inbound entries
+/// whose holder page has moved on, so the incarnation's wrap needs no
+/// pass over the rows (`epoch_wrap::sweep_inbound`).
+#[test]
+fn advancing_a_holder_incarnation_sweeps_stale_inbound_entries() {
+    const HOLDER: u64 = 3;
+    const NOW: u64 = 9;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report("setup", |h| {
+            emit_set_inbound_incarnation(h.g, HOLDER, NOW);
+            emit_inbound_entry(h.g, 0, 0, Some((HOLDER, NOW)));
+            emit_inbound_entry(h.g, 0, 1, Some((HOLDER, NOW - 1)));
+            emit_inbound_entry(h.g, 0, 3, Some((HOLDER, u32::MAX as u64)));
+            emit_inbound_entry(h.g, 0, 5, Some((HOLDER, 0)));
+            emit_sweep_inbound(h.g);
+            h.g.mov_imm64(crate::portable_asm::Reg::V0, 0);
+        });
+        h.report("current", |h| emit_inbound_entry(h.g, 0, 0, None));
+        h.report("stale", |h| emit_inbound_entry(h.g, 0, 1, None));
+        h.report("empty", |h| emit_inbound_entry(h.g, 0, 2, None));
+        h.report("before_wrap", |h| emit_inbound_entry(h.g, 0, 3, None));
+        h.report("unvisited", |h| emit_inbound_entry(h.g, 0, 5, None));
+        h.report_counter("swept_first", Counter::OldInboundSwept);
+        h.report("second", |h| {
+            emit_sweep_inbound(h.g);
+            emit_inbound_entry(h.g, 0, 5, None);
+        });
+        h.report_counter("swept_second", Counter::OldInboundSwept);
+    }
+
+    let output = observe(run_configured(probe, 0, false, false, false));
+    let text = output.text();
+    assert_eq!(output.get("current") as u64 >> 32, NOW, "{text}");
+    assert_eq!(output.get("stale"), 0, "{text}");
+    assert_eq!(output.get("empty"), 0, "{text}");
+    assert_eq!(output.get("before_wrap"), 0, "{text}");
+    assert_ne!(output.get("unvisited"), 0, "{text}");
+    assert_eq!(output.get("swept_first"), 2, "{text}");
+    assert_eq!(output.get("second"), 0, "{text}");
+    assert_eq!(output.get("swept_second"), 3, "{text}");
 }
