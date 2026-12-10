@@ -68,6 +68,18 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
+    if l.worker.is_some() {
+        // Mark the granules this flip moves while the mutators still run.
+        for reg in [R::V6, R::V7, R::V8, R::V9] {
+            a.push_reg(reg);
+        }
+        super::worker::lock(a, l);
+        super::root_window::prepare(a, &l.geo);
+        super::worker::unlock(a, l);
+        for reg in [R::V9, R::V8, R::V7, R::V6] {
+            a.pop_reg(reg);
+        }
+    }
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);
@@ -384,7 +396,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.push_reg(reg);
     }
     super::old_window::open(a, l, false);
-    super::root_window::open(a, g);
+    super::root_window::open(a, g, l.worker.is_some());
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
     }
@@ -587,7 +599,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V6, R::V7] {
         a.push_reg(reg);
     }
-    super::root_window::close(a, g);
+    super::root_window::close(a, g, l.worker.is_some());
     for reg in [R::V7, R::V6] {
         a.pop_reg(reg);
     }

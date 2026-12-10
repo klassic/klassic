@@ -108,6 +108,15 @@ pub(super) struct Runtime {
     /// relocation phase is open (`root_window.rs`).
     pub(super) root_bad_first: u64,
     pub(super) root_bad_last: u64,
+    /// Heap offsets [lo, hi) whose granules `root_window::prepare` marked
+    /// before the stop, for the Young and the Old from-space (lo = hi:
+    /// none).
+    pub(super) root_bad_young: [u64; 2],
+    pub(super) root_bad_old: [u64; 2],
+    /// Flips whose granules were marked before the stop, and the openings
+    /// that still marked granules inside one (`root_window.rs`).
+    pub(super) root_bad_prepared: u64,
+    pub(super) root_bad_marked_in_stop: u64,
     pub(super) healed: u64,
     /// Settled loads that installed the good remap color (`fields.rs`).
     pub(super) load_recolored: u64,

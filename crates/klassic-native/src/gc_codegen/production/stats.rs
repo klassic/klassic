@@ -195,6 +195,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             offset_of!(Runtime, park_samples_dropped),
         ),
         ("stall_samples", offset_of!(Runtime, stall_sample_len)),
+        ("root_bad_prepared", super::root_window::PREPARED),
+        (
+            "root_bad_marked_in_stop",
+            super::root_window::MARKED_IN_STOP,
+        ),
         (
             "stall_samples_dropped",
             offset_of!(Runtime, stall_samples_dropped),

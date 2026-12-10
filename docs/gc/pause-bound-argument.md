@@ -140,22 +140,34 @@ program's live data, stack or remembered set. Each is small next to the
 1 ms target; the heap-axis measurements in section 6 bound what they
 cost in practice.
 
-### 4.1 The bad-granule table
+### 4.1 The bad-granule table (closed)
 
-`root_window::open` and `close` (`root_window.rs:38`, `:107`) write one
-word per 64 KiB granule of the moving ranges:
+`root_window` marks one word per 64 KiB granule of the ranges a phase
+moves, so that the inline root load barrier can test an address without
+touching collector state. This used to be written in the stops that open
+and close a phase: up to 2048 stores in a Young flip and about 16,000 in
+a Full flip at 2 GiB.
 
-- a Young flip marks the Young from-space: at most 128 MiB / 64 KiB =
-  2048 stores;
-- a Full flip also marks the Old from-half: about 14,000 more stores at
-  2 GiB;
-- an Old-only open marks at most 16 pages.
+A non-zero entry for a granule that does not move only sends a root load
+through `root_load`, which decides precisely, so the entries may be set
+early and cleared late. With a worker, the thread that requests a Young
+flip now does both before its stop (`root_window::prepare`, called in
+`collect.rs` after the stall), holding the collector lock with no phase
+open: it clears what the last phase left and marks the Young semispace
+being allocated and, when a full flip is possible (forced, or Old cannot
+take a semispace of promotions), the whole Old half in use. The opening
+marks only ranges `prepare` did not cover, and the closing clears
+nothing. Without a worker (no concurrent opening to order against) the
+stops still mark and clear.
 
-The table is what lets the inline root load barrier test an address
-without touching collector state. Writing it outside the stop would let a
-mutator see a granule as not moving while it is (or the reverse while the
-next phase opens), so it stays in the stop. At 2 GiB this is about 16,000
-sequential word stores in a Full flip and 2,048 in a Young flip.
+`--gc-log` reports `root_bad_prepared` and `root_bad_marked_in_stop`.
+On the 32 MiB occupancy workload (53 of 56 collections full) and the
+256 MiB churn, every flip was prepared and no opening marked a granule
+(`flips_mark_the_root_window_before_their_stop`). What a stop still does
+here is constant: an Old-only open marks its sparse set, at most 16
+pages, and a full flip that `prepare` did not predict (an epoch-wrap
+full, or Old growing past the prediction between `prepare` and the stop)
+falls back to marking in the stop.
 
 ### 4.2 Epoch wraps
 
@@ -197,7 +209,6 @@ the stop:
 
 Every stop does O(threads) work plus a constant, except:
 
-- the granule table (4.1), bounded by the heap geometry;
 - the epoch wraps (4.2), once per 2^32 events, bounded by the heap
   geometry;
 - the recommit call (4.3), a kernel cost;
@@ -212,8 +223,8 @@ development-host run is still to do.
 
 ## 7. Status
 
-Step 8b is not done. The completion plan asks for no open hole, and
-4.1 to 4.3 remain. Each is bounded by the 2 GiB heap cap, but not by a
+Step 8b is not done. The completion plan asks for no open hole: 4.1 is
+closed, and 4.2 and 4.3 remain. Each is bounded by the 2 GiB heap cap, but not by a
 constant. The empirical tables are flat on the container, but they still
 have to be repeated on the development host.
 
