@@ -125,17 +125,27 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    // Whether an Old mark selects the holder's page before the program
+    // ends depends on thread timing (on a hosted runner one run in several
+    // ended without a sparse move), so every run is checked and the move
+    // and remap must happen in at least one of up to five.
+    let mut remapped = false;
+    for _ in 0..5 {
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+        let gc = json_gc_summary(&stderr);
+        assert_eq!(gc["full_collections"], 0, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        if gc["old_sparse_cycles"] > 0 && gc["remset_remapped"] > 0 {
+            remapped = true;
+            break;
+        }
+        eprintln!("no sparse move with a remapped slot: {gc:?}");
+    }
     let _ = fs::remove_file(executable);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
-    let gc = json_gc_summary(&stderr);
-    eprintln!("{gc:?}");
-    assert_eq!(gc["full_collections"], 0, "{gc:?}");
-    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
-    assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
-    assert!(gc["remset_remapped"] > 0, "{gc:?}");
+    assert!(remapped, "five runs without a remapped slot");
 }
 
 /// An Old mark is validated from a mutator: before, only from an
