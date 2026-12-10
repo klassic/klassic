@@ -26740,12 +26740,13 @@ fn build_target_windows_x86_64_emits_pe() {
     let data_dir = opt + 112;
     let import_dir_va = u32_at(data_dir + 8) as u64;
     let import_dir_size = u32_at(data_dir + 12);
-    // 13: import data directory populated, sized for exactly one DLL
-    // descriptor plus its null terminator.
+    // 13: import data directory populated, sized for exactly two DLL
+    // descriptors (KERNEL32.DLL and the synchronization API set) plus
+    // the null terminator.
     assert_ne!(import_dir_va, 0);
     assert_ne!(import_dir_size, 0);
     assert_eq!(import_dir_size % 20, 0);
-    assert_eq!(import_dir_size, 40);
+    assert_eq!(import_dir_size, 60);
     // IAT data directory (index 12) is deliberately left {0,0}.
     assert_eq!(u32_at(data_dir + 12 * 8), 0);
     assert_eq!(u32_at(data_dir + 12 * 8 + 4), 0);
@@ -26922,6 +26923,33 @@ fn build_target_windows_x86_64_emits_pe() {
             "SetEvent",
         ]
     );
+    // The second descriptor imports the address wait of the collector
+    // lock from the synchronization API set, with its own thunk runs.
+    let second_off = descriptor_off + 20;
+    let second_name_off = rva_to_file_offset(u32_at(second_off + 12) as u64).unwrap();
+    let second_nul = image[second_name_off..]
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap();
+    assert_eq!(
+        &image[second_name_off..second_name_off + second_nul],
+        b"api-ms-win-core-synch-l1-2-0.dll"
+    );
+    let mut synch_names = Vec::new();
+    for thunk_rva in [u32_at(second_off) as u64, u32_at(second_off + 16) as u64] {
+        let table_off = rva_to_file_offset(thunk_rva).expect("thunks should be mapped");
+        let mut names = Vec::new();
+        let mut i = 0;
+        while u64_at(table_off + i * 8) != 0 {
+            let name_start = rva_to_file_offset(u64_at(table_off + i * 8)).unwrap() + 2;
+            let len = image[name_start..].iter().position(|&b| b == 0).unwrap();
+            names.push(String::from_utf8_lossy(&image[name_start..name_start + len]).into_owned());
+            i += 1;
+        }
+        synch_names.push(names);
+    }
+    assert_eq!(synch_names[0], synch_names[1]);
+    assert_eq!(synch_names[0], vec!["WaitOnAddress", "WakeByAddressAll"]);
 
     // 19: RELOCS_STRIPPED implies no .reloc / DYNAMIC_BASE.
     assert_eq!(u32_at(data_dir + 5 * 8), 0);

@@ -70,8 +70,6 @@ const SIZE_OF_STACK_COMMIT: u64 = 0x0001_0000;
 const SIZE_OF_HEAP_RESERVE: u64 = 0x0010_0000;
 const SIZE_OF_HEAP_COMMIT: u64 = 0x0000_1000;
 
-const KERNEL32_DLL: &str = "KERNEL32.DLL\0";
-
 fn align_to(value: u64, alignment: u64) -> u64 {
     value.div_ceil(alignment) * alignment
 }
@@ -131,10 +129,14 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     let rdata_rva = align_to(text_rva + text_virtual_size, SECTION_ALIGNMENT);
     let rdata_file_offset = align_to(text_file_offset + text_raw_size, FILE_ALIGNMENT);
 
+    // One descriptor per DLL, in `ImportSymbol::ALL` order (symbols of a
+    // DLL are contiguous there); each DLL's ILT and IAT runs end in a
+    // zero entry, which `ImportSymbol::iat_index` accounts for.
+    let groups = ImportSymbol::dll_groups();
     let import_dir_off: u64 = 0;
-    let import_dir_size: u64 = 20 * 2; // one DLL descriptor + a zero terminator
+    let import_dir_size: u64 = 20 * (groups.len() as u64 + 1); // + a zero terminator
     let ilt_off = import_dir_off + import_dir_size;
-    let ilt_size = 8 * (ImportSymbol::ALL.len() as u64 + 1); // + zero terminator
+    let ilt_size = 8 * (ImportSymbol::ALL.len() + groups.len()) as u64;
     let iat_off = ilt_off + ilt_size;
     let iat_size = ilt_size;
 
@@ -146,8 +148,12 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
         let entry_len = 2 + symbol.name().len() + 1;
         cursor += align_to(entry_len as u64, 2);
     }
-    let dll_name_off = cursor;
-    let rdata_virtual_size = dll_name_off + KERNEL32_DLL.len() as u64;
+    let mut dll_name_offsets = Vec::with_capacity(groups.len());
+    for &(dll, _) in &groups {
+        dll_name_offsets.push(cursor);
+        cursor += dll.len() as u64;
+    }
+    let rdata_virtual_size = cursor;
     let rdata_raw_size = align_to(rdata_virtual_size, FILE_ALIGNMENT);
 
     // ---- .data: the generator's object.data verbatim (RW: mixes
@@ -169,28 +175,33 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     let mut rdata = Writer {
         bytes: Vec::with_capacity(rdata_virtual_size as usize),
     };
-    // IMAGE_IMPORT_DESCRIPTOR for KERNEL32.DLL.
-    rdata.u32((rdata_rva + ilt_off) as u32); // OriginalFirstThunk (-> ILT)
-    rdata.u32(0); // TimeDateStamp
-    rdata.u32(0); // ForwarderChain
-    rdata.u32((rdata_rva + dll_name_off) as u32); // Name
-    rdata.u32((rdata_rva + iat_off) as u32); // FirstThunk (-> IAT)
+    // IMAGE_IMPORT_DESCRIPTORs, then the null terminator.
+    let mut first = 0u64;
+    for (&(_, count), &name_off) in groups.iter().zip(&dll_name_offsets) {
+        rdata.u32((rdata_rva + ilt_off + 8 * first) as u32); // OriginalFirstThunk
+        rdata.u32(0); // TimeDateStamp
+        rdata.u32(0); // ForwarderChain
+        rdata.u32((rdata_rva + name_off) as u32); // Name
+        rdata.u32((rdata_rva + iat_off + 8 * first) as u32); // FirstThunk
+        first += count as u64 + 1;
+    }
     rdata.push_bytes(&[0u8; 20]); // null descriptor terminator
     debug_assert_eq!(rdata.bytes.len() as u64, ilt_off);
-    // ILT: RVAs into the hint/name table, non-ordinal (bit 63 clear).
-    for &offset in &hint_name_offsets {
-        rdata.u64(rdata_rva + offset);
+    // ILT, then IAT with identical initial content: RVAs into the
+    // hint/name table, non-ordinal (bit 63 clear), each DLL's run ended
+    // by a zero. The loader overwrites the IAT in place with resolved
+    // addresses; generated `call [rip+disp32]` instructions (via
+    // `call_import`) target its slots, never the ILT.
+    for table in [ilt_off, iat_off] {
+        debug_assert_eq!(rdata.bytes.len() as u64, table);
+        let mut offsets = hint_name_offsets.iter();
+        for &(_, count) in &groups {
+            for &offset in offsets.by_ref().take(count) {
+                rdata.u64(rdata_rva + offset);
+            }
+            rdata.u64(0);
+        }
     }
-    rdata.u64(0);
-    debug_assert_eq!(rdata.bytes.len() as u64, iat_off);
-    // IAT: identical initial content to the ILT; the loader overwrites
-    // this array in place with resolved addresses. Generated `call
-    // [rip+disp32]` instructions (via `call_import`) target these
-    // slots, never the ILT.
-    for &offset in &hint_name_offsets {
-        rdata.u64(rdata_rva + offset);
-    }
-    rdata.u64(0);
     debug_assert_eq!(rdata.bytes.len() as u64, hint_name_offsets[0]);
     for (symbol, &offset) in ImportSymbol::ALL.iter().zip(hint_name_offsets.iter()) {
         debug_assert_eq!(rdata.bytes.len() as u64, offset);
@@ -201,8 +212,10 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
             rdata.u8(0); // pad to an even offset for the next entry
         }
     }
-    debug_assert_eq!(rdata.bytes.len() as u64, dll_name_off);
-    rdata.push_bytes(KERNEL32_DLL.as_bytes());
+    for (&(dll, _), &offset) in groups.iter().zip(&dll_name_offsets) {
+        debug_assert_eq!(rdata.bytes.len() as u64, offset);
+        rdata.push_bytes(dll.as_bytes());
+    }
     debug_assert_eq!(rdata.bytes.len() as u64, rdata_virtual_size);
     rdata.pad_to(rdata_raw_size as usize);
 

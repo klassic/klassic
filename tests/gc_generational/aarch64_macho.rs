@@ -283,8 +283,13 @@ fn aarch64_deep_recursion_temporaries_are_root_cells() {
 
 /// Step 4.1 (G08): the longest pause does not grow with the stack. The
 /// same program at recursion depth 100 and 5000 (two rooted temporaries per
-/// frame) pauses at most twice as long, plus a fixed allowance for clock
-/// granularity. The 32 MiB hard max shrinks Young to 4 MiB, so the churn at
+/// frame) stops the world at most twice as long, plus a fixed allowance for
+/// clock granularity. The plan's measure is the pause sample maximum:
+/// `stopped_max_ns`, every global stop timed once (`pause.rs`). An
+/// allocation quantum stops nobody; it is one mutator's time-budgeted
+/// assist, whose rare preemption outliers (`assist_overruns`) become more
+/// likely at depth 5000 only because that run assists several times as
+/// often, so it is not compared here. The 32 MiB hard max shrinks Young to 4 MiB, so the churn at
 /// the bottom of the recursion (about 48 MiB) collects many times while the
 /// whole stack is live. Wall-clock pauses need the real hardware, so this
 /// runs on arm64 macOS only.
@@ -313,7 +318,7 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
                 let stats = json_gc_summary(&stderr);
                 assert!(stats["collections"] >= 3, "{stats:?}");
                 assert_eq!(stats["shadow_roots_visited"], 0, "{stats:?}");
-                (stats["max_pause_ns"], format!("{stats:?}"))
+                (stats["stopped_max_ns"], format!("{stats:?}"))
             })
             .min()
             .expect("three runs")
@@ -322,7 +327,7 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
     let (deep, deep_stats) = max_pause(5000);
     assert!(
         deep <= 2 * shallow + SLACK_NS,
-        "max pause at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)\n\
+        "longest stop at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)\n\
          depth 5000: {deep_stats}\ndepth 100: {shallow_stats}"
     );
 }

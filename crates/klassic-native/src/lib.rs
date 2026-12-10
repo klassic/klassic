@@ -40617,11 +40617,8 @@ impl NativeCodeGenerator {
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
-                // Lock waiters yield on Windows (no address wait yet).
-                self.asm.bind_text_label(hooks.lock_wait);
                 self.emit_generational_windows_worker_relax(hooks.relax);
-                self.asm.bind_text_label(hooks.lock_wake);
-                self.asm.ret();
+                self.emit_generational_windows_lock_wait(hooks.lock_wait, hooks.lock_wake);
             } else {
                 for (spawn, entry) in entries {
                     self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
@@ -40810,6 +40807,38 @@ impl NativeCodeGenerator {
     }
 
     /// `Sleep(0)`, preserving every register.
+    /// The collector lock's sleep and wake-up on its `serving` word
+    /// (rcx = address, r9 = observed value), keeping every register, as
+    /// the Linux futex does: `WaitOnAddress` returns once the word differs
+    /// from r9, `lock_wake` calls `WakeByAddressAll`, or `WAIT_MILLISECONDS`
+    /// pass.
+    fn emit_generational_windows_lock_wait(&mut self, wait: TextLabel, wake: TextLabel) {
+        const WAIT_MILLISECONDS: u64 = 1;
+        // The save area's free slot below the nine saved registers.
+        const RAX_SLOT: i32 = 80;
+        for (entry, waits) in [(wait, true), (wake, false)] {
+            self.asm.bind_text_label(entry);
+            self.asm.push_reg(Reg::Rbp);
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            self.emit_win_shim_save_registers();
+            self.asm.store_rbp_slot(RAX_SLOT, Reg::Rax);
+            if waits {
+                // CompareAddress = the saved copy of r9 (rbp - 56).
+                self.asm.lea_reg_rbp_neg_disp32(Reg::Rdx, 56);
+                self.asm.mov_imm64(Reg::R8, 8);
+                self.asm.mov_imm64(Reg::R9, WAIT_MILLISECONDS);
+            }
+            self.emit_win_shim_align_stack(0x20); // shadow space only
+            self.asm.call_import(if waits {
+                ImportSymbol::WaitOnAddress
+            } else {
+                ImportSymbol::WakeByAddressAll
+            });
+            self.asm.load_rbp_slot(Reg::Rax, RAX_SLOT);
+            self.emit_win_shim_epilogue();
+        }
+    }
+
     fn emit_generational_windows_worker_relax(&mut self, relax: TextLabel) {
         self.asm.bind_text_label(relax);
         self.asm.push_reg(Reg::Rax);
@@ -45641,10 +45670,12 @@ enum ImportSymbol {
     TlsGetValue,
     CreateEventA,
     SetEvent,
+    WaitOnAddress,
+    WakeByAddressAll,
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 37] = [
+    const ALL: [ImportSymbol; 39] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -45682,9 +45713,11 @@ impl ImportSymbol {
         ImportSymbol::TlsGetValue,
         ImportSymbol::CreateEventA,
         ImportSymbol::SetEvent,
+        ImportSymbol::WaitOnAddress,
+        ImportSymbol::WakeByAddressAll,
     ];
 
-    /// Exact, case-sensitive export name from `kernel32.dll`.
+    /// Exact, case-sensitive export name from its DLL (`dll`).
     fn name(self) -> &'static str {
         match self {
             ImportSymbol::GetStdHandle => "GetStdHandle",
@@ -45724,6 +45757,8 @@ impl ImportSymbol {
             ImportSymbol::TlsGetValue => "TlsGetValue",
             ImportSymbol::CreateEventA => "CreateEventA",
             ImportSymbol::SetEvent => "SetEvent",
+            ImportSymbol::WaitOnAddress => "WaitOnAddress",
+            ImportSymbol::WakeByAddressAll => "WakeByAddressAll",
         }
     }
 
@@ -45731,10 +45766,45 @@ impl ImportSymbol {
     /// from its position in `ALL` so `ALL`'s order is the only place
     /// that fixes the layout.
     fn iat_index(self) -> usize {
-        Self::ALL
+        let position = Self::ALL
             .iter()
             .position(|&symbol| symbol == self)
-            .expect("every ImportSymbol variant must appear in ImportSymbol::ALL")
+            .expect("every ImportSymbol variant must appear in ImportSymbol::ALL");
+        // Every earlier DLL's run ends in a zero slot.
+        let dll = self.dll();
+        position
+            + Self::dll_groups()
+                .iter()
+                .take_while(|&&(name, _)| name != dll)
+                .count()
+    }
+
+    /// The NUL-terminated name of the DLL that exports this symbol.
+    /// `WaitOnAddress` and `WakeByAddressAll` are not `kernel32.dll`
+    /// exports: they come from the synchronization API set (Windows 8+).
+    fn dll(self) -> &'static str {
+        match self {
+            ImportSymbol::WaitOnAddress | ImportSymbol::WakeByAddressAll => {
+                "api-ms-win-core-synch-l1-2-0.dll\0"
+            }
+            _ => "KERNEL32.DLL\0",
+        }
+    }
+
+    /// The DLLs in `ALL` order with their symbol counts. A DLL's symbols
+    /// are contiguous in `ALL`.
+    fn dll_groups() -> Vec<(&'static str, usize)> {
+        let mut groups: Vec<(&'static str, usize)> = Vec::new();
+        for symbol in Self::ALL {
+            match groups.last_mut() {
+                Some((dll, count)) if *dll == symbol.dll() => *count += 1,
+                _ => {
+                    debug_assert!(groups.iter().all(|&(dll, _)| dll != symbol.dll()));
+                    groups.push((symbol.dll(), 1));
+                }
+            }
+        }
+        groups
     }
 }
 
