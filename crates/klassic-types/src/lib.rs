@@ -2236,30 +2236,26 @@ impl TypeChecker {
                         let _ = self.unify(target_type, expected, *span)?;
                         Ok(self.resolve(&field_type))
                     }
-                    other => Err(type_error(
-                        *span,
-                        match stdlib_module_defining(field) {
+                    other => {
+                        let receiver_display = display_type(&other);
+                        let message = match stdlib_module_defining(field, &receiver_display) {
                             // The evaluator loads every stdlib module, so a
                             // program that runs can still fail to compile with
                             // the same source: the native path only sees the
                             // modules it was told to import. Saying where the
                             // name lives covers that and the plain typo.
                             Some(module) => format!(
-                                "no method or field `{}` on {} -- `{module}` defines a `{}`, \
-                                 so check the receiver's type and that `import {module}` is there",
-                                field,
-                                display_type(&other),
-                                field
+                                "no method or field `{}` on {receiver_display} -- \
+                                 `{module}` defines a `{}`, so check the receiver's \
+                                 type and that `import {module}` is there",
+                                field, field,
                             ),
                             None => {
-                                format!(
-                                    "no method or field `{}` on {}",
-                                    field,
-                                    display_type(&other)
-                                )
+                                format!("no method or field `{}` on {receiver_display}", field,)
                             }
-                        },
-                    )),
+                        };
+                        Err(type_error(*span, message))
+                    }
                 }
             }
             Expr::Cleanup {
@@ -6130,13 +6126,32 @@ impl TypeVarNamer {
     }
 }
 
-/// Which embedded stdlib module defines a `def` with this name, if any.
-/// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
-    let needle = format!("def {name}(");
+/// Which embedded stdlib module defines an *extension method* with this name on
+/// the given receiver type, if any.  Only indented `def name(` lines (inside an
+/// `extension` block) match — top-level free functions are excluded — and the
+/// module must also declare an extension block for a type whose base name matches
+/// the receiver.  This avoids false hints like "import std.option" when the user
+/// calls `.filter` on a `List` (Option has `filter`; List only has a free-fn form).
+fn stdlib_module_defining(name: &str, receiver_display: &str) -> Option<&'static str> {
+    let method_needle = format!("\n  def {name}(");
+    // Strip generic parameters to get the bare type name, e.g. "List<Int>" → "List".
+    // Also strip the `#` prefix that nominal record types carry in display form.
+    let base_type = receiver_display
+        .split('<')
+        .next()
+        .unwrap_or(receiver_display)
+        .trim_start_matches('#');
+    // Use both word-boundary forms so we match `this: Int)` (concrete) and
+    // `this: List<a>` (generic) but NOT `this: Option<a>` for base `Opt`.
+    let ext_needle_generic = format!("this: {base_type}<");
+    let ext_needle_concrete = format!("this: {base_type})");
     klassic_runtime::STDLIB_MODULES
         .iter()
-        .find(|module| module.source.contains(&needle))
+        .find(|module| {
+            module.source.contains(&method_needle)
+                && (module.source.contains(&ext_needle_generic)
+                    || module.source.contains(&ext_needle_concrete))
+        })
         .map(|module| module.path)
 }
 
