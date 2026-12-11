@@ -555,6 +555,12 @@ Metronome-style minimum mutator utilization (MMU) claim.
    machine, measured through WSL for Linux x86-64 and natively for
    Windows x86-64). Apple Silicon figures come from the hosted macOS
    runner and are reported as such.
+   - Amended 2026-12-11: the development host cannot be reached from the
+     cloud sessions that do this work, and the owner asked for the
+     qualification to be run in the session's Linux x86-64 container (4
+     CPUs, shared) instead. That container is the reference machine for
+     Steps 8, 8b and 8c; Windows x86-64, like Apple Silicon, is then
+     measured on the hosted runners.
 
 ## Verification (end to end)
 

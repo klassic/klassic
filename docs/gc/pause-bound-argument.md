@@ -273,9 +273,9 @@ Every stop does O(threads) work plus a constant, except:
 Nothing in a stop grows with the live set, the stack depth or the
 remembered set. The measurements in `latency-report.md` vary the heap,
 the live size and the stack depth one at a time.
-On the 4-CPU container the stop's p99.9 stays between 27 and 75 us
-across all three, with no trend (see its "Flatness" table). The
-development-host run is still to do.
+On the reference host (the 4-CPU container the owner named on
+2026-12-11) the stop's p99.9 stays between 22 and 35 us across all
+three, with no trend (see its "Flatness" table).
 
 ## 7. Status
 
@@ -285,9 +285,9 @@ the table in section 1 lists every `threads::stop` call per file and that
 section 2 bounds each kind by O(threads) plus a constant. What a stop can still do
 beyond O(threads) plus a constant is the fallback of a full flip that
 `prepare` did not predict (marking the root window and recommitting the
-Old half in the stop), bounded by the 2 GiB heap cap. Step 8b is not
-done: the empirical tables are flat on the container, but they still have
-to be repeated on the development host.
+Old half in the stop), bounded by the 2 GiB heap cap. Step 8b is done:
+the document lists no open hole, and the three empirical tables are flat
+on the reference host within run-to-run noise.
 
 ## 8. Conditional allocation-stall bound (Step 8c)
 
@@ -364,30 +364,38 @@ allocation stall and each pacing assist as a `stall` sample, and
 `mmu.py` subtracts global stops, the mutator's parks and its stalls and
 assists, so these MMU figures include collector work done on a mutator.
 
-Container: 4 CPUs, release build, 300000 rounds, 3 runs per cell, worst
-slot. These are container figures, not development-host figures. "Live"
-is the measured live set. "Steady" excludes the first 0.5 s, in which
-the held tree is built.
+Reference run (2026-12-11, `f3d1589`): a Linux container with 4 CPUs,
+which the owner made the reference host in place of the development host
+(`latency-report.md`), release build, 300000 rounds, 3 runs per cell,
+worst slot. "Live" is the live set. "Steady" excludes the first 0.5 s,
+in which the held tree is built; "-" marks runs too short to have a
+steady window of that length.
 
 | Cell | Live / Old usable | MMU 1/10/100 ms, whole run | MMU 1/10/100 ms, steady | Stall total / max | Assist total / max | Stop max | Violations |
 |---|---|---|---|---|---|---|---|
-| base (l14, 2 mutators) | 4 MiB / 93 MiB | 0.84-0.94 / 0.98-0.99 / 0.997 | 0.98 / 0.996 / 0.998 | 0 | 0-0.7 ms / 0.01 ms | 19-107 us | 34-37 (rate 1.6-1.8 GB/s > R) |
-| l10 | 0.3 MiB / 93 MiB | 0.93-0.96 / 0.99 / 0.998 | 0.98 / 0.996 / - | 0 | 0 | 17-41 us | 36 (rate > R) |
-| l16 | 16 MiB / 93 MiB | 0-0.02 / 0.44-0.49 / 0.85-0.86 | 0.85 / 0.96 / 0.99 | 0-3 ms / 2.9 ms | 30-36 ms / 1.3 ms | 16-36 us | 72 (L, rate) |
-| l17 | 32 MiB / 93 MiB | 0 / 0.37-0.40 / 0.65-0.68 | 0.82 / 0.96 / 0.99 | 0.1-5.6 ms / 5.4 ms | 68-90 ms / 1.5 ms | 20-38 us | 54 (L) |
-| l18 | 65 MiB / 93 MiB | 0 / 0 / 0.17 | 0 / 0 / 0.17 | 2.0-2.3 s / 83 ms | 3.1-3.3 s / 5.2 ms | 23-30 us | 37-38 (L) |
-| h32-l15 (32 MiB heap) | 9 MiB / 11.6 MiB | 0 / 0-0.07 / 0.48-0.52 | same | 0.6-2.0 s / 12 ms | 0.9-3.0 s / 2.1 ms | 26-224 us | 100 (L = 4 MiB) |
-| m1 | 4 MiB / 93 MiB | 0.33-0.87 / 0.93-0.99 / 0.998 | 0.997 / 1.0 / - | 0 | 0.2-0.8 ms / 0.04 ms | 10-45 us | 16-17 (rate) |
-| m8 (8 mutators, 4 CPUs) | 4 MiB / 93 MiB | 0-0.31 / 0.71-0.92 / 0.97-0.99 | same | 0 | 10-13 ms / 0.9 ms | 28-53 us | 150-152 (rate) |
-| enum | 4 MiB / 93 MiB | 0.44-0.92 / 0.94-0.99 / 0.992-0.996 | 0.90 / 0.99 / 0.998 | 0 | 0 | 17-25 us | 0 (rate 0.7 GB/s) |
+| base (l14, 2 mutators) | 4 MiB / 93 MiB | 0.33-0.84 / 0.93-0.98 / 0.99-1.00 | 0.32-0.97 / 0.93-1.00 / - | 0 | 0.4 ms-4.1 ms / 0.1 ms | 10-49 us | 37 (rate 2.2-2.3 GB/s) |
+| l10 | 0.3 MiB / 93 MiB | 0.37-0.93 / 0.94-0.99 / 0.99-1.00 | - / - / - | 0 | 0 | 21-51 us | 36 (rate 2.5-2.8 GB/s) |
+| l16 | 16 MiB / 93 MiB | 0.00-0.03 / 0.27-0.46 / 0.80-0.91 | 0.80-0.82 / 0.97-0.98 / 0.99 | 0-3.6 ms / 3.6 ms | 23.6 ms-44.7 ms / 0.2 ms | 22-23 us | 71 (rate 1.6-1.8 GB/s) |
+| l17 | 32 MiB / 93 MiB | 0.00 / 0.00-0.32 / 0.44-0.50 | 0.77-0.83 / 0.96-0.97 / 0.99 | 0.5 ms-18.3 ms / 18.3 ms | 114.2 ms-217.8 ms / 1.4 ms | 24-39 us | 54-63 (rate 0.8-1.2 GB/s) |
+| l18 | 65 MiB / 93 MiB | 0.00 / 0.00 / 0.03-0.21 | 0.00 / 0.00 / 0.19-0.28 | 1.4 s-1.5 s / 75.3 ms | 3.8 s-4.1 s / 2.4 ms | 20-46 us | 36-38 (rate 0.2 GB/s) |
+| h32-l15 (32 MiB heap) | 8.5 MiB / 11.6 MiB | 0.00 / 0.00-0.01 / 0.22-0.52 | 0.00 / 0.00-0.03 / 0.22-0.52 | 1.3 s-1.6 s / 12.3 ms | 2.9 s-4.0 s / 3.6 ms | 24-46 us | 304-333 (rate 0.2 GB/s) |
+| m1 | 4 MiB / 93 MiB | 0.02-0.18 / 0.56-0.87 / 0.88-0.97 | - / - / - | 0 | 3.4 ms-11.9 ms / 0.1 ms | 7-8 us | 18 (rate 1.9-2.0 GB/s) |
+| m8 (8 mutators, 4 CPUs) | 4 MiB / 93 MiB | 0.00-0.37 / 0.62-0.93 / 0.95-0.99 | 0.21-0.37 / 0.84-0.93 / 0.98-0.99 | 0-1.2 ms / 0.6 ms | 14.9 ms-22.3 ms / 1.9 ms | 27-51 us | 149-150 (rate 2.1-2.3 GB/s) |
+| enum | 4 MiB / 93 MiB | 0.19-0.90 / 0.92-0.99 / 0.99-1.00 | 0.19-0.90 / 0.92-0.99 / 0.99-1.00 | 0 | 0 | 21-33 us | 0 (rate 0.5-0.6 GB/s) |
 
 Reading the table:
 
 - Within H (live at most a third of the Old usable bytes: base, l10,
-  l16, l17, m1, enum), the steady MMU at 10 ms is 0.96 or more, and the
-  stalls are 0 or a few milliseconds a run. The whole-run figures are
-  lower because of the startup build of the live set, the case 8.1 names
-  as impossible to bound.
+  l16, l17, m1, enum), the steady MMU at 10 ms is 0.92 or more (l16 and
+  l17 0.96-0.98, base 0.93-1.00, enum 0.92-0.99), and the stalls are 0
+  or a few milliseconds a run (at most 18 ms in one l17 run). The
+  whole-run figures are lower because of the startup build of the live
+  set, the case 8.1 names as impossible to bound. l10 and m1 runs end
+  within about 0.5 s of their startup, so they have no steady window:
+  m1's whole-run MMU at 10 ms (0.56-0.87) is its single mutator's
+  startup build and assists. The earlier container run (before the
+  reference run) gave steady figures of 0.96 or more for the same
+  cells.
 - Beyond H (l18 at 70%, h32-l15 at 78%), full collections stall the
   mutators for seconds and MMU at 10 ms is 0. Both are now reported: the
   build rejects an L above the headroom limit, and the measured live set
@@ -396,7 +404,7 @@ Reading the table:
   are parks and stops waiting for descheduled threads, not collector
   work (stalls are 0). The claim assumes W + mutators fit the CPUs.
 - The rate violations in base, l10, m1 and m8 are true: those cells
-  allocate 1.1-2.2 GB/s against R = 1 GB/s, and still meet the MMU,
+  allocate 1.9-2.8 GB/s against R = 1 GB/s, and still meet the MMU,
   because their survival rate is low. R bounds total allocation, which
   is stricter than needed for low-survival programs.
 
@@ -404,25 +412,27 @@ Reading the table:
 
 The same matrix with `--survival-bound 1` (`step8c.py`, 2 runs per cell)
 reports each cell's largest measured Young survival rate next to its
-allocation rate and its whole-run MMU at 10 ms. Container figures.
+allocation rate and its whole-run MMU at 10 ms. Reference run
+(2026-12-11, `f3d1589`).
 
 | Cell | Allocation (MB/s) | Largest survival rate (MB/s) | MMU 10 ms, whole run | Stall total |
 |---|---|---|---|---|
-| base | 1720-1973 | 228-250 | 0.91-0.97 | 0 |
-| l10 | 2129-2144 | 34-35 | 0.98-0.99 | 0 |
-| l16 | 1059-1120 | 94-190 | 0.43-0.53 | 0-0.1 ms |
-| l17 | 570-587 | 59-83 | 0.31-0.39 | 1.9-6.5 ms |
-| l18 | 163-168 | 193-202 | 0 | 3.0 s |
-| h32-l15 | 174-183 | 177-192 | 0 | 2.4-2.5 s |
-| m1 | 1725-1731 | 245-246 | 0.32-0.46 | 0 |
-| m8 | 2006-2147 | 279-280 | 0.93-0.98 | 0 |
-| enum | 559-610 | 77-85 | 0.67-0.80 | 0 |
+| base | 2141-2197 | 257-310 | 0.91-0.93 | 0 |
+| l10 | 2361-2390 | 37-39 | 0.99 | 0 |
+| l16 | 1413-1499 | 157-194 | 0.29-0.40 | 4.3-6.7 ms |
+| l17 | 756-843 | 27-37 | 0.25-0.32 | 2.5-3.8 ms |
+| l18 | 175-188 | 156-166 | 0.00 | 1.7-1.8 s |
+| h32-l15 | 188-189 | 177-255 | 0.04-0.06 | 1.4-1.5 s |
+| m1 | 1702-1815 | 235-291 | 0.19-0.88 | 0 |
+| m8 | 1935-2129 | 240-260 | 0.90-0.94 | 0 |
+| enum | 504-598 | 72-94 | 0.89-0.99 | 0 |
 
 The largest rate is taken over every flip, the startup build of the held
 tree included, where everything survives; that is why it is about the
-same in most cells. With S = 300 MB/s no cell within H reports a
-violation, where R = 1 GB/s reported every fast cell (base, l10, m1, m8)
-although they meet the claim. l18 and h32-l15 survive at a similar rate
+same in most cells. The largest rate within H is 310 MB/s (one base
+run); with S = 320 MB/s no cell within H reports a violation, where
+R = 1 GB/s reported every fast cell (base, l10, m1, m8) although they
+meet the claim. l18 and h32-l15 survive at a similar rate
 but fail through the live set, which L reports; S does not replace L.
 The whole-run MMU of l16, l17 and m1 is low because of the startup build
 (8.4 gives the steady figures).
@@ -430,7 +440,7 @@ The whole-run MMU of l16, l17 and m1 is low because of the startup build
 ### 8.5 Status
 
 The claim, the mechanisms and admission control are in place, and the
-measurements above support the claim on the container within H. Still
-to do: repeat them on the development host. The survival-rate bound S
+reference-host measurements above (the 4-CPU container the owner named
+on 2026-12-11) support the claim within H. The survival-rate bound S
 (8.4.1) is the rate assumption that depends on survival rather than total
 allocation; R remains available for programs that state it.

@@ -13,7 +13,8 @@ work under `gc_codegen/` and `runtime/gc/` that no ordinary program reaches
 does not count here (see `capabilities.md` for that inventory).
 
 All fifteen rows are met as of 2026-12-10. The section 12 report, with
-the latency qualification that is still open, is
+the section 11 latency qualification run on 2026-12-11 on the reference
+container the owner named, is
 [completion-report.md](completion-report.md).
 
 | ID | Capability | Status | Implementation path | Evidence | Gap |
