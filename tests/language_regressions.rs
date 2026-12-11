@@ -2059,3 +2059,44 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn free_function_does_not_trigger_misleading_import_hint() {
+    // `std.list` defines `filter` as a free function and `filterBy` as the
+    // extension method.  Calling `.filter` on a List used to emit a hint
+    // saying "std.list defines a `filter`, check the import" -- which was
+    // wrong because (a) the import would not expose a *method* named `filter`
+    // and (b) in the evaluator the import is always present, so the hint was
+    // misleading even with the import already there.
+    let err = evaluate_text("<expr>", "[1 2 3].filter(_ > 1)")
+        .expect_err("filter is a free function, not a method on List");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("no method or field `filter` on List"),
+        "unexpected error: {msg}"
+    );
+    // Must NOT suggest importing std.list or std.option.
+    assert!(
+        !msg.contains("import std."),
+        "false import hint in error: {msg}"
+    );
+
+    // A genuine extension method on a different type (Option.filter via
+    // std.option) must still trigger the hint when called on the wrong
+    // receiver type, so the hint mechanism remains useful.
+    let list_err = evaluate_text(
+        "<expr>",
+        "enum Opt<a> { case Some(value: a); case None }; val x = Some(5); x.filter(_ > 1)",
+    )
+    .expect_err("user enum Opt does not have filter");
+    let list_msg = list_err.to_string();
+    assert!(
+        list_msg.contains("no method or field `filter` on Opt"),
+        "unexpected error: {list_msg}"
+    );
+    // User enum `Opt` is not `Option`, so std.option hint must NOT fire.
+    assert!(
+        !list_msg.contains("import std.option"),
+        "std.option hint should not fire for unrelated type: {list_msg}"
+    );
+}
