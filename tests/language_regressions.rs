@@ -2059,3 +2059,20 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn percent_as_infix_operator_gives_actionable_diagnostic() {
+    // `%` is a collection-literal prefix in Klassic (`%[k: v]`, `%(x)`),
+    // not a modulo operator.  Users from other languages often write `a % b`
+    // and get the opaque "expected a newline or `;`" message.  The parser
+    // now emits a targeted hint pointing to `mod(a, b)` from `std.math`.
+    for source in ["4 % 2", "val p = (x) => x % 2; p(4)", "10 % 3 == 1"] {
+        let err = evaluate_text("<expr>", source)
+            .expect_err(&format!("should fail: {source}"))
+            .to_string();
+        assert!(
+            err.contains("mod(a, b)") && err.contains("std.math"),
+            "expected modulo hint in error for {source:?}, got: {err}"
+        );
+    }
+}
