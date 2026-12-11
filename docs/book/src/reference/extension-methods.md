@@ -13,9 +13,9 @@ extension (this: String) {
   def lines()        = split(this, "\n")
 }
 
-println("hi".shout())        // "HI"
-println("ab".repeatN(3))     // "ababab"
-println("a\nb\nc".lines())   // ["a", "b", "c"]
+println("hi".shout())        // HI
+println("ab".repeatN(3))     // ababab
+println("a\nb\nc".lines())   // [a, b, c]
 ```
 
 The compiler looks up the receiver's hardcoded builtin methods first
