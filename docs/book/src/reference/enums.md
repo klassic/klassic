@@ -46,8 +46,8 @@ def describe(o) = o match {
   case None        => "nothing"
 }
 
-println(describe(Some(7)))   // "got 7"
-println(describe(None))      // "nothing"
+println(describe(Some(7)))   // got 7
+println(describe(None))      // nothing
 ```
 
 The pattern variable names are local to each arm. Wildcard arms
