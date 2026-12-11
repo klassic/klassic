@@ -272,23 +272,30 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // The lock preserves every register: V0 is still the time.
     a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V9, R::V0);
-    // No region is stamped idle while a phase is open or the reclamation
-    // job (which may still be zeroing an armed region) runs: it stays
-    // armed. A region that already has a deadline is idle whatever phase
-    // or job is under way -- an open phase evacuates the space the last
-    // flip made the region, which a flip leaves unstamped, and a job
-    // zeroes only an armed region -- so its release goes on. A program
-    // that stops allocating with the last phase still open (its finish
-    // waits for the mutator's next allocation) still returns its idle
-    // space.
+    // No region is stamped idle while the reclamation job (which may
+    // still be zeroing an armed region) runs: it stays armed. The idle
+    // Young semispace is also left unstamped while a phase is open. The
+    // idle Old half is not: only a full flip touches it, and that flip
+    // takes this lock and resets the region, so an armed Old half is
+    // idle whatever Young or Old-only phase is open. A program whose last
+    // phase is still open when it stops allocating (the finish waits for
+    // the mutator's next allocation), as a slow worker leaves it, still
+    // returns that half. A region that already has a deadline is idle
+    // whatever phase or job is under way -- an open phase evacuates the
+    // space the last flip made the region, which a flip leaves
+    // unstamped, and a job zeroes only an armed region -- so its release
+    // goes on.
     let stamped = a.create_text_label();
-    for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, stamped);
-    }
-    for index in [YOUNG, OLD] {
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, stamped);
+    for index in [OLD, YOUNG] {
         let unarmed = a.create_text_label();
+        if index == YOUNG {
+            a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::NotEqual, unarmed);
+        }
         a.load_ptr_disp32(R::V0, R::V3, region(index, ARMED));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, unarmed);
