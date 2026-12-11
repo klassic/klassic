@@ -3308,3 +3308,5 @@ The generational page walk turns runs of Old pages without a marked header into 
 The reclamation job after a standalone Old mark finish now also rebuilds the extent pool, so it forms dead Old runs. A Young flip whose promotions do not fit above the Old frontier stays a Young flip when a run-derived extent covers the shortfall: the window opens in the collection decision and every copier promotes into it first (`old_window_full_averted` in `--gc-log`).
 
 The Old pressure mark trigger counts the bytes promoted into dead-run windows since the last full collection as Old usage, and the Old page walk charges its reclamation budget per header it neutralizes and per run page it retires.
+
+The `String.toIntOr` extension method in `stdlib/std/string.kl` previously called the evaluator-only `String#parseIntOr` builtin; it now delegates to the pure-Klassic `parseIntOr` free function in the same module, which is implemented over `String#isInt` and `String#parseInt` and therefore works in every native target. Test: `native_string_to_int_or_works_in_native_builds`.

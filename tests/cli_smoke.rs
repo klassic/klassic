@@ -30253,3 +30253,44 @@ println(label(build(2)))
     }
     let _ = fs::remove_file(&source_path);
 }
+
+/// `String.toIntOr` must work in native builds.  Previously the extension
+/// method body called the evaluator-only `String#parseIntOr` builtin; now it
+/// delegates to the pure-Klassic `parseIntOr` free function which compiles on
+/// every target.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_string_to_int_or_works_in_native_builds() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-to-int-or-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be creatable");
+    let source_path = dir.join("program.kl");
+    let bin_path = dir.join("program");
+    fs::write(
+        &source_path,
+        "import std.string\nprintln(\"42\".toIntOr(0))\nprintln(\"abc\".toIntOr(-1))\nprintln(\"-7\".toIntOr(0))\nprintln(\"  99  \".toIntOr(0))\n",
+    )
+    .expect("source should be writable");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "toIntOr native build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("generated program should run");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n-1\n-7\n99\n");
+}
