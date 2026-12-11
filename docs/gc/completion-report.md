@@ -14,7 +14,11 @@ The reference machine is the session's 4-CPU Linux container, which the
 owner named on 2026-12-11 in place of the development host (owner
 decision 2 as amended). Section 11 asks for dedicated machines; this one
 is shared, which raises time to safepoint and park, not the stop, and
-the pass target holds on it all the same.
+the pass target holds on it all the same. Because section 11 asks for
+dedicated machines, this report does not call the result a full release:
+it is "functionally implemented, global-stop target met on the
+owner-named shared reference host"; a run on a dedicated host remains
+the last step to a full release.
 
 ## Checklist
 
