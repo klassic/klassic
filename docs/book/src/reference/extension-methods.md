@@ -15,7 +15,7 @@ extension (this: String) {
 
 println("hi".shout())        // "HI"
 println("ab".repeatN(3))     // "ababab"
-println("a\nb\nc".lines())   // ["a", "b", "c"]
+println("a\nb\nc".lines())   // [a, b, c]
 ```
 
 The compiler looks up the receiver's hardcoded builtin methods first

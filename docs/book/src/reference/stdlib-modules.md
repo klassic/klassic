@@ -28,7 +28,7 @@ prelude names without the prefix.
 | `take(xs, n)` / `drop(xs, n)` | `take([1, 2, 3], 2)` → `[1, 2]` |
 | `filter(xs, p)` / `find(xs, p)` | `filter([1, 2, 3], (x) => x > 1)` |
 | `any(xs, p)` / `all(xs, p)` / `count(xs, p)` | `any([1, 2, 3], (x) => x > 2)` |
-| `replicate(n, x)` | `replicate(3, "x")` → `["x", "x", "x"]` |
+| `replicate(n, x)` | `replicate(3, "x")` → `[x, x, x]` |
 | `sum(xs)` / `product(xs)` / `last(xs)` | `sum([1, 2, 3])` → `6` |
 | `sumBy(xs, f)` | `sumBy([1, 2, 3, 4], (x) => x * x)` → `30` |
 | `at(xs, i)` | `at([10, 20, 30], 1)` → `20` (out-of-range raises the head-on-empty error) |
@@ -81,8 +81,8 @@ so they coexist with the existing top-level `length` / `trim` /
 ```klassic
 println("hello".upper())                  // "HELLO"
 println("  hi  ".trimmed())               // "hi"
-println("a,b,c".lines())                  // ["a,b,c"]
-println("hi there".words())               // ["hi", "there"]
+println("a,b,c".lines())                  // [a,b,c]
+println("hi there".words())               // [hi, there]
 println("klassic".containsText("la"))     // true
 println("klassic".startsWithText("kl"))   // true
 println("klassic".lengthChars())          // 7
