@@ -44,8 +44,8 @@ to machine code:
 - Direct OS-level I/O with no `libc`, `cc`, `as`, `ld`, or `codesign`
   involvement — raw syscalls on Linux and macOS, Win64 `kernel32.dll`
   import calls on Windows.
-- Precise mark-and-sweep GC with multi-segment heap growth, managing
-  every heap-backed value automatically -- there is no user-facing
+- ZGC-style moving GC with colored pointers and an inline load barrier,
+  managing every heap-backed value automatically — there is no user-facing
   API for allocation, rooting, or collection.
 - Fixed-buffer representations for runtime strings / lists / records,
   with select values (e.g. a `String` payload read back out of an

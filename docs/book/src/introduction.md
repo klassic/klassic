@@ -68,8 +68,8 @@ instant iteration.
   <div class="kl-card">
     <span class="kl-card-glyph">memory</span>
     <h3>A real garbage collector</h3>
-    <p>Native binaries embed a precise mark-and-sweep collector
-    with a growable multi-segment heap — strings, lists, maps, records,
+    <p>Native binaries embed a ZGC-style moving collector with colored
+    pointers and an inline load barrier — strings, lists, maps, records,
     and enums all live on it.</p>
   </div>
   <div class="kl-card">
