@@ -79,7 +79,7 @@ println(format("{{not a slot}} {}", ["filled"]))
                               // {not a slot} filled
 println(padStart("7", 3, "0"))    // 007
 println(padEnd("7", 3, "."))      // 7..
-println("42".padStart(5, " "))    // "   42"
+println("42".padStart(5, " "))    //    42
 ```
 
 The `args` list is homogeneous like every Klassic list, so format an
