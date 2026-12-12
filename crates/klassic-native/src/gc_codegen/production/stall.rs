@@ -100,7 +100,7 @@ fn estimate_young_flip<E: PortableAsm>(
 
 /// Jump to `target` when the flip can proceed without waiting. The allocator
 /// holds the registry gate, and the worker cannot open a new phase.
-fn unless_pending<E: PortableAsm>(
+pub(super) fn unless_pending<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     cause: Cause,

@@ -261,6 +261,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.call_label(l.close_tlab);
     let have_page = a.create_text_label();
     if l.worker.is_some() {
+        if !stress {
+            super::director::maybe_collect(a, l);
+        }
         // The worker takes pages from the top: claim next_page by a CAS on
         // the packed bounds (next_page | copy_low << 32).
         let retry = a.create_text_label();

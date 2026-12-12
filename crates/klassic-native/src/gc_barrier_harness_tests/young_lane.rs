@@ -4,7 +4,7 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
+    Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked, emit_young_prediction,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -16,6 +16,33 @@ const Y: u32 = 4;
 const Z: u32 = 5;
 const D: u32 = 6;
 const MAGIC: u64 = 0x5eed;
+
+#[test]
+fn young_flip_starts_before_exhaustion_when_prediction_is_due() {
+    fn probe(g: &mut NativeCodeGenerator, cycle_ns: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC);
+        h.root(A);
+        emit_young_prediction(h.g, cycle_ns);
+        // This binds about 235 of the 256 available Young pages.
+        h.repeat(470, |h| h.alloc(1, 60_000, D));
+        h.settle();
+        h.report_counter("early", Counter::YoungEarlyCollections);
+        h.report_counter("collections", Counter::Collections);
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+
+    let short = run(probe, 1_000, true);
+    assert_eq!(short.get("early"), 0);
+    assert_eq!(short.get("collections"), 0);
+    assert_eq!(short.get("payload"), MAGIC as i64);
+
+    let long = run(probe, 100_000_000, true);
+    assert_eq!(long.get("early"), 1);
+    assert_eq!(long.get("collections"), 1);
+    assert_eq!(long.get("payload"), MAGIC as i64);
+}
 
 #[test]
 fn tenuring_age_follows_the_young_copy_budget() {

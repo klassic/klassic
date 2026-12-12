@@ -1,5 +1,8 @@
 //! Samples used to predict Young exhaustion and collection duration.
-use super::{RT_YOUNG_FROM_BYTES, Runtime, d, pace};
+use super::{
+    Labels, RT_PHASE_OPEN, RT_RC_STAGE, RT_SPACE_BASE, RT_WORKER_ALIVE, RT_YOUNG_FROM_BYTES,
+    Runtime, d, imm, pace, threads,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -7,6 +10,78 @@ const STARTED: usize = offset_of!(Runtime, young_cycle_started_ns);
 pub(super) const CYCLE_NS: usize = offset_of!(Runtime, young_cycle_ewma_ns);
 pub(super) const ALLOCATION_BYTES_PER_MS: usize =
     offset_of!(Runtime, young_allocation_ewma_bytes_per_ms);
+pub(super) const EARLY_COLLECTIONS: usize = offset_of!(Runtime, young_early_collections);
+
+/// At a TLAB refill, under the registry gate. Start a Young flip when
+/// the predicted consumption during a cycle exceeds remaining space.
+/// Do not turn a speculative flip into a stall or a Full flip.
+pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let done = a.create_text_label();
+    for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    threads::COPY_TOP.load(a, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    // Preserve the normal allocation interval for Old marking and
+    // reclaiming extents when the frontier has less than a semispace
+    // of promotion headroom.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, imm(l.geo.old_capacity - l.geo.young_semi_bytes));
+    a.jcc_label(C::AboveOrEqual, done);
+    a.load_ptr_disp32(R::V6, R::V3, d(CYCLE_NS));
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V7, R::V3, d(ALLOCATION_BYTES_PER_MS));
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::Equal, done);
+
+    super::copy::load_copy_low(a, R::V8);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
+    a.sub_reg_reg(R::V8, R::V1);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.sub_reg_reg(R::V1, R::V0);
+    // A stale duration sample must not cut the allocation interval
+    // short enough to starve Old reclamation. Anticipate at most the
+    // final eighth of the semispace.
+    a.cmp_reg_imm32(R::V1, imm(l.geo.half - l.geo.half / 8));
+    a.jcc_label(C::Below, done);
+
+    a.mov_reg_reg(R::V0, R::V8);
+    a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.mov_imm64(R::V1, 1_000_000);
+    a.mul_unsigned_wide(R::V1);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.mul_unsigned_wide(R::V7);
+    let due = a.create_text_label();
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, due);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::Below, done);
+    a.bind_text_label(due);
+
+    let young = a.create_text_label();
+    let ready = a.create_text_label();
+    super::stall::unless_full(a, &l.geo, young);
+    a.jmp_label(done);
+    a.bind_text_label(young);
+    super::stall::unless_pending(a, l, super::stall::Cause::YoungExhausted, ready);
+    a.jmp_label(done);
+    a.bind_text_label(ready);
+    super::copy::bump(a, EARLY_COLLECTIONS, R::V0);
+    a.call_label(l.collect);
+    a.bind_text_label(done);
+}
 
 /// At a Young flip, after the occupied footprint was recorded.
 pub(super) fn open<E: PortableAsm>(a: &mut E) {

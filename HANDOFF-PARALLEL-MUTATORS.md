@@ -154,7 +154,13 @@ with `--gc-verify` for an executable's collector summary, and add
    Full flip through relocation close and compute
    `young_allocation_ewma_bytes_per_ms` from occupied Young bytes per
    flip interval. The latter includes survivors and excludes page tails.
-   These samples are available for the director's exhaustion prediction.
+   The director checks the prediction when binding a new mutator page
+   in the final eighth of Young. It can open a Young flip before
+   exhaustion if the previous phase and the Young trace are ready and
+   the Old frontier has a semispace of headroom. The summary reports
+   `young_early_collections`. Three Linux `latency-churn.kl` runs
+   matched expected output, with 114-115 early flips out of 116-117
+   collections and no unmarked copies. The generation partition is fixed.
 3. Improve Old-mark scheduling for back-to-back live bursts. The
    `old_run_promotions.kl.in` test drives Young allocation after each
    previous Old tree becomes unreachable and verifies that the resulting

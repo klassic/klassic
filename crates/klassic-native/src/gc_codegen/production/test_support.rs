@@ -72,6 +72,7 @@ pub(crate) enum Counter {
     YoungMarked,
     YoungCutAgeBytes(usize),
     YoungCutAllocatedBytes,
+    YoungEarlyCollections,
     YoungStackLen,
     OldStackLen,
     RootsAnyPending,
@@ -154,6 +155,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::YoungMarked => super::young_lane::MARKED,
         Counter::YoungCutAgeBytes(age) => super::young_lane::CUT_AGE_BYTES + 8 * age,
         Counter::YoungCutAllocatedBytes => super::young_lane::CUT_ALLOCATED_BYTES,
+        Counter::YoungEarlyCollections => super::director::EARLY_COLLECTIONS,
         Counter::YoungStackLen => super::lane::YOUNG.young_stack_len,
         Counter::OldStackLen => super::lane::OLD.old_stack_len,
         Counter::RootsAnyPending => super::lane::ROOTS_ANY_PENDING,
@@ -404,6 +406,13 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+}
+
+pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
+    super::store_rt_imm(a, super::director::CYCLE_NS, cycle_ns);
+    super::store_rt_imm(a, super::director::ALLOCATION_BYTES_PER_MS, 1 << 20);
+    // Keep concurrent marking progress out of the prediction probe.
+    super::store_rt_imm(a, super::RT_MARK_TRIGGER_PAGES, u64::MAX);
 }
 
 /// Probe the pre-stall bound with eight historical child slots and four
