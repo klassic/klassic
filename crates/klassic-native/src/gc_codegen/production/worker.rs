@@ -438,11 +438,26 @@ pub(super) fn emit_ready_finish<E: PortableAsm>(
     }
     if let Some(hooks) = l.mutators {
         a.call_label(hooks.enter_gate);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, leave);
     }
-    a.call_label(l.quantum);
+    // Unlike an allocation, a return from native code may be the last
+    // opportunity to finish. Wait for the worker to release its final
+    // scan quantum instead of deferring if its lock is still held.
+    let release = a.create_text_label();
+    lock(a, l);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    super::pause::begin(a, l);
+    finish_with_rendezvous(a, l);
+    request_work(a);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+    a.jmp_label(leave);
+    a.bind_text_label(release);
+    unlock(a, l);
     a.bind_text_label(leave);
     if let Some(hooks) = l.mutators {
         a.call_label(hooks.leave_gate);

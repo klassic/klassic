@@ -105,6 +105,12 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   if the worker has completed its scan. This allows reclamation and
   uncommit without a subsequent allocation. A process whose mutators
   all stay blocked still needs a mutator to return to managed execution.
+  To remove that dependency, the worker needs a registry-gate path
+  that does not use mutator TLS. It must publish the pause request and
+  fence before checking every registered mutator's running word, so
+  a concurrent native return cannot enter the managed heap during
+  retirement. Keep the rendezvous nonblocking when a mutator is active
+  and preserve registry-gate-before-worker-lock ordering.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.

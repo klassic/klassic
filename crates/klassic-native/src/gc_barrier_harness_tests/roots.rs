@@ -31,16 +31,16 @@ fn native_wait_completion_can_close_relocation_without_allocating() {
         h.set_scalar(Src::Raw(A), 0, MAGIC_A);
         h.root(A);
         emit_collection(h.g, &h.l);
-        let closed = h.g.create_text_label();
+        let scanned = h.g.create_text_label();
         h.repeat(100_000, |h| {
-            h.g.call_label(finish);
-            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::WorkerDone));
             h.g.test_reg_reg(R::V0, R::V0);
-            h.g.jcc_label(Cc::Equal, closed);
+            h.g.jcc_label(Cc::NotEqual, scanned);
             h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
             h.g.asm.syscall();
         });
-        h.g.bind_text_label(closed);
+        h.g.bind_text_label(scanned);
+        h.g.call_label(finish);
         h.report_counter("phase_open", Counter::PhaseOpen);
         h.report("payload", |h| h.load(Src::Root(A), 0));
     }

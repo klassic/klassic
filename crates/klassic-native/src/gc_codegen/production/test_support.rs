@@ -45,6 +45,7 @@ pub(crate) enum Counter {
     RemsetFlipped,
     RemsetKept,
     WorkerScanned,
+    WorkerDone,
     Healed,
     WeakCleared,
     DiscardedDeadOldBytes,
@@ -118,6 +119,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::RemsetFlipped => RT_REMSET_FLIPPED,
         Counter::RemsetKept => RT_REMSET_KEPT,
         Counter::WorkerScanned => RT_WORKER_SCANNED,
+        Counter::WorkerDone => super::RT_WORKER_DONE,
         Counter::Healed => super::RT_HEALED,
         Counter::WeakCleared => super::RT_WEAK_CLEARED,
         Counter::DiscardedDeadOldBytes => {
