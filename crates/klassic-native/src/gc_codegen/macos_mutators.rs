@@ -64,7 +64,7 @@ impl Mutators {
 /// x0 = owner, x1 = fd. Returns x0 = errno with carry set on failure.
 pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>) {
     const CHUNK: u32 = 2048;
-    let saved = [Reg::X19, Reg::X20, Reg::X24, Reg::X25];
+    let saved = [Reg::X19, Reg::X20, Reg::X21, Reg::X24, Reg::X25];
     let chunk = a.new_label();
     let sized = a.new_label();
     let copy = a.new_label();
@@ -86,6 +86,7 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     a.add_reg_sp_imm(Reg::X0, 0);
     call(a, l.root_adopt); // [sp] = the owner's cell
     a.sub_sp_imm(CHUNK);
+    emit_pinned_regular_heap_write(a, t, l, CHUNK, chunk, done, error);
     a.bind(chunk);
     a.branch(done, BranchKind::CompareZero(Reg::X20));
     a.add_reg_sp_imm(Reg::X0, CHUNK);
@@ -138,6 +139,78 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     }
     a.cmp_imm(Reg::X0, 1);
     ret(a, &CALLER[1..]);
+}
+
+/// Pin Old strings for individual writes to regular files. The stack
+/// buffer remains the path for other descriptors and Young strings.
+fn emit_pinned_regular_heap_write(
+    a: &mut Assembler,
+    t: Mutators,
+    l: &Labels<Label>,
+    chunk: u32,
+    fallback: Label,
+    done: Label,
+    error: Label,
+) {
+    const SYS_FSTAT64: u64 = 339;
+    const STAT_MODE: u32 = 4;
+    const MAX_WRITE: u64 = 64 * 1024;
+    let next = a.new_label();
+    let sized = a.new_label();
+    let written = a.new_label();
+
+    a.cmp_imm(Reg::X20, chunk);
+    a.branch(fallback, BranchKind::Conditional(Cond::Cc));
+    call(a, t.block);
+    a.mov_reg(Reg::X0, Reg::X24);
+    a.add_reg_sp_imm(Reg::X1, 0);
+    a.mov_imm64(Reg::X16, SYS_FSTAT64);
+    a.svc_0x80();
+    a.cset(Reg::X7, Cond::Hs);
+    call(a, t.unblock);
+    a.branch(fallback, BranchKind::CompareNonZero(Reg::X7));
+    a.add_reg_sp_imm(Reg::X1, 0);
+    a.ldrh_imm(Reg::X0, Reg::X1, STAT_MODE);
+    a.lsr_imm(Reg::X0, Reg::X0, 12);
+    a.cmp_imm(Reg::X0, super::super::S_IFREG_SHIFTED);
+    a.branch(fallback, BranchKind::Conditional(Cond::Ne));
+
+    a.bind(next);
+    a.add_reg_sp_imm(Reg::X0, chunk);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    call(a, l.pin_begin);
+    a.branch(fallback, BranchKind::CompareZero(Reg::X0));
+    a.mov_reg(Reg::X21, Reg::X0);
+    call(a, t.block);
+    a.mov_reg(Reg::X0, Reg::X24);
+    a.add_reg(Reg::X1, Reg::X21, Reg::X19);
+    a.mov_imm64(Reg::X2, MAX_WRITE);
+    a.cmp_reg(Reg::X20, Reg::X2);
+    a.branch(sized, BranchKind::Conditional(Cond::Hs));
+    a.mov_reg(Reg::X2, Reg::X20);
+    a.bind(sized);
+    a.mov_imm64(Reg::X16, u64::from(super::super::SYS_WRITE));
+    a.svc_0x80();
+    a.cset(Reg::X7, Cond::Hs);
+    call(a, t.unblock);
+    a.mov_reg(Reg::X8, Reg::X0);
+    a.mov_reg(Reg::X0, Reg::X21);
+    call(a, l.pin_end);
+    a.mov_reg(Reg::X0, Reg::X8);
+    a.branch(written, BranchKind::CompareZero(Reg::X7));
+    a.cmp_imm(Reg::X0, 4); // EINTR: retry with a new pin.
+    a.branch(next, BranchKind::Conditional(Cond::Eq));
+    a.branch(error, BranchKind::Unconditional);
+    a.bind(written);
+    let advanced = a.new_label();
+    a.branch(advanced, BranchKind::CompareNonZero(Reg::X0));
+    a.mov_imm64(Reg::X0, 5); // EIO: a nonempty write made no progress.
+    a.branch(error, BranchKind::Unconditional);
+    a.bind(advanced);
+    a.add_reg(Reg::X19, Reg::X19, Reg::X0);
+    a.sub_reg(Reg::X20, Reg::X20, Reg::X0);
+    a.branch(next, BranchKind::CompareNonZero(Reg::X20));
+    a.branch(done, BranchKind::Unconditional);
 }
 
 const CALLER: [Reg; 14] = [

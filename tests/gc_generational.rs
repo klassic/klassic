@@ -337,7 +337,10 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
     assert_eq!(run.stdout.len(), 16 * 65536 + 16);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn old_heap_string_uses_scoped_pins_when_writing_a_regular_file() {
     let source = write_source(

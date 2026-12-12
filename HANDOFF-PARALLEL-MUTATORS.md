@@ -161,11 +161,11 @@ with `--gc-verify` for an executable's collector summary, and add
    blocked state and yields the registry gate, then rechecks pending
    work after acquiring it again. A two-mutator harness opens a Young
    collection during the wait, releases the pin, then checks the Full
-   collection completes. The Linux heap-string writer uses an Old
-   pin for each write of up to 64 KiB to a regular file and releases
-   the pin before handling the result. Other descriptors and Young
-   strings use its rooted native-buffer path. Young pins and the
-   remaining native targets' I/O integration remain open.
+   collection completes. The Linux and macOS heap-string writers use
+   an Old pin for each write of up to 64 KiB to a regular file and
+   release the pin before handling the result. Other descriptors and
+   Young strings use their rooted native-buffer paths. Young pins and
+   Windows I/O integration remain open.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2
