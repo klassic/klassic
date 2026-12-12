@@ -68,8 +68,8 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   run and zero unmarked copies. The acceptance test includes the same
   sparse Old prelude on Linux, Windows, and Apple Silicon. It requires an Old-only
   collection and a moved Old object in every run before accepting the
-  aggregate counters. The prelude runs on the initial mutator; the rest
-  of the executable exercises concurrent allocation at the requested count.
+  aggregate counters. The prelude first ages its sparse fixture, then
+  splits its allocation burst across the requested mutator count.
 - The shared sparse Old prelude ran on Windows x86-64 and Apple Silicon
   at each of 1, 2, and 8 mutators. Every run recorded one Old-only
   collection, two moved Old objects, concurrent Old marking across Young
