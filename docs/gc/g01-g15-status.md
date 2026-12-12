@@ -42,10 +42,9 @@ collector, and `--gc-poison` selects it when no collector is specified.
 Target-less Apple Silicon builds can still fall back to portable C for
 programs outside the direct compiler's coverage. To require the
 generational collector, pass `--gc=generational` or a generational-only
-diagnostic flag. The canonical C emitter rejected a minimal `thread` closure
-assigning a shared local, and it could not lower the
-enum traversal in the allocation workload. Using it for this workload would
-require expanding its language lowering as well as connecting its mutator ABI.
+diagnostic flag. Canonical C and LLVM also build the allocation fixture with
+shared captures and recursive enums. Their acceptance results are recorded
+under Canonical executable acceptance.
 
 Run the [allocation fixture](repro/linux-mutator-acceptance.kl) through the
 normal build command and give its executable one, two or eight arguments.
@@ -400,6 +399,24 @@ reverted.
 With the committed pressure wait and chunked copy changes, the
 240-second C trials completed 37/36, 30/30, and 27/27 Young/Old cycles
 for one, two, and eight workers. All three timed out with empty stdout.
+
+With projected heap-pressure checks and the smaller large-run metadata
+reservation re-enabled, the verified 192 MiB C executable exited normally
+for both one and two workers, matching the fixture's three expected lines.
+The final verification showed zero roots, objects and active heap bytes.
+The eight-worker trial completed 13 cycles and then exhausted relocation
+to-space in the next Young collection. With 512 MiB and C and LLVM runs
+started together, each one-worker process passed. The two-worker C
+process printed the first expected line before the deadline. The other
+two- and eight-worker trials timed out without completing the output.
+The new JSON cycle field records a Young relocation while the independent
+Old marking lane is still active, and the native frontier test verifies a
+completed overlapping Young cycle.
+
+A separate live-allocation workload with a 16 MiB heap failed on both
+canonical backends with the to-space heap-limit diagnostic. The observed
+failure is a process abort during relocation, and does not establish the
+successful-allocation boundary for that workload.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
