@@ -431,7 +431,12 @@ build timed out with eight C workers after 16 completed cycles. The
 earlier 192 MiB C trial using a 96 MiB soft limit completed 18 cycles,
 including Young during Old marking, and timed out at 320 seconds.
 The final admission build retains the Native ownership invariant covered
-by the delayed-uncommit race test.
+by the delayed-uncommit race test. At 192 MiB it again passed the LLVM
+one- and two-worker runs with matching output, both generations
+reclaimed, overlapping Young relocation recorded, and zero active bytes
+on shutdown. The final eight-worker C trial completed 16 cycles without
+a relocation admission failure, but timed out at 320 seconds before
+printing.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
