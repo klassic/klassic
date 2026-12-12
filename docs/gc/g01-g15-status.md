@@ -397,6 +397,10 @@ A separate experiment that reduced large-run metadata slots let allocations
 reach the heap limit before relocation could complete. That change was
 reverted.
 
+With the committed pressure wait and chunked copy changes, the
+240-second C trials completed 37/36, 30/30, and 27/27 Young/Old cycles
+for one, two, and eight workers. All three timed out with empty stdout.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
