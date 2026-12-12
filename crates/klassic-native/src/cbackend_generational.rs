@@ -510,21 +510,38 @@ impl Emitter {
                     return Err(unsupported(*span, "a non-identifier call"));
                 };
                 if name == "thread" && !self.functions.iter().any(|f| f.name == *name) {
-                    let [Expr::Identifier { name: entry, .. }] = arguments.as_slice() else {
-                        return Err(unsupported(*span, "an inline thread callback"));
+                    let Some((entry, captures)) =
+                        crate::generational_nested::thread_entry(arguments)
+                    else {
+                        return Err(unsupported(*span, "a dynamic thread callback"));
                     };
                     if !self
                         .functions
                         .iter()
-                        .any(|f| f.name == *entry && f.params.is_empty())
+                        .any(|f| f.name == entry && f.params.len() == captures.len())
                     {
                         return Err(unsupported(
                             *span,
                             "a thread callback without a static entry",
                         ));
                     }
-                    self.thread_entries.insert(entry.clone());
-                    self.line(&format!("kg_thread_spawn(kl_thread_{entry});"));
+                    self.thread_entries.insert(entry.to_owned());
+                    let environment = if captures.is_empty() {
+                        "NULL".to_owned()
+                    } else {
+                        let fields = crate::generational_nested::capture_fields(captures);
+                        self.expression(&Expr::RecordLiteral {
+                            fields,
+                            span: *span,
+                        })?
+                        .code
+                    };
+                    self.line(&format!(
+                        "kg_thread_spawn(kl_thread_{entry}, {environment});"
+                    ));
+                    if !captures.is_empty() {
+                        self.line(&format!("kg_root_clear({environment});"));
+                    }
                     return Ok(Value {
                         code: String::new(),
                         ty: Ty::Unit,
@@ -905,13 +922,35 @@ pub(super) fn emit(
             "static uint64_t kl_thread_{}(const RootCell *argument, void *userdata) {{\n    (void)argument; (void)userdata;\n",
             f.name
         ));
-        if f.ret.managed() {
+        let mut arguments = Vec::new();
+        for (index, (_, ty)) in f.params.iter().enumerate() {
+            let slot = format!("capture_{index}");
             entries.push_str(&format!(
-                "    RootCell *out = kg_root_new();\n    kl_{}(out);\n    kg_root_release(out);\n",
-                f.name
+                "    RootCell *{slot} = kg_root_new();\n    kg_load_ref_into(argument, UINT64_C({}), {slot});\n",
+                index * 8
             ));
-        } else {
-            entries.push_str(&format!("    (void)kl_{}();\n", f.name));
+            let bits = format!("kg_load_i64({slot}, UINT64_C(0))");
+            arguments.push(match ty {
+                Ty::Float => format!("kg_bits_f32((uint32_t){bits})"),
+                Ty::Double => format!("kg_bits_f64({bits})"),
+                t if t.managed() => slot,
+                _ => format!("(int64_t){bits}"),
+            });
+        }
+        if f.ret.managed() {
+            entries.push_str("    RootCell *out = kg_root_new();\n");
+            arguments.push("out".into());
+        }
+        entries.push_str(&format!(
+            "    (void)kl_{}({});\n",
+            f.name,
+            arguments.join(", ")
+        ));
+        if f.ret.managed() {
+            entries.push_str("    kg_root_release(out);\n");
+        }
+        for index in (0..f.params.len()).rev() {
+            entries.push_str(&format!("    kg_root_release(capture_{index});\n"));
         }
         entries.push_str("    return 0;\n}\n");
     }

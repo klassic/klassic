@@ -285,6 +285,48 @@ impl Lowering<'_> {
             pass_captures(expr, &signatures);
         }
     }
+    fn lift_thread(
+        &mut self,
+        body: Box<Expr>,
+        span: Span,
+        scope: &Scope,
+    ) -> Result<Expr, Diagnostic> {
+        let entry = self.fresh();
+        let function = self.function(
+            Expr::DefDecl {
+                name: "thread".into(),
+                type_params: vec![],
+                constraints: vec![],
+                params: vec![],
+                param_annotations: vec![],
+                return_annotation: Some(TypeAnnotation {
+                    text: "Unit".into(),
+                    span,
+                }),
+                body: Box::new(Expr::Block {
+                    expressions: vec![*body, Expr::Unit { span }],
+                    span,
+                }),
+                span,
+            },
+            scope,
+            entry.clone(),
+        )?;
+        self.lifted.push(function);
+        // Keep the lambda wrapper for typechecking. The direct call inside it
+        // receives the lifted captures in bind_captures.
+        Ok(Expr::Lambda {
+            params: vec![],
+            param_annotations: vec![],
+            body: Box::new(Expr::Call {
+                callee: Box::new(Expr::Identifier { name: entry, span }),
+                arguments: vec![],
+                span,
+            }),
+            span,
+        })
+    }
+
     fn expression(
         &mut self,
         expr: Expr,
@@ -340,6 +382,25 @@ impl Lowering<'_> {
                 arguments,
                 span,
             } => {
+                if !scope.contains_key("thread")
+                    && matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "thread")
+                    && let [
+                        Expr::Lambda {
+                            params,
+                            body,
+                            span: lambda_span,
+                            ..
+                        },
+                    ] = arguments.as_slice()
+                    && params.is_empty()
+                {
+                    let callback = self.lift_thread(body.clone(), *lambda_span, scope)?;
+                    return Ok(Expr::Call {
+                        callee,
+                        arguments: vec![callback],
+                        span,
+                    });
+                }
                 let callee = self.expression(*callee, scope, owner)?;
                 let arguments = arguments
                     .into_iter()
@@ -450,7 +511,7 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
                 }));
             }
         }
-        Expr::DefDecl { body, .. } => pass_captures(body, signatures),
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => pass_captures(body, signatures),
         Expr::Block { expressions, .. } => {
             for expr in expressions {
                 pass_captures(expr, signatures);
@@ -504,12 +565,18 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
         } => {
             if let Expr::Identifier { name, .. } = callee.as_ref() {
                 output.push((name.clone(), *span));
+                if name == "thread"
+                    && let [Expr::Identifier { name: entry, .. }] = arguments.as_slice()
+                {
+                    output.push((entry.clone(), *span));
+                }
             }
             calls(callee, output);
             for argument in arguments {
                 calls(argument, output);
             }
         }
+        Expr::Lambda { body, .. } => calls(body, output),
         Expr::Block { expressions, .. } => {
             for expr in expressions {
                 calls(expr, output);
@@ -654,4 +721,31 @@ pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnost
             .map(|(symbol, variable)| (symbol, variable.original))
             .collect(),
     })
+}
+
+pub(crate) fn thread_entry(arguments: &[Expr]) -> Option<(&str, &[Expr])> {
+    match arguments {
+        [Expr::Identifier { name, .. }] => Some((name, &[])),
+        [Expr::Lambda { body, params, .. }] if params.is_empty() => {
+            let Expr::Call {
+                callee, arguments, ..
+            } = body.as_ref()
+            else {
+                return None;
+            };
+            let Expr::Identifier { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            Some((name, arguments))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn capture_fields(captures: &[Expr]) -> Vec<(String, Expr)> {
+    captures
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| (format!("capture_{index}"), expr.clone()))
+        .collect()
 }

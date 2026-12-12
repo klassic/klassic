@@ -131,7 +131,9 @@ fn walk(
     visitor: &mut impl FnMut(&mut Expr) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     match expr {
-        Expr::DefDecl { body, .. } | Expr::Unary { expr: body, .. } => walk(body, visitor)?,
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } | Expr::Unary { expr: body, .. } => {
+            walk(body, visitor)?
+        }
         Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => walk(value, visitor)?,
         Expr::Block { expressions, .. } => {
             for child in expressions {
@@ -202,6 +204,14 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
                     annotation.span.end += base;
                 }
             }
+            Expr::Lambda {
+                param_annotations, ..
+            } => {
+                for annotation in param_annotations.iter_mut().flatten() {
+                    annotation.span.start += base;
+                    annotation.span.end += base;
+                }
+            }
             Expr::VarDecl {
                 annotation: Some(annotation),
                 ..
@@ -230,7 +240,8 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
             | Expr::FieldAccess { span, .. }
             | Expr::Block { span, .. }
             | Expr::If { span, .. }
-            | Expr::While { span, .. } => *span = shifted,
+            | Expr::While { span, .. }
+            | Expr::Lambda { span, .. } => *span = shifted,
             _ => return Err(unsupported(shifted, "this module function syntax")),
         }
         Ok(())
@@ -516,9 +527,9 @@ fn qualified(
         }
         // Pre-order matters for the call-label spelling above.
         match node {
-            Expr::DefDecl { body, .. } | Expr::Unary { expr: body, .. } => {
-                visit(body, bound, exports, functions, labels)?
-            }
+            Expr::DefDecl { body, .. }
+            | Expr::Lambda { body, .. }
+            | Expr::Unary { expr: body, .. } => visit(body, bound, exports, functions, labels)?,
             Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => {
                 visit(value, bound, exports, functions, labels)?
             }

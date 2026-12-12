@@ -421,23 +421,33 @@ impl Emitter {
         };
         if self.generational && name == "thread" && !self.functions.iter().any(|f| f.name == *name)
         {
-            let [Expr::Identifier { name: entry, .. }] = arguments else {
-                return Err(unsupported(span, "an inline thread callback"));
+            let Some((entry, captures)) = crate::generational_nested::thread_entry(arguments)
+            else {
+                return Err(unsupported(span, "a dynamic thread callback"));
             };
             if !self
                 .functions
                 .iter()
-                .any(|f| f.name == *entry && f.params.is_empty())
+                .any(|f| f.name == entry && f.params.len() == captures.len())
             {
                 return Err(unsupported(
                     span,
                     "a thread callback without a static entry",
                 ));
             }
-            self.gen_thread_entries.insert(entry.clone());
+            self.gen_thread_entries.insert(entry.to_owned());
+            let environment = if captures.is_empty() {
+                "null".to_owned()
+            } else {
+                let fields = crate::generational_nested::capture_fields(captures);
+                self.gen_record_literal(&fields, span)?.operand
+            };
             self.emit(&format!(
-                "call void @kg_thread_spawn(ptr @klassic_thread_{entry})"
+                "call void @kg_thread_spawn(ptr @klassic_thread_{entry}, ptr {environment})"
             ));
+            if !captures.is_empty() {
+                self.emit(&format!("call void @kg_root_clear(ptr {environment})"));
+            }
             return Ok(Value {
                 operand: String::new(),
                 ty: LType::Unit,

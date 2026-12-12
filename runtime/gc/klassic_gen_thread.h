@@ -19,7 +19,7 @@ uint64_t kg_managed_callback(KgManagedCallback callback,const RootCell *argument
  * caller through join. Results are native scalars, never unrooted GcRefs. */
 KgMutatorThread *kg_thread_start(KgManagedCallback callback,const RootCell *argument,void *userdata);
 /* Launch a language thread whose result is discarded by its caller. */
-void kg_thread_spawn(KgManagedCallback callback);
+void kg_thread_spawn(KgManagedCallback callback,const RootCell *environment);
 /* Join once from an attached owner; Running/Native state is preserved. Opaque
  * handles contain monotonic identities and cannot alias reused control maps.
  * Shutdown also kernel-joins completed launches before runtime disposal. */

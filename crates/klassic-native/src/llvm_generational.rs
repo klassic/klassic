@@ -366,7 +366,7 @@ pub(crate) fn emit_llvm_generational_program(
     out.push_str("declare i64 @kg_i64_add(i64, i64)\ndeclare i64 @kg_i64_sub(i64, i64)\ndeclare i64 @kg_i64_mul(i64, i64)\ndeclare i64 @kg_i64_div(i64, i64)\ndeclare i64 @kg_i64_neg(i64)\n");
     out.push_str("declare i64 @kg_i64_add_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_sub_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_mul_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_div_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_neg_at(i64, ptr, i64)\n");
     if !emitter.gen_thread_entries.is_empty() {
-        out.push_str("declare void @kg_thread_spawn(ptr)\n");
+        out.push_str("declare void @kg_thread_spawn(ptr, ptr)\n");
     }
     for f in emitter
         .functions
@@ -377,13 +377,52 @@ pub(crate) fn emit_llvm_generational_program(
             "define internal i64 @klassic_thread_{}(ptr %argument, ptr %userdata) {{\nentry:\n",
             f.name
         ));
-        if f.ret.is_heap() {
+        let mut arguments = Vec::new();
+        for (index, (_, ty)) in f.params.iter().enumerate() {
+            let slot = format!("%capture_{index}");
             out.push_str(&format!(
-                "  %out = call ptr @kg_root_new()\n  call void @klassic_{}(ptr %out)\n  call void @kg_root_release(ptr %out)\n",
-                f.name
+                "  {slot} = call ptr @kg_root_new()\n  call void @kg_load_ref_into(ptr %argument, i64 {}, ptr {slot})\n",
+                index * 8
             ));
+            if ty.is_heap() {
+                arguments.push(format!("ptr {slot}"));
+                continue;
+            }
+            let bits = format!("%bits_{index}");
+            out.push_str(&format!(
+                "  {bits} = call i64 @kg_load_i64(ptr {slot}, i64 0)\n"
+            ));
+            let value = format!("%value_{index}");
+            match ty {
+                LType::I64 => { arguments.push(format!("i64 {bits}")); continue; }
+                LType::I1 => out.push_str(&format!("  {value} = trunc i64 {bits} to i1\n")),
+                LType::F32 => out.push_str(&format!(
+                    "  %narrow_{index} = trunc i64 {bits} to i32\n  {value} = bitcast i32 %narrow_{index} to float\n"
+                )),
+                LType::F64 => out.push_str(&format!("  {value} = bitcast i64 {bits} to double\n")),
+                _ => unreachable!("thread capture types were checked during lifting"),
+            }
+            arguments.push(format!("{} {value}", ty.llvm()));
+        }
+        let ret = if f.ret.is_heap() {
+            out.push_str("  %out = call ptr @kg_root_new()\n");
+            arguments.push("ptr %out".into());
+            "void"
         } else {
-            out.push_str(&format!("  call {} @klassic_{}()\n", f.ret.llvm(), f.name));
+            f.ret.llvm()
+        };
+        out.push_str(&format!(
+            "  call {ret} @klassic_{}({})\n",
+            f.name,
+            arguments.join(", ")
+        ));
+        if f.ret.is_heap() {
+            out.push_str("  call void @kg_root_release(ptr %out)\n");
+        }
+        for index in (0..f.params.len()).rev() {
+            out.push_str(&format!(
+                "  call void @kg_root_release(ptr %capture_{index})\n"
+            ));
         }
         out.push_str("  ret i64 0\n}\n");
     }

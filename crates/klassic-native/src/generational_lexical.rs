@@ -212,6 +212,28 @@ impl<'a> Alpha<'a> {
                     .collect::<Result<_, _>>()?,
                 span,
             },
+            Expr::Lambda {
+                params,
+                param_annotations,
+                body,
+                span,
+            } => {
+                let mut inner = scope.clone();
+                let params = params
+                    .into_iter()
+                    .map(|name| {
+                        let symbol = self.fresh("value");
+                        inner.insert(name, Binding::Value(symbol.clone()));
+                        symbol
+                    })
+                    .collect();
+                Expr::Lambda {
+                    params,
+                    param_annotations,
+                    body: Box::new(self.expression(*body, &mut inner, out)?),
+                    span,
+                }
+            }
             Expr::RecordLiteral { fields, span } => Expr::RecordLiteral {
                 fields: fields
                     .into_iter()

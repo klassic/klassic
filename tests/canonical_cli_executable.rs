@@ -382,3 +382,41 @@ fn canonical_static_thread_entries_allocate_and_finish() {
         }
     }
 }
+
+#[test]
+fn canonical_inline_threads_import_immutable_rooted_captures() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("captured workers.kl");
+    std::fs::write(
+        &input,
+        r#"
+        def report(label: String, number: Int): Unit =
+            println(length(label + label) + number)
+        mutable index = 0
+        while (index < 8) {
+            val label: String = "ca" + "t"
+            val number: Int = index
+            val enabled: Bool = number >= 0
+            thread(() => {
+                if (enabled) { report(label, number) }
+            })
+            index += 1
+        }
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let mut values: Vec<i64> = stdout.lines().map(|line| line.parse().unwrap()).collect();
+        values.sort_unstable();
+        assert_eq!(values, (6..14).collect::<Vec<_>>(), "{backend}");
+    }
+}
