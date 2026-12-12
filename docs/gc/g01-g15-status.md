@@ -324,6 +324,16 @@ test exceeded its overrun allowance under parallel test load, with
 
 ## Canonical executable acceptance
 
+Run [the canonical matrix checker](repro/canonical-mutator-acceptance.py)
+to build the same source once per backend, run each executable with one,
+two, and eight mutators, and retain the output and GC logs. It checks
+matching output, Young and Old collections, an overlapping Young cycle
+with live roots, and an empty heap at shutdown.
+
+```sh
+python3 docs/gc/repro/canonical-mutator-acceptance.py /tmp/klassic-canonical-results
+```
+
 The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
 builds with both C and LLVM. Before the metadata headroom changes, all six
 64 MiB trials exhausted relocation metadata in the first Young cycle
