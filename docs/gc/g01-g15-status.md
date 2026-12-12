@@ -480,6 +480,12 @@ remembered buffers also skip claim attempts, while any published work
 continues through its normal receipt, processing, and acknowledgement.
 The canonical runtime, thread, C, and LLVM integration tests passed.
 
+The earlier lock-reduction build reached 17 completed cycles with eight
+C workers, then produced no more cycle events before a 600-second
+timeout. Its final verification reported 40,501,248 active heap bytes;
+the process never printed the first output line. This distinguishes
+that run from the earlier explicit relocation admission failure.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
