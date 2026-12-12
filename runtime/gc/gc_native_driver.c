@@ -505,8 +505,29 @@ static bool kgd_heap_heal(KgDriver *d){
  * this real forwarding/heap absence audit. New mutator allocations publish
  * zero references, and every later field/root store canonicalizes first; they
  * cannot reintroduce this obsolete range behind a completed cursor. */
-static bool kgd_closure(KgDriver *d,KgRun *source){
-    KgRuntime *r=d->runtime;AllocationPage *retiring=gc_native_allocation_page(&source->native);
+/* The driver has sealed every selected source and has not retired any
+ * of them yet. Only this cycle can evacuate a run while the mover gates
+ * are closed. Tail pages inherit their head's evacuation status. */
+static bool kgd_evacuated_locked(uint64_t offset,void *argument){
+    KgRuntime *r=argument;HeapPool *heap=&r->native.backing.heap;
+    uint64_t index=(offset>>GC_HEAP_PAGE_SHIFT)-1;
+    if(index>=heap->page_count)return false;
+    AllocationPage *pages=(void *)(uintptr_t)heap->pages;
+    uint64_t state=atomic_load_explicit(&pages[index].state,memory_order_acquire);
+    if(state==GC_PAGE_RUN_TAIL){
+        uint64_t head=pages[index].run_head;
+        if(head>=index)kg_fail("incoming reference tail owner",index);
+        state=atomic_load_explicit(&pages[head].state,memory_order_acquire);
+    }
+    return state==GC_PAGE_EVACUATED;
+}
+static bool kgd_evacuated(uint64_t offset,void *argument){
+    KgRuntime *r=argument;kg_lock(r);
+    bool evacuated=kgd_evacuated_locked(offset,argument);
+    kg_unlock(r);return evacuated;
+}
+static bool kgd_closure(KgDriver *d){
+    KgRuntime *r=d->runtime;
     kg_lock(r);
     for(unsigned g=0;g<2;g++){
         RelocationGate *gate=&r->native.cycle[g].gate;
@@ -524,8 +545,8 @@ static bool kgd_closure(KgDriver *d,KgRun *source){
         uint64_t used=atomic_load_explicit(&table->used,memory_order_acquire);
         if(!d->closure_forward.incarnation||d->closure_forward.used!=used)
             d->closure_forward=(ForwardIncoming){.incarnation=run->native.lease.incarnation,.used=used,
-                .target_start=retiring->start,.target_limit=retiring->limit,.budget=16};
-        uint64_t status=gc_forward_incoming(table,&d->closure_forward);
+                .target_start=GC_HEAP_PAGE_BYTES,.target_limit=GC_MAX_OFFSET&~UINT64_C(15),.budget=16};
+        uint64_t status=gc_forward_incoming_matching(table,&d->closure_forward,kgd_evacuated_locked,r);
         if(status==GC_FI_DONE){d->closure_cursor=(void *)(uintptr_t)run->native.next;d->closure_forward=(ForwardIncoming){0};}
         kg_unlock(r);
         if(status!=GC_FI_DONE&&status!=GC_FI_MORE)kg_fail("incoming forwarding closure",status);
@@ -555,8 +576,8 @@ static bool kgd_closure(KgDriver *d,KgRun *source){
     }
     HeapIncoming incoming={.scope=(uintptr_t)&probe.access.scope,.page=probe.current.lease.page,
         .registry=(uintptr_t)kg_descriptors(r),.phase=r->native.roots.phase,
-        .target_start=retiring->start,.target_limit=retiring->limit,.cursor=d->closure_field};
-    uint64_t status=gc_heap_incoming(&incoming),canonical=probe.current.reference;
+        .target_start=GC_HEAP_PAGE_BYTES,.target_limit=GC_MAX_OFFSET&~UINT64_C(15),.cursor=d->closure_field};
+    uint64_t status=gc_heap_incoming_matching(&incoming,kgd_evacuated,r),canonical=probe.current.reference;
     kgd_exit(&probe);
     if(status==GC_HI_FOUND){
         /* Reread the actual field under its new canonical guard, exact-CAS
@@ -578,7 +599,6 @@ static bool kgd_retire_run(KgDriver *d){
         kg_lock(r);bool pin_selected=kg_pin_source_selected_locked(r,run);kg_unlock(r);
         if(!pin_selected)kg_fail("source lost pin selection",0);
         if(!d->uncommit.stage){
-            if(!kgd_closure(d,run))return false;
             if(run->remembered){
                 kg_remembered_migrate_run(r,run,kgd_remembered_visit,d);
                 kgd_native(d,true);s=kg_pin_remembered_detach(r,run,&d->actor);kgd_native(d,false);
@@ -649,7 +669,7 @@ static bool kgd_retire_run(KgDriver *d){
     }
     kgd_check("physically retired source stage",source->stage,10);
     d->cursor=(void *)(uintptr_t)source->next;d->retirement=(NativeRunRetireCheck){0};d->uncommit=(SourceUncommit){0};
-    d->closure_stage=d->closure_index=d->closure_field=0;d->closure_cursor=NULL;d->closure_forward=(ForwardIncoming){0};return false;
+    return false;
 }
 static bool kgd_control_retire(KgDriver *d,MetadataCharge *source){
     KgRuntime *r=d->runtime;kgd_native(d,true);
@@ -956,11 +976,14 @@ static void kgd_step(KgDriver *d){
     if(d->state==10){
         kg_lock(r);s=gc_native_cycle_retire_locked(n,gen,GC_RR_RELEASE);kg_unlock(r);
         if(s==GC_RP_WAIT)return;kgd_check("retirement adoption",s,GC_RP_RETIRING);
-        d->root_started=d->heap_started=0;d->state=11;return;
+        d->root_started=d->heap_started=0;
+        d->closure_stage=d->closure_index=d->closure_field=0;
+        d->closure_cursor=NULL;d->closure_forward=(ForwardIncoming){0};
+        d->state=11;return;
     }
     if(d->state==11){
         bool roots=kgd_roots(d,true),heap=kgd_heap_heal(d);
-        if(roots&&heap){d->cursor=d->snapshot;d->state=12;}return;
+        if(roots&&heap&&kgd_closure(d)){d->cursor=d->snapshot;d->state=12;}return;
     }
     if(d->state==12){if(kgd_retire_run(d)){d->cursor=NULL;d->state=13;}return;}
     if(d->state==13){if(kgd_records(d)){d->root_started=0;d->state=14;}return;}
@@ -1026,7 +1049,7 @@ uint64_t kg_driver_cleanup_enter(KgRuntime *r,KgRun *run){
            (d->state==3&&d->generation==GC_OLD&&d->old_young_started&&d->old_young_cursor==run)||
            (d->state==3&&d->pin_started&&d->pin_cursor==run)||
            (d->state==11&&d->heap_started&&d->heap_cursor==run)||
-           (d->state==12&&d->closure_stage&&d->closure_cursor==run))kg_fail("private cleanup still has driver readers",0);
+           (d->state==11&&d->closure_stage&&d->closure_cursor==run))kg_fail("private cleanup still has driver readers",0);
         return 1;
     }
     kg_lock(r);if(d->stop==2){kg_unlock(r);kg_fail("cleanup after collector terminal stop",0);}

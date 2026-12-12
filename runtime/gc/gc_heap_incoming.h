@@ -18,7 +18,8 @@
 #include "gc_barrier.h"
 enum { GC_HI_DONE=0, GC_HI_MORE=1, GC_HI_INVALID=2, GC_HI_FOUND=3 };
 typedef uint64_t (*HeapIncomingScanner)(HeapIncoming *);
-static inline uint64_t gc_heap_incoming(HeapIncoming *q){
+static inline uint64_t gc_heap_incoming_matching(HeapIncoming *q,
+        bool (*matches)(uint64_t,void *),void *argument){
     if(!q||((uintptr_t)q&7)||!q->registry||(q->registry&7)||q->observed||
        !q->target_start||q->target_start>=q->target_limit||
        q->target_limit>GC_MAX_OFFSET||((q->target_start|q->target_limit)&15))return GC_HI_INVALID;
@@ -31,10 +32,14 @@ static inline uint64_t gc_heap_incoming(HeapIncoming *q){
     if(scan.written){
         uint64_t value=atomic_load_explicit((_Atomic uint64_t *)((unsigned char *)(header+1)+offset),memory_order_acquire);
         if(!gc_store_ref_valid(value))return GC_HI_INVALID;
-        if(value&&(value>>16)>=q->target_start&&(value>>16)<q->target_limit){
+        if(value&&(value>>16)>=q->target_start&&(value>>16)<q->target_limit&&
+           (!matches||matches(value>>16,argument))){
             q->cursor=offset;q->observed=value;return GC_HI_FOUND;
         }
     }
     q->cursor=scan.next_offset;return result==GC_SCAN_DONE?GC_HI_DONE:GC_HI_MORE;
+}
+static inline uint64_t gc_heap_incoming(HeapIncoming *q){
+    return gc_heap_incoming_matching(q,NULL,NULL);
 }
 #endif
