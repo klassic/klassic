@@ -65,6 +65,8 @@ list.
   upper bound on the work of a unit, publication, collector-lock waits
   and OS scheduling. RootCell snapshots avoid walking each thread's
   shadow stack at snapshot time.
-- The heap-size, live-set-size and stack-depth sweeps required by Step 8b
-  are outstanding. The structural audit alone cannot establish the
-  p99.9 latency target or the Step 8c allocation-stall guarantee.
+- The development-host sweeps met the sample minimum and p99.9 target in
+  all five cells. The larger live tree increased p99.9 and the deeper
+  stack increased the maximum. The results do not establish flat tails
+  within run-to-run noise or the Step 8c allocation-stall guarantee.
+  [Latency report](latency-report.md).
