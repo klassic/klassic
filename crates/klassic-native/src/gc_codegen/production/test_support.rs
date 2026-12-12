@@ -23,6 +23,7 @@ pub(crate) enum Counter {
     FullSurvivorBytes,
     AssumptionLastFullLive,
     AssumptionViolations,
+    MarkScannerFields,
     YoungFromBytes,
     Marked,
     MarkCycles,
@@ -108,6 +109,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::FullSurvivorBytes => super::director::FULL_SURVIVORS,
         Counter::AssumptionLastFullLive => super::director::ASSUMPTION_LAST_FULL_LIVE,
         Counter::AssumptionViolations => super::director::ASSUMPTION_VIOLATIONS,
+        Counter::MarkScannerFields => super::mark_help::SCANNER_FIELDS,
         Counter::YoungFromBytes => super::RT_YOUNG_FROM_BYTES,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
@@ -694,15 +696,42 @@ pub(crate) fn emit_field_address<E: PortableAsm>(a: &mut E) {
     super::fields::decode_field(a, R::V0, R::V1);
 }
 
-/// Stand in for the mark helper holding a claimed batch: `count` fields
-/// of `V0`'s object remain on the helper cursor and `inflight` says
-/// whether the batch is still outside the lock (clobbers V0).
-pub(crate) fn emit_helper_batch<E: PortableAsm>(a: &mut E, inflight: u64, count: u64) {
+/// Stand in for a mark helper holding a claimed batch.
+pub(crate) fn emit_mark_slot<E: PortableAsm>(a: &mut E, index: usize, inflight: u64, count: u64) {
+    let slot = super::mark_help::slots(&super::lane::OLD)
+        .nth(index)
+        .unwrap();
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_object), R::V0);
-    a.store_ptr_disp32(R::V3, d(super::lane::OLD.helper_field), R::V0);
-    super::store_rt_imm(a, super::lane::OLD.helper_count, count);
-    super::store_rt_imm(a, super::lane::OLD.helper_inflight, inflight);
+    a.store_ptr_disp32(R::V3, d(slot.object), R::V0);
+    a.store_ptr_disp32(R::V3, d(slot.field), R::V0);
+    super::store_rt_imm(a, slot.count, count);
+    super::store_rt_imm(a, slot.inflight, inflight);
+}
+
+/// Feed the scanner a controlled queue-depth sample. V0 is a valid
+/// Old object whose header will supply the scanner's first batch.
+pub(crate) fn emit_scanner_backlog<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    cycle: u64,
+    depth: u64,
+) {
+    let lane = &super::lane::OLD;
+    a.mov_reg_reg(R::V6, R::V0);
+    super::store_rt_imm(a, super::RT_MARK_CYCLES, cycle);
+    super::store_rt_imm(a, lane.old_stack_len, depth);
+    if depth != 0 {
+        a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+        a.sub_reg_reg(R::V6, R::V1);
+        a.mov_imm64(R::V0, depth - 1);
+        super::mark_trace::stack_slot(a, &l.geo, lane, lane.old_stack_len);
+        a.store_ptr_disp32(R::V1, 0, R::V6);
+    }
+    super::mark_help::observe_backlog(a);
+}
+
+pub(crate) fn emit_scanner_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    a.call_label(l.worker.as_ref().unwrap().mark_scanner);
 }
 
 /// What `emit_pace_probe` reports.

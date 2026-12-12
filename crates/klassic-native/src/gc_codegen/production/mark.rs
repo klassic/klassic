@@ -474,14 +474,13 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
     let work = if full { a.create_text_label() } else { none };
-    let fields = [
-        lane.roots_pending,
-        lane.count,
-        lane.helper_count,
-        lane.young_stack_len,
-    ];
+    let fields = [lane.roots_pending, lane.count, lane.young_stack_len];
     // Validation also requires the lane's boundary walk to be complete.
-    for field in fields.into_iter().chain(lane.boundary_pending) {
+    for field in fields
+        .into_iter()
+        .chain(lane.boundary_pending)
+        .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+    {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, work);
@@ -501,10 +500,13 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
             lane.young_stack_len,
             lane.old_stack_len,
             lane.count,
-            lane.helper_count,
             lane.roots_pending,
         ];
-        for field in fields.into_iter().chain(lane.boundary_pending) {
+        for field in fields
+            .into_iter()
+            .chain(lane.boundary_pending)
+            .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+        {
             a.store_ptr_disp32(R::V3, d(field), R::V0);
         }
         lane::publish_roots_pending(a);
@@ -674,13 +676,15 @@ fn emit_mark_start<E: PortableAsm>(
         lane.young_stack_len,
         lane.old_stack_len,
         lane.count,
-        lane.helper_count,
         lane.done,
         RT_MARK_FINISHED_PAGES,
         super::RT_MARK_RELOC_CURSOR,
         super::director::OLD_LIVE,
         lane.valid,
-    ] {
+    ]
+    .into_iter()
+    .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+    {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
     // The per-page liveness tag restarts after clearing its tables at

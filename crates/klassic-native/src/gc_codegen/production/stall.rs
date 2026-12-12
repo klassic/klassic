@@ -109,10 +109,7 @@ pub(super) fn unless_pending<E: PortableAsm>(
     let g = &l.geo;
     let pending = a.create_text_label();
     if cause != Cause::LargeAllocation && l.worker.is_some() {
-        super::lea_rt(a, R::V1, super::lane::OLD.helper_inflight);
-        a.atomic_load_acquire(R::V0, R::V1);
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, pending);
+        super::mark_help::if_inflight(a, pending);
     }
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));

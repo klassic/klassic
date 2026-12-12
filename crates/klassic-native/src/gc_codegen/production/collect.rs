@@ -585,9 +585,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         // The helper may still hold encoded field words from Young
         // from-space. It needs the lock to publish them into the mark
         // queues. Keep the phase open and let the next pass remap them.
-        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, finish_skip);
+        super::mark_help::if_inflight(a, finish_skip);
         // A page the second worker claimed may still be scanning.
         super::page_help::if_inflight(a, finish_skip);
         // Every Old buffer is closed, so its chunk is scanned whole.

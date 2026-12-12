@@ -107,6 +107,7 @@ pub(super) struct WorkerLabels<T> {
     pub(super) mark_loop: T,
     pub(super) mark_assist_loop: T,
     pub(super) mark_help: T,
+    pub(super) mark_scanner: T,
     pub(super) mark_start: T,
     pub(super) mark_finish: T,
     /// The Young lane's trace (`young_lane.rs`) and its start pause.
@@ -144,6 +145,7 @@ impl<T: Copy> WorkerLabels<T> {
             mark_loop: create(),
             mark_assist_loop: create(),
             mark_help: create(),
+            mark_scanner: create(),
             mark_start: create(),
             mark_finish: create(),
             young_mark_ref: create(),
@@ -664,6 +666,9 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
     a.bind_text_label(walked);
+    if w.hooks.spawn_scanner.is_some() {
+        super::mark_help::observe_scanner_backlog(a);
+    }
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);

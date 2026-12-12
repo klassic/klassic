@@ -78,7 +78,6 @@ pub(super) fn remap_pending<E: PortableAsm>(
     }
     let top = a.create_text_label();
     let helper = a.create_text_label();
-    let stack = a.create_text_label();
     let forward = a.create_text_label();
     let advance = a.create_text_label();
     let done = a.create_text_label();
@@ -96,15 +95,20 @@ pub(super) fn remap_pending<E: PortableAsm>(
     super::lea_rt(a, R::V2, lane.obj);
     a.jmp_label(forward);
     a.bind_text_label(helper);
-    a.cmp_reg_imm8(R::V0, 1);
-    a.jcc_label(C::NotEqual, stack);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, advance);
-    super::lea_rt(a, R::V2, lane.helper_object);
-    a.jmp_label(forward);
-    a.bind_text_label(stack);
-    a.sub_reg_imm8(R::V0, 2);
+    let mut stack_base = 1;
+    for slot in super::mark_help::slots(lane) {
+        let next = a.create_text_label();
+        a.cmp_reg_imm8(R::V0, stack_base);
+        a.jcc_label(C::NotEqual, next);
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, advance);
+        super::lea_rt(a, R::V2, slot.object);
+        a.jmp_label(forward);
+        a.bind_text_label(next);
+        stack_base += 1;
+    }
+    a.sub_reg_imm8(R::V0, stack_base);
     a.load_ptr_disp32(R::V1, R::V3, d(lane.young_stack_len));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
@@ -127,8 +131,10 @@ pub(super) fn remap_pending<E: PortableAsm>(
     set_mark(a, g, R::V2, R::V6, R::V7);
     let counted = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, cursor);
-    a.cmp_reg_imm8(R::V0, 1);
-    a.jcc_label(C::NotEqual, counted);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, counted);
+    a.cmp_reg_imm8(R::V0, stack_base);
+    a.jcc_label(C::AboveOrEqual, counted);
     bump(a, super::mark_help::REMAPS, R::V0);
     a.bind_text_label(counted);
     a.bind_text_label(advance);
@@ -361,24 +367,28 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     }
     // When the helper is between batches, the primary can adopt its
     // partial object. A Full stall uses this after pausing helper claims.
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_inflight));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, paused);
-    let finished = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, finished);
-    for (src, dst) in [
-        (lane.helper_object, lane.obj),
-        (lane.helper_field, lane.field),
-        (lane.helper_count, lane.count),
-    ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(src));
-        a.store_ptr_disp32(R::V3, d(dst), R::V0);
+    for slot in super::mark_help::slots(lane) {
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.inflight));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, paused);
     }
-    super::store_rt_imm(a, lane.helper_count, 0);
-    a.jmp_label(field_loop);
-    a.bind_text_label(finished);
+    for slot in super::mark_help::slots(lane) {
+        let empty = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, empty);
+        for (src, dst) in [
+            (slot.object, lane.obj),
+            (slot.field, lane.field),
+            (slot.count, lane.count),
+        ] {
+            a.load_ptr_disp32(R::V0, R::V3, d(src));
+            a.store_ptr_disp32(R::V3, d(dst), R::V0);
+        }
+        super::store_rt_imm(a, slot.count, 0);
+        a.jmp_label(field_loop);
+        a.bind_text_label(empty);
+    }
     a.mov_imm64(R::V0, 1);
     a.pop_reg(R::V10);
     a.ret();

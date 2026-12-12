@@ -1,7 +1,7 @@
 //! The third collector thread: page claims beside the Cheney scan.
 //!
 //! Hosts with at least four CPUs start a third collector thread next to
-//! the primary worker and the reclamation worker. It only claims ranges
+//! the primary worker and the reclamation worker. It claims ranges
 //! of a relocation phase's scan (`page_help.rs`, its own slot), as the
 //! other two do between their jobs: to-space pages of either chain and
 //! the promoted Old range, forwarding through its own copier into its
@@ -9,7 +9,8 @@
 //! (`old_lab.rs`). The claims, the finish and the primary's pass treat
 //! its slot like the others, so a phase cannot close while one of its
 //! claims is in flight. With nothing to claim it closes its Old buffer
-//! and parks on the work sequence, like the primary worker.
+//! and parks on the work sequence, like the primary worker. It can also
+//! help the Old mark on sustained queue backlog.
 use super::worker::WorkerLabels;
 use super::{Labels, RT_WORK_SEQ, Runtime, lea_rt, load_runtime};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -35,6 +36,11 @@ pub(super) fn emit<E: PortableAsm>(
     a.atomic_load_acquire(R::V6, R::V7);
     a.push_reg(R::V6);
     a.call_label(w.page_help_scanner);
+    let tried = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, tried);
+    a.call_label(w.mark_scanner);
+    a.bind_text_label(tried);
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);

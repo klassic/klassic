@@ -139,6 +139,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("mutator_lost", RT_MUTATOR_LOST),
         ("mark_cycles", RT_MARK_CYCLES),
         ("mark_helper_fields", mark_help::FIELDS),
+        ("mark_scanner_fields", mark_help::SCANNER_FIELDS),
         ("mark_helper_marked", mark_help::MARKED),
         (
             "old_fields_traced_during_young",
