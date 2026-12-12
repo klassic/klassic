@@ -75,6 +75,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, l.fail);
     }
+    super::epoch_wrap::prepare_scan_epoch(a, l);
     super::uncommit::prepare_flip(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
@@ -352,6 +353,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     let done = a.create_text_label();
+    super::epoch_wrap::prepare_scan_epoch(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     super::worker::lock(a, l);
@@ -441,7 +443,7 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // The pause ends here: to-space and promoted objects are scanned by the
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.
-    super::scan::emit_cheney_init(a, g);
+    super::scan::emit_cheney_init(a);
     for reg in [R::V6, R::V7, R::V8, R::V9] {
         a.push_reg(reg);
     }

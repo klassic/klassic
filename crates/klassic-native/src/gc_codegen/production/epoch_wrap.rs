@@ -127,15 +127,21 @@ pub(super) fn remset_at_wrap<E: PortableAsm>(a: &mut E, not_due: E::TextLabel) {
     a.jcc_label(C::NotEqual, not_due);
 }
 
-/// `young_scan_epoch` advanced to V0 = 0: clear every page's frontier and
-/// restart at the first epoch. The caller holds the collector lock in a
-/// pause and no relocation scan is running. Clobbers V1; V0 = the epoch.
-pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// Rebase the frontier epoch before a relocation rendezvous. The caller
+/// owns the registry gate, so a closed phase cannot be reopened in between.
+pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    let g = &l.geo;
     let done = a.create_text_label();
+    let unlock = a.create_text_label();
     let each = a.create_text_label();
-    a.test_reg_reg(R::V0, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
+    a.mov_imm64(R::V1, U32_MAX << 32);
+    a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, done);
-    a.push_reg(R::V2);
+    super::worker::lock(a, l);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, unlock);
     lea_rt(a, R::V1, g.layout.young_scan_top);
     lea_rt(a, R::V2, g.layout.young_scan_top + g.pages as usize * 8);
     a.bind_text_label(each);
@@ -144,9 +150,11 @@ pub(super) fn scan_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_imm32(R::V1, 8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);
-    a.pop_reg(R::V2);
     bump(a, WRAPS, R::V0);
-    a.mov_imm64(R::V0, 1 << 32);
+    // The next Cheney initialization advances 0 to the first live epoch.
+    store_rt_imm(a, RT_YOUNG_SCAN_EPOCH, 0);
+    a.bind_text_label(unlock);
+    super::worker::unlock(a, l);
     a.bind_text_label(done);
 }
 

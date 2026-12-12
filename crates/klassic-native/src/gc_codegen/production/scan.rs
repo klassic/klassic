@@ -122,7 +122,7 @@ pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel)
 
 /// Point the chain-A cursor at the first to-space page and the chain-B
 /// cursor at the last one.
-pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, RT_CS_RESUME, 0);
     super::old_holes::reset(a);
     // Old-only work revisits still-bound Young pages. Invalidate old
@@ -130,8 +130,6 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.mov_imm64(R::V1, 1 << 32);
     a.add_reg_reg(R::V0, R::V1);
-    // At the wrap every frontier is cleared instead (`epoch_wrap.rs`).
-    super::epoch_wrap::scan_epoch(a, g);
     a.store_ptr_disp32(R::V3, d(RT_YOUNG_SCAN_EPOCH), R::V0);
     rewind_chain_a(a);
     rewind_chain_b(a);
