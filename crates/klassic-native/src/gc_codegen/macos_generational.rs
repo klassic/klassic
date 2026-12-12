@@ -166,6 +166,15 @@ impl Emitter {
         }
     }
 
+    pub(super) fn emit_gen_finish_ready(&mut self) {
+        if self.gc_gen.is_some() {
+            let finish = self.gen_labels().finish_ready;
+            self.asm.push_frame_record();
+            self.asm.branch(finish, BranchKind::Link);
+            self.asm.pop_frame_record();
+        }
+    }
+
     pub(super) fn emit_gen_string_write(&mut self, fd: Reg) -> bool {
         let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) else {
             return false;
@@ -333,6 +342,7 @@ impl Emitter {
             self.asm
                 .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
         }
+        self.emit_gen_finish_ready();
         self.asm.pop(Reg::X2);
         self.asm.push(Reg::X2);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept

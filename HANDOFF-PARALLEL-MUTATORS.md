@@ -100,10 +100,11 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   `young_recommitted_pages` and `old_recommitted_pages` identify the
   generation that actually recommitted pages during reuse.
   The minimum-heap probe uses the startup idle halves and verifies the
-  floor to one GC page. On return from sleep, a mutator can finish a
-  relocation already scanned by the worker, allowing reclamation and
-  uncommit to proceed when there is no subsequent allocation. An idle
-  process still needs a mutator to return to managed execution.
+  floor to one GC page. On return from sleep, standard input on x86-64,
+  or a whole-descriptor read on Mach-O, a mutator can finish relocation
+  if the worker has completed its scan. This allows reclamation and
+  uncommit without a subsequent allocation. A process whose mutators
+  all stay blocked still needs a mutator to return to managed execution.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.

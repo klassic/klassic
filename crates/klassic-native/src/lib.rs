@@ -22142,6 +22142,9 @@ impl NativeCodeGenerator {
         self.emit_runtime_error(span, &format!("{name} runtime string exceeds 65536 bytes"));
 
         self.asm.bind_text_label(done);
+        if let Some(runtime) = &self.gc_gen {
+            self.asm.call_label(runtime.labels.finish_ready);
+        }
         NativeValue::RuntimeString { data, len }
     }
 

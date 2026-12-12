@@ -9691,12 +9691,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.branch(wait, BranchKind::Unconditional);
                 self.asm.bind(done);
                 self.asm.pop(Reg::X1); // deadline, discarded
-                if self.gc_gen.is_some() {
-                    let finish = self.gen_labels().finish_ready;
-                    self.asm.push_frame_record();
-                    self.asm.branch(finish, BranchKind::Link);
-                    self.asm.pop_frame_record();
-                }
+                self.emit_gen_finish_ready();
                 self.asm.mov_imm64(Reg::X0, 0); // Unit
                 Ok(Some(ValueType::Unit))
             }

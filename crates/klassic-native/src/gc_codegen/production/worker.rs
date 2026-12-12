@@ -412,8 +412,8 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.bind_text_label(mutator);
 }
 
-/// A mutator returning from sleep can finish a phase the worker scanned
-/// while it was idle, without having to make another allocation.
+/// A mutator returning from a native wait can finish a phase the worker
+/// scanned while it was idle, without making another allocation.
 pub(super) fn emit_ready_finish<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
