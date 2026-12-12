@@ -49,6 +49,7 @@ const EXTRA: Slot = Slot {
 pub(super) const SCANNER_FIELDS: usize = offset_of!(Runtime, mark_scanner_fields);
 pub(super) const EXTRA_FIELDS: usize = offset_of!(Runtime, mark_extra_fields);
 pub(super) const EXTRA_ALIVE: usize = offset_of!(Runtime, mark_extra_alive);
+pub(super) const EXTRA_SEQUENCE: usize = offset_of!(Runtime, mark_extra_sequence);
 
 #[derive(Clone, Copy)]
 struct Backlog {
@@ -57,6 +58,7 @@ struct Backlog {
     alive: usize,
     fields: usize,
     objects: i32,
+    sequence: usize,
 }
 
 const SCANNER_BACKLOG: Backlog = Backlog {
@@ -65,6 +67,7 @@ const SCANNER_BACKLOG: Backlog = Backlog {
     alive: super::scanner::ALIVE,
     fields: SCANNER_FIELDS,
     objects: 2 * BATCH_FIELDS,
+    sequence: super::RT_WORK_SEQ,
 };
 
 const EXTRA_BACKLOG: Backlog = Backlog {
@@ -73,6 +76,7 @@ const EXTRA_BACKLOG: Backlog = Backlog {
     alive: EXTRA_ALIVE,
     fields: EXTRA_FIELDS,
     objects: 3 * BATCH_FIELDS,
+    sequence: EXTRA_SEQUENCE,
 };
 
 pub(super) fn slots(lane: &Lane) -> impl Iterator<Item = Slot> {
@@ -119,7 +123,9 @@ fn observe_backlog<E: PortableAsm>(a: &mut E, backlog: Backlog) {
     a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Below, done);
-    super::worker::request_work(a);
+    a.load_ptr_disp32(R::V0, R::V3, d(backlog.sequence));
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(backlog.sequence), R::V0);
     a.bind_text_label(done);
 }
 

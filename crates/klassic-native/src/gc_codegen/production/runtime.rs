@@ -441,6 +441,7 @@ pub(super) struct Runtime {
     pub(super) mark_extra_alive: u64,
     pub(super) mark_extra_backlog_cycle: u64,
     pub(super) mark_extra_backlog_streak: u64,
+    pub(super) mark_extra_sequence: u64,
     pub(super) mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
     pub(super) mark_helper_fields: u64,
     pub(super) mark_helper_marked: u64,

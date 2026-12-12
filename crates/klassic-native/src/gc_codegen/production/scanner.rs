@@ -68,14 +68,14 @@ pub(super) fn emit_extra_marker<E: PortableAsm>(
     a.bind_text_label(w.mark_extra_entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
-    lea_rt(a, R::V7, RT_WORK_SEQ);
+    lea_rt(a, R::V7, super::mark_help::EXTRA_SEQUENCE);
     a.atomic_load_acquire(R::V6, R::V7);
     a.push_reg(R::V6);
     a.call_label(w.mark_extra);
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
-    lea_rt(a, R::V7, RT_WORK_SEQ);
+    lea_rt(a, R::V7, super::mark_help::EXTRA_SEQUENCE);
     a.call_label(w.hooks.park_mark_extra);
     load_runtime(a, runtime);
     a.jmp_label(top);
