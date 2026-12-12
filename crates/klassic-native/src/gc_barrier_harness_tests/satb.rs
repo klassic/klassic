@@ -524,6 +524,50 @@ fn old_reuse_discards_a_newly_prepared_extent_again() {
 }
 
 #[test]
+fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
+    const NEW_HANDLE: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B);
+        h.value(Src::Null);
+        h.keep(C);
+        h.root(C);
+        h.report("loaded", |h| h.weak_load_into(B, C));
+        h.report("released", |h| {
+            h.value(Src::Raw(B));
+            h.g.call_label(h.l.weak_release);
+        });
+        h.value(Src::Root(C));
+        h.g.call_label(h.l.weak_new);
+        h.keep(NEW_HANDLE);
+        h.report("new_handle", |h| h.value(Src::Raw(NEW_HANDLE)));
+        h.report("stale_release", |h| {
+            h.value(Src::Raw(B));
+            h.g.call_label(h.l.weak_release);
+        });
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report("stale_lookup", |h| h.weak_value(B));
+        h.report("new_lookup", |h| h.weak_value(NEW_HANDLE));
+        h.report("payload", |h| h.load(Src::Root(C), 0));
+        h.report_counter("swept", Counter::WeakCleared);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("loaded"), 1);
+    assert_eq!(output.get("released"), 1);
+    assert_eq!(output.get("new_handle"), 1_i64 << 32);
+    assert_eq!(output.get("stale_release"), 0);
+    assert_eq!(output.get("stale_lookup"), 0);
+    assert_ne!(output.get("new_lookup"), 0);
+    assert_eq!(output.get("payload"), MAGIC_B as i64);
+    assert_eq!(output.get("swept"), 0);
+}
+
+#[test]
 fn weak_load_publishes_a_root_before_young_relocation_during_old_mark() {
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);

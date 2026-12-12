@@ -23,6 +23,7 @@
 //! | `weak_incoming_step_locked` BEGIN/NEXT | No (common weak/heap lock, outside guards) | One-slot incoming audit; findings cannot be skipped; DONE covers slots, not cleanup leases |
 //! | weak_load_into_locked | No (retry outside locks) | Registered output root + root journal; weak slot retains metadata |
 //! | Direct `weak_load_into` | No | Publishes into the caller's empty registered RootCell before reporting success |
+//! | Direct `weak_release` | No | Invalidates the matching handle and recycles its entry without clearing strong roots |
 //! | `gc_try_tlab_allocate` | No | Private initializing reference; adopt before polling |
 //! | `gc_try_tlab_allocate_into` | No | Pre-reserved output root plus publication journal |
 //! | `gc_guarded_initialization_publish` | No | Release readiness; retain guard, lease and producer obligations |

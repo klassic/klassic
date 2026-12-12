@@ -22,8 +22,9 @@
 //! only weakly reachable when the snapshot was taken. `weak_alive` does
 //! neither, so asking does not keep the referent alive.
 //!
-//! Entry allocation is serialized between mutators. A rendezvous stops
-//! every mutator when an entry is retired, and the worker never reads it.
+//! Handle operations are called by running, registered mutators and
+//! serialize lookup, publication and explicit release. GC sweeps run
+//! with every mutator stopped.
 use super::{
     HeapGeometry, Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
     RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
@@ -87,7 +88,6 @@ fn clear<E: PortableAsm>(a: &mut E, entry: R) {
     a.add_reg_imm32(R::V1, 1);
     a.store_ptr_disp32(R::V3, d(RT_WEAK_FREE), R::V1);
     a.bind_text_label(retired);
-    bump(a, RT_WEAK_CLEARED, R::V0);
 }
 
 /// Walk the live entries: `body` runs with V11 = the entry and V0 = its
@@ -238,6 +238,7 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Opt
         a.jmp_label(next);
         a.bind_text_label(dead);
         clear(a, R::V11);
+        bump(a, RT_WEAK_CLEARED, R::V0);
     });
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
@@ -253,6 +254,7 @@ pub(super) fn sweep_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: E:
         a.jmp_label(next);
         a.bind_text_label(dead);
         clear(a, R::V11);
+        bump(a, RT_WEAK_CLEARED, R::V0);
     });
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
@@ -293,6 +295,31 @@ fn pop_all<E: PortableAsm>(a: &mut E, regs: &[R]) {
     }
 }
 
+// Handle lookup must hold the same lock as release through its last access
+// to the entry. Neither lock operation polls. Clobbers V1 and V2.
+fn lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.mutators.is_some() {
+        let retry = a.create_text_label();
+        a.push_reg(R::V0);
+        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
+        a.mov_imm64(R::V2, 1);
+        a.bind_text_label(retry);
+        a.mov_imm64(R::V0, 0);
+        a.atomic_compare_exchange(R::V1, R::V2);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, retry);
+        a.pop_reg(R::V0);
+    }
+}
+
+fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.mutators.is_some() {
+        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
+        a.mov_imm64(R::V2, 0);
+        a.atomic_store_release(R::V1, R::V2);
+    }
+}
+
 /// The entry points; each preserves every register but V0.
 pub(super) fn emit_weak<E: PortableAsm>(
     a: &mut E,
@@ -310,18 +337,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(l.weak_new);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    if l.mutators.is_some() {
-        let retry = a.create_text_label();
-        a.push_reg(R::V0);
-        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
-        a.mov_imm64(R::V6, 1);
-        a.bind_text_label(retry);
-        a.mov_imm64(R::V0, 0);
-        a.atomic_compare_exchange(R::V1, R::V6);
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, retry);
-        a.pop_reg(R::V0);
-    }
+    lock(a, l);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, append);
@@ -357,11 +373,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(full);
     a.mov_imm64(R::V0, u64::MAX);
     a.bind_text_label(done);
-    if l.mutators.is_some() {
-        super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
-        a.mov_imm64(R::V2, 0);
-        a.atomic_store_release(R::V1, R::V2);
-    }
+    unlock(a, l);
     pop_all(a, &saved);
     a.ret();
 
@@ -372,6 +384,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(l.weak_alive);
     push_all(a, &saved);
     load_runtime(a, runtime);
+    lock(a, l);
     lookup(a, dead);
     admit(a, g, R::V1, dead);
     a.mov_imm64(R::V0, 1);
@@ -379,22 +392,27 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.bind_text_label(dead);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(done);
+    unlock(a, l);
     pop_all(a, &saved);
     a.ret();
 
     // weak_load_into: V0 = handle, V1 = registered empty RootCell.
     // V0 reports success after the cell owns the strong reference.
-    let saved = [R::V1, R::V2, R::V3];
+    let saved = [R::V1, R::V2, R::V3, R::V7];
     let dead = a.create_text_label();
-    let publish = a.create_text_label();
+    let success = a.create_text_label();
     a.bind_text_label(l.weak_load_into);
     push_all(a, &saved);
+    a.mov_reg_reg(R::V7, R::V1);
     load_runtime(a, runtime);
+    lock(a, l);
     lookup(a, dead);
     admit(a, g, R::V1, dead);
     // The entry is a cell of one raw address: relocate and heal it.
     a.mov_reg_reg(R::V0, R::V1);
     a.call_label(l.root_load);
+    a.atomic_store_release(R::V7, R::V0);
+    unlock(a, l);
     if let Some(w) = &l.worker {
         let marked = a.create_text_label();
         let others = [R::V0, R::V6, R::V7, R::V8, R::V9];
@@ -402,7 +420,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
         a.or_reg_reg(R::V2, R::V1);
         a.test_reg_reg(R::V2, R::V2);
-        a.jcc_label(C::Equal, publish);
+        a.jcc_label(C::Equal, success);
         push_all(a, &others);
         heap_offset(a, g, R::V0, R::V2, marked);
         a.call_label(w.lock);
@@ -411,13 +429,37 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.bind_text_label(marked);
         pop_all(a, &others);
     }
-    a.bind_text_label(publish);
-    pop_all(a, &saved);
-    a.atomic_store_release(R::V1, R::V0);
+    a.bind_text_label(success);
     a.mov_imm64(R::V0, 1);
+    pop_all(a, &saved);
     a.ret();
     a.bind_text_label(dead);
     a.mov_imm64(R::V0, 0);
+    unlock(a, l);
+    pop_all(a, &saved);
+    a.ret();
+
+    // weak_release: V0 = handle -> V0 = whether the entry was retired.
+    // A strong reference already published by weak_load_into survives.
+    let saved = [R::V1, R::V2, R::V3, R::V6, R::V10];
+    let stale = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(l.weak_release);
+    push_all(a, &saved);
+    load_runtime(a, runtime);
+    lock(a, l);
+    a.mov_reg_reg(R::V10, R::V0);
+    a.shl_reg_imm8(R::V10, 32);
+    a.shr_reg_imm8(R::V10, 32);
+    lookup(a, stale);
+    a.mov_reg_reg(R::V6, R::V1);
+    clear(a, R::V6);
+    a.mov_imm64(R::V0, 1);
+    a.jmp_label(done);
+    a.bind_text_label(stale);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+    unlock(a, l);
     pop_all(a, &saved);
     a.ret();
 }

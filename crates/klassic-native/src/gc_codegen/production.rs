@@ -277,10 +277,12 @@ pub(crate) struct Labels<T> {
     /// ones: the table is full). `weak_load_into`: V0 = handle,
     /// V1 = registered empty RootCell -> V0 = success.
     /// `weak_alive`: V0 = handle -> V0 = 0 or 1.
+    /// `weak_release`: V0 = handle -> V0 = whether it was retired.
     /// Each preserves every other register.
     pub weak_new: T,
     pub weak_load_into: T,
     pub weak_alive: T,
+    pub weak_release: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
     pub forward_cell_entry: T,
@@ -422,6 +424,7 @@ impl<T: Copy> Labels<T> {
             weak_new: create(),
             weak_load_into: create(),
             weak_alive: create(),
+            weak_release: create(),
             forward_cell_entry: create(),
             literals: backend.literals,
             zero: create(),

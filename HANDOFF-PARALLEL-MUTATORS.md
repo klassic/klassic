@@ -79,7 +79,8 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   allocation starts, the process exit code, and the Old-space OOM diagnostic.
 - Direct weak loads publish into a registered empty RootCell. The emitted
   runtime harness verifies that this root alone retains and relocates a
-  Young referent while the Old mark stays active.
+  Young referent while the Old mark stays active. Explicit release
+  recycles the weak entry and preserves already published strong roots.
 - The uncommit tests exercise idle intervals followed by renewed allocation.
   `young_recommitted_pages` and `old_recommitted_pages` identify the
   generation that actually recommitted pages during reuse.
