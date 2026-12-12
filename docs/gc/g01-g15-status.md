@@ -295,7 +295,7 @@ of kept entries, and the full-collection discard each fail a named test.
 4. G10/G11/G12: share page capacity across generations, add relocation and
    allocation pacing controls, then run the section 11 matrix and audit.
 
-## Linux direct executable acceptance
+## Direct executable acceptance
 
 A Linux x86-64 run of the normal direct build acceptance test at the
 default 192 MiB heap verified the same expected output and shared tree
@@ -316,6 +316,21 @@ wall time and 1.083, 1.053, and 1.278 seconds of user CPU time for one,
 two, and eight mutators, respectively. This establishes parallel
 execution on the test host. The performance figures are from WSL2
 and do not qualify dedicated-host pause latency.
+
+The [hosted Windows x86-64 and macOS arm64 jobs](https://github.com/klassic/klassic/actions/runs/49041938805)
+also passed both the regular direct-build acceptance test and the child
+OOM test at the default and 32 MiB heap limits. Each acceptance run
+checked the same output and shared tree checksum. The uploaded
+`gc-acceptance-*` traces contain these summary counters.
+
+| Runner | Mutators | Collections | Full collections | Old-only collections | Young flips during Old marking | Unmarked copies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows x86-64 | 1 | 93 | 5 | 1 | 46 | 0 |
+| Windows x86-64 | 2 | 93 | 5 | 1 | 37 | 0 |
+| Windows x86-64 | 8 | 90 | 5 | 1 | 47 | 0 |
+| macOS arm64 | 1 | 93 | 5 | 1 | 53 | 0 |
+| macOS arm64 | 2 | 92 | 5 | 1 | 29 | 0 |
+| macOS arm64 | 8 | 92 | 5 | 1 | 55 | 0 |
 
 The same host passed 128 of 129 integration tests. The assist timing
 test exceeded its overrun allowance under parallel test load, with
