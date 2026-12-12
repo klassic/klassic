@@ -300,7 +300,9 @@ fn gc_windows_worker_launch_layout() {
 
 #[test]
 fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
-    use crate::gc_codegen::production::test_support::{emit_collection, harness_labels};
+    use crate::gc_codegen::production::test_support::{
+        emit_collection, emit_weak_chunk_boundary, harness_labels,
+    };
     use crate::{GcTestProgram, NativeTarget, NativeTargetContext, SourceFile};
 
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
@@ -366,9 +368,17 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.push_reg(Reg::Rax);
         g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
         g.asm.call_label(l.root_adopt);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        emit_weak_chunk_boundary(g, &l);
+        g.asm.cmp_reg_imm32(Reg::Rax, 4096);
+        g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.call_label(hooks.enter_gate);
         emit_collection(g, &l);
         g.asm.call_label(hooks.leave_gate);
+        g.asm.mov_imm64(Reg::Rax, 4096);
+        g.asm.call_label(l.weak_alive);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
         g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
         g.asm.call_label(l.root_load);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);

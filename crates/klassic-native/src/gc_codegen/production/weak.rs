@@ -1,6 +1,6 @@
 //! Runtime weak handles of `--gc=generational` (G14).
 //!
-//! `Runtime::weak` is a table of `WEAK_ENTRIES` entries, each the payload
+//! The weak table allocates chunks on demand. Each entry holds the payload
 //! address of a heap object (0: vacant) and a generation. A handle is the
 //! entry's index with the generation it had when the handle was made in
 //! the upper half. Clearing an entry bumps the generation and links the
@@ -36,12 +36,13 @@ use super::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-/// Entries of the weak table.
-pub(super) const WEAK_ENTRIES: usize = 4096;
-/// Words per entry: the referent's payload address and the generation. The
-/// high 32 bits of the generation word hold a live entry's validated mark
+pub(super) const WEAK_CHUNKS: usize = 1024;
+const CHUNK_SHIFT: u8 = 12;
+pub(super) const CHUNK_ENTRIES: usize = 1 << CHUNK_SHIFT;
+const MAX_ENTRIES: usize = WEAK_CHUNKS * CHUNK_ENTRIES;
+const CHUNK_BYTES: usize = CHUNK_ENTRIES * 16;
+/// The high 32 bits of the generation word hold a live entry's validated mark
 /// epoch or a free entry's one-based next index.
-pub(super) const WEAK_WORDS: usize = 2;
 const GENERATION: i32 = 8;
 const SWEEP_CURSOR: usize = offset_of!(super::Runtime, weak_sweep_cursor);
 const MARK_EPOCH: i32 = offset_of!(super::Runtime, weak_mark_epoch) as i32;
@@ -63,10 +64,19 @@ pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
 
 /// `entry = address of entry `index`` (`index` is clobbered).
 fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
+    chunk_slot(a, entry, index);
+    a.load_ptr_disp32(entry, entry, 0);
+    a.and_reg_imm32(index, (CHUNK_ENTRIES - 1) as i32);
     a.shl_reg_imm8(index, 4);
-    a.mov_reg_reg(entry, R::V3);
     a.add_reg_reg(entry, index);
-    a.add_reg_imm32(entry, d(RT_WEAK));
+}
+
+fn chunk_slot<E: PortableAsm>(a: &mut E, dst: R, index: R) {
+    a.mov_reg_reg(dst, index);
+    a.shr_reg_imm8(dst, CHUNK_SHIFT);
+    a.shl_reg_imm8(dst, 3);
+    a.add_reg_reg(dst, R::V3);
+    a.add_reg_imm32(dst, d(RT_WEAK));
 }
 
 /// The entry at `entry` (index V10) loses its referent and its handles.
@@ -332,12 +342,16 @@ pub(super) fn emit_weak<E: PortableAsm>(
     // ones when the source is empty or the table is full.
     let saved = [R::V1, R::V2, R::V6, R::V7, R::V3];
     let append = a.create_text_label();
+    let capacity = a.create_text_label();
     let take = a.create_text_label();
     let full = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(l.weak_new);
     push_all(a, &saved);
     load_runtime(a, runtime);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.enter_gate);
+    }
     lock(a, l);
     a.call_label(l.root_load);
     a.test_reg_reg(R::V0, R::V0);
@@ -354,8 +368,24 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.jmp_label(take);
     a.bind_text_label(append);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_LEN));
-    a.cmp_reg_imm32(R::V1, WEAK_ENTRIES as i32);
+    a.cmp_reg_imm32(R::V1, MAX_ENTRIES as i32);
     a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V2, R::V1);
+    a.and_reg_imm32(R::V2, (CHUNK_ENTRIES - 1) as i32);
+    a.jcc_label(C::NotEqual, capacity);
+    // Keep the referent and index across the native mapping call. A
+    // failure leaves the length unchanged, so the next append can retry.
+    let mapping_saved = [R::V0, R::V1, R::V8, R::V9, R::V10, R::V11];
+    push_all(a, &mapping_saved);
+    a.mov_imm64(R::V7, CHUNK_BYTES as u64);
+    a.call_label(l.map);
+    a.mov_reg_reg(R::V6, R::V0);
+    pop_all(a, &mapping_saved);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, full);
+    chunk_slot(a, R::V2, R::V1);
+    a.store_ptr_disp32(R::V2, 0, R::V6);
+    a.bind_text_label(capacity);
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, 1);
     a.store_ptr_disp32(R::V3, d(RT_WEAK_LEN), R::V2);
@@ -378,6 +408,9 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.mov_imm64(R::V0, u64::MAX);
     a.bind_text_label(done);
     unlock(a, l);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.leave_gate);
+    }
     pop_all(a, &saved);
     a.ret();
 

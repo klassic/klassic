@@ -405,6 +405,23 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
     a.call_label(l.collect);
 }
 
+/// V0 is the source RootCell. Return the first handle in the second chunk.
+pub(crate) fn emit_weak_chunk_boundary<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    let next = a.create_text_label();
+    a.push_reg(R::V6);
+    a.push_reg(R::V8);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.mov_imm64(R::V6, (super::weak::CHUNK_ENTRIES + 1) as u64);
+    a.bind_text_label(next);
+    a.mov_reg_reg(R::V0, R::V8);
+    a.call_label(l.weak_new);
+    a.sub_reg_imm8(R::V6, 1);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, next);
+    a.pop_reg(R::V8);
+    a.pop_reg(R::V6);
+}
+
 /// Set synthetic Old occupancy before a Young pause; the harness never
 /// walks the unpopulated prefix and promotion appends at its end.
 pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {

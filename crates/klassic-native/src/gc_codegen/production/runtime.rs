@@ -592,7 +592,7 @@ pub(super) struct Runtime {
     pub(super) gate_slots: [u64; threads::GATE_SLOTS as usize],
     /// The weak table, last: it is large and a program without weak
     /// handles never touches it.
-    pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
+    pub(super) weak: [u64; weak::WEAK_CHUNKS],
     pub(super) strong: [RootCell; handles::CAPACITY],
     /// Delayed uncommit and the committed heap size (`uncommit.rs`). After
     /// the weak table, so every earlier field keeps its offset.

@@ -913,7 +913,7 @@ impl PortableAsm for FlagAsm<'_> {
 #[test]
 fn native_pthread_attaches_relocates_a_root_and_detaches() {
     use super::gc_macos;
-    use production::test_support::{emit_collection, harness_labels};
+    use production::test_support::{emit_collection, emit_weak_chunk_boundary, harness_labels};
 
     let mut emitter = Emitter {
         box_mutable_captures: true,
@@ -969,11 +969,20 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.push(Reg::X0);
     a.add_reg_sp_imm(Reg::X0, 0);
     a.branch(labels.root_adopt, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    emit_weak_chunk_boundary(&mut FlagAsm(a), &labels);
+    a.mov_imm64(Reg::X1, 4096);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
     a.branch(threads.hooks.enter_gate, BranchKind::Link);
     a.load_data_address(Reg::X3, runtime);
     a.ldr_imm(Reg::X3, Reg::X3, 0);
     emit_collection(&mut FlagAsm(a), &labels);
     a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    a.mov_imm64(Reg::X0, 4096);
+    a.branch(labels.weak_alive, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
     a.add_reg_sp_imm(Reg::X0, 0);
     a.ldr_imm(Reg::X0, Reg::X0, 0);
     a.branch(labels.root_load, BranchKind::Link);

@@ -811,6 +811,41 @@ fn weak_creation_heals_a_registered_source_during_relocation() {
 }
 
 #[test]
+fn weak_table_grows_across_chunks_and_reuses_a_retired_slot() {
+    const FIRST: u32 = 3;
+    const LAST: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.root(A);
+        h.weak_new(Src::Root(A));
+        h.keep(FIRST);
+        h.repeat(4095, |h| h.weak_new(Src::Root(A)));
+        h.weak_new(Src::Root(A));
+        h.keep(LAST);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report("first_value", |h| h.weak_value(FIRST));
+        h.report("last_value", |h| h.weak_value(LAST));
+        h.report("last_index", |h| h.value(Src::Raw(LAST)));
+        h.report("released", |h| {
+            h.value(Src::Raw(LAST));
+            h.g.call_label(h.l.weak_release);
+        });
+        h.report("reused", |h| h.weak_new(Src::Root(A)));
+        h.report("stale_value", |h| h.weak_value(LAST));
+    }
+    let output = run(probe, 0, false);
+    assert_ne!(output.get("first_value"), 0);
+    assert_eq!(output.get("first_value"), output.get("last_value"));
+    assert_eq!(output.get("last_index"), 4096);
+    assert_eq!(output.get("released"), 1);
+    assert_eq!(output.get("reused"), (1_i64 << 32) | 4096);
+    assert_eq!(output.get("stale_value"), 0);
+}
+
+#[test]
 fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
     const NEW_HANDLE: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
