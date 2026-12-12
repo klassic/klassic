@@ -327,8 +327,8 @@ pub(super) fn emit_weak<E: PortableAsm>(
     runtime: E::DataLabel,
 ) {
     let g = &l.geo;
-    // weak_new: V0 = payload address -> V0 = handle, or all ones when the
-    // table is full.
+    // weak_new: V0 = registered source RootCell -> V0 = handle, or all
+    // ones when the source is empty or the table is full.
     let saved = [R::V1, R::V2, R::V6, R::V7, R::V3];
     let append = a.create_text_label();
     let take = a.create_text_label();
@@ -338,6 +338,9 @@ pub(super) fn emit_weak<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     lock(a, l);
+    a.call_label(l.root_load);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, full);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, append);

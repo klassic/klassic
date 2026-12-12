@@ -273,8 +273,8 @@ pub(crate) struct Labels<T> {
     flush_satb_locked: T,
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
-    /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
-    /// ones: the table is full). `weak_load_into`: V0 = handle,
+    /// Weak handles. `weak_new`: V0 = registered source RootCell ->
+    /// V0 = handle (all ones if empty or full). `weak_load_into`: V0 = handle,
     /// V1 = registered empty RootCell -> V0 = success.
     /// `weak_alive`: V0 = handle -> V0 = 0 or 1.
     /// `weak_release`: V0 = handle -> V0 = whether it was retired.

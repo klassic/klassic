@@ -113,6 +113,21 @@ impl<'a> H<'a> {
         self.g.call_label(self.l.weak_load_into);
     }
 
+    pub(super) fn weak_new(&mut self, src: Src) {
+        const INPUT: u32 = 43;
+        if let Src::Root(slot) = src {
+            self.g.load_rbp_slot(R::V0, slot_offset(slot));
+            self.g.call_label(self.l.weak_new);
+        } else {
+            self.value(src);
+            self.keep(INPUT);
+            self.root(INPUT);
+            self.g.load_rbp_slot(R::V0, slot_offset(INPUT));
+            self.g.call_label(self.l.weak_new);
+            self.pop_root();
+        }
+    }
+
     pub(super) fn weak_value(&mut self, handle: u32) {
         const OUT: u32 = 42;
         self.value(Src::Null);

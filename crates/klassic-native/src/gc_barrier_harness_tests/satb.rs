@@ -33,8 +33,7 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
             h.value(Src::Raw(A));
             emit_object_identity(h.g);
         });
-        h.value(Src::Raw(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(A));
         h.keep(HANDLE);
         h.alloc(1, BYTES, B);
         h.set_scalar(Src::Raw(B), 0, 42);
@@ -198,8 +197,7 @@ fn a_dead_old_extent_can_supply_three_smaller_allocations() {
         let mut h = H::begin(g);
         h.alloc(1, FOOTPRINT * 3 - HEADER, A);
         h.report("dead_address", |h| h.value(Src::Raw(A)));
-        h.value(Src::Raw(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(A));
         h.keep(HANDLE);
         for index in 0..3 {
             h.set_scalar(Src::Raw(A), ((index * FOOTPRINT + PART) / 8 - 1) as u32, 99);
@@ -269,8 +267,7 @@ fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
             h.set_scalar(Src::Raw(object), 0, 99);
             h.set_scalar(Src::Raw(object), (PART / 8 - 1) as u32, 77);
             h.report(address, |h| h.value(Src::Raw(object)));
-            h.value(Src::Raw(object));
-            h.g.call_label(h.l.weak_new);
+            h.weak_new(Src::Raw(object));
             h.keep(weak);
         }
         h.alloc(1, PART, C);
@@ -495,8 +492,7 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
         h.alloc(1, 25 * MIB, B);
         h.report("old_tail", |h| h.value(Src::Raw(B)));
         h.set_scalar(Src::Raw(B), 0, 251);
-        h.value(Src::Raw(B));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(B));
         h.keep(B_AGAIN);
         h.mark_start();
         h.drain_marks();
@@ -616,8 +612,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
         h.root(A);
-        h.value(Src::Root(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Root(A));
         h.keep(B);
 
         let ready = h.g.asm.data_label_with_i64s(&[0]);
@@ -652,8 +647,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
             h.g.call_label(h.l.weak_release);
         });
         h.report("replacement_handle", |h| {
-            h.value(Src::Root(REPLACEMENT));
-            h.g.call_label(h.l.weak_new);
+            h.weak_new(Src::Root(REPLACEMENT));
         });
         h.g.mov_data_addr(R::V1, reused);
         h.g.mov_imm64(R::V0, 1);
@@ -724,14 +718,46 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
 }
 
 #[test]
+fn weak_creation_heals_a_registered_source_during_relocation() {
+    const SOURCE: u32 = 4;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report("empty_handle", |h| h.weak_new(Src::Null));
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.value(Src::Raw(A));
+        h.keep(SOURCE);
+        h.root(A);
+        h.report("source", |h| h.value(Src::Root(A)));
+        emit_collection(h.g, &h.l);
+        h.report_counter("phase_open", Counter::PhaseOpen);
+        h.report("still_source", |h| h.cell_names(A, Src::Raw(SOURCE)));
+        h.weak_new(Src::Root(A));
+        h.keep(B);
+        h.report("healed_source", |h| h.cell_names(A, Src::Raw(SOURCE)));
+        h.settle();
+        h.report("root", |h| h.value(Src::Root(A)));
+        h.report("weak_value", |h| h.weak_value(B));
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("empty_handle"), -1);
+    assert_eq!(output.get("phase_open"), 1);
+    assert_eq!(output.get("still_source"), 1);
+    assert_eq!(output.get("healed_source"), 0);
+    assert_ne!(output.get("source"), output.get("root"));
+    assert_eq!(output.get("weak_value"), output.get("root"));
+    assert_eq!(output.get("payload"), MAGIC_B as i64);
+}
+
+#[test]
 fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
     const NEW_HANDLE: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
-        h.value(Src::Raw(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(A));
         h.keep(B);
         h.value(Src::Null);
         h.keep(C);
@@ -741,8 +767,7 @@ fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
             h.value(Src::Raw(B));
             h.g.call_label(h.l.weak_release);
         });
-        h.value(Src::Root(C));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Root(C));
         h.keep(NEW_HANDLE);
         h.report("new_handle", |h| h.value(Src::Raw(NEW_HANDLE)));
         h.report("stale_release", |h| {
@@ -773,8 +798,7 @@ fn weak_load_publishes_a_root_before_young_relocation_during_old_mark() {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
-        h.value(Src::Raw(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(A));
         h.keep(B);
         h.value(Src::Null);
         h.keep(C);
@@ -806,13 +830,11 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
         let mut h = H::begin(g);
         // The Old mark judges only Old referents.
         h.alloc(2, HEAP_PAGE_BYTES, A);
-        h.value(Src::Raw(A));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(A));
         h.keep(DEAD_HANDLE);
         h.alloc(2, HEAP_PAGE_BYTES, B);
         h.root(B);
-        h.value(Src::Root(B));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Root(B));
         h.keep(LIVE_HANDLE);
         h.mark_start();
         h.drain_marks();
@@ -831,8 +853,7 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
         });
         h.alloc(2, 16, C);
         h.root(C);
-        h.value(Src::Root(C));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Root(C));
         h.keep(NEW_HANDLE);
         h.report("born_after_mark", |h| {
             h.value(Src::Raw(NEW_HANDLE));
@@ -1207,8 +1228,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             h.value(Src::Root(SOURCE));
             emit_object_identity(h.g);
         });
-        h.value(Src::Root(SOURCE));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Root(SOURCE));
         h.keep(WEAK);
         if mode == 4 {
             // This surviving Young holder will have been scanned during
@@ -1675,8 +1695,7 @@ fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
         h.gc_until(2);
         h.settle();
         h.alloc(2, 16, B);
-        h.value(Src::Raw(B));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(B));
         h.keep(B_AGAIN);
         h.store(Src::Root(A), 1000, Src::Raw(B), true);
         h.mark_start();
@@ -1723,8 +1742,7 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
         h.report("old_holder", |h| h.is_old(Src::Root(A)));
         h.report("old_target", |h| h.is_old(Src::Raw(C)));
         h.alloc(2, 16, B);
-        h.value(Src::Raw(B));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(B));
         h.keep(B_AGAIN);
         h.store(Src::Root(A), 0, Src::Raw(B), true);
         h.alloc(1, 16, OTHER_YOUNG);
