@@ -677,6 +677,7 @@ fn emit_mark_start<E: PortableAsm>(
     let release = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(entry);
+    super::epoch_wrap::prepare_trace_bitmaps(a, l, lane, done);
     super::epoch_wrap::prepare_mark_tag(a, l, done);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
@@ -696,7 +697,7 @@ fn emit_mark_start<E: PortableAsm>(
     // A swept cut has no outstanding weak readers. Change its epoch
     // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, lane.cut, 0);
-    super::mark_bits::advance_trace_epochs(a, g, lane);
+    super::mark_bits::advance_trace_epochs(a, l, lane);
     super::fields::flip_mark_color(a, lane);
     a.mov_imm64(R::V0, 0);
     for field in [

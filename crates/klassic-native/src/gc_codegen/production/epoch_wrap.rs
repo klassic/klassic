@@ -167,16 +167,81 @@ pub(super) fn prepare_bitmap_reuse<E: PortableAsm>(a: &mut E, l: &super::Labels<
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, done);
     super::worker::lock(a, l);
-    clear_space_bitmap(a, &l.geo);
-    bump(a, WRAPS, R::V0);
-    // The flip publishes epoch 1 via the ordinary increment.
-    a.mov_imm64(R::V0, 0);
-    a.atomic_store_release(R::V2, R::V0);
+    reset_bitmap(a, &l.geo);
     super::worker::unlock(a, l);
     a.bind_text_label(done);
 }
 
-/// Advance the mark epoch at address V2 (`mark_bits::advance`), wrapping
+/// Prepare a lane's bitmap wrap when its previous trace no longer has
+/// readers. The registry gate excludes new traces and flips until the
+/// snapshot. The other lane uses a disjoint bitmap.
+pub(super) fn prepare_trace_bitmaps<E: PortableAsm>(
+    a: &mut E,
+    l: &super::Labels<E::TextLabel>,
+    lane: &super::lane::Lane,
+    defer: E::TextLabel,
+) {
+    let first = if lane.ignores_old { 0 } else { 2 };
+    let prepare = a.create_text_label();
+    let busy = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_imm64(R::V1, U32_MAX);
+    for space in first..first + 2 {
+        a.load_ptr_disp32(R::V0, R::V3, d(MARK_EPOCHS + space * 8));
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::AboveOrEqual, prepare);
+    }
+    a.jmp_label(done);
+    a.bind_text_label(prepare);
+    super::worker::lock(a, l);
+    for field in [super::RT_PHASE_OPEN, lane.active, lane.valid] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, busy);
+    }
+    if lane.ignores_young {
+        for field in [super::RT_RC_STAGE, super::sparse_old::READY] {
+            a.load_ptr_disp32(R::V0, R::V3, d(field));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::NotEqual, busy);
+        }
+        a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+        a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
+        a.jcc_label(C::Equal, busy);
+    }
+    for slot in super::mark_help::slots(lane) {
+        lea_rt(a, R::V1, slot.inflight);
+        a.atomic_load_acquire(R::V0, R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, busy);
+    }
+    for space in first..first + 2 {
+        let skip = a.create_text_label();
+        lea_rt(a, R::V2, MARK_EPOCHS + space * 8);
+        a.load_ptr_disp32(R::V0, R::V2, 0);
+        a.mov_imm64(R::V1, U32_MAX);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::Below, skip);
+        reset_bitmap(a, &l.geo);
+        a.bind_text_label(skip);
+    }
+    super::worker::unlock(a, l);
+    a.jmp_label(done);
+    a.bind_text_label(busy);
+    super::worker::unlock(a, l);
+    a.jmp_label(defer);
+    a.bind_text_label(done);
+}
+
+fn reset_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    clear_space_bitmap(a, g);
+    bump(a, WRAPS, R::V0);
+    // The next trace or flip publishes epoch 1 via the ordinary increment.
+    a.mov_imm64(R::V0, 0);
+    a.atomic_store_release(R::V2, R::V0);
+}
+
+/// Advance the mark epoch at address V2 during retirement, wrapping
 /// from 2^32 - 1 to 1 after zeroing the space's bitmap words. Clobbers
 /// V0, V1.
 pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {

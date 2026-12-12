@@ -28,12 +28,17 @@ phase's reclamation job before clearing the open-phase flag.
 [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L80),
 [phase close](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L661).
 
+Mark bitmap wrap clears tables before the mark or relocation rendezvous
+once the preceding trace has no readers. Old trace retirement can also
+clear a wrapping bitmap in its reclamation job. Scan-frontier and Old
+mark-tag wraps prepare their tables before the stop.
+[epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs#L133).
+
 ## Bounds still to establish
 
-- A mark start can still clear a wrapping bitmap inside the stop. When
-  reusing a relocation destination, the inactive half is prepared before
-  requesting the rendezvous. Scan-frontier and Old mark-tag wraps also
-  clear their tables before the stop. [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs#L133).
+- Old holder incarnation wrap can saturate every inbound row during sparse
+  relocation retirement. [sparse_old.rs](../../crates/klassic-native/src/gc_codegen/production/sparse_old.rs#L234),
+  [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs).
 - A Full flip selected by the exact promotion-bound check can still issue
   a heap-sized Old recommit request during the stop. A forced Full flip
   and a remembered epoch wrap prepare the destination earlier.

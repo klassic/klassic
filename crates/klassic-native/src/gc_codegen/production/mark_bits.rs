@@ -26,13 +26,13 @@ pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
 /// marks are untouched.
 pub(super) fn advance_trace_epochs<E: PortableAsm>(
     a: &mut E,
-    g: &HeapGeometry,
+    l: &super::Labels<E::TextLabel>,
     lane: &super::lane::Lane,
 ) {
     let spaces = if lane.ignores_old { 0..2 } else { 2..4 };
     for space in spaces {
         lea_rt(a, R::V2, EPOCHS + space * 8);
-        advance(a, g);
+        advance_prepared(a, l);
     }
 }
 
@@ -51,7 +51,10 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, done);
     a.store_ptr_disp32(R::V3, RETIRED_CYCLE, R::V0);
-    advance_trace_epochs(a, g, &super::lane::OLD);
+    for space in 2..4 {
+        lea_rt(a, R::V2, EPOCHS + space * 8);
+        super::epoch_wrap::advance_mark_epoch(a, g);
+    }
     a.bind_text_label(done);
 }
 
@@ -75,24 +78,30 @@ pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextL
     super::epoch_wrap::prepare_bitmap_reuse(a, l);
 }
 
-pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    let g = &l.geo;
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
     a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
     epoch_address(a, R::V2);
-    advance(a, g);
+    advance_prepared(a, l);
 }
 
-pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    let g = &l.geo;
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
     old_space_index(a, g, R::V2);
     epoch_address(a, R::V2);
-    advance(a, g);
+    advance_prepared(a, l);
 }
 
-/// The epoch at V2 moves on; at its 32-bit wrap the space's words are
-/// cleared first (`epoch_wrap.rs`). Clobbers V0, V1.
-fn advance<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    super::epoch_wrap::advance_mark_epoch(a, g);
+/// The rendezvous only publishes epochs prepared by its caller.
+fn advance_prepared<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.mov_imm64(R::V1, u32::MAX as u64);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, l.fail);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr_disp32(R::V2, 0, R::V0);
 }
 
 /// dst = an Old heap offset -> its space index, 2 or 3. An Old half that

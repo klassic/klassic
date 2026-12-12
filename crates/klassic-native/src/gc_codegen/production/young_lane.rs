@@ -103,10 +103,11 @@ pub(super) fn emit_start<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     w: &WorkerLabels<E::TextLabel>,
 ) {
-    let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
+    let done = a.create_text_label();
     a.bind_text_label(w.young_mark_start);
+    super::epoch_wrap::prepare_trace_bitmaps(a, l, &YOUNG, done);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Parked mutators published their remembered slots; publish ours too,
@@ -121,7 +122,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
-    super::mark_bits::advance_trace_epochs(a, g, &YOUNG);
+    super::mark_bits::advance_trace_epochs(a, l, &YOUNG);
     super::fields::flip_mark_color(a, &YOUNG);
     a.mov_imm64(R::V0, 0);
     let (cursor, end) = YOUNG
@@ -163,6 +164,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
+    a.bind_text_label(done);
     a.ret();
 }
 

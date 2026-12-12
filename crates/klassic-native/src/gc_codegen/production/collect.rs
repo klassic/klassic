@@ -144,7 +144,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
-    super::mark_bits::reuse_young_half(a, g);
+    super::mark_bits::reuse_young_half(a, l);
     if l.worker.is_some() {
         super::mark::adopt_cut(a, &super::lane::OLD);
     }
@@ -261,7 +261,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
-    super::mark_bits::reuse_old_half(a, g);
+    super::mark_bits::reuse_old_half(a, l);
     if l.worker.is_some() {
         super::mark::reset_old_trigger(a, g);
     }
