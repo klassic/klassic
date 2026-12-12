@@ -557,8 +557,10 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 1);
     a.bind_text_label(finish_checks);
     a.push_reg(R::V0);
-    let bounded = l.mutators.is_some();
-    let resume = (bounded || l.worker.is_some()).then(|| a.create_text_label());
+    // A single mutator also experiences this pause. With a worker,
+    // unfinished closure work can resume concurrently on any build.
+    let bounded = l.mutators.is_some() || l.worker.is_some();
+    let resume = bounded.then(|| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, finish_skip);
@@ -623,7 +625,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
-    super::weak::relocated(a, g, resume.filter(|_| bounded));
+    super::weak::relocated(a, g, resume);
     super::sparse_old::retire(a, g);
     super::old_window::close(a, l);
     // Every copy of the phase is placed: note any that used the reserve.

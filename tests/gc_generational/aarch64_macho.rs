@@ -334,6 +334,16 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
                 // mutators run. Measure the stopped interval here.
                 assert!(stats["global_stops"] > 0, "{stats:?}");
                 assert!(stats["stopped_max_ns"] > 0, "{stats:?}");
+                eprintln!(
+                    "depth={depth} round={round} stopped={} relocate={} finish={} mark_start={} mark_finish={} early_flips={} full_flips={}",
+                    stats["stopped_max_ns"],
+                    stats["max_relocate_ns"],
+                    stats["max_finish_ns"],
+                    stats["max_mark_start_ns"],
+                    stats["max_mark_finish_ns"],
+                    stats["young_early_collections"],
+                    stats["full_collections"],
+                );
                 stats["stopped_max_ns"]
             })
             .min()

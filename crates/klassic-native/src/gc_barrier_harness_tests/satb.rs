@@ -718,6 +718,33 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
 }
 
 #[test]
+fn single_mutator_finishes_weak_relocation_in_bounded_slices() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.root(A);
+        h.repeat(256, |h| {
+            h.weak_new(Src::Root(A));
+            h.keep(B);
+        });
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.value(Src::Null);
+        h.keep(C);
+        h.root(C);
+        h.report("loaded", |h| h.weak_load_into(B, C));
+        h.report("payload", |h| h.load(Src::Root(C), 0));
+        h.report_counter("yields", Counter::WeakRelocationYields);
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("loaded"), 1);
+    assert_eq!(output.get("payload"), MAGIC_B as i64);
+    assert!(output.get("yields") > 0);
+}
+
+#[test]
 fn weak_creation_heals_a_registered_source_during_relocation() {
     const SOURCE: u32 = 4;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {

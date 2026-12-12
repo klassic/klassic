@@ -47,6 +47,7 @@ const SWEEP_CURSOR: usize = offset_of!(super::Runtime, weak_sweep_cursor);
 const MARK_EPOCH: i32 = offset_of!(super::Runtime, weak_mark_epoch) as i32;
 const SWEEP_QUANTUM: i32 = 128;
 pub(super) const MARK_SWEEP_YIELDS: usize = offset_of!(super::Runtime, weak_mark_yields);
+pub(super) const RELOCATION_YIELDS: usize = offset_of!(super::Runtime, weak_relocation_yields);
 
 pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, SWEEP_CURSOR, 0);
@@ -208,7 +209,7 @@ fn admit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, entry: R, dead: E::TextLab
 /// still set (V3 = runtime): follow the objects that moved, drop the ones
 /// that did not. Clobbers the caller-saved registers.
 pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Option<E::TextLabel>) {
-    let resume = resume.map(|label| (label, offset_of!(super::Runtime, weak_relocation_yields)));
+    let resume = resume.map(|label| (label, RELOCATION_YIELDS));
     each(a, resume, |a, next| {
         let moving = a.create_text_label();
         let dead = a.create_text_label();

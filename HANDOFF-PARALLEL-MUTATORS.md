@@ -169,6 +169,9 @@ with `--gc-verify` for an executable's collector summary, and add
    `young_early_collections`. Three Linux `latency-churn.kl` runs
    matched expected output, with 114-115 early flips out of 116-117
    collections and no unmarked copies. The generation partition is fixed.
+   A build with GC workers slices the relocation closing pass and weak
+   table sweep even when the program uses a single mutator. The macOS
+   recursion-depth timing test reports per-phase maxima on failure.
 3. Improve Old-mark scheduling for back-to-back live bursts. The
    `old_run_promotions.kl.in` test drives Young allocation after each
    previous Old tree becomes unreachable and verifies that the resulting
