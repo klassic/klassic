@@ -782,6 +782,10 @@ fn finish_while_blocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, idl
         l.discard_payload.is_some(),
     );
     a.call_label(l.worker_finish);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, resume);
+    super::copy::bump(a, super::RT_WORKER_FINISHED_PHASES, R::V0);
     a.bind_text_label(resume);
     a.call_label(hooks.start_from_worker);
     a.call_label(hooks.leave_gate);

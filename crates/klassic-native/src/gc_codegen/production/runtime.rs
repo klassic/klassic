@@ -312,6 +312,8 @@ pub(super) struct Runtime {
     pub(super) worker_alive: u64,
     pub(super) worker_done: u64,
     pub(super) worker_scanned: u64,
+    /// Relocations closed by the primary while every mutator was blocked.
+    pub(super) worker_finished_phases: u64,
     pub(super) cs_old: u64,
     /// M-G6 lock-free copying: packed to-space page bounds (next_page in
     /// the low half, the worker's copy_low in the high half), the worker

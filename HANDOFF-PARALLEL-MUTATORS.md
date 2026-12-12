@@ -109,7 +109,9 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   without waiting, publishes and fences a pause request, and checks
   all running words before using the TLS-free scan and retirement path.
   A harness checks that the phase has closed before the blocked
-  mutator enters managed execution again.
+  mutator enters managed execution again. The host integration test
+  builds a Klassic program with `--gc-stress --gc-verify` and checks
+  that the GC summary reports a nonzero `worker_finished_phases`.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.

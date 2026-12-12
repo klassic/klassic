@@ -68,6 +68,27 @@ fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<S
 }
 
 #[test]
+fn gc_worker_finishes_a_native_phase_during_idle() {
+    let stats = run_stats(
+        "worker_finishes_idle",
+        &["--gc-stress", "--gc-verify"],
+        r#"
+thread(() => { sleep(50) })
+mutable i = 0
+while (i < 12) {
+    val live = "live#{i}"
+    sleep(50)
+    if (length(live) < 5) { println("invalid") }
+    i += 1
+}
+println(i)
+"#,
+        "12\n",
+    );
+    assert!(stats["worker_finished_phases"] > 0, "{stats:?}");
+}
+
+#[test]
 fn uncommit_returns_idle_pages_after_delay() {
     const OUTPUT: &str = "98317890\nidle\n";
     // Without a delay every page stays committed.

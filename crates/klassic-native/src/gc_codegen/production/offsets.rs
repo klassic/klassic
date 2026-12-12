@@ -77,6 +77,7 @@ pub(super) const RT_WORK_SEQ: usize = offset_of!(Runtime, work_seq);
 pub(super) const RT_WORKER_ALIVE: usize = offset_of!(Runtime, worker_alive);
 pub(super) const RT_WORKER_DONE: usize = offset_of!(Runtime, worker_done);
 pub(super) const RT_WORKER_SCANNED: usize = offset_of!(Runtime, worker_scanned);
+pub(super) const RT_WORKER_FINISHED_PHASES: usize = offset_of!(Runtime, worker_finished_phases);
 pub(super) const RT_CS_OLD: usize = offset_of!(Runtime, cs_old);
 pub(super) const RT_BOUNDS: usize = offset_of!(Runtime, bounds);
 pub(super) const RT_FROM_COPY_LOW: usize = offset_of!(Runtime, from_copy_low);
