@@ -22,6 +22,8 @@ const ENTRIES_SHIFT: u8 = 7;
 const _: () = assert!(ENTRIES == 1 << ENTRIES_SHIFT);
 const ENTRY_BASE: i32 = 8;
 const PROBES: i32 = 8;
+/// This state cannot match the 32-bit incarnation packed into a slot.
+const UNINDEXABLE_HOLDER: u64 = 1 << 32;
 pub(super) const INDEXED: usize = offset_of!(Runtime, old_sparse_indexed_cycles);
 pub(super) const SLOTS: usize = offset_of!(Runtime, old_sparse_indexed_slots);
 /// Non-zero while the open set's rows are being scanned.
@@ -61,6 +63,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         let done = a.create_text_label();
         let restore = a.create_text_label();
         let probe = a.create_text_label();
+        let saturate = a.create_text_label();
         a.cmp_reg_imm32(R::V1, g.young_end as i32);
         a.jcc_label(C::Below, done);
         a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
@@ -90,6 +93,9 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.mov_reg_reg(R::V7, R::V6);
         epoch_address(a, g, R::V7);
         a.atomic_load_acquire(R::V0, R::V7);
+        a.mov_imm64(R::V8, UNINDEXABLE_HOLDER);
+        a.cmp_reg_reg(R::V0, R::V8);
+        a.jcc_label(C::Equal, saturate);
         a.mov_reg_reg(R::V8, R::V6);
         a.shr_reg_imm8(R::V8, 3);
         a.mov_reg_reg(R::V7, R::V6);
@@ -122,6 +128,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.sub_reg_imm8(R::V10, 1);
         a.test_reg_reg(R::V10, R::V10);
         a.jcc_label(C::NotEqual, probe);
+        a.bind_text_label(saturate);
         if verify {
             a.jmp_label(l.fail);
         } else {
@@ -155,10 +162,20 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_reg_reg(R::V1, R::V8);
     epoch_address(a, g, R::V1);
     a.load_ptr_disp32(R::V2, R::V1, 0);
+    let publish = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_imm64(R::V0, UNINDEXABLE_HOLDER);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::Equal, done);
     a.add_reg_imm32(R::V2, 1);
-    // A 32-bit wrap saturates every row first (`epoch_wrap.rs`).
-    super::epoch_wrap::inbound_incarnation(a, g);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::NotEqual, publish);
+    // Invalidate old entries permanently for this holder. New edges from
+    // the page saturate only the rows of their actual referents.
+    bump(a, super::epoch_wrap::WRAPS, R::V0);
+    a.bind_text_label(publish);
     a.atomic_store_release(R::V1, R::V2);
+    a.bind_text_label(done);
 }
 
 /// The rows of the closed set are retired.

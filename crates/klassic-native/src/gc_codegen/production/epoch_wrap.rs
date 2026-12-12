@@ -44,11 +44,9 @@
 //!   frontier table (one word per Young page) is cleared under the
 //!   collector lock while no scanner runs.
 //! - **Old inbound holder incarnations** (`old_inbound.rs`). A row entry
-//!   carries its holder page's 32-bit incarnation. When a page's
-//!   incarnation wraps, every inbound row is marked saturated: no entry of
-//!   any row is read again until reclamation reformats the row, and a
-//!   saturated row sends its page's relocation through the full inbound
-//!   walk, which is always correct.
+//!   carries the holder's 32-bit incarnation. On exhaustion the holder
+//!   keeps an out-of-range incarnation, so old entries cannot match.
+//!   Subsequent edges from that page saturate their referents' rows.
 //!
 //! Mark colors and the remembered parity are one-hot bits that flip at
 //! each lane start or flip (`fields.rs`, `masks.rs`); they have no counter
@@ -371,36 +369,5 @@ pub(super) fn prepare_mark_tag<E: PortableAsm>(
     a.bind_text_label(busy);
     super::worker::unlock(a, l);
     a.jmp_label(defer);
-    a.bind_text_label(done);
-}
-
-/// V2 = an Old page's next holder incarnation (V1 = its address, both
-/// preserved). If it passed 2^32 - 1, mark every inbound row saturated
-/// and restart at 0. Mutators are parked. Clobbers V0.
-pub(super) fn inbound_incarnation<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    let done = a.create_text_label();
-    let each = a.create_text_label();
-    a.mov_imm64(R::V0, U32_MAX);
-    a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::AboveOrEqual, done);
-    a.push_reg(R::V6);
-    a.push_reg(R::V7);
-    lea_rt(a, R::V6, g.layout.old_inbound_rows as usize);
-    lea_rt(
-        a,
-        R::V7,
-        (g.layout.old_inbound_rows + g.old_pages * super::old_inbound::ROW_BYTES) as usize,
-    );
-    a.mov_imm64(R::V0, 1);
-    a.bind_text_label(each);
-    // Recorders read the row word with acquire loads (`old_inbound.rs`).
-    a.atomic_store_release(R::V6, R::V0);
-    a.add_reg_imm32(R::V6, super::old_inbound::ROW_BYTES as i32);
-    a.cmp_reg_reg(R::V6, R::V7);
-    a.jcc_label(C::Below, each);
-    a.pop_reg(R::V7);
-    a.pop_reg(R::V6);
-    bump(a, WRAPS, R::V0);
-    a.mov_imm64(R::V2, 0);
     a.bind_text_label(done);
 }

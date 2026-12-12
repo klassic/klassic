@@ -34,11 +34,14 @@ clear a wrapping bitmap in its reclamation job. Scan-frontier and Old
 mark-tag wraps prepare their tables before the stop.
 [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs#L133).
 
+Old sparse relocation retirement invalidates aged inbound entries by
+updating only each retired holder's incarnation. An exhausted incarnation
+remains out of range. Future writes from that holder saturate only the
+rows for the objects they reference.
+[old_inbound.rs](../../crates/klassic-native/src/gc_codegen/production/old_inbound.rs).
+
 ## Bounds still to establish
 
-- Old holder incarnation wrap can saturate every inbound row during sparse
-  relocation retirement. [sparse_old.rs](../../crates/klassic-native/src/gc_codegen/production/sparse_old.rs#L234),
-  [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs).
 - A Full flip selected by the exact promotion-bound check can still issue
   a heap-sized Old recommit request during the stop. A forced Full flip
   and a remembered epoch wrap prepare the destination earlier.
