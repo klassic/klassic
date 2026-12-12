@@ -179,10 +179,6 @@ const ARG_REGS: [Reg; 8] = [
     Reg::X7,
 ];
 
-/// Frame pointer register number: locals live at `[x29, #offset]` so
-/// the operand stack can move `sp` freely. Only ever a base register,
-/// so it stays out of the `Reg` enum.
-
 /// AArch64 condition codes (B.cond / CSINC encodings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cond {
