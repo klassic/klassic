@@ -67,6 +67,8 @@ pub(super) struct State {
     committed: u64,
     uncommitted_pages: u64,
     recommitted_pages: u64,
+    young_recommitted_pages: u64,
+    old_recommitted_pages: u64,
     failures: u64,
     regions: [Region; 2],
 }
@@ -76,6 +78,9 @@ const DUE: usize = STATE + offset_of!(State, due);
 pub(super) const COMMITTED: usize = STATE + offset_of!(State, committed);
 pub(super) const UNCOMMITTED_PAGES: usize = STATE + offset_of!(State, uncommitted_pages);
 pub(super) const RECOMMITTED_PAGES: usize = STATE + offset_of!(State, recommitted_pages);
+pub(super) const YOUNG_RECOMMITTED_PAGES: usize =
+    STATE + offset_of!(State, young_recommitted_pages);
+pub(super) const OLD_RECOMMITTED_PAGES: usize = STATE + offset_of!(State, old_recommitted_pages);
 pub(super) const FAILURES: usize = STATE + offset_of!(State, failures);
 
 fn region(index: usize, field: usize) -> i32 {
@@ -164,9 +169,16 @@ fn flip<E: PortableAsm>(
         a.jcc_label(C::Equal, exit);
         a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RECOMMITTED_PAGES));
-    a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(RECOMMITTED_PAGES), R::V0);
+    let generation_pages = if index == YOUNG {
+        YOUNG_RECOMMITTED_PAGES
+    } else {
+        OLD_RECOMMITTED_PAGES
+    };
+    for field in [RECOMMITTED_PAGES, generation_pages] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.add_reg_reg(R::V0, R::V1);
+        a.store_ptr_disp32(R::V3, d(field), R::V0);
+    }
     a.shl_reg_imm8(R::V1, PAGE_SHIFT);
     a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
     a.add_reg_reg(R::V0, R::V1);

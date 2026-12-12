@@ -11,12 +11,13 @@ use std::collections::HashMap;
 const HEAP_BYTES: u64 = 192 << 20;
 const PAGE_BYTES: u64 = 128 << 10;
 
-/// About 200 MB of short-lived strings (several Young flips), then a pause
-/// long enough for the reclamation worker to release what stays idle.
+/// About 200 MB of short-lived strings with idle intervals. The following
+/// bursts reuse Young space released during those intervals.
 const CHURN_THEN_IDLE: &str = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
 mutable i = 0\n\
 mutable a = 0\n\
 while (i < 3000) {\n\
+  if (i == 0 || i == 1000 || i == 2000) { sleep(500) }\n\
   val s = dbl(\"abcdefgh\", 12) + \"x#{i}\"\n\
   a = a + length(s)\n\
   i = i + 1\n\
@@ -57,6 +58,11 @@ fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<S
         "{flags:?}: {stats:?}"
     );
     assert_eq!(stats["uncommit_failures"], 0, "{flags:?}: {stats:?}");
+    assert_eq!(
+        stats["recommitted_pages"],
+        stats["young_recommitted_pages"] + stats["old_recommitted_pages"],
+        "{flags:?}: {stats:?}"
+    );
     stats
 }
 
@@ -110,13 +116,14 @@ fn uncommit_recommits_released_pages_before_reuse() {
         "98317890\nidle\n",
     );
     assert!(young["collections"] > 1, "{young:?}");
-    assert!(young["recommitted_pages"] > 0, "{young:?}");
+    assert!(young["young_recommitted_pages"] > 0, "{young:?}");
     assert_eq!(young["objects"], young["published"], "{young:?}");
     // Keep every prefix live until the recursion unwinds. Dead Old extents
     // can absorb the previous fixture's short-lived large strings, so that
     // allocation volume alone no longer forces a Full collection.
     let full_source = "def churn(s: String, n: Int): Int =\n\
                          if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                       sleep(500)\n\
                        println(churn(\"\", 9300))\n\
                        sleep(200)\n";
     let full = run_stats(
@@ -126,7 +133,7 @@ fn uncommit_recommits_released_pages_before_reuse() {
         "18600\n",
     );
     assert!(full["full_collections"] > 0, "{full:?}");
-    assert!(full["recommitted_pages"] > 0, "{full:?}");
+    assert!(full["old_recommitted_pages"] > 0, "{full:?}");
 }
 
 /// A soft max of a quarter of the hard max scales the first Young mark

@@ -26,6 +26,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("reserve_used_max", reserve::USED_MAX),
         ("uncommitted_pages", uncommit::UNCOMMITTED_PAGES),
         ("recommitted_pages", uncommit::RECOMMITTED_PAGES),
+        ("young_recommitted_pages", uncommit::YOUNG_RECOMMITTED_PAGES),
+        ("old_recommitted_pages", uncommit::OLD_RECOMMITTED_PAGES),
         ("uncommit_failures", uncommit::FAILURES),
         ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
         (

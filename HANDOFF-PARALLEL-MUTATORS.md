@@ -80,6 +80,9 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
 - Direct weak loads publish into a registered empty RootCell. The emitted
   runtime harness verifies that this root alone retains and relocates a
   Young referent while the Old mark stays active.
+- The uncommit tests exercise idle intervals followed by renewed allocation.
+  `young_recommitted_pages` and `old_recommitted_pages` identify the
+  generation that actually recommitted pages during reuse.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.
