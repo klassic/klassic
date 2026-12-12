@@ -116,6 +116,7 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
@@ -123,9 +124,12 @@ jobs:
           if-no-files-found: error
 
       - name: Build release binary
+        id: linux-release
+        if: ${{ !cancelled() }}
         run: cargo build --release
 
       - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() && steps.linux-release.outcome == 'success' }}
         timeout-minutes: 2
         env:
           KLASSIC_REQUIRE_PARALLEL: '1'
@@ -161,6 +165,7 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
@@ -200,6 +205,7 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
