@@ -204,8 +204,8 @@ void kg_poll(void){
      * incoming absence. Explicit flush/retirement paths still drain as needed. */
     kg_boundary(r,GC_WK_POLL);kg_driver_step(r);
 }
-void kg_drain_journals(KgRuntime *r){
-    RootWalk walk={0};kg_lock(r);
+bool kg_drain_journals(KgRuntime *r){
+    RootWalk walk={0};bool drained=true;kg_lock(r);
     uint64_t status=gc_root_walk_locked(&r->native.roots,&walk,GC_RW_BEGIN);kg_unlock(r);
     while(status==GC_RW_ITEM){
         RootRegistration *reg=(void *)(uintptr_t)walk.lease.registration;
@@ -227,10 +227,16 @@ void kg_drain_journals(KgRuntime *r){
         }
         /* This walk discovers transport work only. It grants no root marking
          * or termination credit; each copied journal has its own real lease. */
-        kg_lock(r);walk.mask=walk.completed_mask=0;walk.cursor=walk.limit;
+        kg_lock(r);
+        RootSegment *segment=(void *)(uintptr_t)reg->segment;
+        BufferCursor *journal=(void *)(uintptr_t)segment->journal;
+        if(atomic_load_explicit(&journal->published,memory_order_acquire)!=
+           atomic_load_explicit(&journal->consumed,memory_order_acquire))drained=false;
+        walk.mask=walk.completed_mask=0;walk.cursor=walk.limit;
         status=gc_root_walk_locked(&r->native.roots,&walk,GC_RW_NEXT);kg_unlock(r);
     }
     if(status!=GC_RW_DONE)kg_fail("root journal discovery",status);
+    return drained;
 }
 RootRequest kg_root_request_locked(KgRuntime *r,const RootCell *cell){
     uint64_t address=(uintptr_t)cell;

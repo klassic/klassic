@@ -50,7 +50,8 @@ typedef struct KgDriver {
     RelocationJob job;
     RelocationCompletion completion;
     NativeRunRetireCheck retirement;
-    uint64_t retirement_root_revision,transport_identity;
+    uint64_t retirement_root_revision,transport_identity,journal_revision;
+    bool journals_drained;
     SourceUncommit uncommit;
     uint64_t source_os_failures,record_os_failures;
     KgMetadataRetire control_retire;
@@ -176,16 +177,31 @@ static void kgd_satb(KgDriver *d,MutatorContext *ctx){
         return; /* One actual bounded batch; other owners cannot be starved. */
     }
 }
+static bool kgd_buffer_pending(const BufferCursor *cursor){
+    return atomic_load_explicit(&cursor->published,memory_order_acquire)!=
+        atomic_load_explicit(&cursor->consumed,memory_order_acquire);
+}
 static void kgd_transport(KgDriver *d){
-    KgRuntime *r=d->runtime;kg_drain_journals(r);
+    KgRuntime *r=d->runtime;
+    kg_lock(r);uint64_t revision=kg_root_revision_locked(r);kg_unlock(r);
+    /* A drained inventory stays empty until an owner journals another
+     * root change. Keep the revision from before the walk so a concurrent
+     * publication cannot be hidden by a later clean sample. */
+    if(!d->journals_drained||d->journal_revision!=revision){
+        d->journals_drained=kg_drain_journals(r);d->journal_revision=revision;
+    }
     /* A native context pin retains registration and both ring packages across
      * all actual CLAIM/COPY/process/ACK work. Only scalar identity survives a
      * quantum; a detach/reused address can never become a saved next pointer.
      * Visit one registered owner per quantum in decreasing identity order. */
     kg_lock(r);MutatorContext *ctx=kg_context_acquire_after_locked(r,d->transport_identity);
     if(!ctx){d->transport_identity=0;kg_unlock(r);return;}
-    d->transport_identity=ctx->thread_id;kg_unlock(r);
-    kgd_satb(d,ctx);kg_remembered_drain_context(r,ctx);
+    d->transport_identity=ctx->thread_id;
+    bool satb=kgd_buffer_pending(&ctx->satb),remembered=kgd_buffer_pending(&ctx->remembered);
+    if(!satb&&!remembered){kg_context_release_locked(r,ctx);kg_unlock(r);return;}
+    kg_unlock(r);
+    if(satb)kgd_satb(d,ctx);
+    if(remembered)kg_remembered_drain_context(r,ctx);
     kg_lock(r);kg_context_release_locked(r,ctx);kg_unlock(r);
 }
 static void kgd_scan(KgDriver *d,unsigned gen){

@@ -196,7 +196,7 @@ static inline DescriptorRegistry *kg_descriptors(KgRuntime *r){
 /* Facade services usable by the collector. Caller holds no mutex/guard.
  * Root journals remain leased through driver_reference. Native boundaries close
  * the real current TLAB; the next allocation obtains a new actual run. */
-void kg_drain_journals(KgRuntime *runtime);
+bool kg_drain_journals(KgRuntime *runtime);
 void kg_enter_native(KgRuntime *runtime);
 void kg_leave_native(KgRuntime *runtime);
 void kg_close_tlab_locked(KgRuntime *runtime);
