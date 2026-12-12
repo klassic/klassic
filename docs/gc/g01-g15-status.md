@@ -299,19 +299,31 @@ of kept entries, and the full-collection discard each fail a named test.
 ## Canonical executable acceptance
 
 The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
-builds with both C and LLVM. On Linux x86-64, each backend was run with
-1, 2, and 8 worker arguments using one executable per backend and heap
-setting. All six 64 MiB runs exhausted the relocation metadata budget in
-the first Young cycle (`GC_POOL_METADATA_LIMIT`). All six 192 MiB runs
-reached the canonical runtime's metadata limit before completing a cycle.
-The compact enum representation and first-object sizing reduce object
-and metadata counts, but the 192 MiB runs still exhaust the mark-time
-metadata budget. A diagnostic
-single-mutator 192 MiB run reached Young marking with 60,293,120 heap
-bytes committed, 268,431,360 of 268,435,456 metadata bytes committed,
-and 5,120 of 5,120 metadata leases active. Matching executable output,
-parallel execution and the full collection coverage still need proof
-on C and LLVM.
+builds with both C and LLVM. Before the metadata headroom changes, all six
+64 MiB trials exhausted relocation metadata in the first Young cycle
+(`GC_POOL_METADATA_LIMIT`). All six 192 MiB trials exhausted runtime
+metadata before completing a cycle. One diagnostic 192 MiB trial reached
+Young marking at 60,293,120 heap bytes, 268,431,360 of 268,435,456 metadata
+bytes, and 5,120 of 5,120 metadata leases active.
+
+Mutator refill now requests collection while metadata headroom remains.
+Relocation targets allocate forwarding and import slots and reuse the
+original logical mark records. With both changes, a Linux x86-64 C build
+using 192 MiB and heap verification completed the following cycles before a
+240-second deadline in each invocation.
+
+| Worker arguments | Young completed | Old completed |
+| --- | ---: | ---: |
+| 1 | 16 | 15 |
+| 2 | 30 | 29 |
+| 8 | 31 | 30 |
+
+All three processes reached the timeout with empty stdout. The logs show
+no out-of-budget error and no Young cycle starting during an active Old
+cycle. The argument count is the requested configuration. These logs
+do not establish simultaneous mutator execution. Full output and collection
+coverage, a rerun at 64 MiB with verification, and LLVM revalidation are
+still pending.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
