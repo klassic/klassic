@@ -317,6 +317,11 @@ two, and eight mutators, respectively. This establishes parallel
 execution on the test host. The performance figures are from WSL2
 and do not qualify dedicated-host pause latency.
 
+The same host passed 128 of 129 integration tests. The assist timing
+test exceeded its overrun allowance under parallel test load, with
+102 overruns in 4,887 assists. Run on its own, it passed with a
+71,189 ns maximum assist and zero overruns in 2,268 live-burst assists.
+
 ## Canonical executable acceptance
 
 The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
