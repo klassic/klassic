@@ -95,6 +95,27 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
+fn promotion_capacity_uses_the_largest_prepared_run() {
+    use crate::gc_codegen::production::test_support::{
+        emit_add_promotion_run, emit_promotion_window_room,
+    };
+
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 4 * HEAP_PAGE_BYTES - HEADER, A);
+        h.alloc(1, 2 * HEAP_PAGE_BYTES - HEADER, B);
+        for (index, slot) in [(0, A), (1, B)] {
+            h.value(Src::Raw(slot));
+            emit_add_promotion_run(h.g, index);
+        }
+        h.report("promotion_room", |h| emit_promotion_window_room(h.g));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("promotion_room"), (3 * HEAP_PAGE_BYTES) as i64);
+}
+
+#[test]
 fn reusing_an_old_extent_triggers_an_old_mark_without_moving_the_frontier() {
     use crate::gc_codegen::production::test_support::emit_arm_old_pressure_probe;
 

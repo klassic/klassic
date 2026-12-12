@@ -141,3 +141,5 @@ with `--gc-verify` for an executable's collector summary, and add
    the promotion estimate fits or there is no further extent to trim.
    During the stall, the collector checks prepared promotion windows under
    its lock before deciding whether it needs to finish an Old trace.
+   When promotion needs a window to fit, the stall and flip both choose
+   the largest eligible prepared run from the bounded extent pool.

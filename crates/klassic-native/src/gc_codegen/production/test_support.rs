@@ -432,6 +432,29 @@ pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: 
     }
 }
 
+/// Add a cleared RawBytes object, passed as a payload address in V0, to
+/// the prepared run pool at the given index.
+pub(crate) fn emit_add_promotion_run<E: PortableAsm>(a: &mut E, index: i32) {
+    let g = &HeapGeometry::default();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.mov_reg_reg(R::V6, R::V0);
+    a.sub_reg_reg(R::V6, R::V1);
+    a.sub_reg_imm32(R::V6, super::copy::HEADER);
+    super::old_reuse::directory_entry(a, g, R::V6, R::V7);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.add_reg_imm32(
+        R::V0,
+        super::old_reuse::RUN_BIT | super::old_reuse::CLEAR_BIT,
+    );
+    a.store_ptr_disp32(R::V7, 0, R::V0);
+    a.store_ptr_disp32(R::V3, super::old_reuse::EXTENTS + index * 8, R::V6);
+    super::store_rt_imm(a, super::old_reuse::LEN, (index + 1) as u64);
+}
+
+pub(crate) fn emit_promotion_window_room<E: PortableAsm>(a: &mut E) {
+    super::old_window::room_from_pool(a, &HeapGeometry::default());
+}
+
 /// Arm an Old allocation watermark just beyond the frontier and let the
 /// harness drive the ordinary allocator trigger without a racing worker.
 pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u32) {
