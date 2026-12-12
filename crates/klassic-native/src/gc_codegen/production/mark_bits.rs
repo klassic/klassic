@@ -55,6 +55,26 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(done);
 }
 
+/// The stall drained previous relocation and reclamation. Neither
+/// inactive half can hold a live reference, and the registry gate keeps
+/// both mappings fixed until the flip.
+pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    let g = &l.geo;
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
+    a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
+    a.mov_imm64(R::V0, 1);
+    a.xor_reg_reg(R::V2, R::V0);
+    epoch_address(a, R::V2);
+    super::epoch_wrap::prepare_bitmap_reuse(a, l);
+
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
+    old_space_index(a, g, R::V2);
+    a.mov_imm64(R::V0, 1);
+    a.xor_reg_reg(R::V2, R::V0);
+    epoch_address(a, R::V2);
+    super::epoch_wrap::prepare_bitmap_reuse(a, l);
+}
+
 pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
     a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);

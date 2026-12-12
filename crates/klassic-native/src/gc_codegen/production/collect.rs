@@ -77,6 +77,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     }
     super::epoch_wrap::prepare_scan_epoch(a, l);
     super::uncommit::prepare_flip(a, l);
+    super::mark_bits::prepare_flip(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);

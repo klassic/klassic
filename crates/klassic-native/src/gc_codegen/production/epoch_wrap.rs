@@ -158,6 +158,24 @@ pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E:
     a.bind_text_label(done);
 }
 
+/// Clear a wrapping destination bitmap while the space is idle. V2
+/// addresses its epoch, and remains live across the collector lock.
+pub(super) fn prepare_bitmap_reuse<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.mov_imm64(R::V1, U32_MAX);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, done);
+    super::worker::lock(a, l);
+    clear_space_bitmap(a, &l.geo);
+    bump(a, WRAPS, R::V0);
+    // The flip publishes epoch 1 via the ordinary increment.
+    a.mov_imm64(R::V0, 0);
+    a.atomic_store_release(R::V2, R::V0);
+    super::worker::unlock(a, l);
+    a.bind_text_label(done);
+}
+
 /// Advance the mark epoch at address V2 (`mark_bits::advance`), wrapping
 /// from 2^32 - 1 to 1 after zeroing the space's bitmap words. Clobbers
 /// V0, V1.
