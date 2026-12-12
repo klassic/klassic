@@ -274,6 +274,9 @@ roots.**
   - Linux `madvise(DONTNEED)` (existing `discard_payload` path);
   - Windows `VirtualFree(MEM_DECOMMIT)` (`native_metadata.rs`);
   - Mach-O `madvise` import.
+- Young destination recommit runs before requesting the mutator rendezvous.
+  The collector lock suspends release until the flip publishes the next idle
+  region. Full collection still recommits the Old destination in the pause.
 - Soft max lowers the mark trigger. Min heap keeps pages committed.
 - Pre-touch on Windows and Mach-O (`startup.rs:210`).
 - Tests on all three targets: `uncommit_returns_idle_pages_after_delay`

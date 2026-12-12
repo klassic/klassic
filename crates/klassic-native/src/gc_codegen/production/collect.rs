@@ -75,6 +75,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, l.fail);
     }
+    super::uncommit::prepare_young_flip(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);
@@ -97,7 +98,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if !stress && l.worker.is_some() {
         super::director::open(a, g);
     }
-    // The idle semispace becomes to-space: recommit what was released.
+    // Rotate the idle-region record after preparing to-space.
     super::uncommit::at_young_flip(a, l);
 
     // Flip: remember from-space, allocate from the other half. Pages

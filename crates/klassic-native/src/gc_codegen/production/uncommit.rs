@@ -6,11 +6,11 @@
 //! collections). Each is a region of `Runtime::uncommit` with a small
 //! state machine, guarded by the collector lock:
 //!
-//! 1. a flip makes the region the allocation space again: its released
+//! 1. preparing a flip makes the region available again: its released
 //!    pages are recommitted first (Windows `VirtualAlloc(MEM_COMMIT)`;
 //!    Darwin `MADV_FREE_REUSE`; Linux needs nothing, a discarded page
 //!    reads as zero), with an honest out-of-memory exit if the OS refuses,
-//!    and the space just evacuated becomes the region, `busy`;
+//!    and the flip makes the space just evacuated the region, `busy`;
 //! 2. when that space's relocation phase finishes (`reclaim::open_job`),
 //!    the region is `armed`: its pages are garbage the reclamation job is
 //!    about to zero;
@@ -24,7 +24,8 @@
 //! A page is released only while the lock is held and the region is idle,
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
-//! work happens on the reclamation worker; no step needs a stop-the-world.
+//! release happens on the reclamation worker. Young recommit runs before
+//! requesting the rendezvous. Old recommit still runs inside a Full flip.
 //! An idle Old half is zero before release (the reclamation job zeroed
 //! it, or it was never used). An idle Young semispace may still hold the
 //! payload the job left to the next bind (`Runtime::young_dirty`); the
@@ -121,16 +122,28 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::store_rt_imm(a, DUE, 1);
 }
 
-/// In the Young flip, before `RT_SPACE_BASE` changes (lock held, every
-/// mutator stopped): recommit the semispace about to become to-space and
-/// make the current one the idle region. Clobbers the caller-saved
-/// registers.
+/// The registry gate excludes other collectors. Suspend Young uncommit
+/// under the worker lock until the flip publishes the next idle region.
+pub(super) fn prepare_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    super::worker::lock(a, l);
+    recommit(a, l, YOUNG);
+    clear_release_state(a, YOUNG);
+    super::worker::unlock(a, l);
+}
+
+/// Publish the new idle region while every mutator is stopped.
 pub(super) fn at_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    flip(a, l, YOUNG, |a| {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_SPACE_BASE));
-        a.add_reg_imm32(R::V0, 1);
-        a.shl_reg_imm8(R::V0, PAGE_SHIFT);
-    });
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_SPACE_BASE));
+    a.add_reg_imm32(R::V0, 1);
+    a.shl_reg_imm8(R::V0, PAGE_SHIFT);
+    a.store_ptr_disp32(R::V3, region(YOUNG, BASE), R::V0);
+    clear_release_state(a, YOUNG);
 }
 
 /// In a full flip, after `RT_OLD_FROM` is set and before `RT_OLD_BASE`
@@ -139,21 +152,13 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.geo.uncommit.is_none() {
         return;
     }
-    flip(a, l, OLD, |a| {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_FROM));
-    });
+    recommit(a, l, OLD);
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM));
+    a.store_ptr_disp32(R::V3, region(OLD, BASE), R::V1);
+    clear_release_state(a, OLD);
 }
 
-fn flip<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    index: usize,
-    idle_base: impl FnOnce(&mut E),
-) {
-    if l.geo.uncommit.is_none() {
-        return;
-    }
+fn recommit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, index: usize) {
     let committed = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     a.test_reg_reg(R::V1, R::V1);
@@ -184,8 +189,9 @@ fn flip<E: PortableAsm>(
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
     a.bind_text_label(committed);
-    idle_base(a);
-    a.store_ptr_disp32(R::V3, region(index, BASE), R::V0);
+}
+
+fn clear_release_state<E: PortableAsm>(a: &mut E, index: usize) {
     a.mov_imm64(R::V0, 0);
     for field in [DONE, DEADLINE, ARMED] {
         a.store_ptr_disp32(R::V3, region(index, field), R::V0);
