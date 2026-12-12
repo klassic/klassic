@@ -362,6 +362,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     }
     let mutator = a.create_text_label();
     let not_done = a.create_text_label();
+    let defer_finish = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
@@ -375,11 +376,19 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     try_lock(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, not_done);
+    // A descheduled helper can hold a claim across many mutator
+    // allocations. It needs the collector lock to publish the claim,
+    // and the closing pass cannot proceed until it does.
+    super::mark_help::if_inflight(a, defer_finish);
+    super::page_help::if_inflight(a, defer_finish);
     finish_with_rendezvous(a, l);
     // The reclamation job `finish` opened is the worker's.
     request_work(a);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+    a.ret();
+    a.bind_text_label(defer_finish);
+    unlock(a, l);
     a.ret();
     let relaxed = a.create_text_label();
     let finish = a.create_text_label();
@@ -416,6 +425,8 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     // A pause that finishes the phase is a finish pause.
     a.bind_text_label(finish);
     super::pace::assist_end(a, l);
+    super::mark_help::if_inflight(a, defer_finish);
+    super::page_help::if_inflight(a, defer_finish);
     finish_with_rendezvous(a, l);
     request_work(a);
     unlock(a, l);
