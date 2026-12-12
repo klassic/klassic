@@ -365,6 +365,28 @@ pub(crate) fn emit_llvm_generational_program(
     out.push_str("declare void @kg_string_from_utf8(ptr, i64, ptr)\ndeclare void @kg_string_concat(ptr, ptr, ptr)\ndeclare i64 @kg_string_length(ptr)\ndeclare i64 @kg_string_compare(ptr, ptr)\ndeclare void @kg_string_println(ptr)\n");
     out.push_str("declare i64 @kg_i64_add(i64, i64)\ndeclare i64 @kg_i64_sub(i64, i64)\ndeclare i64 @kg_i64_mul(i64, i64)\ndeclare i64 @kg_i64_div(i64, i64)\ndeclare i64 @kg_i64_neg(i64)\n");
     out.push_str("declare i64 @kg_i64_add_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_sub_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_mul_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_div_at(i64, i64, ptr, i64)\ndeclare i64 @kg_i64_neg_at(i64, ptr, i64)\n");
+    if !emitter.gen_thread_entries.is_empty() {
+        out.push_str("declare void @kg_thread_spawn(ptr)\n");
+    }
+    for f in emitter
+        .functions
+        .iter()
+        .filter(|f| emitter.gen_thread_entries.contains(&f.name))
+    {
+        out.push_str(&format!(
+            "define internal i64 @klassic_thread_{}(ptr %argument, ptr %userdata) {{\nentry:\n",
+            f.name
+        ));
+        if f.ret.is_heap() {
+            out.push_str(&format!(
+                "  %out = call ptr @kg_root_new()\n  call void @klassic_{}(ptr %out)\n  call void @kg_root_release(ptr %out)\n",
+                f.name
+            ));
+        } else {
+            out.push_str(&format!("  call {} @klassic_{}()\n", f.ret.llvm(), f.name));
+        }
+        out.push_str("  ret i64 0\n}\n");
+    }
     out.push_str(&emitter.gen_string_globals);
     out.push('\n');
     out.push_str(&code);

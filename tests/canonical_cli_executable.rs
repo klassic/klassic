@@ -352,3 +352,33 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 .starts_with(".klassic-canonical-"))
     );
 }
+
+#[test]
+fn canonical_static_thread_entries_allocate_and_finish() {
+    let scratch = Scratch::new();
+    for workers in [1, 2, 8] {
+        let input = scratch.0.join(format!("workers-{workers}.kl"));
+        let source = format!(
+            "def work(): String = {{\n\
+                 val result = \"abc\" + \"def\"\n\
+                 println(length(result))\n\
+                 result\n\
+             }}\n\
+             mutable launched = 1\n\
+             while (launched < {workers}) {{ thread(work); launched += 1 }}\n\
+             work()\n"
+        );
+        std::fs::write(&input, source).unwrap();
+        for backend in ["c", "llvm"] {
+            let binary = scratch.0.join(format!("{backend}-{workers}"));
+            checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+            let output = execute(&binary);
+            assert!(
+                output.status.success(),
+                "{backend} with {workers} workers: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, "6\n".repeat(workers).as_bytes(), "{backend}");
+        }
+    }
+}

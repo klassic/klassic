@@ -120,6 +120,7 @@ struct Emitter {
     gen_string_globals: String,
     gen_next_string: u64,
     gen_next_error: u64,
+    gen_thread_entries: std::collections::BTreeSet<String>,
     gen_source: Option<crate::generational_modules::Sources>,
     gen_current_function: Option<String>,
     gen_function_names: std::collections::HashMap<String, String>,
@@ -418,6 +419,30 @@ impl Emitter {
                 "a call whose callee is not a plain function name",
             ));
         };
+        if self.generational && name == "thread" && !self.functions.iter().any(|f| f.name == *name)
+        {
+            let [Expr::Identifier { name: entry, .. }] = arguments else {
+                return Err(unsupported(span, "an inline thread callback"));
+            };
+            if !self
+                .functions
+                .iter()
+                .any(|f| f.name == *entry && f.params.is_empty())
+            {
+                return Err(unsupported(
+                    span,
+                    "a thread callback without a static entry",
+                ));
+            }
+            self.gen_thread_entries.insert(entry.clone());
+            self.emit(&format!(
+                "call void @kg_thread_spawn(ptr @klassic_thread_{entry})"
+            ));
+            return Ok(Value {
+                operand: String::new(),
+                ty: LType::Unit,
+            });
+        }
         if self.generational
             && name == "length"
             && arguments.len() == 1

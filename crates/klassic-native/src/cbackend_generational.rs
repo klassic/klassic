@@ -49,6 +49,7 @@ struct Function {
 #[derive(Default)]
 struct Emitter {
     functions: Vec<Function>,
+    thread_entries: std::collections::BTreeSet<String>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
     roots: Vec<String>,
@@ -508,6 +509,27 @@ impl Emitter {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return Err(unsupported(*span, "a non-identifier call"));
                 };
+                if name == "thread" && !self.functions.iter().any(|f| f.name == *name) {
+                    let [Expr::Identifier { name: entry, .. }] = arguments.as_slice() else {
+                        return Err(unsupported(*span, "an inline thread callback"));
+                    };
+                    if !self
+                        .functions
+                        .iter()
+                        .any(|f| f.name == *entry && f.params.is_empty())
+                    {
+                        return Err(unsupported(
+                            *span,
+                            "a thread callback without a static entry",
+                        ));
+                    }
+                    self.thread_entries.insert(entry.clone());
+                    self.line(&format!("kg_thread_spawn(kl_thread_{entry});"));
+                    return Ok(Value {
+                        code: String::new(),
+                        ty: Ty::Unit,
+                    });
+                }
                 if name == "length"
                     && arguments.len() == 1
                     && !self.functions.iter().any(|f| f.name == *name)
@@ -793,7 +815,7 @@ pub(super) fn emit(
         }
     }
     let mut out = String::from(
-        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
+        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_thread.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
     );
     let header_end = out.len();
     let signature = |f: &Function| {
@@ -819,6 +841,7 @@ pub(super) fn emit(
     for f in &e.functions {
         out.push_str(&format!("{};\n", signature(f)));
     }
+    let entries_at = out.len();
     for f in e.functions.clone() {
         e.reset();
         e.current_function = Some(function_names.get(&f.name).unwrap_or(&f.name).clone());
@@ -872,6 +895,27 @@ pub(super) fn emit(
         .map(|ns| format!("    kg_configure_uncommit_delay(UINT64_C({ns}));\n"))
         .unwrap_or_default();
     out.push_str(&format!("int main(void) {{\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    let mut entries = String::new();
+    for f in e
+        .functions
+        .iter()
+        .filter(|f| e.thread_entries.contains(&f.name))
+    {
+        entries.push_str(&format!(
+            "static uint64_t kl_thread_{}(const RootCell *argument, void *userdata) {{\n    (void)argument; (void)userdata;\n",
+            f.name
+        ));
+        if f.ret.managed() {
+            entries.push_str(&format!(
+                "    RootCell *out = kg_root_new();\n    kl_{}(out);\n    kg_root_release(out);\n",
+                f.name
+            ));
+        } else {
+            entries.push_str(&format!("    (void)kl_{}();\n", f.name));
+        }
+        entries.push_str("    return 0;\n}\n");
+    }
+    out.insert_str(entries_at, &entries);
     if out.contains("kg_f32_bits(") {
         out.insert_str(header_end,"static inline uint32_t kg_f32_bits(float v) { uint32_t b; memcpy(&b, &v, sizeof b); return b; }\n");
     }

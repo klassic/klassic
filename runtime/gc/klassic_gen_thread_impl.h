@@ -140,6 +140,9 @@ static KgMutatorThread *kgt_start(KgManagedCallback callback,KgManagedResultCall
     if(native)kg_enter_native(r);return rejected?NULL:(KgMutatorThread *)(uintptr_t)identity;
 }
 KgMutatorThread *kg_thread_start(KgManagedCallback callback,const RootCell *argument,void *userdata){return kgt_start(callback,NULL,argument,userdata);}
+void kg_thread_spawn(KgManagedCallback callback){
+    if(!kg_thread_start(callback,NULL,NULL))kg_fail("mutator admission closed",0);
+}
 KgMutatorThread *kg_thread_start_managed(KgManagedResultCallback callback,const RootCell *argument,void *userdata){return kgt_start(NULL,callback,argument,userdata);}
 static KgThreadJob *kgt_find_locked(KgRuntime *r,const KgMutatorThread *thread){
     for(KgThreadJob *job=kg_thread_jobs;job;job=job->next)if(job->identity==(uintptr_t)thread){
