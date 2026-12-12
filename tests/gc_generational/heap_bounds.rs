@@ -24,6 +24,7 @@ while (i < 3000) {\n\
 }\n\
 println(a)\n\
 sleep(500)\n\
+sleep(200)\n\
 println(\"idle\")\n";
 
 fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
@@ -83,6 +84,11 @@ fn uncommit_returns_idle_pages_after_delay() {
         OUTPUT,
     );
     assert!(released["collections"] > 0, "{released:?}");
+    assert_eq!(
+        released["retired_phases"],
+        released["collections"] + released["old_only_collections"],
+        "{released:?}"
+    );
     assert!(
         released["committed_bytes"] <= HEAP_BYTES - (64 << 20),
         "{released:?}"

@@ -14588,6 +14588,7 @@ impl NativeCodeGenerator {
                 format!("sleep expects 1 argument but got {}", arguments.len()),
             ));
         }
+        let finish_ready = self.gc_gen.as_ref().map(|r| r.labels.finish_ready);
         if let Some(millis) = const_int_expr(&arguments[0]) {
             if millis < 0 {
                 self.emit_runtime_error(span, "sleep expects a non-negative integer index");
@@ -14596,6 +14597,9 @@ impl NativeCodeGenerator {
             if self.is_windows {
                 self.asm.mov_imm64(Reg::Rdi, millis as u64);
                 self.emit_blocking_win_call(self.windows_runtime().win_sleep);
+                if let Some(finish) = finish_ready {
+                    self.asm.call_label(finish);
+                }
                 return Ok(NativeValue::Unit);
             }
             let seconds = millis / 1000;
@@ -14608,6 +14612,9 @@ impl NativeCodeGenerator {
             self.asm.syscall();
             if blocking {
                 self.emit_blocking_end();
+            }
+            if let Some(finish) = finish_ready {
+                self.asm.call_label(finish);
             }
             return Ok(NativeValue::Unit);
         }
@@ -14628,6 +14635,9 @@ impl NativeCodeGenerator {
         if self.is_windows {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
             self.emit_blocking_win_call(self.windows_runtime().win_sleep);
+            if let Some(finish) = finish_ready {
+                self.asm.call_label(finish);
+            }
             return Ok(NativeValue::Unit);
         }
 
@@ -14649,6 +14659,9 @@ impl NativeCodeGenerator {
             self.emit_blocking_end();
         }
         self.asm.add_reg_imm32(Reg::Rsp, 16);
+        if let Some(finish) = finish_ready {
+            self.asm.call_label(finish);
+        }
         Ok(NativeValue::Unit)
     }
 

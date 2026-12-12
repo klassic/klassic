@@ -255,6 +255,7 @@ pub(crate) struct Labels<T> {
     cheney: T,
     finish: T,
     quantum: T,
+    pub(crate) finish_ready: T,
     /// Heap-field load: V0 = reference bits -> V0 = payload address.
     /// Preserves every other register.
     pub field_load: T,
@@ -413,6 +414,7 @@ impl<T: Copy> Labels<T> {
             cheney: create(),
             finish: create(),
             quantum: create(),
+            finish_ready: create(),
             field_load: create(),
             field_load_check: create(),
             field_store_check: create(),
@@ -617,6 +619,7 @@ pub(crate) fn emit<E: PortableAsm>(
 ) {
     emit_leaves(a, l);
     worker::emit_worker(a, l, data.runtime);
+    worker::emit_ready_finish(a, l, data.runtime);
     startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
     old_reuse::emit_trim_tail(a, l);

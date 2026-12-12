@@ -412,6 +412,50 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.bind_text_label(mutator);
 }
 
+/// A mutator returning from sleep can finish a phase the worker scanned
+/// while it was idle, without having to make another allocation.
+pub(super) fn emit_ready_finish<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    a.bind_text_label(l.finish_ready);
+    if l.worker.is_none() {
+        a.ret();
+        return;
+    }
+    let done = a.create_text_label();
+    let leave = a.create_text_label();
+    a.push_reg(R::V0);
+    a.push_reg(R::V3);
+    load_runtime(a, runtime);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    let saved = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.enter_gate);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, leave);
+    }
+    a.call_label(l.quantum);
+    a.bind_text_label(leave);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.leave_gate);
+    }
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.bind_text_label(done);
+    a.pop_reg(R::V3);
+    a.pop_reg(R::V0);
+    a.ret();
+}
+
 /// Keep the field word just read (V0) for `heal`'s CAS (worker builds).
 pub(super) fn remember_read<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker_entry().is_some() {
