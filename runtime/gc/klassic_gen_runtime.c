@@ -1,6 +1,7 @@
 /* Rooted C mutator adapter for the shared generational collector contracts. */
 #include "klassic_gen_runtime_internal.h"
 #include "klassic_gen_policy.h"
+#include "klassic_gen_string.h"
 #include "klassic_gen_weak_internal.h"
 #include "gc_root_journal.h"
 #include "gc_root_walk.h"
@@ -649,6 +650,35 @@ void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out){
         KgRun *run=kg_reserve_run(r,pages,total,GC_YOUNG);
         kg_boundary(r,GC_WK_POLL);kg_lock(r);s=gc_native_allocation_bind_context_locked(&run->native,kg_context(r));
         if(!s)kg_current_mutator(r)->current=run;kg_unlock(r);if(s)kg_fail("TLAB bind",s);
+    }
+}
+void kg_string_copy_raw_chunk(const RootCell *root,uint64_t offset,void *buffer,uint64_t bytes,bool write){
+    KgRuntime *r=&kg_runtime;kg_require_owner(r);
+    if(!buffer||!bytes||bytes>KG_STRING_COPY_BYTES)kg_fail("string chunk size",bytes);
+    kg_poll();
+    RootAccess q={.follow={.context=(uintptr_t)kg_context(r)}};
+    kg_lock(r);q.follow.root=kg_root_request_locked(r,root);kg_unlock(r);
+    for(;;){
+        kg_lock(r);uint64_t status=gc_root_access_locked(kg_leases(r),&q);kg_unlock(r);
+        if(status==GC_RAC_READY){
+            MutatorContext *ctx;ObjectHeader *header;
+            uint64_t phase=atomic_load_explicit(&kg_context(r)->adopted_phase,memory_order_acquire);
+            if(!gc_guarded_object((uintptr_t)&q.access.scope,q.follow.cleanup.page,phase,&ctx,&header)||
+               header->descriptor_id!=1||offset>header->payload_bytes||bytes>header->payload_bytes-offset)
+                kg_fail("string chunk range",offset);
+            unsigned char *payload=(unsigned char *)(header+1)+offset;
+            if(write)memcpy(payload,buffer,(size_t)bytes);
+            else memcpy(buffer,payload,(size_t)bytes);
+            do{status=gc_root_access_cleanup(NULL,&q,GC_RAC_EXIT);}while(status==GC_RESOLVE_WAIT);
+            if(status!=GC_RESOLVE_OK)kg_fail("string chunk guard exit",status);
+            kg_lock(r);status=gc_root_access_cleanup(kg_leases(r),&q,GC_RAC_RELEASE);kg_unlock(r);
+            if(status!=GC_RF_DONE)kg_fail("string chunk lease release",status);
+            return;
+        }
+        if(status==GC_RF_METADATA_FULL)kg_lease_pressure(r);
+        else if(status!=GC_RF_ADVANCED&&status!=GC_RF_WAIT&&status!=GC_RF_FLUSH)
+            kg_fail("string chunk receiver",status);
+        kg_poll();
     }
 }
 static uint64_t kg_scalar(const RootCell *base,uint64_t offset,uint64_t bits,uint64_t operation){

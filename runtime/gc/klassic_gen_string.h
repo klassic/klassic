@@ -3,6 +3,11 @@
 #ifndef KLASSIC_GEN_STRING_H
 #define KLASSIC_GEN_STRING_H
 #include "klassic_gen_runtime.h"
+#include <stdbool.h>
+/* Internal string construction: read immutable bytes or write a private
+ * string through one bounded guard. Only the native buffer escapes it. */
+#define KG_STRING_COPY_BYTES 4096u
+void kg_string_copy_raw_chunk(const RootCell *,uint64_t,void *,uint64_t,bool);
 void kg_string_from_utf8(const unsigned char *,uint64_t,RootCell *);
 void kg_string_concat(const RootCell *,const RootCell *,RootCell *);
 uint64_t kg_string_length(const RootCell *);

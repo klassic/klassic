@@ -4,9 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 /* RAW_BYTES payload: byte length, Unicode scalar count, padded UTF-8 bytes.
- * The descriptor never scans these scalar bytes as references. Every scalar
- * access resolves the actual rooted receiver again, so collection can move a
- * partially filled private string between any two stores. */
+ * The descriptor never scans these scalar bytes as references. Copies keep
+ * only native scratch bytes between guards, so collection can move a
+ * partially filled private string between chunks. */
 static _Noreturn void kgs_fail(const char *message){
     fprintf(stderr,"klassic generational string: %s\n",message);abort();
 }
@@ -47,6 +47,15 @@ static unsigned kgs_byte(KgStringReader *reader,uint64_t index){
     return (unsigned)((reader->bits>>((index&7)*8))&255);
 }
 uint64_t kg_string_length(const RootCell *string){return kg_load_i64(string,8);}
+static void kgs_copy(const RootCell *source,uint64_t length,RootCell *out,uint64_t destination){
+    unsigned char buffer[KG_STRING_COPY_BYTES];
+    for(uint64_t offset=0;offset<length;){
+        uint64_t bytes=length-offset;if(bytes>sizeof(buffer))bytes=sizeof(buffer);
+        kg_string_copy_raw_chunk(source,16+offset,buffer,bytes,false);
+        kg_string_copy_raw_chunk(out,16+destination+offset,buffer,bytes,true);
+        offset+=bytes;
+    }
+}
 void kg_string_concat(const RootCell *left,const RootCell *right,RootCell *out){
     /* Output may alias either input. Capture both values before allocation
      * clears that output cell or another GC boundary is reached. */
@@ -56,15 +65,8 @@ void kg_string_concat(const RootCell *left,const RootCell *right,RootCell *out){
     uint64_t length=na+nb,payload=kgs_payload(length);
     uint64_t ca=kg_string_length(a),cb=kg_string_length(b);
     if(ca>INT64_MAX||cb>(uint64_t)INT64_MAX-ca)kgs_fail("character count overflow");
-    kg_alloc_into(payload,1,out);KgStringReader ar={.root=a},br={.root=b};
-    for(uint64_t offset=0;offset<length;offset+=8){
-        uint64_t bits=0,n=length-offset;if(n>8)n=8;
-        for(uint64_t i=0;i<n;i++){
-            uint64_t index=offset+i;unsigned byte=index<na?kgs_byte(&ar,index):kgs_byte(&br,index-na);
-            bits|=(uint64_t)byte<<(i*8);
-        }
-        kg_store_i64(out,16+offset,bits);
-    }
+    kg_alloc_into(payload,1,out);
+    kgs_copy(a,na,out,0);kgs_copy(b,nb,out,na);
     kg_store_i64(out,0,length);kg_store_i64(out,8,ca+cb);kg_root_release(b);kg_root_release(a);
 }
 int64_t kg_string_compare(const RootCell *left,const RootCell *right){
