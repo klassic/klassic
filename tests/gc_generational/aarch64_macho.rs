@@ -293,7 +293,7 @@ fn aarch64_deep_recursion_temporaries_are_root_cells() {
 fn aarch64_deep_recursion_pause_is_independent_of_depth() {
     /// Absorbs timer granularity when both pauses are a few microseconds.
     const SLACK_NS: u64 = 100_000;
-    let max_pause = |depth: u64| -> u64 {
+    let max_global_stop = |depth: u64| -> u64 {
         let source = deep_temporaries_program(depth, 20_000);
         // The quietest of three runs: scheduler noise only ever adds time.
         (0..3)
@@ -313,16 +313,20 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
                 let stats = json_gc_summary(&stderr);
                 assert!(stats["collections"] >= 3, "{stats:?}");
                 assert_eq!(stats["shadow_roots_visited"], 0, "{stats:?}");
-                stats["max_pause_ns"]
+                // max_pause_ns also includes GC worker quanta while
+                // mutators run. Measure the stopped interval here.
+                assert!(stats["global_stops"] > 0, "{stats:?}");
+                assert!(stats["stopped_max_ns"] > 0, "{stats:?}");
+                stats["stopped_max_ns"]
             })
             .min()
             .expect("three runs")
     };
-    let shallow = max_pause(100);
-    let deep = max_pause(5000);
+    let shallow = max_global_stop(100);
+    let deep = max_global_stop(5000);
     assert!(
         deep <= 2 * shallow + SLACK_NS,
-        "max pause at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)"
+        "max global stop at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)"
     );
 }
 
