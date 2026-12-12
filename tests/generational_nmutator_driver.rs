@@ -223,6 +223,10 @@ fn actual_c_rooted_publication_cannot_be_overtaken_by_source_retirement() {
         "one full-run object reserves one metadata slot PASS",
     );
     fixture.run(
+        &["1", "reuse-roots"],
+        "released root cells reuse storage without closing the TLAB PASS",
+    );
+    fixture.run(
         &["1", "late-old"],
         "late Old request waits for Young retirement PASS",
     );

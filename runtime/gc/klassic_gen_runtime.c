@@ -382,6 +382,24 @@ static KgRootBlock *kg_grow_roots(KgRuntime *r){
     if(s)kg_fail("root storage publication",s);
     return b;
 }
+/* The owner has already published RELEASE's deletion journal entry. Reusing
+ * an empty cell leaves the scanned prefix unchanged. A later STORE publishes
+ * the new value through the ordinary journal, and a stale handle cannot
+ * address the new root because its reuse generation differs. */
+static RootCell *kg_reuse_root_locked(KgRootBlock *block){
+    RootSegment *segment=&block->roots->segment;
+    uint64_t used=atomic_load_explicit(&segment->used,memory_order_acquire);
+    if(block->live>=used)return NULL;
+    RootCell *cells=(void *)(uintptr_t)segment->cells;
+    for(uint64_t i=0;i<used;i++){
+        RootCell *cell=&cells[i];
+        if(cell->active||cell->reuse_generation==UINT64_MAX)continue;
+        if(atomic_load_explicit(&cell->value,memory_order_acquire))kg_fail("inactive root retains a value",i);
+        cell->reuse_generation++;cell->active=1;return cell;
+    }
+    return NULL;
+}
+
 RootCell *kg_root_new(void){
     KgRuntime *r=&kg_runtime;kg_require_owner(r);
     for(;;){
@@ -392,6 +410,8 @@ RootCell *kg_root_new(void){
             uint64_t s=gc_root_step(kg_context(r),&q,GC_ROOT_RESERVE);
             if(s==GC_ROOT_OK){b->live++;kg_unlock(r);return (void *)(uintptr_t)q.handle.cell;}
             if(s!=GC_ROOT_FULL)kg_fail("root reservation",s);
+            RootCell *cell=kg_reuse_root_locked(b);
+            if(cell){b->live++;kg_unlock(r);return cell;}
             if(!b->live)reuse=b;
         }
         kg_unlock(r);

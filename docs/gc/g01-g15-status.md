@@ -333,6 +333,21 @@ metadata bytes. A later metadata request occurred at 1,703,936 heap bytes
 and 134,385,664 metadata bytes with no active mark leases. This narrows
 the next investigation to the metadata retained between cycles.
 
+Owner and TLAB tracing identified sparsely populated runs. Before the first
+cycle, 232 runs held 25,812 object records in 633,360 reserved slots.
+Original mark slabs used 106,430,464 bytes. The same amount remained
+attached to retired source runs at the next metadata request. In the quiet
+phase, native root-storage growth repeatedly closed TLABs with only a small
+fraction of their payload in use.
+
+The native runtime now reuses released cells in full root segments before
+growing storage. Reuse increments the cell generation and keeps the
+published scan prefix unchanged. In an instrumented 192 MiB single-worker
+trial, 262,378 records had been used before the first metadata-triggered
+collection, compared with 25,812 before the change. The verified C
+eight-worker invocation reached nine OS threads, including the collector.
+Full output and Young/Old overlap are still pending.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker

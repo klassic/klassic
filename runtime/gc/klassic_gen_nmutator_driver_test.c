@@ -372,6 +372,26 @@ static void large_run_capacity(void){
     kg_driver_pressure(r,KG_PRESSURE_HEAP);
     assert(kg_load_i64(root,0)==771);kg_root_release(root);
 }
+static void root_slot_reuse(void){
+    KgRuntime *r=&kg_runtime;RootCell *retained=kg_root_new(),*scratch=NULL;
+    kg_alloc_into(16,1,retained);kg_store_i64(retained,0,2718);
+    KgMutator *mutator=kg_current_mutator(r);
+    KgRun *run=mutator->current;KgRootBlock *block=mutator->root_blocks;
+    RootRequest stale={0};
+    for(uint64_t i=0;i<3*r->root_capacity;i++){
+        scratch=kg_root_new();
+        if(i==0){kg_lock(r);stale=kg_root_request_locked(r,scratch);kg_unlock(r);}
+        if((uintptr_t)scratch==stale.handle.cell&&i){
+            kg_lock(r);assert(gc_root_step(kg_context(r),&stale,GC_ROOT_READ_RAW)==GC_ROOT_INVALID);kg_unlock(r);
+        }
+        kg_root_copy(scratch,retained);
+        assert(kg_load_i64(scratch,0)==2718);
+        kg_root_release(scratch);
+    }
+    assert((uintptr_t)scratch==stale.handle.cell&&mutator->root_blocks==block&&mutator->current==run);
+    kg_driver_pressure(r,KG_PRESSURE_HEAP);
+    assert(kg_load_i64(retained,0)==2718);kg_root_release(retained);
+}
 static void metadata_headroom(void){
     KgRuntime *r=&kg_runtime;RootCell *scratch=kg_root_new();
     kg_lock(r);
@@ -398,12 +418,14 @@ int main(int argc,char **argv){
     bool prelock=argc>2&&!strcmp(argv[2],"prelock");
     bool rendezvous=argc>2&&!strcmp(argv[2],"rendezvous");
     bool headroom=argc>2&&!strcmp(argv[2],"metadata-headroom");
+    bool reuse_roots=argc>2&&!strcmp(argv[2],"reuse-roots");
     bool large_run=argc>2&&!strcmp(argv[2],"large-run");
     bool late_old=argc>2&&!strcmp(argv[2],"late-old");
     bool lease_worker=argc>2&&!strcmp(argv[2],"lease-worker");
     kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,0);kg_init();
     if(prelock){shutdown_prelock_race();puts("N-mutator driver: actual prelock admission survives shutdown and rejects late mutex access PASS");return 0;}
     if(headroom)metadata_headroom();
+    else if(reuse_roots)root_slot_reuse();
     else if(large_run)large_run_capacity();
     else if(late_old)late_old_request();
     else if(lease_worker)worker_lease_growth();
@@ -412,6 +434,7 @@ int main(int argc,char **argv){
     else if(peer_publication)peer_publication_retirement();else pressure(count,80);
     kg_verify();kg_shutdown();
     puts(headroom?"N-mutator driver: metadata pressure starts before the hard budget PASS":
+        reuse_roots?"N-mutator driver: released root cells reuse storage without closing the TLAB PASS":
         large_run?"N-mutator driver: one full-run object reserves one metadata slot PASS":
         late_old?"N-mutator driver: late Old request waits for Young retirement PASS":
         lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
