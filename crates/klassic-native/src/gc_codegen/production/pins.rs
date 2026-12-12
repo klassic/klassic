@@ -1,7 +1,7 @@
 //! Scoped pins for Old objects. The caller retains its registered
 //! RootCell throughout the scope and runs no managed allocation inside
-//! it. Pin release needs no registry gate, including while a collector
-//! holds that gate waiting outside a Full collection's pause.
+//! it. The collector leaves the registry gate and managed execution
+//! while it waits for a pin to release before a Full flip.
 use super::{Labels, Runtime, copy, d, load_runtime, reloc_set, stall, worker};
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -14,24 +14,36 @@ const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 /// Hold the registry gate and have finished the previous relocation.
 /// The conservative bound covers every open Young page, so no other
 /// mutator can make this allocation require a Full flip after the check.
-pub(super) fn wait_before_full<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let (Some(_), Some(worker)) = (l.mutators, &l.worker) else {
+pub(super) fn wait_before_full<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    retry: E::TextLabel,
+) {
+    let (Some(hooks), Some(worker)) = (l.mutators, &l.worker) else {
         return;
     };
-    let retry = a.create_text_label();
     let done = a.create_text_label();
-    a.bind_text_label(retry);
     super::lea_rt(a, R::V1, SCOPES);
     a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     stall::unless_full(a, &l.geo, done);
     copy::bump(a, WAITS, R::V0);
+    // Take this allocation's request with us. Another mutator can
+    // start an ordinary Young flip while we wait for our Full flip.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.push_reg(R::V0);
+    super::store_rt_imm(a, super::RT_FORCE_FULL, 0);
+    a.call_label(hooks.block);
+    a.call_label(hooks.leave_gate);
     super::lea_rt(a, R::V7, super::RT_WORK_SEQ);
     a.atomic_load_acquire(R::V6, R::V7);
     a.push_reg(R::V3);
     a.call_label(worker.hooks.park);
     a.pop_reg(R::V3);
+    a.call_label(hooks.enter_gate);
+    a.pop_reg(R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
     a.jmp_label(retry);
     a.bind_text_label(done);
 }

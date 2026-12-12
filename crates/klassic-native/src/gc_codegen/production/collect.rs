@@ -59,6 +59,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, descriptor);
     a.push_reg(R::V0);
     // Work the previous cycle left is done before the pause, as a stall.
+    let retry = a.create_text_label();
+    a.bind_text_label(retry);
     trim_for_promotion_reserve(a, l);
     let stall = if stress {
         super::stall::Cause::StressFlip
@@ -67,7 +69,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     };
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
-    super::pins::wait_before_full(a, l);
+    super::pins::wait_before_full(a, l, retry);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);

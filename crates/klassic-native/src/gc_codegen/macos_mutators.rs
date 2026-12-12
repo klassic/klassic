@@ -25,10 +25,11 @@ pub(super) struct Mutators {
 impl Mutators {
     pub(super) fn new(a: &mut Assembler) -> Self {
         let start = a.new_label();
+        let block = a.new_label();
         Self {
             spawn: a.new_label(),
             join: a.new_label(),
-            block: a.new_label(),
+            block,
             unblock: a.new_label(),
             heap_write: a.new_label(),
             child: a.new_label(),
@@ -39,6 +40,7 @@ impl Mutators {
             broadcast_resume: a.new_label(),
             resume_error: a.new_label(),
             hooks: MutatorHooks {
+                block,
                 enter_gate: a.new_label(),
                 leave_gate: a.new_label(),
                 stop: a.new_label(),

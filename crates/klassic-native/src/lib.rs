@@ -40614,6 +40614,7 @@ impl NativeCodeGenerator {
         }
         if self.can_spawn_mutators {
             labels.mutators = Some(gc_codegen::production::MutatorHooks {
+                block: self.asm.create_text_label(),
                 enter_gate: self.asm.create_text_label(),
                 leave_gate: self.asm.create_text_label(),
                 stop: self.asm.create_text_label(),
@@ -40670,7 +40671,9 @@ impl NativeCodeGenerator {
         let threads = (!self.is_windows || windows_tls.is_some()).then(|| GenerationalThreads {
             spawn: self.asm.create_text_label(),
             exit: self.asm.create_text_label(),
-            block: self.asm.create_text_label(),
+            block: labels
+                .mutators
+                .map_or_else(|| self.asm.create_text_label(), |hooks| hooks.block),
             unblock: self.asm.create_text_label(),
             join: self.asm.create_text_label(),
             too_many_text: self.asm.data_label_with_bytes(TOO_MANY_THREADS_TEXT),

@@ -232,6 +232,7 @@ fn full_collection_waits_for_an_old_pin_before_stopping_mutators() {
         h.g.call_label(threads.join);
         h.settle();
         h.report_counter("pin_waits", Counter::OldPinWaits);
+        h.report_counter("collections", Counter::Collections);
         h.report_counter("full", Counter::FullCollections);
         h.report("payload", |h| h.load(Src::Root(A), 0));
         h.g.jmp_label(done);
@@ -252,6 +253,9 @@ fn full_collection_waits_for_an_old_pin_before_stopping_mutators() {
         h.counter(Counter::OldPinWaits);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::Equal, child_wait);
+        h.g.call_label(hooks.enter_gate);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
         h.value(Src::Raw(B));
         h.g.load_ptr_disp32(R::V0, R::V0, 0);
         h.g.mov_imm64(R::V1, MAGIC_A);
@@ -266,6 +270,7 @@ fn full_collection_waits_for_an_old_pin_before_stopping_mutators() {
     }
     let output = super::run_with_mutators(probe);
     assert!(output.get("pin_waits") > 0);
+    assert_eq!(output.get("collections"), 2);
     assert_eq!(output.get("full"), 1);
     assert_eq!(output.get("payload"), MAGIC_A as i64);
 }

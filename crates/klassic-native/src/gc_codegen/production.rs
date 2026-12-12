@@ -367,6 +367,7 @@ impl<T: Copy> UncommitLabels<T> {
 /// The Linux backend supplies rendezvous and registry leaves.
 #[derive(Clone, Copy)]
 pub(crate) struct MutatorHooks<T> {
+    pub(crate) block: T,
     pub(crate) enter_gate: T,
     pub(crate) leave_gate: T,
     pub(crate) stop: T,
