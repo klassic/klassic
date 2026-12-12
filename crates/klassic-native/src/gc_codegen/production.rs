@@ -504,6 +504,10 @@ impl<T: Copy> Labels<T> {
     }
 
     /// Entry of the third collector thread, when the backend spawns one.
+    pub(crate) fn mark_extra_entry(&self) -> Option<T> {
+        self.worker.as_ref().map(|w| w.mark_extra_entry)
+    }
+
     pub(crate) fn scanner_entry(&self) -> Option<T> {
         self.worker.as_ref().map(|w| w.scanner_entry)
     }

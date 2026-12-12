@@ -50,6 +50,8 @@ pub(crate) struct WorkerHooks<T> {
     /// (`scanner.rs`); also answers 0 on a host with fewer than four
     /// CPUs. Backends without it run two collector threads.
     pub spawn_scanner: Option<T>,
+    /// Optional fourth worker, dedicated to marking.
+    pub spawn_mark_extra: Option<T>,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,
@@ -57,6 +59,7 @@ pub(crate) struct WorkerHooks<T> {
     pub park_reclaimer: T,
     /// Same contract as `park`, for the scanner.
     pub park_scanner: T,
+    pub park_mark_extra: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
@@ -99,6 +102,7 @@ pub(super) struct WorkerLabels<T> {
     /// The third collector thread (`scanner.rs`): its loop, its copier
     /// and its page claims.
     pub(super) scanner_entry: T,
+    pub(super) mark_extra_entry: T,
     pub(super) scanner_forward: T,
     pub(super) page_help_scanner: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
@@ -110,6 +114,7 @@ pub(super) struct WorkerLabels<T> {
     pub(super) mark_assist_loop: T,
     pub(super) mark_help: T,
     pub(super) mark_scanner: T,
+    pub(super) mark_extra: T,
     pub(super) mark_start: T,
     pub(super) mark_finish: T,
     /// The Young lane's trace (`young_lane.rs`) and its start pause.
@@ -140,6 +145,7 @@ impl<T: Copy> WorkerLabels<T> {
             page_help_primary: create(),
             page_help_mutator: create(),
             scanner_entry: create(),
+            mark_extra_entry: create(),
             scanner_forward: create(),
             page_help_scanner: create(),
             mark_ref: create(),
@@ -148,6 +154,7 @@ impl<T: Copy> WorkerLabels<T> {
             mark_assist_loop: create(),
             mark_help: create(),
             mark_scanner: create(),
+            mark_extra: create(),
             mark_start: create(),
             mark_finish: create(),
             young_mark_ref: create(),
@@ -523,6 +530,12 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     if let Some(spawn) = w.hooks.spawn_scanner {
         a.call_label(spawn);
         a.store_ptr_disp32(R::V3, d(super::scanner::ALIVE), R::V0);
+        if let Some(spawn_extra) = w.hooks.spawn_mark_extra {
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, done);
+            a.call_label(spawn_extra);
+            a.store_ptr_disp32(R::V3, d(super::mark_help::EXTRA_ALIVE), R::V0);
+        }
     }
     a.bind_text_label(done);
 }
@@ -733,6 +746,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::remset::emit_helper(a, l);
     super::page_help::emit(a, l);
     super::scanner::emit(a, l, w, runtime);
+    super::scanner::emit_extra_marker(a, w, runtime);
     super::reclaim::emit_worker(a, l, w, runtime);
 }
 

@@ -40653,6 +40653,7 @@ impl NativeCodeGenerator {
                 spawn_reclaimer: self.asm.create_text_label(),
                 // The third worker's spawn leaf checks CPU affinity.
                 spawn_scanner: Some(self.asm.create_text_label()),
+                spawn_mark_extra: Some(self.asm.create_text_label()),
                 park,
                 park_reclaimer: if self.is_windows {
                     self.asm.create_text_label()
@@ -40660,6 +40661,11 @@ impl NativeCodeGenerator {
                     park
                 },
                 park_scanner: if self.is_windows {
+                    self.asm.create_text_label()
+                } else {
+                    park
+                },
+                park_mark_extra: if self.is_windows {
                     self.asm.create_text_label()
                 } else {
                     park
@@ -40767,18 +40773,26 @@ impl NativeCodeGenerator {
             ];
             if self.is_windows {
                 for (spawn, entry) in entries {
-                    self.emit_generational_windows_worker_spawn(spawn, entry, false);
+                    self.emit_generational_windows_worker_spawn(spawn, entry, 0);
                 }
                 if let Some(spawn) = hooks.spawn_scanner {
                     self.emit_generational_windows_worker_spawn(
                         spawn,
                         runtime.labels.scanner_entry().unwrap(),
-                        true,
+                        4,
+                    );
+                }
+                if let Some(spawn) = hooks.spawn_mark_extra {
+                    self.emit_generational_windows_worker_spawn(
+                        spawn,
+                        runtime.labels.mark_extra_entry().unwrap(),
+                        5,
                     );
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
                 self.emit_generational_windows_worker_park(hooks.park_scanner);
+                self.emit_generational_windows_worker_park(hooks.park_mark_extra);
                 // Lock waiters yield on Windows (no address wait yet).
                 self.asm.bind_text_label(hooks.lock_wait);
                 self.emit_generational_windows_worker_relax(hooks.relax);
@@ -40794,6 +40808,15 @@ impl NativeCodeGenerator {
                     self.emit_generational_linux_worker_spawn(
                         inner,
                         runtime.labels.scanner_entry().unwrap(),
+                        runtime.labels.map,
+                    );
+                }
+                if let Some(spawn) = hooks.spawn_mark_extra {
+                    let inner = self.asm.create_text_label();
+                    self.emit_generational_linux_cpu_gate(spawn, inner, 5);
+                    self.emit_generational_linux_worker_spawn(
+                        inner,
+                        runtime.labels.mark_extra_entry().unwrap(),
                         runtime.labels.map,
                     );
                 }
@@ -40885,7 +40908,7 @@ impl NativeCodeGenerator {
         &mut self,
         spawn: TextLabel,
         entry: TextLabel,
-        gate_scanner: bool,
+        minimum_cpus: u8,
     ) {
         let failed = self.asm.create_text_label();
         let done = self.asm.create_text_label();
@@ -40895,7 +40918,7 @@ impl NativeCodeGenerator {
         self.emit_win_shim_save_registers();
         // Shadow space plus the two stack arguments.
         self.emit_win_shim_align_stack(0x30);
-        if gate_scanner {
+        if minimum_cpus != 0 {
             self.asm.call_import(ImportSymbol::GetCurrentProcess);
             self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
             self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, 0x20);
@@ -40905,9 +40928,9 @@ impl NativeCodeGenerator {
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0x20);
-            // Drop the three lowest CPU bits; any remaining bit admits
-            // the scanner while leaving a CPU for a mutator.
-            for _ in 0..3 {
+            // Remove all but one of the required CPU bits, then test
+            // whether a bit remains.
+            for _ in 1..minimum_cpus {
                 self.asm.lea_disp32(Reg::Rcx, Reg::Rax, -1);
                 self.asm.and_reg_reg(Reg::Rax, Reg::Rcx);
             }

@@ -69,9 +69,11 @@ impl Emitter {
             spawn: asm.new_label(),
             spawn_reclaimer: asm.new_label(),
             spawn_scanner: Some(asm.new_label()),
+            spawn_mark_extra: Some(asm.new_label()),
             park,
             park_reclaimer: park,
             park_scanner: park,
+            park_mark_extra: park,
             relax: asm.new_label(),
             lock_wait: asm.new_label(),
             lock_wake: asm.new_label(),
@@ -501,15 +503,18 @@ impl Emitter {
             }
         }
         if let Some(hooks) = l.worker_hooks() {
-            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap(), false);
+            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap(), 0);
             emit_worker_spawn(
                 &mut self.asm,
                 hooks.spawn_reclaimer,
                 l.reclaim_worker_entry().unwrap(),
-                false,
+                0,
             );
             if let Some(spawn) = hooks.spawn_scanner {
-                emit_worker_spawn(&mut self.asm, spawn, l.scanner_entry().unwrap(), true);
+                emit_worker_spawn(&mut self.asm, spawn, l.scanner_entry().unwrap(), 4);
+            }
+            if let Some(spawn) = hooks.spawn_mark_extra {
+                emit_worker_spawn(&mut self.asm, spawn, l.mark_extra_entry().unwrap(), 5);
             }
             emit_worker_wait(&mut self.asm, hooks);
         }
@@ -535,7 +540,7 @@ impl Emitter {
     }
 }
 
-fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, gate_scanner: bool) {
+fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, minimum_cpus: u32) {
     // spawn() -> 1 on success, 0 on failure. libSystem owns the worker's
     // stack. The callback loads the runtime itself and stays in its loop
     // until the process exits.
@@ -544,7 +549,7 @@ fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, gate_scann
     asm.push(Reg::X3);
     asm.sub_sp_imm(16);
     let failed = asm.new_label();
-    if gate_scanner {
+    if minimum_cpus != 0 {
         let name = asm.intern_rodata(b"hw.logicalcpu\0");
         asm.load_rodata_address(Reg::X0, name);
         asm.add_reg_sp_imm(Reg::X1, 0); // int output
@@ -561,7 +566,7 @@ fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, gate_scann
         asm.branch(failed, BranchKind::Conditional(Cond::Ne));
         asm.add_reg_sp_imm(Reg::X1, 0);
         asm.ldr_imm32(Reg::X0, Reg::X1, 0);
-        asm.cmp_imm(Reg::X0, 4);
+        asm.cmp_imm(Reg::X0, minimum_cpus);
         asm.branch(failed, BranchKind::Conditional(Cond::Cc));
     }
     asm.add_reg_sp_imm(Reg::X0, 0); // pthread_t output

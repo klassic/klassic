@@ -27,6 +27,7 @@ pub(super) struct Slot {
     pub count: usize,
     pub inflight: usize,
     batch: usize,
+    backlog: Option<Backlog>,
 }
 
 const SCANNER: Slot = Slot {
@@ -35,11 +36,44 @@ const SCANNER: Slot = Slot {
     count: offset_of!(Runtime, mark_scanner_count),
     inflight: offset_of!(Runtime, mark_scanner_inflight),
     batch: offset_of!(Runtime, mark_scanner_batch),
+    backlog: Some(SCANNER_BACKLOG),
+};
+const EXTRA: Slot = Slot {
+    object: offset_of!(Runtime, mark_extra_object),
+    field: offset_of!(Runtime, mark_extra_field),
+    count: offset_of!(Runtime, mark_extra_count),
+    inflight: offset_of!(Runtime, mark_extra_inflight),
+    batch: offset_of!(Runtime, mark_extra_batch),
+    backlog: Some(EXTRA_BACKLOG),
 };
 pub(super) const SCANNER_FIELDS: usize = offset_of!(Runtime, mark_scanner_fields);
-pub(super) const BACKLOG_CYCLE: usize = offset_of!(Runtime, mark_backlog_cycle);
-pub(super) const BACKLOG_STREAK: usize = offset_of!(Runtime, mark_backlog_streak);
-const BACKLOG_OBJECTS: i32 = 2 * BATCH_FIELDS;
+pub(super) const EXTRA_FIELDS: usize = offset_of!(Runtime, mark_extra_fields);
+pub(super) const EXTRA_ALIVE: usize = offset_of!(Runtime, mark_extra_alive);
+
+#[derive(Clone, Copy)]
+struct Backlog {
+    cycle: usize,
+    streak: usize,
+    alive: usize,
+    fields: usize,
+    objects: i32,
+}
+
+const SCANNER_BACKLOG: Backlog = Backlog {
+    cycle: offset_of!(Runtime, mark_backlog_cycle),
+    streak: offset_of!(Runtime, mark_backlog_streak),
+    alive: super::scanner::ALIVE,
+    fields: SCANNER_FIELDS,
+    objects: 2 * BATCH_FIELDS,
+};
+
+const EXTRA_BACKLOG: Backlog = Backlog {
+    cycle: offset_of!(Runtime, mark_extra_backlog_cycle),
+    streak: offset_of!(Runtime, mark_extra_backlog_streak),
+    alive: EXTRA_ALIVE,
+    fields: EXTRA_FIELDS,
+    objects: 3 * BATCH_FIELDS,
+};
 
 pub(super) fn slots(lane: &Lane) -> impl Iterator<Item = Slot> {
     let primary = Slot {
@@ -48,50 +82,64 @@ pub(super) fn slots(lane: &Lane) -> impl Iterator<Item = Slot> {
         count: lane.helper_count,
         inflight: lane.helper_inflight,
         batch: BATCH,
+        backlog: None,
     };
-    [Some(primary), lane.ignores_young.then_some(SCANNER)]
-        .into_iter()
-        .flatten()
+    [
+        Some(primary),
+        lane.ignores_young.then_some(SCANNER),
+        lane.ignores_young.then_some(EXTRA),
+    ]
+    .into_iter()
+    .flatten()
 }
 
-/// Under the collector lock, qualify the scanner on two consecutive
-/// Old cycles with a queue bigger than the two existing tracers' batches.
-pub(super) fn observe_backlog<E: PortableAsm>(a: &mut E) {
+/// Under the collector lock, qualify an auxiliary worker after two
+/// consecutive Old cycles with enough queued objects.
+fn observe_backlog<E: PortableAsm>(a: &mut E, backlog: Backlog) {
     let done = a.create_text_label();
     let same_or_next = a.create_text_label();
     let record = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.old_stack_len));
-    a.cmp_reg_imm32(R::V0, BACKLOG_OBJECTS);
+    a.cmp_reg_imm32(R::V0, backlog.objects);
     a.jcc_label(C::Below, done);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_CYCLES));
-    a.load_ptr_disp32(R::V1, R::V3, d(BACKLOG_CYCLE));
+    a.load_ptr_disp32(R::V1, R::V3, d(backlog.cycle));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, same_or_next);
-    a.store_ptr_disp32(R::V3, d(BACKLOG_CYCLE), R::V0);
+    a.store_ptr_disp32(R::V3, d(backlog.cycle), R::V0);
     a.add_reg_imm32(R::V1, 1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V0, 1);
     a.jcc_label(C::NotEqual, record);
-    a.load_ptr_disp32(R::V0, R::V3, d(BACKLOG_STREAK));
+    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
     a.add_reg_imm32(R::V0, 1);
     a.bind_text_label(record);
-    a.store_ptr_disp32(R::V3, d(BACKLOG_STREAK), R::V0);
+    a.store_ptr_disp32(R::V3, d(backlog.streak), R::V0);
     a.bind_text_label(same_or_next);
-    a.load_ptr_disp32(R::V0, R::V3, d(BACKLOG_STREAK));
+    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Below, done);
     super::worker::request_work(a);
     a.bind_text_label(done);
 }
 
-/// The native scanner is optional even when a backend can launch it.
+/// The native helpers are optional even when a backend can launch them.
 pub(super) fn observe_scanner_backlog<E: PortableAsm>(a: &mut E) {
-    let idle = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::scanner::ALIVE));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, idle);
-    observe_backlog(a);
-    a.bind_text_label(idle);
+    for backlog in [SCANNER_BACKLOG, EXTRA_BACKLOG] {
+        let idle = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(backlog.alive));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, idle);
+        observe_backlog(a, backlog);
+        a.bind_text_label(idle);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn observe_test_backlog<E: PortableAsm>(a: &mut E) {
+    for backlog in [SCANNER_BACKLOG, EXTRA_BACKLOG] {
+        observe_backlog(a, backlog);
+    }
 }
 
 pub(super) fn if_inflight<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
@@ -144,9 +192,8 @@ pub(super) fn emit<E: PortableAsm>(
     w: &WorkerLabels<E::TextLabel>,
     lane: &Lane,
 ) {
-    for (slot, (entry, scanner)) in slots(lane).zip([(w.mark_help, false), (w.mark_scanner, true)])
-    {
-        emit_slot(a, g, w, lane, slot, entry, scanner);
+    for (slot, entry) in slots(lane).zip([w.mark_help, w.mark_scanner, w.mark_extra]) {
+        emit_slot(a, g, w, lane, slot, entry);
     }
 }
 
@@ -157,7 +204,6 @@ fn emit_slot<E: PortableAsm>(
     lane: &Lane,
     slot: Slot,
     entry: E::TextLabel,
-    scanner: bool,
 ) {
     let idle = a.create_text_label();
     let unlock_idle = a.create_text_label();
@@ -180,11 +226,11 @@ fn emit_slot<E: PortableAsm>(
     // The unlocked check is only a hint, so the reclaimer can park
     // without competing for the lock on every idle poll.
     a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
-    if scanner {
+    if let Some(backlog) = slot.backlog {
         let resume = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, resume);
-        require_scanner_backlog(a, lane, idle);
+        require_backlog(a, lane, backlog, idle);
         a.bind_text_label(resume);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(lane.old_stack_len));
@@ -206,8 +252,8 @@ fn emit_slot<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, claim);
-    if scanner {
-        require_scanner_backlog(a, lane, unlock_idle);
+    if let Some(backlog) = slot.backlog {
+        require_backlog(a, lane, backlog, unlock_idle);
         a.jmp_label(take_old);
     }
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
@@ -271,8 +317,8 @@ fn emit_slot<E: PortableAsm>(
     a.sub_reg_reg(R::V0, R::V10);
     a.shr_reg_imm8(R::V0, 3);
     a.add_shared_word(R::V3, d(FIELDS), R::V0, R::V1);
-    if scanner {
-        a.add_shared_word(R::V3, d(SCANNER_FIELDS), R::V0, R::V1);
+    if let Some(backlog) = slot.backlog {
+        a.add_shared_word(R::V3, d(backlog.fields), R::V0, R::V1);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
@@ -321,16 +367,21 @@ fn emit_slot<E: PortableAsm>(
     a.ret();
 }
 
-fn require_scanner_backlog<E: PortableAsm>(a: &mut E, lane: &Lane, unavailable: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(BACKLOG_CYCLE));
+fn require_backlog<E: PortableAsm>(
+    a: &mut E,
+    lane: &Lane,
+    backlog: Backlog,
+    unavailable: E::TextLabel,
+) {
+    a.load_ptr_disp32(R::V0, R::V3, d(backlog.cycle));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_MARK_CYCLES));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, unavailable);
-    a.load_ptr_disp32(R::V0, R::V3, d(BACKLOG_STREAK));
+    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Below, unavailable);
     a.load_ptr_disp32(R::V0, R::V3, d(lane.old_stack_len));
-    a.cmp_reg_imm32(R::V0, BACKLOG_OBJECTS);
+    a.cmp_reg_imm32(R::V0, backlog.objects);
     a.jcc_label(C::Below, unavailable);
 }
 
@@ -349,7 +400,7 @@ fn check_trace<E: PortableAsm>(a: &mut E, lane: &Lane, idle: E::TextLabel) {
     // Cheney has repaired the partial holders. The helper can resume
     // that repaired cursor or take new work from the independent Old stack.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
-    a.cmp_reg_imm8(R::V0, 3);
+    a.cmp_reg_imm8(R::V0, 1 + slots(lane).count() as i8);
     a.jcc_label(C::Below, idle);
     // Once Cheney reports completion, let the closing pass retire
     // Young space without a new batch immediately claiming it again.

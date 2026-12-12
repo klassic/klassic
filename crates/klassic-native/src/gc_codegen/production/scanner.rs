@@ -57,3 +57,26 @@ pub(super) fn emit<E: PortableAsm>(
     load_runtime(a, runtime);
     a.jmp_label(top);
 }
+
+/// The fourth worker owns a mark slot and has no relocation buffers.
+pub(super) fn emit_extra_marker<E: PortableAsm>(
+    a: &mut E,
+    w: &WorkerLabels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    let top = a.create_text_label();
+    a.bind_text_label(w.mark_extra_entry);
+    load_runtime(a, runtime);
+    a.bind_text_label(top);
+    lea_rt(a, R::V7, RT_WORK_SEQ);
+    a.atomic_load_acquire(R::V6, R::V7);
+    a.push_reg(R::V6);
+    a.call_label(w.mark_extra);
+    a.pop_reg(R::V6);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, top);
+    lea_rt(a, R::V7, RT_WORK_SEQ);
+    a.call_label(w.hooks.park_mark_extra);
+    load_runtime(a, runtime);
+    a.jmp_label(top);
+}

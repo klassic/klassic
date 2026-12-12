@@ -42,7 +42,7 @@ fn termination_waits_for_the_helpers_inflight_batch() {
         h.report_counter("valid", Counter::MarkValid);
         h.report_counter("drains", Counter::MarkDrains);
     }
-    for slot in 0..2 {
+    for slot in 0..3 {
         let seen = run(probe, slot, false);
         assert_eq!(seen.get("finished_while_inflight"), 0, "{}", seen.text());
         assert_eq!(seen.get("active_while_inflight"), 1, "{}", seen.text());
@@ -54,33 +54,41 @@ fn termination_waits_for_the_helpers_inflight_batch() {
 
 #[test]
 fn scanner_joins_a_sustained_mark_backlog_and_parks_when_idle() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut NativeCodeGenerator, depth: u64) {
         let mut h = H::begin(g);
+        let extra = depth > 128;
         let runtime = h.g.gc_gen.take().unwrap();
         h.alloc(2, crate::gc_abi::HEAP_PAGE_BYTES, 0);
         h.root(0);
         h.mark_start();
         for (cycle, name) in [(1, "first"), (1, "same"), (2, "second")] {
             h.value(Src::Root(0));
-            emit_scanner_backlog(h.g, &runtime.labels, cycle, 128);
-            h.report(name, |h| emit_scanner_batch(h.g, &runtime.labels));
+            emit_scanner_backlog(h.g, &runtime.labels, cycle, depth);
+            h.report(name, |h| emit_scanner_batch(h.g, &runtime.labels, extra));
         }
-        h.report_counter("scanner_fields", Counter::MarkScannerFields);
+        let counter = if extra {
+            Counter::MarkExtraFields
+        } else {
+            Counter::MarkScannerFields
+        };
+        h.report_counter("scanner_fields", counter);
         emit_scanner_backlog(h.g, &runtime.labels, 2, 0);
-        h.repeat(256, |h| emit_scanner_batch(h.g, &runtime.labels));
-        h.report("idle", |h| emit_scanner_batch(h.g, &runtime.labels));
+        h.repeat(256, |h| emit_scanner_batch(h.g, &runtime.labels, extra));
+        h.report("idle", |h| emit_scanner_batch(h.g, &runtime.labels, extra));
         h.value(Src::Root(0));
-        emit_scanner_backlog(h.g, &runtime.labels, 4, 128);
+        emit_scanner_backlog(h.g, &runtime.labels, 4, depth);
         h.report("after_quiet_cycle", |h| {
-            emit_scanner_batch(h.g, &runtime.labels)
+            emit_scanner_batch(h.g, &runtime.labels, extra)
         });
         h.g.gc_gen = Some(runtime);
     }
-    let output = run(probe, 0, false);
-    assert_eq!(output.get("first"), 0, "{}", output.text());
-    assert_eq!(output.get("same"), 0);
-    assert_eq!(output.get("second"), 1);
-    assert_eq!(output.get("scanner_fields"), 64);
-    assert_eq!(output.get("idle"), 0);
-    assert_eq!(output.get("after_quiet_cycle"), 0);
+    for depth in [128, 192] {
+        let output = run(probe, depth, false);
+        assert_eq!(output.get("first"), 0, "{}", output.text());
+        assert_eq!(output.get("same"), 0);
+        assert_eq!(output.get("second"), 1);
+        assert_eq!(output.get("scanner_fields"), 64);
+        assert_eq!(output.get("idle"), 0);
+        assert_eq!(output.get("after_quiet_cycle"), 0);
+    }
 }

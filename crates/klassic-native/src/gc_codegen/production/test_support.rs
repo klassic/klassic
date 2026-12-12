@@ -24,6 +24,7 @@ pub(crate) enum Counter {
     AssumptionLastFullLive,
     AssumptionViolations,
     MarkScannerFields,
+    MarkExtraFields,
     YoungFromBytes,
     Marked,
     MarkCycles,
@@ -110,6 +111,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::AssumptionLastFullLive => super::director::ASSUMPTION_LAST_FULL_LIVE,
         Counter::AssumptionViolations => super::director::ASSUMPTION_VIOLATIONS,
         Counter::MarkScannerFields => super::mark_help::SCANNER_FIELDS,
+        Counter::MarkExtraFields => super::mark_help::EXTRA_FIELDS,
         Counter::YoungFromBytes => super::RT_YOUNG_FROM_BYTES,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,
@@ -727,11 +729,16 @@ pub(crate) fn emit_scanner_backlog<E: PortableAsm>(
         super::mark_trace::stack_slot(a, &l.geo, lane, lane.old_stack_len);
         a.store_ptr_disp32(R::V1, 0, R::V6);
     }
-    super::mark_help::observe_backlog(a);
+    super::mark_help::observe_test_backlog(a);
 }
 
-pub(crate) fn emit_scanner_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    a.call_label(l.worker.as_ref().unwrap().mark_scanner);
+pub(crate) fn emit_scanner_batch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, extra: bool) {
+    let worker = l.worker.as_ref().unwrap();
+    a.call_label(if extra {
+        worker.mark_extra
+    } else {
+        worker.mark_scanner
+    });
 }
 
 /// What `emit_pace_probe` reports.
