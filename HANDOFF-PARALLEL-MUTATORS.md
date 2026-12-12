@@ -74,6 +74,9 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   passed. Every run completed 2,813 Young collections with zero unmarked
   copies. Inspect `mark_young_overlaps`, `old_fields_traced_during_young`,
   `mark_flip_assists`, and `old_marks_finished_independently`.
+- The default-build OOM test runs one executable per heap size with 1,
+  2, and 8 mutators. At each count it checks worker registration before
+  allocation starts, the process exit code, and the Old-space OOM diagnostic.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.

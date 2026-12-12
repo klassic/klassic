@@ -1071,7 +1071,23 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
         mutable i = 0
         while (i < 19) { seed = seed + seed; i += 1 }
         val input = seed
-        thread(() => { println(count(fill(input, 160, End))) })
+        val mutators = size(CommandLine#args())
+        mutable ready = 0
+        mutable start = false
+        mutable index = 1
+        while (index < mutators) {
+          val id = index
+          thread(() => {
+            ready = id
+            while (!start) { sleep(1) }
+            println(count(fill(input, 160, End)))
+          })
+          while (ready != id) { sleep(1) }
+          index += 1
+        }
+        println(ready + 1)
+        start = true
+        if (mutators == 1) { println(count(fill(input, 160, End))) }
     ";
     // Allocation exhaustion: each 1 MiB string allocates in Old directly.
     // Past the accounted capacity (the relocation reserve stays free), the
@@ -1082,8 +1098,7 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
             "native_child_oom",
             if cfg!(windows) { "exe" } else { "bin" },
         );
-        let mut flags = vec!["--gc=generational"];
-        flags.extend(hard_max);
+        let flags: Vec<_> = hard_max.into_iter().collect();
         let result = build(&flags, &source_path, &executable);
         let _ = fs::remove_file(source_path);
         assert!(
@@ -1091,15 +1106,29 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let runs = [1, 2, 8].map(|mutators| {
+            run_built(
+                &executable,
+                &vec!["worker"; mutators],
+                Some(std::time::Duration::from_secs(30)),
+            )
+        });
         let _ = fs::remove_file(executable);
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.code(), Some(1), "{flags:?}: {stderr}");
-        assert!(run.stdout.is_empty(), "{:?}", run.stdout);
-        assert!(
-            stderr.contains("out of memory (--gc=generational live data exceeds an Old semispace)"),
-            "{flags:?}: {stderr}"
-        );
+        for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "{flags:?}, {mutators}: {stderr}"
+            );
+            assert_eq!(run.stdout, format!("{mutators}\n").as_bytes());
+            assert!(
+                stderr.contains(
+                    "out of memory (--gc=generational live data exceeds an Old semispace)"
+                ),
+                "{flags:?}, {mutators}: {stderr}"
+            );
+        }
     }
 }
 
