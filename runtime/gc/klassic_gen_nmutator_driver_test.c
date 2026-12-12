@@ -342,6 +342,25 @@ static void worker_lease_growth(void){
     kg_load_ref_into(record,0,observed);assert(kg_load_i64(observed,0)==8877);
     kg_root_release(observed);kg_root_release(record);kg_root_release(number);
 }
+static void late_old_request(void){
+    KgRuntime *r=&kg_runtime;
+    RootCell *root=kg_root_new();kg_alloc_into(8,1,root);kg_store_i64(root,0,771);
+    kg_enter_native(r);uint64_t ownership=kg_driver_cleanup_enter(r,NULL);assert(!ownership);
+    KgDriver *d=r->driver;uint64_t turns=0;
+    kg_lock(r);d->requested[GC_YOUNG]=1;kg_unlock(r);
+    while(d->state!=9){assert(++turns<UINT64_C(2000000));actual_quantum(r,d);}
+    assert(d->generation==GC_YOUNG&&!d->background_old);
+    uint64_t young=r->native.cycles.completed[GC_YOUNG],old=r->native.cycles.completed[GC_OLD];
+    kg_lock(r);d->requested[GC_OLD]=1;kg_unlock(r);
+    actual_quantum(r,d);
+    assert(!d->background_old&&d->requested[GC_OLD]);
+    while(d->state||d->background_old||d->requested[GC_YOUNG]||d->requested[GC_OLD]){
+        assert(++turns<UINT64_C(2000000));actual_quantum(r,d);
+    }
+    assert(r->native.cycles.completed[GC_YOUNG]>young&&r->native.cycles.completed[GC_OLD]>old);
+    kgd_native(d,true);kg_driver_cleanup_leave(r,ownership);kg_leave_native(r);
+    assert(kg_load_i64(root,0)==771);kg_root_release(root);
+}
 int main(int argc,char **argv){
     unsigned count=argc>1?(unsigned)strtoul(argv[1],NULL,10):2;
     bool pin=argc>2&&!strcmp(argv[2],"pin");
@@ -349,15 +368,18 @@ int main(int argc,char **argv){
     bool peer_publication=argc>2&&!strcmp(argv[2],"peer-publication");
     bool prelock=argc>2&&!strcmp(argv[2],"prelock");
     bool rendezvous=argc>2&&!strcmp(argv[2],"rendezvous");
+    bool late_old=argc>2&&!strcmp(argv[2],"late-old");
     bool lease_worker=argc>2&&!strcmp(argv[2],"lease-worker");
     kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,0);kg_init();
     if(prelock){shutdown_prelock_race();puts("N-mutator driver: actual prelock admission survives shutdown and rejects late mutex access PASS");return 0;}
-    if(lease_worker)worker_lease_growth();
+    if(late_old)late_old_request();
+    else if(lease_worker)worker_lease_growth();
     else if(rendezvous)graph_admission_rendezvous();
     else if(pin)pinned_detach();else if(publication)publication_retirement();
     else if(peer_publication)peer_publication_retirement();else pressure(count,80);
     kg_verify();kg_shutdown();
-    puts(lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
+    puts(late_old?"N-mutator driver: late Old request waits for Young retirement PASS":
+        lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
         rendezvous?"N-mutator driver: actual rendezvous excludes graph work and permits metadata assistance PASS":
         peer_publication?"N-mutator driver: actual secondary root publication restarts retirement with primary revision unchanged PASS":
         publication?"N-mutator driver: actual rooted publication excludes early retirement and restarts incoming proof PASS":

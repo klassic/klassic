@@ -756,7 +756,12 @@ static bool kgd_background(KgDriver *d){
     KgRuntime *r=d->runtime;NativeRuntimeOwner *n=&r->native;uint64_t s;
     kg_lock(r);
     if(kg_weak_phase_frozen_locked(r)){kg_unlock(r);return false;}
-    if(!d->background_old&&d->generation==GC_YOUNG&&d->requested[GC_OLD]&&!n->handshake.active){
+    /* Young MarkEnd checks that the background Old root walk has released
+     * its inventory lease. After that checkpoint a new Old walk could hold
+     * a lease through Young retirement and force endless final re-audits.
+     * Leave a late request pending for the next Young marking interval. */
+    if(d->state<=3&&!d->background_old&&d->generation==GC_YOUNG&&
+       d->requested[GC_OLD]&&!n->handshake.active){
         kgd_begin_locked(d,GC_OLD);d->old_serial=++d->next_serial;d->background_old=1;d->old_root_started=0;d->old_pin_done=0;kg_unlock(r);return true;
     }
     kg_unlock(r);

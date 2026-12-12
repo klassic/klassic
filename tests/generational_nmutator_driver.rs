@@ -214,6 +214,10 @@ fn actual_c_driver_handles_two_and_eight_owners_and_pinned_detach() {
 #[test]
 fn actual_c_rooted_publication_cannot_be_overtaken_by_source_retirement() {
     let fixture = Fixture::compile();
+    fixture.run(
+        &["1", "late-old"],
+        "late Old request waits for Young retirement PASS",
+    );
     fixture.run(&["1", "publication"], "restarts incoming proof PASS");
     fixture.run(
         &["1", "lease-worker"],
