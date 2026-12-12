@@ -336,6 +336,7 @@ pub(crate) struct Labels<T> {
     pub(crate) seal_cycle_events: T,
     pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
+    pub(crate) poison: bool,
     /// `--gc-epoch-stress`: start the epochs near their wrap points
     /// (`epoch_wrap.rs`).
     pub(crate) epoch_stress: bool,
@@ -475,6 +476,7 @@ impl<T: Copy> Labels<T> {
             seal_cycle_events: create(),
             summarize_old_mark: create(),
             verify_heap: false,
+            poison: false,
             epoch_stress: false,
             pause_samples: false,
             cycle_events: false,

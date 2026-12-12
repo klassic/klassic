@@ -367,6 +367,7 @@ pub fn usage() -> String {
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
        --gc-verify        : validate generational heap invariants\n\
+       --gc-poison        : force slow field barriers in a direct generational build\n\
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
        --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\

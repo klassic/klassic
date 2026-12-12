@@ -520,15 +520,55 @@ fn generational_builds_for_every_direct_target() {
 }
 
 #[test]
-fn generational_rejects_legacy_gc_debug_flags() {
+fn canonical_generational_rejects_direct_poison_mode() {
     let stderr = build_failure_stderr(
         "debug",
-        &["--gc=generational", "--gc-poison"],
+        &["--gc=generational", "--gc-poison", "--backend", "c"],
         "println(1)\n",
     );
     assert!(
         stderr.contains("not accepted with --gc=generational"),
         "stderr:\n{stderr}"
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn generational_poison_exercises_slow_barriers_under_stress() {
+    let input = write_source("gc_poison", GC_JSON_SOURCE);
+    let output = temp_path("gc_poison", if cfg!(windows) { "exe" } else { "bin" });
+    let result = build(
+        &[
+            "--gc=generational",
+            "--gc-stress",
+            "--gc-poison",
+            "--gc-verify",
+            "--gc-log",
+        ],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"37\n");
+    let stats = gc_stats(&stderr);
+    assert!(
+        stats["collections"] > 0 && stats["slow_loads"] > 0,
+        "{stderr}"
     );
 }
 

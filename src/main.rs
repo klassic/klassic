@@ -286,13 +286,6 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     );
                     return Err(1);
                 }
-                if command.config.gc_poison {
-                    eprintln!(
-                        "error: --gc-poison is not accepted with --gc=generational\n  \
-                         note: it colors legacy absolute pointers; generational references are offsets"
-                    );
-                    return Err(1);
-                }
             }
             if command.config.c_backend {
                 return build_with_c_backend(&input, &text, &output);

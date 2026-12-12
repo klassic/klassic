@@ -40618,6 +40618,7 @@ impl NativeCodeGenerator {
         let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
             .with_timing(self.gc_log);
         labels.verify_heap = self.gc_verify;
+        labels.poison = self.gc_poison;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
         labels.cycle_events = self.gc_log_json;

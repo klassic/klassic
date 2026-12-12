@@ -82,6 +82,7 @@ impl Emitter {
             .with_timing(gc_log)
             .with_worker(hooks, || asm.new_label());
         labels.verify_heap = self.gc_verify;
+        labels.poison = self.gc_poison;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
         labels.cycle_events = self.gc_log_json;

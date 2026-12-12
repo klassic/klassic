@@ -206,6 +206,9 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
     a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V1);
     threads::init_main(a);
+    if l.poison {
+        store_rt_imm(a, super::masks::POISON, 1);
+    }
     super::masks::publish(a);
     super::director::start_allocation_sample(a, g);
     if g.soft_max != 0 {

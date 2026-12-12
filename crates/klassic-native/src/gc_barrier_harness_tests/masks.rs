@@ -11,6 +11,28 @@ use crate::portable_asm::{PortableAsm, Reg as R};
 const A: u32 = 0;
 const Y: u32 = 1;
 
+#[test]
+fn poison_marks_every_remap_color_bad_after_a_flip() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        g.gc_gen.as_mut().unwrap().labels.poison = true;
+        let mut h = H::begin(g);
+        report_masks(&mut h, "startup");
+        emit_collection(h.g, &h.l);
+        h.settle();
+        report_masks(&mut h, "settled");
+    }
+    let result = super::observe(super::run_configured(probe, 0, false, true, false));
+    let all_remaps = i64::from(crate::gc_abi::REMAP_MASK) | 1;
+    for stage in ["startup", "settled"] {
+        assert_eq!(result.get(&format!("{stage}_load")), all_remaps);
+        assert_eq!(result.get(&format!("{stage}_rt_load")), all_remaps);
+        assert_eq!(
+            result.get(&format!("{stage}_store")) & all_remaps,
+            all_remaps
+        );
+    }
+}
+
 /// Report the inputs of the masks, the runtime block's masks and this
 /// thread's own masks (read through its TLS path) under `name_*`.
 pub(super) fn report_masks(h: &mut H<'_>, name: &str) {

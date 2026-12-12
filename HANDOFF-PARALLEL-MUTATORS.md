@@ -223,6 +223,11 @@ with `--gc-verify` for an executable's collector summary, and add
    The canonical C/LLVM adapter emits the same version 1 relocation
    records as the transitions occur. Its startup and verification records
    remain available.
+   Direct builds can combine `--gc=generational --gc-poison --gc-stress
+   --gc-verify`. Poison mode marks all remap colors slow, including in
+   settled phases. CI runs the executable test on each direct backend,
+   the deterministic schedule model, and the C GC suite in separate
+   ASan+UBSan and TSan jobs.
    The director checks the prediction when binding a new mutator page
    in the final eighth of Young. It can open a Young flip before
    exhaustion if the previous phase and the Young trace are ready and

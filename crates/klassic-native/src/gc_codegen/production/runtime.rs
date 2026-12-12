@@ -80,6 +80,7 @@ pub(super) struct Runtime {
     pub(super) field_color: u64,
     /// The bad masks every thread record copies (`masks.rs`).
     pub(super) load_bad: u64,
+    pub(super) poison_barriers: u64,
     pub(super) store_bad: u64,
     pub(super) pause_depth: u64,
     pub(super) safepoint_started_ns: u64,
