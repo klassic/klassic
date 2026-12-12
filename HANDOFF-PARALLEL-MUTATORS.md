@@ -65,8 +65,8 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   `gc-acceptance-*` artifacts contain the 1/2/8 logs and the focused
   sparse Old and Young helper logs. A separate Linux combined executable
   matched output at all three counts, with one Old-only collection per
-  run and zero unmarked copies. The Linux acceptance test now includes
-  a sparse Old prelude in the same executable. It requires an Old-only
+  run and zero unmarked copies. The x86-64 acceptance test includes
+  a sparse Old prelude on Linux and Windows. It requires an Old-only
   collection and a moved Old object in every run before accepting the
   aggregate counters. The prelude runs on the initial mutator; the rest
   of the executable exercises concurrent allocation at the requested count.
