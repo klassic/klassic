@@ -325,6 +325,14 @@ do not establish simultaneous mutator execution. Full output and collection
 coverage, a rerun at 64 MiB with verification, and LLVM revalidation are
 still pending.
 
+A 64 MiB C trial without heap verification completed 16 Young and 15 Old
+cycles before its 180-second timeout, also with empty stdout. A separate
+192 MiB diagnostic trial sampled explicit collection requests. The first
+metadata request occurred at 30,408,704 managed heap bytes and 134,709,248
+metadata bytes. A later metadata request occurred at 1,703,936 heap bytes
+and 134,385,664 metadata bytes with no active mark leases. This narrows
+the next investigation to the metadata retained between cycles.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
