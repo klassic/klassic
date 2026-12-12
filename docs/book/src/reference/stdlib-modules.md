@@ -193,7 +193,7 @@ println(none.exists((x) => x > 3))     // false
 ```
 
 The same clean `map` / `filter` /
-`fold` / `flatMap` names live on `std.result` and `std.list` too;
+`fold` / `flatMap` names live on `std.result` too;
 co-import them and reach for the **method form**, which dispatches by
 receiver type, or qualify the free function with an alias:
 
