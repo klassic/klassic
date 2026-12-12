@@ -382,6 +382,21 @@ eight workers. The LLVM executable completed 5 Young and 5 Old cycles with
 two workers. All four trials timed out with empty stdout. Full output and
 the complete multi-worker acceptance matrix are still pending.
 
+Allocation-pressure waiters now enter BlockedNative and pause between
+bounded collector assists. This closes their TLAB and publishes their
+buffers through the ordinary handshake. In a 210-second C matrix at
+192 MiB with verification, the one-, two-, and eight-worker processes
+completed 21/21, 18/17, and 19/19 Young/Old cycles, respectively. All
+three timed out before the first output line.
+
+Canonical string concatenation now copies up to 4 KiB per access guard.
+Only a native scratch buffer crosses a guard boundary, and destination
+writes are to the private string under construction. The UTF-8 regression
+also covers a multi-chunk copy with an unaligned join and aliased output.
+A separate experiment that reduced large-run metadata slots let allocations
+reach the heap limit before relocation could complete. That change was
+reverted.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
