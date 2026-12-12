@@ -112,23 +112,18 @@ fn uncommit_recommits_released_pages_before_reuse() {
     assert!(young["collections"] > 1, "{young:?}");
     assert!(young["recommitted_pages"] > 0, "{young:?}");
     assert_eq!(young["objects"], young["published"], "{young:?}");
-    let full_source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
-                       val keep = dbl(\"0123456789abcdef\", 18)\n\
-                       mutable i = 0\n\
-                       mutable a = 0\n\
-                       while (i < 60) {\n\
-                         val s = dbl(\"abcdefgh\", 17) + \"x#{i}\"\n\
-                         a = a + length(s) + length(keep)\n\
-                         i = i + 1\n\
-                       }\n\
-                       println(a)\n\
-                       println(keep == dbl(\"0123456789abcdef\", 18))\n\
+    // Keep every prefix live until the recursion unwinds. Dead Old extents
+    // can absorb the previous fixture's short-lived large strings, so that
+    // allocation volume alone no longer forces a Full collection.
+    let full_source = "def churn(s: String, n: Int): Int =\n\
+                         if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                       println(churn(\"\", 9300))\n\
                        sleep(200)\n";
     let full = run_stats(
         "uncommit_old_reuse",
-        &["--gc-uncommit-delay-ms=0"],
+        &["--gc-uncommit-delay-ms=0", "--gc-verify"],
         full_source,
-        "314572970\ntrue\n",
+        "18600\n",
     );
     assert!(full["full_collections"] > 0, "{full:?}");
     assert!(full["recommitted_pages"] > 0, "{full:?}");
