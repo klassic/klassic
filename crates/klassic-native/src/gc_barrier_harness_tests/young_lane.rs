@@ -61,6 +61,7 @@ fn young_lane_marks_through_remembered_slots() {
         h.report_counter("young_active_after_flip", Counter::YoungMarkActive);
         h.report_counter("completed", Counter::YoungMarksCompleted);
         h.report_counter("abandoned", Counter::YoungMarksAbandoned);
+        h.report_counter("cut_age_0_bytes", Counter::YoungCutAgeBytes(0));
         h.settle();
         h.report_counter("young_valid_after_settle", Counter::YoungMarkValid);
         h.report_counter("unmarked_copied", Counter::Unmarked);
@@ -73,6 +74,11 @@ fn young_lane_marks_through_remembered_slots() {
             h.g.call_label(h.l.field_load);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
+        h.young_mark_start();
+        h.drain_young();
+        emit_collection(h.g, &h.l);
+        h.report_counter("next_cut_age_0_bytes", Counter::YoungCutAgeBytes(0));
+        h.report_counter("next_cut_age_1_bytes", Counter::YoungCutAgeBytes(1));
     }
     let output = run(probe, 0, false);
     let text = output.text();
@@ -94,6 +100,10 @@ fn young_lane_marks_through_remembered_slots() {
     assert_eq!(output.get("young_active_after_flip"), 0, "{text}");
     assert_eq!(output.get("completed"), 1, "{text}");
     assert_eq!(output.get("abandoned"), 0, "{text}");
+    let footprint = 16 + size_of::<crate::gc_abi::ObjectHeader>() as i64;
+    assert_eq!(output.get("cut_age_0_bytes"), 2 * footprint, "{text}");
+    assert_eq!(output.get("next_cut_age_0_bytes"), 0, "{text}");
+    assert_eq!(output.get("next_cut_age_1_bytes"), 2 * footprint, "{text}");
     assert_eq!(output.get("young_valid_after_settle"), 0, "{text}");
     assert_eq!(output.get("unmarked_copied"), 0, "{text}");
     assert_eq!(output.get("remset_dropped"), 0, "{text}");

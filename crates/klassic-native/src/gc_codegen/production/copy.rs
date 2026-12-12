@@ -32,7 +32,7 @@ pub(super) const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 pub(super) const DESCRIPTOR: i32 = offset_of!(ObjectHeader, descriptor_id) as i32 - HEADER;
 pub(super) const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32 - HEADER;
 pub(super) const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32 - HEADER;
-const AGE: i32 = offset_of!(MarkRecord, age) as i32;
+pub(super) const AGE: i32 = offset_of!(MarkRecord, age) as i32;
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 
 /// Jump to `not` unless the descriptor word in `reg` is a forwarding word.

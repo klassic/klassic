@@ -139,6 +139,12 @@ with `--gc-verify` for an executable's collector summary, and add
 2. Continue the G01-G15 audit. The direct collector still uses a fixed
    Young/Old partition. Adaptive generation sizing, native handles and
    pins, and dedicated-host performance qualification remain open.
+   The last validated Young cut reports `young_cut_age_0_bytes`,
+   `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
+   footprints discovered by the trace, grouped by source age. Age 2
+   is the current saturated age, and objects allocated black during
+   the trace are outside these counts. Tenuring still uses Old
+   occupancy; use the age data to validate a survival-based threshold.
 3. Improve Old-mark scheduling for back-to-back live bursts. The
    `old_run_promotions.kl.in` test drives Young allocation after each
    previous Old tree becomes unreachable and verifies that the resulting

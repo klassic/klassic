@@ -557,6 +557,9 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     set_mark(a, g, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);
+    if lane.ignores_old {
+        super::young_lane::account_age(a);
+    }
     bump(a, lane.marked, R::V0);
     a.load_ptr_disp32(R::V6, R::V3, d(lane.young_stack_len));
     a.load_ptr_disp32(R::V7, R::V3, d(lane.old_stack_len));
