@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Run the three independent direct-GC pause sweeps from completion-plan Step 8b."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+MIB = 1024 * 1024
+# (hard max in MiB, retained tree depth, stack depth).
+# The 192 MiB, 8, 100 case is the shared control.
+CELLS = [
+    ("control", 192, 8, 100),
+    ("heap-32m", 32, 8, 100),
+    ("heap-2g", 2048, 8, 100),
+    ("live-large", 192, 17, 100),
+    ("stack-5000", 192, 8, 5000),
+]
+
+SOURCE = """enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
+def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), build(n - 1))
+def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }
+def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + "x", n - 1)
+def churn(rounds: Int): Int = {
+  mutable i = 0
+  mutable acc = 0
+  while (i < rounds) {
+    acc += length(describe("abcdefghij", i / rounds + 20))
+    i += 1
+  }
+  acc
+}
+def deep(n: Int, tag: String): Int = if (n <= 0) churn(ROUNDS) else {
+  val mine = tag + "y"
+  val below = deep(n - 1, "t")
+  below + length(mine)
+}
+val kept = build(LIVE_DEPTH)
+println(deep(STACK_DEPTH, "t"))
+println(total(kept))
+"""
+
+
+def run_cell(args, cell):
+    name, heap, live, stack = cell
+    directory = args.output / name
+    directory.mkdir()
+    source = directory / "workload.kl"
+    source.write_text(
+        SOURCE.replace("ROUNDS", str(args.rounds))
+        .replace("LIVE_DEPTH", str(live))
+        .replace("STACK_DEPTH", str(stack)),
+        encoding="ascii",
+    )
+    binary = directory / "workload"
+    subprocess.run(
+        [
+            args.klassic,
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-pause-samples",
+            "--gc-soft-max=16777216",
+            f"--gc-hard-max={heap * MIB}",
+            "build",
+            str(source),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
+    expected = f"{30 * args.rounds + 2 * stack}\n{1 << live}\n".encode("ascii")
+    samples = 0
+    logs = []
+    for trial in range(args.max_runs):
+        log = directory / f"run-{trial + 1:03}.jsonl"
+        with log.open("wb") as stderr:
+            run = subprocess.run([binary], stdout=subprocess.PIPE, stderr=stderr, timeout=120)
+        if run.returncode or run.stdout != expected:
+            raise RuntimeError(f"{name}: native output or exit mismatch, see {log}")
+        with log.open(encoding="utf-8") as stream:
+            summary = json.loads(next(stream))
+        if summary["unmarked_copied"] or not summary["global_stops"]:
+            raise RuntimeError(f"{name}: invalid collection counters, see {log}")
+        logs.append(log)
+        samples += max(0, summary["global_stops"] - args.warmup_samples)
+        if samples >= args.min_samples:
+            break
+    analyzer = Path(__file__).with_name("global-pause-samples.py")
+    result = subprocess.run(
+        [
+            sys.executable,
+            analyzer,
+            "--min-samples",
+            str(args.min_samples),
+            "--warmup-samples",
+            str(args.warmup_samples),
+            *logs,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if not result.stdout:
+        raise RuntimeError(result.stderr)
+    report = json.loads(result.stdout)
+    report.update(heap_mib=heap, tree_depth=live, stack_depth=stack, trials=len(logs))
+    (directory / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="ascii")
+    print(name, json.dumps(report), flush=True)
+    return result.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--klassic", default="target/release/klassic")
+    parser.add_argument("--output", required=True, type=lambda path: Path(path).resolve())
+    parser.add_argument("--cell", choices=[cell[0] for cell in CELLS], action="append")
+    parser.add_argument("--rounds", type=int, default=500_000)
+    parser.add_argument("--max-runs", type=int, default=300)
+    parser.add_argument("--min-samples", type=int, default=10_000)
+    parser.add_argument("--warmup-samples", type=int, default=8)
+    args = parser.parse_args()
+    if min(args.rounds, args.max_runs, args.min_samples) < 1 or args.warmup_samples < 0:
+        parser.error("run, round and sample counts must be positive and warmup nonnegative")
+    args.output.mkdir(exist_ok=True, parents=True)
+    results = [run_cell(args, cell) for cell in CELLS if not args.cell or cell[0] in args.cell]
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,7 +19,11 @@ const ACTIVE: usize = offset_of!(Runtime, root_bad_active);
 pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     for old in 0..3 {
         for young in 0..3 {
-            lea_rt(a, R::V6, (g.layout.root_bad + (old * 3 + young) * ENTRIES) as usize);
+            lea_rt(
+                a,
+                R::V6,
+                (g.layout.root_bad + (old * 3 + young) * ENTRIES) as usize,
+            );
             a.store_ptr_disp32(R::V3, d(ACTIVE), R::V6);
             for (half, base, bytes) in [
                 (young, HEAP_PAGE_BYTES, g.young_semi_bytes),
