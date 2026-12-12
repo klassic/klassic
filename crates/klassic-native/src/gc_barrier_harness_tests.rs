@@ -489,7 +489,7 @@ fn run_configured(
     verify: bool,
     discard: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, discard, false)
+    run_built(body, arg, worker_thread, verify, discard, false, "1")
 }
 
 /// `run_configured` with `--gc-epoch-stress` (`epoch_wrap.rs`) as well.
@@ -499,7 +499,21 @@ fn run_epoch_stressed(
     worker_thread: bool,
     verify: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, false, true)
+    run_built(body, arg, worker_thread, verify, false, true, "1")
+}
+
+fn run_with_mutators(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+    // This expression selects managed thread hooks. The probe supplies the
+    // executable body, including the actual spawn.
+    observe(run_built(
+        body,
+        0,
+        true,
+        false,
+        false,
+        false,
+        "thread(() => ())",
+    ))
 }
 
 fn run_built(
@@ -509,11 +523,12 @@ fn run_built(
     verify: bool,
     discard: bool,
     epoch_stress: bool,
+    source_text: &str,
 ) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
-    let source = SourceFile::new("<gc-harness>", "1");
-    let expr =
-        klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
+    let source = SourceFile::new("<gc-harness>", source_text);
+    let expr = klassic_syntax::parse_inline_expression("<gc-harness>", source_text)
+        .expect("harness source");
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
     generator.gc_verify = verify;
