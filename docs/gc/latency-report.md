@@ -75,6 +75,15 @@ nearest rank over the remaining pooled stopped intervals.
 | 192 MiB | 27 | 10,008 | 0.740 | 3.869 | 17.239 | 32.960 |
 | 2 GiB | 129 | 10,014 | 1.000 | 4.990 | 16.880 | 46.719 |
 
+The section 11 matrix also specifies a 256 MiB hard limit. A follow-up
+on the same WSL2 host using the debug compiler from the mutator-count
+sweep measured 10,232 stops across 29 trials at that limit. The stopped
+p50, p99, p99.9, and maximum were 0.960, 5.360, 28.290, and 75.829 us.
+The 16 MiB soft limit, 511-node tree, 100 frames, and 500,000 iterations
+were held constant, and each trial passed the output and trace checks.
+Select `--cell heap-256m` to reproduce it. The raw traces are in
+`~/.cache/klassic-heap256.eAmvxU` on the development host.
+
 ### Retained tree
 
 | Nodes | Trials | Stops | p50 (us) | p99 (us) | p99.9 (us) | Max (us) |
