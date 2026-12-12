@@ -72,6 +72,10 @@ pub(super) struct Runtime {
     pub(super) old_from_end: u64,
     pub(super) full: u64,
     pub(super) full_collections: u64,
+    pub(super) full_old_allocation: u64,
+    pub(super) full_young_retry: u64,
+    pub(super) full_remset_wrap: u64,
+    pub(super) full_promotion_bound: u64,
     pub(super) phase_open: u64,
     pub(super) field_color: u64,
     /// The bad masks every thread record copies (`masks.rs`).

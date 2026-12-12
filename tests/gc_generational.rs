@@ -1219,6 +1219,14 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["full_collections"] > 0,
             "{mutators} mutators: {stats:?}"
         );
+        assert_eq!(
+            stats["full_collections"],
+            stats["full_old_allocation"]
+                + stats["full_young_retry"]
+                + stats["full_remset_wrap"]
+                + stats["full_promotion_bound"],
+            "{mutators} mutators: {stats:?}"
+        );
         assert!(
             stats["mark_young_overlaps"] > 0,
             "{mutators} mutators: {stats:?}"
@@ -2137,7 +2145,12 @@ mod linux_x86_64 {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"18600\n");
-        assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
+        let stats = gc_stats(&stderr);
+        assert!(stats["full_promotion_bound"] > 0, "{stderr}");
+        assert_eq!(
+            stats["full_collections"], stats["full_promotion_bound"],
+            "{stderr}"
+        );
     }
 
     #[test]

@@ -55,6 +55,10 @@ fn colors_and_epochs_survive_wrap_under_stress() {
             stats["full_collections"] > 0,
             "{mutators} mutators: {stats:?}"
         );
+        assert_eq!(
+            stats["full_remset_wrap"], 1,
+            "{mutators} mutators: {stats:?}"
+        );
         assert!(stats["epoch_wraps"] > 0, "{mutators} mutators: {stats:?}");
         assert_eq!(
             stats["unmarked_copied"], 0,

@@ -131,3 +131,7 @@ with `--gc-verify` for an executable's collector summary, and add
    (`old_reused_bytes`) and promotion windows below the bump frontier.
    The emitted runtime harness verifies that reusing an extent crosses the
    Old watermark and starts a mark while the frontier stays fixed.
+   Full flip counts now identify the deciding condition in the GC summary.
+   On the Linux back-to-back burst, all 11 Full flips were attributed to
+   the conservative promotion bound. Relocation can still copy an unmarked
+   object, so any future tighter bound needs to account for that path.

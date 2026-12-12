@@ -15,6 +15,8 @@ use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
+pub(super) const FULL_FOR_YOUNG_RETRY: u64 = 2;
+
 /// Bytes of one semispace's mark-record arena.
 pub(super) fn arena_bytes(g: &HeapGeometry) -> u64 {
     g.half * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64
@@ -131,17 +133,27 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // page-tail slack need not be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
-    // A large allocation that did not fit Old asks for one outright.
+    // Old allocation and a failed Young retry can request a Full flip.
     let forced = a.create_text_label();
+    let mut reason = || {
+        if l.timing {
+            a.create_text_label()
+        } else {
+            forced
+        }
+    };
+    let requested = reason();
+    let remset_wrap = reason();
+    let promotion_bound = reason();
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FORCE_FULL));
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
     a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::NotEqual, forced);
+    a.jcc_label(C::NotEqual, requested);
     // The flip that wraps the remembered stamps' low 32 bits empties both
     // sets instead (`epoch_wrap.rs`).
-    super::epoch_wrap::remset_full_due(a, forced);
+    super::epoch_wrap::remset_full_due(a, remset_wrap);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
@@ -160,15 +172,31 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.pop_reg(R::V2);
         a.pop_reg(R::V1);
         a.sub_reg_imm32(R::V0, crate::gc_abi::HEAP_PAGE_BYTES as i32);
-        a.jcc_label(C::LessEqual, forced);
+        a.jcc_label(C::LessEqual, promotion_bound);
         a.sub_reg_reg(R::V2, R::V0);
         a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
-        a.jcc_label(C::AboveOrEqual, forced);
+        a.jcc_label(C::AboveOrEqual, promotion_bound);
         a.push_reg(R::V1);
         super::old_window::open(a, l, true);
         a.pop_reg(R::V1);
         super::copy::bump(a, super::old_window::AVERTED, R::V0);
         a.jmp_label(young_only);
+    }
+    if l.timing {
+        let young_retry = a.create_text_label();
+        a.bind_text_label(promotion_bound);
+        super::copy::bump(a, offset_of!(super::Runtime, full_promotion_bound), R::V0);
+        a.jmp_label(forced);
+        a.bind_text_label(remset_wrap);
+        super::copy::bump(a, offset_of!(super::Runtime, full_remset_wrap), R::V0);
+        a.jmp_label(forced);
+        a.bind_text_label(requested);
+        a.cmp_reg_imm8(R::V2, FULL_FOR_YOUNG_RETRY as i8);
+        a.jcc_label(C::Equal, young_retry);
+        super::copy::bump(a, offset_of!(super::Runtime, full_old_allocation), R::V0);
+        a.jmp_label(forced);
+        a.bind_text_label(young_retry);
+        super::copy::bump(a, offset_of!(super::Runtime, full_young_retry), R::V0);
     }
     a.bind_text_label(forced);
     if l.worker.is_some() {
