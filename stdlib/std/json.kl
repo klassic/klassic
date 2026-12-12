@@ -65,6 +65,18 @@ def jsonReverseMembers(xs: JsonMembers, acc: JsonMembers): JsonMembers = xs matc
   case MembersCons(h, t) => jsonReverseMembers(t, MembersCons(h, acc))
 }
 
+// Convert a JsonValues cons-list to an ordinary List<Json> (preserving order).
+def jsonValues(xs: JsonValues): List<Json> = xs match {
+  case ValuesNil => []
+  case ValuesCons(h, t) => cons(h, jsonValues(t))
+}
+
+// Convert a JsonMembers cons-list to an ordinary List<JsonMember> (preserving order).
+def jsonMembers(xs: JsonMembers): List<JsonMember> = xs match {
+  case MembersNil => []
+  case MembersCons(h, t) => cons(h, jsonMembers(t))
+}
+
 // Left unannotated on purpose: the failure it builds is used where both
 // `Result<JsonStep, String>` and `Result<Json, String>` are expected, and it
 // does not recurse -- so a native build can compile it at each call site.
