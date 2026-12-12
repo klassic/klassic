@@ -724,42 +724,51 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// Use the validated Young cut to budget an extra survival when Old
-/// has promotion room.
-/// At high Old pressure, defer promotion regardless of the estimate.
-/// The copy-time space check still governs where any survivor fits.
+/// Choose the greatest source-age threshold whose retained cohorts fit
+/// the copy budget. Copy-time checks enforce capacity when the estimate
+/// is stale or a burst alone exceeds the budget.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    let limit = g.old_capacity - g.young_semi_bytes;
-    let raise = a.create_text_label();
-    let legacy = a.create_text_label();
-    let normal = a.create_text_label();
     let done = a.create_text_label();
+    let no_cut = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, no_cut);
+
+    let budget = g.young_semi_bytes / 2 - super::HEAP_PAGE_BYTES;
+    let ages = super::young_lane::CUT_AGE_BYTES;
+    a.load_ptr_disp32(R::V1, R::V3, d(super::young_lane::CUT_ALLOCATED_BYTES));
+    a.load_ptr_disp32(R::V2, R::V3, d(ages));
+    a.add_reg_reg(R::V1, R::V2);
+    // Age zero always gets the first chance to survive. Each additional
+    // cohort must fit before the threshold can move one age higher.
+    for age in 1..super::MAX_YOUNG_AGE {
+        let fits = a.create_text_label();
+        a.load_ptr_disp32(R::V2, R::V3, d(ages + 8 * age));
+        a.add_reg_reg(R::V1, R::V2);
+        a.cmp_reg_imm32(R::V1, imm(budget + 1));
+        a.jcc_label(C::Below, fits);
+        super::store_rt_imm(a, super::RT_PROMOTION_AGE, age as u64);
+        a.jmp_label(done);
+        a.bind_text_label(fits);
+    }
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, super::MAX_YOUNG_AGE as u64);
+    a.jmp_label(done);
+
+    // A fallback flip has no reliable live-size estimate. Under Old
+    // pressure retain survivors longer, with hysteresis between flips.
+    a.bind_text_label(no_cut);
+    let limit = g.old_capacity - g.young_semi_bytes;
+    let high = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));
-    a.jcc_label(C::AboveOrEqual, raise);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, legacy);
-    let ages = super::young_lane::CUT_AGE_BYTES;
-    a.load_ptr_disp32(R::V1, R::V3, d(ages));
-    a.load_ptr_disp32(R::V2, R::V3, d(ages + 8));
-    a.add_reg_reg(R::V1, R::V2);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::young_lane::CUT_ALLOCATED_BYTES));
-    a.add_reg_reg(R::V1, R::V2);
-    // At threshold 2 only these two cohorts are kept in Young. Leave
-    // the allocation half and one extra page out of the copy budget.
-    a.cmp_reg_imm32(R::V1, imm(g.young_semi_bytes / 2 - super::HEAP_PAGE_BYTES));
-    a.jcc_label(C::Below, raise);
-    a.jmp_label(normal);
-    a.bind_text_label(legacy);
+    a.jcc_label(C::AboveOrEqual, high);
     a.cmp_reg_imm32(R::V0, imm(limit / 2));
     a.jcc_label(C::Above, done);
-    a.bind_text_label(normal);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
     a.jmp_label(done);
-    a.bind_text_label(raise);
+    a.bind_text_label(high);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 2);
     a.bind_text_label(done);
 }

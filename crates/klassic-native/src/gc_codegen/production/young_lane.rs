@@ -137,7 +137,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
-    for age in 0..3 {
+    for age in 0..=super::MAX_YOUNG_AGE {
         a.store_ptr_disp32(R::V3, d(MARK_AGE_BYTES + 8 * age), R::V0);
     }
     super::threads::young_mutator_footprint(a);
@@ -237,7 +237,7 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     store_rt_imm(a, YOUNG.active, 0);
     store_rt_imm(a, YOUNG.done, 0);
     store_rt_imm(a, YOUNG.valid, 1);
-    for age in 0..3 {
+    for age in 0..=super::MAX_YOUNG_AGE {
         a.load_ptr_disp32(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
         a.store_ptr_disp32(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
     }

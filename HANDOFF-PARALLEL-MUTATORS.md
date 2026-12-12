@@ -181,17 +181,15 @@ with `--gc-verify` for an executable's collector summary, and add
    uses the returned mutator record as x28 for runtime calls, detaches,
    then restores x28 before returning to native code. The macOS pthread
    probe exercises root relocation and retirement on the native runner.
-   The last validated Young cut reports `young_cut_age_0_bytes`,
-   `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
-   footprints discovered by the trace, grouped by source age. Age 2
-   is the current saturated age, and objects allocated black during
-   the trace are reported separately as `young_cut_allocated_bytes`,
-   the increase in mutator page footprint after the snapshot. With a
-   validated cut, tenuring keeps age-1 objects in Young for another
-   cycle if the age-0 and age-1 footprints plus all post-snapshot
-   allocations fit the copy budget. High Old occupancy still defers
-   promotion, and without a validated cut the occupancy policy supplies
-   the threshold. Copy-time checks enforce the actual reserve.
+   The last validated Young cut reports `young_cut_age_0_bytes`
+   through `young_cut_age_4_bytes`. These are the footprints found by
+   the trace, grouped by source age. Objects allocated black during
+   the trace are included in `young_cut_allocated_bytes`. Tenuring
+   keeps as many younger cohorts as fit in the copy budget, after
+   reserving room for post-snapshot allocations. The selected source
+   age threshold (1 through 4) is reported as `young_promotion_age`.
+   Fallback flips without a validated cut use Old occupancy; copy-time
+   checks enforce the actual reserve in either case.
    Normal worker builds now sample `young_cycle_ewma_ns` from Young or
    Full flip through relocation close and compute
    `young_allocation_ewma_bytes_per_ms` from occupied Young bytes per

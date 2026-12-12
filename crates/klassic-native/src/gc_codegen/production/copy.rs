@@ -693,17 +693,20 @@ fn promote_copy<E: PortableAsm>(
 
 /// Return the source's next shared age record in V2.
 fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
-    let first = a.create_text_label();
     let done = a.create_text_label();
     c.src.load(a, R::V2);
     a.load_ptr_disp32(R::V2, R::V2, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, first);
-    super::lea_rt(a, R::V2, super::RT_SURVIVOR_TWICE);
-    a.jmp_label(done);
-    a.bind_text_label(first);
-    super::lea_rt(a, R::V2, RT_SURVIVOR);
+    for source_age in 0..super::MAX_YOUNG_AGE - 1 {
+        let older = a.create_text_label();
+        a.cmp_reg_imm8(R::V2, source_age as i8);
+        a.jcc_label(C::NotEqual, older);
+        super::lea_rt(a, R::V2, RT_SURVIVOR + source_age * size_of::<MarkRecord>());
+        a.jmp_label(done);
+        a.bind_text_label(older);
+    }
+    let oldest = super::MAX_YOUNG_AGE - 1;
+    super::lea_rt(a, R::V2, RT_SURVIVOR + oldest * size_of::<MarkRecord>());
     a.bind_text_label(done);
 }
 

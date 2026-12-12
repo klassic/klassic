@@ -62,12 +62,14 @@ fn tenuring_age_follows_the_young_copy_budget() {
         emit_collection(h.g, &h.l);
         h.settle();
         h.report_counter("cut_allocated_bytes", Counter::YoungCutAllocatedBytes);
+        h.report_counter("threshold", Counter::YoungPromotionAge);
         h.report("promoted", |h| h.is_old(Src::Root(A)));
         h.report("payload", |h| h.load(Src::Root(A), 0));
     }
 
     let room = run(probe, 0, false);
     assert_eq!(room.get("cut_allocated_bytes"), 0);
+    assert_eq!(room.get("threshold"), 4);
     assert_eq!(room.get("promoted"), 0);
     assert_eq!(room.get("payload"), MAGIC as i64);
 
@@ -75,8 +77,69 @@ fn tenuring_age_follows_the_young_copy_budget() {
     // after the snapshot. The estimate reserves room for all of it.
     let burst = run(probe, 300, false);
     assert!(burst.get("cut_allocated_bytes") > 16 << 20);
+    assert_eq!(burst.get("threshold"), 1);
     assert_eq!(burst.get("promoted"), 1);
     assert_eq!(burst.get("payload"), MAGIC as i64);
+}
+
+#[test]
+fn copy_budget_promotes_the_first_cohort_that_does_not_fit() {
+    fn probe(g: &mut NativeCodeGenerator, source_age: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 60_000, A);
+        h.root(A);
+        for _ in 0..source_age {
+            h.young_mark_start();
+            h.drain_young();
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
+        h.young_mark_start();
+        h.drain_young();
+        // These objects fit in the estimated copy budget on their own,
+        // but one more object of the same size exceeds the budget.
+        h.repeat(277, |h| h.alloc(1, 60_000, D));
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("threshold", Counter::YoungPromotionAge);
+        h.report("promoted", |h| h.is_old(Src::Root(A)));
+    }
+
+    for age in [2, 3] {
+        let output = run(probe, age, false);
+        assert_eq!(output.get("threshold"), age as i64, "{}", output.text());
+        assert_eq!(output.get("promoted"), 1);
+    }
+}
+
+#[test]
+fn a_small_survivor_cohort_can_stay_young_for_four_flips() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC);
+        h.root(A);
+        for age in 0..=4 {
+            h.young_mark_start();
+            h.drain_young();
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.report_counter(&format!("age_{age}_bytes"), Counter::YoungCutAgeBytes(age));
+            h.report(&format!("old_after_age_{age}"), |h| h.is_old(Src::Root(A)));
+        }
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+
+    let output = run(probe, 0, false);
+    for age in 0..=4 {
+        let footprint = 16 + size_of::<crate::gc_abi::ObjectHeader>() as i64;
+        assert_eq!(output.get(&format!("age_{age}_bytes")), footprint);
+        assert_eq!(
+            output.get(&format!("old_after_age_{age}")),
+            i64::from(age == 4)
+        );
+    }
+    assert_eq!(output.get("payload"), MAGIC as i64);
 }
 
 /// O (Old, rooted) holds Y (Young) through a remembered slot, and Y holds Z.
@@ -153,6 +216,12 @@ fn young_lane_marks_through_remembered_slots() {
         emit_collection(h.g, &h.l);
         h.report_counter("third_cut_age_2_bytes", Counter::YoungCutAgeBytes(2));
         h.settle();
+        for _ in 0..2 {
+            h.young_mark_start();
+            h.drain_young();
+            emit_collection(h.g, &h.l);
+            h.settle();
+        }
         h.report("holder_child_promoted", |h| {
             h.load_address(Src::Root(A), 0);
             emit_is_old(h.g);

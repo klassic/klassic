@@ -531,13 +531,12 @@ pub(super) struct Runtime {
     /// The longest Young-exhausted stall (registry gate holder).
     pub(super) young_stall_max: u64,
     /// Shared, read-only age records for Young copies.
-    pub(super) survivor: MarkRecord,
-    pub(super) survivor_twice: MarkRecord,
+    pub(super) survivors: [MarkRecord; super::MAX_YOUNG_AGE],
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Footprint by source age in the in-progress and last validated Young cuts.
-    pub(super) young_mark_age_bytes: [u64; 3],
-    pub(super) young_cut_age_bytes: [u64; 3],
+    pub(super) young_mark_age_bytes: [u64; super::MAX_YOUNG_AGE + 1],
+    pub(super) young_cut_age_bytes: [u64; super::MAX_YOUNG_AGE + 1],
     pub(super) young_mark_start_bytes: u64,
     pub(super) young_cut_allocated_bytes: u64,
     pub(super) young_cycle_started_ns: u64,

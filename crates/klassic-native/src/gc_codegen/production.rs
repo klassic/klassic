@@ -89,6 +89,7 @@ pub(crate) use worker::WorkerHooks;
 
 /// Forward cells per page: one per smallest object (32-byte header plus
 /// 16-byte minimum payload), so a page can never exhaust its table first.
+const MAX_YOUNG_AGE: usize = 4;
 const CELLS_PER_PAGE: u64 = HEAP_PAGE_BYTES / 48;
 /// Object-start bitmap words per page (one bit per 16-byte granule).
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
