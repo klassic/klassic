@@ -2244,11 +2244,26 @@ impl TypeChecker {
                             // the same source: the native path only sees the
                             // modules it was told to import. Saying where the
                             // name lives covers that and the plain typo.
-                            Some(module) => format!(
+                            //
+                            // A free function (is_free = true) cannot be called
+                            // as a method even after importing the module, so
+                            // the hint tells the user to use the free-function
+                            // calling convention instead.
+                            Some((module, false)) => format!(
                                 "no method or field `{}` on {} -- `{module}` defines a `{}`, \
                                  so check the receiver's type and that `import {module}` is there",
                                 field,
                                 display_type(&other),
+                                field
+                            ),
+                            Some((module, true)) => format!(
+                                "no method or field `{}` on {} -- `{module}` defines `{}` as a \
+                                 free function; call it as `{}(receiver, ...)` not \
+                                 `receiver.{}(...)`",
+                                field,
+                                display_type(&other),
+                                field,
+                                field,
                                 field
                             ),
                             None => {
@@ -6132,12 +6147,19 @@ impl TypeVarNamer {
 
 /// Which embedded stdlib module defines a `def` with this name, if any.
 /// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
+/// The second element of the pair is `true` when the definition is a
+/// top-level free function (the line starts with `def name(` without leading
+/// whitespace) and `false` when it is an extension method (indented inside a
+/// block). This lets the caller give a more accurate hint.
+fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
     let needle = format!("def {name}(");
-    klassic_runtime::STDLIB_MODULES
-        .iter()
-        .find(|module| module.source.contains(&needle))
-        .map(|module| module.path)
+    for module in klassic_runtime::STDLIB_MODULES.iter() {
+        if module.source.contains(&needle) {
+            let is_free = module.source.lines().any(|line| line.starts_with(&needle));
+            return Some((module.path, is_free));
+        }
+    }
+    None
 }
 
 fn display_type(ty: &Type) -> String {
