@@ -4634,7 +4634,7 @@ struct GenerationalThreads {
     unblock: TextLabel,
     /// The main thread waits for every other thread to end.
     join: TextLabel,
-    /// Internal Linux native entry/exit for an existing OS thread.
+    /// Internal native entry/exit for an existing OS thread.
     foreign: Option<(TextLabel, TextLabel)>,
     too_many_text: DataLabel,
 }
@@ -40694,7 +40694,9 @@ impl NativeCodeGenerator {
                 .map_or_else(|| self.asm.create_text_label(), |hooks| hooks.block),
             unblock: self.asm.create_text_label(),
             join: self.asm.create_text_label(),
-            foreign: (!self.is_windows && labels.mutators.is_some())
+            foreign: labels
+                .mutators
+                .is_some()
                 .then(|| (self.asm.create_text_label(), self.asm.create_text_label())),
             too_many_text: self.asm.data_label_with_bytes(TOO_MANY_THREADS_TEXT),
         });
@@ -41608,7 +41610,7 @@ impl NativeCodeGenerator {
             let cells_ready = self.asm.create_text_label();
             let returned = self.asm.create_text_label();
             // rdi = caller's stack floor. Runtime leaves can use the
-            // resulting record until detach restores the native FS base.
+            // resulting record until detach removes the TLS binding.
             self.asm.bind_text_label(attach);
             for reg in saved {
                 self.asm.push_reg(reg);
@@ -41617,7 +41619,7 @@ impl NativeCodeGenerator {
             load_runtime(&mut self.asm, runtime);
             take_ticket(&mut self.asm, o.gate_next);
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
-            wait_turn(&mut self.asm, None, &o, Reg::R12);
+            wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
             claim_record(&mut self.asm, unavailable);
             self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -41632,25 +41634,30 @@ impl NativeCodeGenerator {
             self.asm.add_reg_imm32(Reg::Rax, chunk);
             self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rax);
             self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::R13);
-            self.asm.mov_imm64(Reg::Rdi, ARCH_GET_FS);
-            self.asm.lea_disp32(Reg::Rsi, Reg::R15, o.native_fs);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::NotEqual, unavailable);
-            self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
-            self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::NotEqual, unavailable);
+            if let Some(tls) = windows_tls {
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.call_label(tls.bind);
+            } else {
+                self.asm.mov_imm64(Reg::Rdi, ARCH_GET_FS);
+                self.asm.lea_disp32(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+                self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                self.asm.jcc_label(Condition::NotEqual, unavailable);
+                self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+                self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                self.asm.jcc_label(Condition::NotEqual, unavailable);
+            }
             publish_record(&mut self.asm);
             self.asm.call_label(t.unblock);
-            release(&mut self.asm, None, &o);
+            release(&mut self.asm, windows_sleep, &o);
             self.asm.mov_imm64(Reg::Rax, 1);
             self.asm.jmp_label(returned);
             self.asm.bind_text_label(unavailable);
-            release(&mut self.asm, None, &o);
+            release(&mut self.asm, windows_sleep, &o);
             self.asm.mov_imm64(Reg::Rax, 0);
             self.asm.bind_text_label(returned);
             for reg in saved.into_iter().rev() {
@@ -41665,15 +41672,20 @@ impl NativeCodeGenerator {
             self.asm.call_label(h.enter_gate);
             load_runtime(&mut self.asm, runtime);
             self.asm.call_label(retire_record);
-            self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.native_fs);
-            self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
-            self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
-            self.asm.syscall();
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::NotEqual, failed);
-            release(&mut self.asm, None, &o);
+            if let Some(tls) = windows_tls {
+                self.asm.mov_imm64(Reg::Rsi, 0);
+                self.asm.call_label(tls.bind);
+            } else {
+                self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
+                self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
+                self.asm.syscall();
+                self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                self.asm.jcc_label(Condition::NotEqual, failed);
+            }
+            release(&mut self.asm, windows_sleep, &o);
             self.asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
-            park_word(&mut self.asm, None, o.live, WAKE);
+            park_word(&mut self.asm, windows_sleep, o.live, WAKE);
             for reg in saved.into_iter().rev() {
                 self.asm.pop_reg(reg);
             }
