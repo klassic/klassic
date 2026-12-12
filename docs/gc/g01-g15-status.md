@@ -486,6 +486,13 @@ timeout. Its final verification reported 40,501,248 active heap bytes;
 the process never printed the first output line. This distinguishes
 that run from the earlier explicit relocation admission failure.
 
+The follow-up 192 MiB C build with revision-based root journal skipping
+finished with eight mutators and heap verification enabled. It printed
+the expected three lines, completed 18 Young and six Old cycles, and
+recorded six Young relocations that finished during Old marking. The
+final verifier showed zero roots, objects, and active heap bytes. This
+build preceded the additional empty-buffer claim check.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
