@@ -319,9 +319,10 @@ using 192 MiB and heap verification completed the following cycles before a
 | 8 | 31 | 30 |
 
 All three processes reached the timeout with empty stdout. The logs show
-no out-of-budget error and no Young cycle starting during an active Old
-cycle. The argument count is the requested configuration. These logs
-do not establish simultaneous mutator execution. Full output and collection
+no out-of-budget error and no overlap in the recorded relocation intervals.
+Those events do not cover the Old marking interval. The argument count
+is the requested configuration, and this run did not establish
+simultaneous mutator execution. Full output and collection
 coverage, a rerun at 64 MiB with verification, and LLVM revalidation are
 still pending.
 
@@ -346,7 +347,16 @@ published scan prefix unchanged. In an instrumented 192 MiB single-worker
 trial, 262,378 records had been used before the first metadata-triggered
 collection, compared with 25,812 before the change. The verified C
 eight-worker invocation reached nine OS threads, including the collector.
-Full output and Young/Old overlap are still pending.
+A one-second Linux thread accounting sample recorded CPU time on all nine
+threads and 6.52 CPU seconds in total. This includes GC assistance and
+waiting loops. It does not measure parallel application throughput.
+
+A stage trace completed the first Young marking pass in 262,297 driver
+quanta. The same attempt then spent more than 44 million quanta in the
+first Young relocation stage and timed out after 80 seconds. The next
+bottleneck is the per-source work in that stage, including rebinding the
+frozen Old mark queue. Full output and Young/Old marking overlap are still
+pending.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
