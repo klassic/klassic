@@ -17,7 +17,7 @@ logs hold at most 16 and 32 entries respectively. [Pause timing](../../crates/kl
 | Old mark start | Try the worker lock, initialize lane state, advance bitmap epochs, publish masks and snapshot the root-list heads. The snapshot is bounded by thread slots. Trace traversal follows the snapshot after release. [mark.rs](../../crates/klassic-native/src/gc_codegen/production/mark.rs#L680) |
 | Young mark start | Publish the initiator's remembered buffer, try the worker lock, initialize the lane and record the extent of the remembered slice, then snapshot root-list heads. The mark worker consumes the slice after release. [young_lane.rs](../../crates/klassic-native/src/gc_codegen/production/young_lane.rs#L111) |
 | Old mark finish | Publish the initiator's SATB buffer and validate the mark cut. If publication reopens tracing, release and retry. Sweep weak slots in slices of up to 128, then publish a reclamation job. [mark.rs](../../crates/klassic-native/src/gc_codegen/production/mark.rs#L638), [weak.rs](../../crates/klassic-native/src/gc_codegen/production/weak.rs#L49) |
-| Young or Full relocation open | Close allocation buffers, sample occupancy, publish space bounds, update epochs and masks, and open a relocation phase. The regular path drains the previous phase and reclamation before stopping. Young destination recommit also precedes the stop. Full has additional Old state transitions and may recommit Old in the pause. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L61) |
+| Young or Full relocation open | Close allocation buffers, sample occupancy, publish space bounds, update epochs and masks, and open a relocation phase. The previous phase and reclamation drain before stopping. Destination recommit also precedes the stop, including the Old destination when a Full flip is possible. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L61) |
 | Old-only relocation open | Check the validated mark and prepared candidate, publish sparse relocation, flip the remembered and barrier state and open the phase. The relocation selection has a fixed page-count cap. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L356) |
 | Relocation finish by a mutator or worker | Publish outstanding buffers, check remaining leases and scan frontiers, and run the closure quantum. Production uses a 1,024-unit closure budget and slices the weak sweep. An incomplete close returns work to the concurrent phase. A second worker path closes while every mutator is already blocked. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L550), [worker.rs](../../crates/klassic-native/src/gc_codegen/production/worker.rs#L184), [blocked finish](../../crates/klassic-native/src/gc_codegen/production/worker.rs#L757) |
 
@@ -40,13 +40,18 @@ remains out of range. Future writes from that holder saturate only the
 rows for the objects they reference.
 [old_inbound.rs](../../crates/klassic-native/src/gc_codegen/production/old_inbound.rs).
 
+Old destination recommit uses an upper bound on Young footprint before
+requesting the rendezvous. Under the gate, mutators can fill existing
+pages but cannot bind new ones, so the bound charges each open page in
+full. The stopped check can still choose a Young flip using the exact
+footprint and available Old extents. If a speculative Old recommit fails,
+the collector reports OOM only when the flip requires Old destination
+pages.
+[stall.rs](../../crates/klassic-native/src/gc_codegen/production/stall.rs#L31),
+[uncommit.rs](../../crates/klassic-native/src/gc_codegen/production/uncommit.rs#L124).
+
 ## Bounds still to establish
 
-- A Full flip selected by the exact promotion-bound check can still issue
-  a heap-sized Old recommit request during the stop. A forced Full flip
-  and a remembered epoch wrap prepare the destination earlier.
-  [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L164),
-  [uncommit.rs](../../crates/klassic-native/src/gc_codegen/production/uncommit.rs#L124).
 - Closure accounting bounds units. A wall-clock argument also needs an
   upper bound on the work of a unit, publication, collector-lock waits
   and OS scheduling. RootCell snapshots avoid walking each thread's

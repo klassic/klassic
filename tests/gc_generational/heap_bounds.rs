@@ -161,7 +161,7 @@ fn uncommit_recommits_released_pages_before_reuse() {
         full_source,
         "18600\n",
     );
-    assert!(full["full_collections"] > 0, "{full:?}");
+    assert!(full["full_promotion_bound"] > 0, "{full:?}");
     assert!(full["old_recommitted_pages"] > 0, "{full:?}");
 }
 

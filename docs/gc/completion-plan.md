@@ -276,9 +276,9 @@ roots.**
   - Mach-O `madvise` import.
 - Young destination recommit runs before requesting the mutator rendezvous.
   The collector lock suspends release until the flip publishes the next idle
-  region. A forced Full flip or a remembered epoch wrap also prepares Old
-  before the rendezvous. A Full flip caused by the final promotion-bound
-  check can still recommit the Old destination in the pause.
+  region. A conservative promotion bound also prepares Old before the
+  rendezvous if Full is possible. The stopped check can still retain
+  the current Old half if the exact footprint fits.
 - Soft max lowers the mark trigger. Min heap keeps pages committed.
 - Pre-touch on Windows and Mach-O (`startup.rs:210`).
 - Tests on all three targets: `uncommit_returns_idle_pages_after_delay`

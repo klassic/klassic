@@ -25,8 +25,8 @@
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
 //! release happens on the reclamation worker. Young recommit runs before
-//! requesting the rendezvous. Old recommit can run there if the Full flip
-//! is already required. The final promotion-bound decision runs stopped.
+//! requesting the rendezvous. A conservative promotion estimate also
+//! prepares Old before any flip that can need its destination.
 //! An idle Old half is zero before release (the reclamation job zeroed
 //! it, or it was never used). An idle Young semispace may still hold the
 //! payload the job left to the next bind (`Runtime::young_dirty`); the
@@ -123,28 +123,26 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::store_rt_imm(a, DUE, 1);
 }
 
-/// The registry gate excludes other collectors. Suspend Young uncommit
-/// under the worker lock until the flip publishes the next idle region.
+/// The registry gate excludes other collectors and new Young page binds.
+/// The stopped promotion check refines the conservative estimate here.
 pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.geo.uncommit.is_none() {
         return;
     }
+    let u = l.uncommit.expect("an uncommit policy has its labels");
+    let young_only = a.create_text_label();
+    let suspend_old = a.create_text_label();
     super::worker::lock(a, l);
-    recommit(a, l, YOUNG);
-    clear_release_state(a, YOUNG);
+    recommit(a, l, YOUNG, u.recommit_oom.unwrap_or(l.fail));
+    suspend_release(a, YOUNG);
 
-    // These two Full reasons are stable under the registry gate. The
-    // promotion bound can still change while mutators use their TLABs.
-    let full = a.create_text_label();
-    let prepared = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, full);
-    super::epoch_wrap::remset_at_wrap(a, prepared);
-    a.bind_text_label(full);
-    recommit(a, l, OLD);
-    clear_release_state(a, OLD);
-    a.bind_text_label(prepared);
+    super::stall::unless_full(a, &l.geo, young_only);
+    // Old commit failure is fatal only if the stopped check really needs
+    // Full. Preserve DONE on failure so a later flip can retry.
+    recommit(a, l, OLD, suspend_old);
+    a.bind_text_label(suspend_old);
+    suspend_release(a, OLD);
+    a.bind_text_label(young_only);
     super::worker::unlock(a, l);
 }
 
@@ -157,7 +155,7 @@ pub(super) fn at_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, PAGE_SHIFT);
     a.store_ptr_disp32(R::V3, region(YOUNG, BASE), R::V0);
-    clear_release_state(a, YOUNG);
+    suspend_release(a, YOUNG);
 }
 
 /// In a full flip, after `RT_OLD_FROM` is set and before `RT_OLD_BASE`
@@ -166,26 +164,34 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.geo.uncommit.is_none() {
         return;
     }
-    recommit(a, l, OLD);
+    let u = l.uncommit.expect("an uncommit policy has its labels");
+    a.load_ptr_disp32(R::V0, R::V3, region(OLD, DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, u.recommit_oom.unwrap_or(l.fail));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM));
     a.store_ptr_disp32(R::V3, region(OLD, BASE), R::V1);
-    clear_release_state(a, OLD);
+    suspend_release(a, OLD);
 }
 
-fn recommit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, index: usize) {
+fn recommit<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    index: usize,
+    failed: E::TextLabel,
+) {
     let committed = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, committed);
     let u = l.uncommit.expect("an uncommit policy has its labels");
-    if let (Some(recommit), Some(exit)) = (u.recommit, u.recommit_oom) {
+    if let Some(recommit) = u.recommit {
         a.load_ptr_disp32(R::V7, R::V3, region(index, BASE));
         a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V0);
         a.shl_reg_imm8(R::V1, PAGE_SHIFT);
         a.call_label(recommit);
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, exit);
+        a.jcc_label(C::Equal, failed);
         a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     }
     let generation_pages = if index == YOUNG {
@@ -202,12 +208,14 @@ fn recommit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, index: usize) {
     a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr_disp32(R::V3, region(index, DONE), R::V0);
     a.bind_text_label(committed);
 }
 
-fn clear_release_state<E: PortableAsm>(a: &mut E, index: usize) {
+fn suspend_release<E: PortableAsm>(a: &mut E, index: usize) {
     a.mov_imm64(R::V0, 0);
-    for field in [DONE, DEADLINE, ARMED] {
+    for field in [DEADLINE, ARMED] {
         a.store_ptr_disp32(R::V3, region(index, field), R::V0);
     }
 }
