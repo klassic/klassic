@@ -1,14 +1,16 @@
 //! Embedded sources for the stdlib module namespace.
 //!
-//! Today only `std.list` ships through this bundle; future PRs will
-//! add `std.string`, `std.math`, etc. as they migrate from the v0.1
-//! `stdlibFoo` prelude aliases into proper modules.
+//! All sixteen `std.*` modules ship in this bundle: `std.list`,
+//! `std.string`, `std.math`, `std.path`, `std.option`, `std.result`,
+//! `std.json`, `std.time`, `std.test`, `std.cli`, `std.env`,
+//! `std.file`, `std.process`, `std.dir`, `std.map`, and `std.set`.
 //!
 //! The evaluator loads each module here as its own translation unit so
 //! the `module std.X` header at the top of every file ends up
-//! populating that module's exports cleanly. Native compilation is on
-//! the roadmap (see `docs/roadmap-targets-stdlib.md`): until it lands,
-//! the compiler will reject `import std.<X>` in native builds with a
+//! populating that module's exports cleanly. Nearly every module also
+//! compiles natively via `import std.<X>`; `std.json` is the current
+//! exception (its `List<Json>` payload fields are not yet supported by
+//! the native enum lowering) and fails at build time with a
 //! source-located diagnostic.
 
 /// One embedded stdlib module.
