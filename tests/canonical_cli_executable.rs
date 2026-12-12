@@ -139,14 +139,41 @@ fn canonical_gc_logs_json_startup_cycle_and_verification_events() {
         const PREFIX: &str = r#"{"collector":"generational","event":"#;
         let first = lines.next().expect("startup event");
         assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
-        let mut cycled = false;
+        let mut cycles = 0;
+        let mut open = None;
+        let mut timestamp = 0;
         let mut verified = false;
         for line in lines {
             assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
-            cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
+            if let Some(record) = line
+                .strip_prefix(r#"{"collector":"generational","event":"cycle","version":1,"#)
+                .and_then(|row| row.strip_suffix('}'))
+            {
+                let fields: std::collections::HashMap<_, _> = record
+                    .split(',')
+                    .map(|field| {
+                        let (name, value) = field.split_once(':').expect("cycle field");
+                        (name, value.parse::<u64>().expect("numeric cycle field"))
+                    })
+                    .collect();
+                let cycle = fields[r#""cycle_id""#];
+                let generation = fields[r#""generation""#];
+                let now = fields[r#""timestamp_ns""#];
+                assert!(generation <= 1 && now >= timestamp, "{line}");
+                timestamp = now;
+                match fields[r#""phase""#] {
+                    0 => {
+                        cycles += 1;
+                        assert_eq!(cycle, cycles);
+                        assert!(open.replace((cycle, generation)).is_none());
+                    }
+                    1 => assert_eq!(open.take(), Some((cycle, generation))),
+                    phase => panic!("unknown relocation phase {phase}"),
+                }
+            }
             verified |= line.contains(r#""verify","roots":"#);
         }
-        assert!(cycled, "{stderr}");
+        assert!(cycles > 0 && open.is_none(), "{stderr}");
         assert!(verified, "{stderr}");
     }
 }

@@ -220,6 +220,9 @@ with `--gc-verify` for an executable's collector summary, and add
    generation values 0 (Young), 1 (Old-only), and 2 (Full). Phase 0 opens
    the relocation and phase 1 closes it. The summary reports any records
    beyond the 8192-entry buffer as `cycle_events_dropped`.
+   The canonical C/LLVM adapter emits the same version 1 relocation
+   records as the transitions occur. Its startup and verification records
+   remain available.
    The director checks the prediction when binding a new mutator page
    in the final eighth of Young. It can open a Young flip before
    exhaustion if the previous phase and the Young trace are ready and

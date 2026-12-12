@@ -33,6 +33,7 @@ typedef struct KgDriver {
     KgCollectorThread thread;
     MutatorContext actor;
     uint64_t busy,stop,requested[2],state,generation,serial,next_serial,young_cycles;
+    uint64_t log_cycle_id;
     uint64_t background_old,old_root_started,old_serial,selection_cutoff,cleanup_waiters;
     uint64_t old_frozen,old_scan_quanta,old_pin_done,young_old_normal_remaining,young_old_normal_tail,young_old_stage,young_old_index,young_old_node,young_old_tail;
     uint64_t rebind_stage,rebind_index,rebind_node,rebind_tail,rebind_revision,rebind_normal_tail,rebind_normal_remaining;
@@ -777,6 +778,19 @@ static bool kgd_background(KgDriver *d){
     }
     return false;
 }
+/* Relocation ownership is serialized even when an Old trace is suspended
+ * for Young. Assign the JSON ID at relocation open, after releasing the
+ * adoption rendezvous, so the emitted IDs follow the observable order. */
+static void kgd_log_relocation(KgDriver *d, unsigned generation, bool close){
+    if(!(d->runtime->flags&KG_LOG_JSON))return;
+    if(!close)d->log_cycle_id++;
+    fprintf(stderr,
+        "{\"collector\":\"generational\",\"event\":\"cycle\",\"version\":1,"
+        "\"cycle_id\":%llu,\"generation\":%u,\"phase\":%u,\"timestamp_ns\":%llu}\n",
+        (unsigned long long)d->log_cycle_id,generation==GC_OLD?1u:0u,close?1u:0u,
+        (unsigned long long)kg_policy_clock());
+}
+
 static void kgd_step(KgDriver *d){
     KgRuntime *r=d->runtime;NativeRuntimeOwner *n=&r->native;uint64_t s;
 #ifdef KG_DRIVER_DEBUG
@@ -842,11 +856,9 @@ static void kgd_step(KgDriver *d){
         }
         kgd_check("cycle verification",s,KG_VERIFY_OK);
         if(gen==GC_YOUNG)d->young_cycles++;
-        if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
-            const char *format=(r->flags&KG_LOG_JSON)
-                ? "{\"collector\":\"generational\",\"event\":\"cycle\",\"generation\":\"%s\",\"cycle\":%llu}\n"
-                : "klassic GC: %s cycle=%llu completed\n";
-            fprintf(stderr,format,gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
+        if((r->flags&KG_LOG_TEXT)&&!(r->flags&KG_LOG_JSON)){
+            fprintf(stderr,"klassic GC: %s cycle=%llu completed\n",
+                gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
         }
         d->state=0;d->snapshot=d->cursor=NULL;d->root_started=d->heap_started=0;d->target[0]=d->target[1]=NULL;return;
     }
@@ -914,7 +926,11 @@ static void kgd_step(KgDriver *d){
         kg_lock(r);s=gc_native_cycle_move_locked(n,gen,d->state==7?GC_RP_ACTIVATE:GC_RP_RELEASE);kg_unlock(r);
         if(s==GC_RP_WAIT)return;
         if(d->state==7){kgd_check("relocation activation",s,GC_RP_ADVANCED);d->state=8;}
-        else{kgd_check("relocation adoption",s,GC_RP_RELOCATING);d->cursor=d->snapshot;d->object_index=0;d->state=9;}
+        else{
+            kgd_check("relocation adoption",s,GC_RP_RELOCATING);
+            kgd_log_relocation(d,gen,false);
+            d->cursor=d->snapshot;d->object_index=0;d->state=9;
+        }
         return;
     }
     if(d->state==9){
@@ -947,6 +963,7 @@ static void kgd_step(KgDriver *d){
     if(d->state==15){kgd_check("cycle final decision",s,GC_NC_ADVANCED);d->state=16;return;}
     kgd_check("cycle full completion",s,GC_NC_COMPLETE);
     kg_lock(r);kg_weak_cycle_finish_locked(r,gen);kg_unlock(r);
+    kgd_log_relocation(d,gen,true);
     d->state=17;
 }
 /* A registered mutator, the shutdown owner, or the OS worker holds driver
