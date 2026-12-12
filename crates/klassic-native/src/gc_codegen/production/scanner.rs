@@ -53,7 +53,7 @@ pub(super) fn emit<E: PortableAsm>(
     );
     a.pop_reg(R::V6);
     lea_rt(a, R::V7, RT_WORK_SEQ);
-    a.call_label(w.hooks.park);
+    a.call_label(w.hooks.park_scanner);
     load_runtime(a, runtime);
     a.jmp_label(top);
 }

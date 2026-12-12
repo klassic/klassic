@@ -40651,11 +40651,15 @@ impl NativeCodeGenerator {
             let hooks = gc_codegen::production::WorkerHooks {
                 spawn: self.asm.create_text_label(),
                 spawn_reclaimer: self.asm.create_text_label(),
-                // A third collector thread on Linux only; it parks on the
-                // shared futex like the primary worker.
-                spawn_scanner: (!self.is_windows).then(|| self.asm.create_text_label()),
+                // The third worker's spawn leaf checks CPU affinity.
+                spawn_scanner: Some(self.asm.create_text_label()),
                 park,
                 park_reclaimer: if self.is_windows {
+                    self.asm.create_text_label()
+                } else {
+                    park
+                },
+                park_scanner: if self.is_windows {
                     self.asm.create_text_label()
                 } else {
                     park
@@ -40763,10 +40767,18 @@ impl NativeCodeGenerator {
             ];
             if self.is_windows {
                 for (spawn, entry) in entries {
-                    self.emit_generational_windows_worker_spawn(spawn, entry);
+                    self.emit_generational_windows_worker_spawn(spawn, entry, false);
+                }
+                if let Some(spawn) = hooks.spawn_scanner {
+                    self.emit_generational_windows_worker_spawn(
+                        spawn,
+                        runtime.labels.scanner_entry().unwrap(),
+                        true,
+                    );
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
+                self.emit_generational_windows_worker_park(hooks.park_scanner);
                 // Lock waiters yield on Windows (no address wait yet).
                 self.asm.bind_text_label(hooks.lock_wait);
                 self.emit_generational_windows_worker_relax(hooks.relax);
@@ -40869,7 +40881,12 @@ impl NativeCodeGenerator {
     /// Win64 `CreateThread` with the default stack on `entry`, which
     /// never returns (`ExitProcess` ends it); rax = 1 when the thread
     /// exists. The Win64 shims realign the stack themselves.
-    fn emit_generational_windows_worker_spawn(&mut self, spawn: TextLabel, entry: TextLabel) {
+    fn emit_generational_windows_worker_spawn(
+        &mut self,
+        spawn: TextLabel,
+        entry: TextLabel,
+        gate_scanner: bool,
+    ) {
         let failed = self.asm.create_text_label();
         let done = self.asm.create_text_label();
         self.asm.bind_text_label(spawn);
@@ -40878,6 +40895,25 @@ impl NativeCodeGenerator {
         self.emit_win_shim_save_registers();
         // Shadow space plus the two stack arguments.
         self.emit_win_shim_align_stack(0x30);
+        if gate_scanner {
+            self.asm.call_import(ImportSymbol::GetCurrentProcess);
+            self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+            self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, 0x20);
+            self.asm.lea_disp32(Reg::R8, Reg::Rsp, 0x28);
+            self.asm.call_import(ImportSymbol::GetProcessAffinityMask);
+            self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, failed);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0x20);
+            // Drop the three lowest CPU bits; any remaining bit admits
+            // the scanner while leaving a CPU for a mutator.
+            for _ in 0..3 {
+                self.asm.lea_disp32(Reg::Rcx, Reg::Rax, -1);
+                self.asm.and_reg_reg(Reg::Rax, Reg::Rcx);
+            }
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, failed);
+        }
         self.asm.mov_imm64(Reg::Rcx, 0); // lpThreadAttributes
         self.asm.mov_imm64(Reg::Rdx, 0); // dwStackSize: the default
         self.asm.lea_text_addr(Reg::R8, entry); // lpStartAddress
@@ -46097,10 +46133,12 @@ enum ImportSymbol {
     CreateEventA,
     SetEvent,
     GetFileType,
+    GetCurrentProcess,
+    GetProcessAffinityMask,
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 38] = [
+    const ALL: [ImportSymbol; 40] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -46139,6 +46177,8 @@ impl ImportSymbol {
         ImportSymbol::CreateEventA,
         ImportSymbol::SetEvent,
         ImportSymbol::GetFileType,
+        ImportSymbol::GetCurrentProcess,
+        ImportSymbol::GetProcessAffinityMask,
     ];
 
     /// Exact, case-sensitive export name from `kernel32.dll`.
@@ -46146,6 +46186,8 @@ impl ImportSymbol {
         match self {
             ImportSymbol::GetStdHandle => "GetStdHandle",
             ImportSymbol::GetFileType => "GetFileType",
+            ImportSymbol::GetCurrentProcess => "GetCurrentProcess",
+            ImportSymbol::GetProcessAffinityMask => "GetProcessAffinityMask",
             ImportSymbol::WriteFile => "WriteFile",
             ImportSymbol::ExitProcess => "ExitProcess",
             ImportSymbol::VirtualAlloc => "VirtualAlloc",

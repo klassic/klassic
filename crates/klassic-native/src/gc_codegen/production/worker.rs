@@ -55,6 +55,8 @@ pub(crate) struct WorkerHooks<T> {
     pub park: T,
     /// Same contract as `park`, with separate state on backends that need it.
     pub park_reclaimer: T,
+    /// Same contract as `park`, for the scanner.
+    pub park_scanner: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,

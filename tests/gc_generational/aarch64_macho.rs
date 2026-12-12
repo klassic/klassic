@@ -596,6 +596,11 @@ fn aarch64_generational_can_pre_touch_heap_at_startup() {
     assert_eq!(run.stdout, b"1\n");
     let stats = gc_stats(&stderr);
     assert_eq!(stats["pretouched_bytes"], 192 << 20);
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 4)
+    {
+        assert_eq!(stats["scanner_started"], 1, "{stderr}");
+    }
     assert_eq!(stats["min_pause_ns"], 0);
     assert_eq!(stats["unmarked_copied"], 0);
     assert_eq!(stats["remset_flips"], 0);
