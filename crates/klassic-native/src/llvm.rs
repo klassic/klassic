@@ -46,6 +46,7 @@ enum LType {
     /// field layout. Its LLVM type is an opaque `ptr`.
     Record(usize),
     Enum,
+    Args,
 }
 
 impl LType {
@@ -56,13 +57,16 @@ impl LType {
             LType::F32 => "float",
             LType::I1 => "i1",
             LType::Unit => "void",
-            LType::String | LType::Record(_) | LType::Enum => "ptr",
+            LType::String | LType::Record(_) | LType::Enum | LType::Args => "ptr",
         }
     }
 
     /// A heap pointer whose barriered loads/stores go through the GC.
     fn is_heap(self) -> bool {
-        matches!(self, LType::String | LType::Record(_) | LType::Enum)
+        matches!(
+            self,
+            LType::String | LType::Record(_) | LType::Enum | LType::Args
+        )
     }
 }
 
@@ -485,6 +489,60 @@ impl Emitter {
                 return self.gen_enum_construct(variant, arguments, span);
             }
         }
+        if self.generational && !self.functions.iter().any(|f| f.name == *name) {
+            match (name.as_str(), arguments) {
+                ("CommandLine#args", []) => {
+                    let operand = self.gen_root();
+                    self.emit(&format!("call void @kg_args_into(ptr {operand})"));
+                    return Ok(Value {
+                        operand,
+                        ty: LType::Args,
+                    });
+                }
+                ("size" | "isEmpty", [argument]) => {
+                    let value = self.expr(argument)?;
+                    if value.ty != LType::Args {
+                        return Err(unsupported(span, "this list representation"));
+                    }
+                    let count = self.fresh();
+                    self.emit(&format!(
+                        "{count} = call i64 @kg_args_size(ptr {})",
+                        value.operand
+                    ));
+                    if name == "size" {
+                        return Ok(Value {
+                            operand: count,
+                            ty: LType::I64,
+                        });
+                    }
+                    let operand = self.fresh();
+                    self.emit(&format!("{operand} = icmp eq i64 {count}, 0"));
+                    return Ok(Value {
+                        operand,
+                        ty: LType::I1,
+                    });
+                }
+                ("sleep" | "assert", [argument]) => {
+                    let value = self.expr(argument)?;
+                    let operand = if name == "assert" {
+                        let widened = self.fresh();
+                        self.emit(&format!("{widened} = zext i1 {} to i64", value.operand));
+                        widened
+                    } else {
+                        value.operand
+                    };
+                    let (prefix, length) = self.gen_error_prefix(span);
+                    self.emit(&format!(
+                        "call void @kg_{name}_at(i64 {operand}, ptr {prefix}, i64 {length})"
+                    ));
+                    return Ok(Value {
+                        operand: String::new(),
+                        ty: LType::Unit,
+                    });
+                }
+                _ => {}
+            }
+        }
         if self.generational && name == "thread" && !self.functions.iter().any(|f| f.name == *name)
         {
             let Some((entry, captures)) = crate::generational_nested::thread_entry(arguments)
@@ -798,7 +856,7 @@ impl Emitter {
                 LType::Unit => {
                     return Err(unsupported(value_expr.span(), "a unit record field"));
                 }
-                LType::String | LType::Record(_) | LType::Enum => {
+                LType::String | LType::Record(_) | LType::Enum | LType::Args => {
                     return Err(unsupported(
                         value_expr.span(),
                         "a record field that is itself a heap value",
@@ -901,7 +959,7 @@ impl Emitter {
                 self.emit(&format!("{widened} = load i64, ptr {raw_ptr}"));
                 self.emit(&format!("{result} = trunc i64 {widened} to i1"));
             }
-            LType::Unit | LType::String | LType::Record(_) | LType::Enum => {
+            LType::Unit | LType::String | LType::Record(_) | LType::Enum | LType::Args => {
                 return Err(unsupported(span, "a field of an unsupported type"));
             }
         }
@@ -1122,7 +1180,7 @@ impl Emitter {
                         value.operand
                     )),
                     LType::Unit => return Err(unsupported(expr.span(), "printing unit")),
-                    LType::Record(_) | LType::Enum => {
+                    LType::Record(_) | LType::Enum | LType::Args => {
                         return Err(unsupported(expr.span(), "printing this heap value"));
                     }
                 }
@@ -1336,10 +1394,15 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
     if emitter.generational {
         emitter.emit("call void @kg_shutdown()");
     }
-    code.push_str("define i32 @main() {\nentry:\n");
+    if emitter.generational {
+        code.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    } else {
+        code.push_str("define i32 @main() {\nentry:\n");
+    }
     code.push_str(&emitter.allocas);
     if emitter.generational {
         let c = emitter.gen_config;
+        code.push_str("  call void @kg_args_install(i32 %argc, ptr %argv)\n");
         code.push_str(&format!(
             "  call void @kg_configure(i64 {}, i64 {}, i64 {}, i64 {})\n",
             c.hard_max, c.min_heap, c.soft_max, c.flags

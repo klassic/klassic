@@ -521,6 +521,7 @@ pub(crate) fn emit_llvm_generational_program(
         out.push_str("  ret i64 0\n}\n");
     }
     out.push_str("declare void @kg_match_fail_at(ptr, i64)\n");
+    out.push_str("declare void @kg_args_install(i32, ptr)\ndeclare void @kg_args_into(ptr)\ndeclare i64 @kg_args_size(ptr)\ndeclare void @kg_sleep_at(i64, ptr, i64)\ndeclare void @kg_assert_at(i64, ptr, i64)\n");
     out.push_str(&emitter.gen_string_globals);
     out.push('\n');
     out.push_str(&code);

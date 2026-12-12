@@ -8,4 +8,7 @@ void kg_string_concat(const RootCell *,const RootCell *,RootCell *);
 uint64_t kg_string_length(const RootCell *);
 int64_t kg_string_compare(const RootCell *,const RootCell *);
 void kg_string_println(const RootCell *);
+void kg_args_install(int,char **);
+void kg_args_into(RootCell *);
+uint64_t kg_args_size(const RootCell *);
 #endif

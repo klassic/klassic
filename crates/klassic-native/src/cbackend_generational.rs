@@ -14,6 +14,7 @@ enum Ty {
     String,
     Record(usize),
     Enum,
+    Args,
     Unit,
 }
 impl Ty {
@@ -22,12 +23,15 @@ impl Ty {
             Self::Int | Self::Bool => "int64_t",
             Self::Double => "double",
             Self::Float => "float",
-            Self::String | Self::Record(_) | Self::Enum => "RootCell *",
+            Self::String | Self::Record(_) | Self::Enum | Self::Args => "RootCell *",
             Self::Unit => "void",
         }
     }
     fn managed(self) -> bool {
-        matches!(self, Self::String | Self::Record(_) | Self::Enum)
+        matches!(
+            self,
+            Self::String | Self::Record(_) | Self::Enum | Self::Args
+        )
     }
 }
 #[derive(Clone)]
@@ -633,6 +637,40 @@ impl Emitter {
                 if let Some(variant) = self.enums.variants.get(name).cloned() {
                     return self.enum_construct(variant, arguments, *span);
                 }
+                if !self.functions.iter().any(|f| f.name == *name) {
+                    match (name.as_str(), arguments.as_slice()) {
+                        ("CommandLine#args", []) => {
+                            let out = self.result(Ty::Args);
+                            self.line(&format!("kg_args_into({});", out.code));
+                            return Ok(out);
+                        }
+                        ("size" | "isEmpty", [argument]) => {
+                            let value = self.expression(argument)?;
+                            if value.ty != Ty::Args {
+                                return Err(unsupported(*span, "this list representation"));
+                            }
+                            let count = format!("kg_args_size({})", value.code);
+                            return Ok(if name == "size" {
+                                self.temp(Ty::Int, &format!("(int64_t){count}"))
+                            } else {
+                                self.temp(Ty::Bool, &format!("{count} == 0"))
+                            });
+                        }
+                        ("sleep" | "assert", [argument]) => {
+                            let value = self.expression(argument)?;
+                            let (prefix, length) = self.error_prefix(*span);
+                            self.line(&format!(
+                                "kg_{name}_at({}, {prefix}, UINT64_C({length}));",
+                                value.code
+                            ));
+                            return Ok(Value {
+                                code: String::new(),
+                                ty: Ty::Unit,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
                 if name == "thread" && !self.functions.iter().any(|f| f.name == *name) {
                     let Some((entry, captures)) =
                         crate::generational_nested::thread_entry(arguments)
@@ -1065,7 +1103,7 @@ pub(super) fn emit(
         .uncommit_delay_ns
         .map(|ns| format!("    kg_configure_uncommit_delay(UINT64_C({ns}));\n"))
         .unwrap_or_default();
-    out.push_str(&format!("int main(void) {{\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    out.push_str(&format!("int main(int argc, char **argv) {{\n    kg_args_install(argc, argv);\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
     let mut entries = String::new();
     for f in e
         .functions

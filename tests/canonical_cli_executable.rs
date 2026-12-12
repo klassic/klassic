@@ -79,7 +79,11 @@ fn checked(command: &mut Command) -> Output {
     output
 }
 fn execute(path: &Path) -> Output {
+    execute_args(path, &[])
+}
+fn execute_args(path: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(path);
+    command.args(args);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -488,5 +492,50 @@ fn canonical_recursive_enums_survive_collection_and_shared_mutation() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(output.stdout, b"42\n", "{backend}");
+    }
+}
+
+#[test]
+fn canonical_args_assertions_and_native_sleep() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("launch arguments.kl");
+    std::fs::write(
+        &input,
+        r#"
+        val args = CommandLine#args()
+        val count = size(args)
+        assert(isEmpty(args) == (count == 0))
+        assert(count < 4)
+        sleep(if (count < 3) 1 else -1)
+        println(count)
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        for (args, expected) in [(&[][..], &b"0\n"[..]), (&["one", "two"][..], &b"2\n"[..])] {
+            let output = execute_args(&binary, args);
+            assert!(
+                output.status.success(),
+                "{backend}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, expected);
+        }
+        for (args, diagnostic) in [
+            (
+                &["one", "two", "three"][..],
+                "sleep expects a non-negative integer index",
+            ),
+            (&["one", "two", "three", "four"][..], "assertion failed"),
+        ] {
+            let output = execute_args(&binary, args);
+            assert!(!output.status.success(), "{backend}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+                "{backend}"
+            );
+        }
     }
 }

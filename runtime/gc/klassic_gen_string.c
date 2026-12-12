@@ -2,6 +2,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 /* RAW_BYTES payload: byte length, Unicode scalar count, padded UTF-8 bytes.
  * The descriptor never scans these scalar bytes as references. Every scalar
  * access resolves the actual rooted receiver again, so collection can move a
@@ -83,4 +84,32 @@ void kg_string_println(const RootCell *string){
         if(written!=n)kgs_fail("native string output failed");offset+=n;
     }
     kg_native_enter();int status=fputc('\n',stdout),flushed=fflush(stdout);kg_native_exit();if(status==EOF||flushed==EOF)kgs_fail("native string output failed");
+}
+
+/* Installed before runtime initialization and immutable across all owners. */
+static uint64_t kgs_argc;
+static char **kgs_argv;
+void kg_args_install(int argc,char **argv){
+    kgs_argc=argc>0?(uint64_t)(argc-1):0;
+    kgs_argv=argc>0?argv+1:NULL;
+}
+void kg_args_into(RootCell *out){
+    RootCell *element=kg_root_new();
+    kg_alloc_into((kgs_argc+1)*8,2,out);
+    kg_alloc_into(8,1,element);
+    kg_store_i64(element,0,kgs_argc);
+    kg_store_ref(out,0,element);
+    for(uint64_t i=0;i<kgs_argc;i++){
+        const char *arg=kgs_argv[i];
+        kg_string_from_utf8((const unsigned char *)arg,strlen(arg),element);
+        kg_store_ref(out,(i+1)*8,element);
+    }
+    kg_root_release(element);
+}
+uint64_t kg_args_size(const RootCell *args){
+    RootCell *count=kg_root_new();
+    kg_load_ref_into(args,0,count);
+    uint64_t result=kg_load_i64(count,0);
+    kg_root_release(count);
+    return result;
 }
