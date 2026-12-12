@@ -50,13 +50,21 @@ pages.
 [stall.rs](../../crates/klassic-native/src/gc_codegen/production/stall.rs#L31),
 [uncommit.rs](../../crates/klassic-native/src/gc_codegen/production/uncommit.rs#L124).
 
+The root load barrier selects a map built at startup for the active
+Young and Old from-spaces. Opening and closing only edit the granules of
+the sparse set, at most three per selected page. Both direct root hooks
+return immediately because their literal cells are already on the root
+list.
+[root_window.rs](../../crates/klassic-native/src/gc_codegen/production/root_window.rs),
+[Mach-O root hook](../../crates/klassic-native/src/gc_codegen/macos_generational.rs#L740),
+[x86-64 root hook](../../crates/klassic-native/src/lib.rs#L43107).
+
 ## Bounds still to establish
 
 - Closure accounting bounds units. A wall-clock argument also needs an
   upper bound on the work of a unit, publication, collector-lock waits
   and OS scheduling. RootCell snapshots avoid walking each thread's
-  shadow stack at snapshot time. Literal hooks and root-window closure
-  need their own work bounds for every target.
+  shadow stack at snapshot time.
 - The heap-size, live-set-size and stack-depth sweeps required by Step 8b
   are outstanding. The structural audit alone cannot establish the
   p99.9 latency target or the Step 8c allocation-stall guarantee.

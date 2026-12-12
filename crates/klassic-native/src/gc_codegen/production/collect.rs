@@ -650,6 +650,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     clear_scratch(a, l);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, g, resume);
+    for reg in [R::V6, R::V7, R::V8, R::V9] {
+        a.push_reg(reg);
+    }
+    super::root_window::close(a, g);
+    for reg in [R::V9, R::V8, R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
     super::sparse_old::retire(a, g);
     super::old_window::close(a, l);
     // Every copy of the phase is placed: note any that used the reserve.
@@ -689,13 +696,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);
-    for reg in [R::V6, R::V7] {
-        a.push_reg(reg);
-    }
-    super::root_window::close(a, g);
-    for reg in [R::V7, R::V6] {
-        a.pop_reg(reg);
-    }
     a.mov_imm64(R::V0, 0);
     for field in [
         super::RT_PHASE_OPEN,

@@ -43487,14 +43487,13 @@ impl NativeCodeGenerator {
             .expect("generational runtime")
             .data
             .runtime;
-        let table = gc_codegen::production::root_bad_table_offset(&self.gc_geometry);
+        let active = gc_codegen::production::root_bad_map_offset();
         // The inline fast path of the root load barrier: cell pointer, then
         // the raw address in the cell. Only while a relocation phase is
         // open can the cell still name a from-space object; then
         // `root_load` relocates it and heals the cell. The runtime's
-        // bad-granule table (`root_window.rs`) is non-zero for exactly
-        // the granules a phase moves, so a cell that is already healed
-        // (or names nothing that moves) never calls. Every instruction up
+        // bad-granule table (`root_window.rs`) is non-zero for the
+        // moving granules. Healed cells usually avoid the slow path. Instructions up
         // to `jrcxz` leaves the flags alone, as the replaced `mov` did:
         // bits 16..31 of the address come back through the stack.
         if dst != Reg::Rax {
@@ -43509,8 +43508,8 @@ impl NativeCodeGenerator {
         self.asm.bytes(&[0x48, 0x8d, 0x64, 0x24, 0x08]); // lea rsp, [rsp+8]
         self.asm.mov_data_addr(Reg::Rdx, runtime);
         self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rdx, 0);
-        self.asm.bytes(&[0x48, 0x8b, 0x8c, 0xca]); // mov rcx, [rdx+rcx*8+table]
-        self.asm.bytes(&table.to_le_bytes());
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rdx, active);
+        self.asm.bytes(&[0x0f, 0xb6, 0x0c, 0x0a]); // movzx ecx, byte [rdx+rcx]
         self.asm.bytes(&[0xe3, 0x0a]); // jrcxz fast
         self.asm.pop_reg(Reg::Rdx);
         self.asm.bytes(&[0x9c]); // pushfq
