@@ -702,17 +702,34 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// V0 is Old occupancy before Young relocation. Keep a survivor in Young
-/// for one more cycle when ordinary promotion approaches the full-collection
-/// trigger. To-space overflow still promotes regardless of age.
+/// V0 is Old occupancy before Young relocation. Use the validated
+/// Young cut to budget an extra survival when Old has promotion room.
+/// At high Old pressure, defer promotion regardless of the estimate.
+/// The copy-time space check still governs where any survivor fits.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let limit = g.old_capacity - g.young_semi_bytes;
     let raise = a.create_text_label();
+    let legacy = a.create_text_label();
+    let normal = a.create_text_label();
     let done = a.create_text_label();
     a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));
     a.jcc_label(C::AboveOrEqual, raise);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, legacy);
+    let ages = super::young_lane::CUT_AGE_BYTES;
+    a.load_ptr_disp32(R::V1, R::V3, d(ages));
+    a.load_ptr_disp32(R::V2, R::V3, d(ages + 8));
+    a.add_reg_reg(R::V1, R::V2);
+    // At threshold 2 only these two cohorts are kept in Young. Leave
+    // the allocation half and one extra page out of the copy budget.
+    a.cmp_reg_imm32(R::V1, imm(g.young_semi_bytes / 2 - super::HEAP_PAGE_BYTES));
+    a.jcc_label(C::Below, raise);
+    a.jmp_label(normal);
+    a.bind_text_label(legacy);
     a.cmp_reg_imm32(R::V0, imm(limit / 2));
     a.jcc_label(C::Above, done);
+    a.bind_text_label(normal);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
     a.jmp_label(done);
     a.bind_text_label(raise);

@@ -143,8 +143,11 @@ with `--gc-verify` for an executable's collector summary, and add
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2
    is the current saturated age, and objects allocated black during
-   the trace are outside these counts. Tenuring still uses Old
-   occupancy; use the age data to validate a survival-based threshold.
+   the trace are outside these counts. With a validated cut, tenuring
+   keeps age-1 objects in Young for another cycle if the combined age-0
+   and age-1 estimate fits the copy budget. High Old occupancy still
+   defers promotion, and without a validated cut the occupancy policy
+   supplies the threshold. Copy-time checks enforce the actual reserve.
 3. Improve Old-mark scheduling for back-to-back live bursts. The
    `old_run_promotions.kl.in` test drives Young allocation after each
    previous Old tree becomes unreachable and verifies that the resulting

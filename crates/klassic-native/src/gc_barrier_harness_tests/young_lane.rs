@@ -4,7 +4,7 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_marked,
+    Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -79,6 +79,20 @@ fn young_lane_marks_through_remembered_slots() {
         emit_collection(h.g, &h.l);
         h.report_counter("next_cut_age_0_bytes", Counter::YoungCutAgeBytes(0));
         h.report_counter("next_cut_age_1_bytes", Counter::YoungCutAgeBytes(1));
+        h.settle();
+        h.report("holder_child_old", |h| {
+            h.load_address(Src::Root(A), 0);
+            emit_is_old(h.g);
+        });
+        h.young_mark_start();
+        h.drain_young();
+        emit_collection(h.g, &h.l);
+        h.report_counter("third_cut_age_2_bytes", Counter::YoungCutAgeBytes(2));
+        h.settle();
+        h.report("holder_child_promoted", |h| {
+            h.load_address(Src::Root(A), 0);
+            emit_is_old(h.g);
+        });
     }
     let output = run(probe, 0, false);
     let text = output.text();
@@ -104,6 +118,9 @@ fn young_lane_marks_through_remembered_slots() {
     assert_eq!(output.get("cut_age_0_bytes"), 2 * footprint, "{text}");
     assert_eq!(output.get("next_cut_age_0_bytes"), 0, "{text}");
     assert_eq!(output.get("next_cut_age_1_bytes"), 2 * footprint, "{text}");
+    assert_eq!(output.get("holder_child_old"), 0, "{text}");
+    assert_eq!(output.get("third_cut_age_2_bytes"), 2 * footprint, "{text}");
+    assert_eq!(output.get("holder_child_promoted"), 1, "{text}");
     assert_eq!(output.get("young_valid_after_settle"), 0, "{text}");
     assert_eq!(output.get("unmarked_copied"), 0, "{text}");
     assert_eq!(output.get("remset_dropped"), 0, "{text}");
