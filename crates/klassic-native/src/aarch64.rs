@@ -162,7 +162,7 @@ enum Reg {
     X28 = 28,
     /// The frame pointer, as a base register for the GC's rbp-relative
     /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
-    /// the frame through the bare `FP` const and `mov_fp_sp`.
+    /// the frame through the local-slot helpers and `mov_fp_sp`.
     #[allow(dead_code)]
     X29 = 29,
 }
@@ -182,7 +182,6 @@ const ARG_REGS: [Reg; 8] = [
 /// Frame pointer register number: locals live at `[x29, #offset]` so
 /// the operand stack can move `sp` freely. Only ever a base register,
 /// so it stays out of the `Reg` enum.
-const FP: u32 = 29;
 
 /// AArch64 condition codes (B.cond / CSINC encodings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -638,7 +637,17 @@ impl Assembler {
 
     /// `add xd, xn, #imm12`
     fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
-        debug_assert!(imm < 4096);
+        // The shifted form adds a multiple of 4096 without a scratch
+        // register. Frame addresses can exceed the unshifted immediate.
+        let mut pages = imm >> 12;
+        let mut src = src;
+        while pages != 0 {
+            let chunk = pages.min(4095);
+            self.word(0x9140_0000 | (chunk << 10) | ((src as u32) << 5) | dst as u32);
+            src = dst;
+            pages -= chunk;
+        }
+        let imm = imm & 4095;
         self.word(0x9100_0000 | (imm << 10) | ((src as u32) << 5) | dst as u32);
     }
 
@@ -660,14 +669,28 @@ impl Assembler {
 
     /// `str xt, [x29, #offset]` (unsigned, 8-byte scaled)
     fn store_local(&mut self, reg: Reg, offset: u32) {
-        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
-        self.word(0xf900_0000 | ((offset / 8) << 10) | (FP << 5) | reg as u32);
+        debug_assert!(offset.is_multiple_of(8));
+        if offset / 8 < 4096 {
+            self.str_imm(reg, Reg::X29, offset);
+        } else {
+            let index = if reg == Reg::X16 { Reg::X17 } else { Reg::X16 };
+            self.push(index);
+            self.mov_imm64(index, offset.into());
+            self.str_reg_offset(reg, Reg::X29, index);
+            self.pop(index);
+        }
     }
 
     /// `ldr xt, [x29, #offset]`
     fn load_local(&mut self, reg: Reg, offset: u32) {
-        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
-        self.word(0xf940_0000 | ((offset / 8) << 10) | (FP << 5) | reg as u32);
+        debug_assert!(offset.is_multiple_of(8));
+        if offset / 8 < 4096 {
+            self.ldr_imm(reg, Reg::X29, offset);
+        } else {
+            debug_assert_ne!(reg, Reg::X29);
+            self.mov_imm64(reg, offset.into());
+            self.ldr_reg_offset(reg, Reg::X29, reg);
+        }
     }
 
     /// `ldur xt, [xn, #simm9]` — unscaled load, signed 9-bit byte offset

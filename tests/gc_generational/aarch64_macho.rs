@@ -7,6 +7,23 @@
 use super::*;
 
 #[test]
+fn aarch64_oversized_frame_with_a_root_reports_a_diagnostic() {
+    use std::fmt::Write;
+
+    let mut source = String::from("def wide(x: Int): String = {\n");
+    for index in 0..540 {
+        writeln!(source, "val a{index} = x + {index}").unwrap();
+    }
+    source.push_str("val text = \"root #{a539}\"\ntext\n}\nprintln(wide(1))\n");
+    let stderr = build_failure_stderr(
+        "arm_gc_frame_limit",
+        &["--target", "aarch64-apple-darwin", "--gc-verify"],
+        &source,
+    );
+    assert!(stderr.contains("this many local variables"), "{stderr}");
+}
+
+#[test]
 fn aarch64_generational_emits_a_json_summary() {
     let Some(run) = build_and_emulate(
         "arm_gc_log_json",
