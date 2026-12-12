@@ -33,7 +33,7 @@ pub(crate) struct UncommitPolicy {
 
 impl HeapGeometry {
     pub(crate) fn has_assumptions(&self) -> bool {
-        self.live_limit != 0 || self.young_rate_limit != 0
+        self.live_limit != 0 || self.young_rate_limit != 0 || self.allocation_rate_limit != 0
     }
 
     /// The geometry and bounds a direct build's configuration asks for.
@@ -45,6 +45,7 @@ impl HeapGeometry {
         })?;
         geometry.live_limit = config.gc_live_limit;
         geometry.young_rate_limit = config.gc_young_rate_limit;
+        geometry.allocation_rate_limit = config.gc_allocation_rate_limit;
         Ok(geometry)
     }
 

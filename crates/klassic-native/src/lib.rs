@@ -63,6 +63,7 @@ pub struct NativeCompilerConfig {
     pub gc_soft_max: u64,
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
+    pub gc_allocation_rate_limit: u64,
     /// `--gc-min-heap` (0: unset): committed bytes delayed uncommit keeps.
     pub gc_min_heap: u64,
     /// `--gc-uncommit-delay-ms` in nanoseconds: release idle free heap

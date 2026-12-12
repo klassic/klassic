@@ -523,6 +523,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     if lane.boundary_pending.is_some() {
         super::old_assist::record_validation(a);
     }
+    super::director::sample_allocation(a, g);
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
     if g.live_limit != 0 {

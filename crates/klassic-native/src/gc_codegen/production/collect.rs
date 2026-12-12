@@ -93,6 +93,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::threads::close_all_tlabs(a, l);
     super::young_lane::account_post_snapshot(a);
     close_young_footprint(a, l);
+    super::director::sample_allocation(a, g);
     if !stress && l.worker.is_some() {
         super::director::open(a, g);
     }

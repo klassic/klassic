@@ -18,6 +18,71 @@ pub(super) const ASSUMPTION_LAST_LIVE: usize = offset_of!(Runtime, assumption_la
 pub(super) const ASSUMPTION_LAST_RATE: usize =
     offset_of!(Runtime, assumption_last_young_bytes_per_ms);
 
+pub(super) const ASSUMPTION_LAST_ALLOCATION_RATE: usize =
+    offset_of!(Runtime, assumption_last_allocation_bytes_per_ms);
+const ALLOCATION_SAMPLE_NS: usize = offset_of!(Runtime, allocation_rate_sample_ns);
+const ALLOCATION_SAMPLE_BYTES: usize = offset_of!(Runtime, allocation_rate_sample_bytes);
+pub(super) const TOTAL_ALLOCATION_EWMA: usize = offset_of!(Runtime, allocation_rate_ewma);
+
+pub(super) fn start_allocation_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.allocation_rate_limit != 0 {
+        pace::monotonic_ns(a);
+        a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
+    }
+}
+
+/// Sample existing allocation accounting at a Young flip or validated Old
+/// cut, while the mutators are stopped. This includes direct Old objects,
+/// excludes relocation copies, and does not require a Young flip.
+pub(super) fn sample_allocation<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    if g.allocation_rate_limit == 0 {
+        return;
+    }
+    let done = a.create_text_label();
+    let rate_ready = a.create_text_label();
+    let wide_delta = a.create_text_label();
+    let divide = a.create_text_label();
+    pace::monotonic_ns(a);
+    a.load_ptr_disp32(R::V1, R::V3, d(ALLOCATION_SAMPLE_NS));
+    a.mov_reg_reg(R::V8, R::V0);
+    a.sub_reg_reg(R::V8, R::V1);
+    // Keep sub-millisecond samples for the next cycle.
+    a.cmp_reg_imm32(R::V8, 1_000_000);
+    a.jcc_label(C::Below, done);
+    a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
+    let total = super::RT_CTX + offset_of!(crate::gc_abi::MutatorContext, allocated_bytes);
+    a.load_ptr_disp32(R::V0, R::V3, d(total));
+    a.load_ptr_disp32(R::V1, R::V3, d(ALLOCATION_SAMPLE_BYTES));
+    a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_BYTES), R::V0);
+    a.sub_reg_reg(R::V0, R::V1);
+    a.mov_reg_reg(R::V9, R::V0);
+    a.mov_imm64(R::V1, 1_000_000);
+    a.mul_unsigned_wide(R::V1);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, wide_delta);
+    a.jmp_label(divide);
+    a.bind_text_label(wide_delta);
+    // For an exceptionally large byte delta, use whole milliseconds
+    // so the division has a 64-bit numerator on both architectures.
+    a.mov_reg_reg(R::V0, R::V8);
+    a.mov_imm64(R::V1, 1_000_000);
+    a.mov_imm64(R::V2, 0);
+    a.div_unsigned(R::V1);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.mov_reg_reg(R::V0, R::V9);
+    a.bind_text_label(divide);
+    a.mov_imm64(R::V2, 0);
+    a.div_unsigned(R::V8);
+    a.mov_imm64(R::V1, (i64::MAX / 4) as u64);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, rate_ready);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.bind_text_label(rate_ready);
+    ewma(a, TOTAL_ALLOCATION_EWMA);
+    check_assumption(a, g.allocation_rate_limit, ASSUMPTION_LAST_ALLOCATION_RATE);
+    a.bind_text_label(done);
+}
+
 /// Report a sample that exceeds a configured bound. V0 is the measured
 /// value and remains available to the caller.
 pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usize) {

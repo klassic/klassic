@@ -100,6 +100,7 @@ pub(crate) struct HeapGeometry {
     pub(super) hard_max: u64,
     pub(super) live_limit: u64,
     pub(super) young_rate_limit: u64,
+    pub(super) allocation_rate_limit: u64,
     /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
     /// idle pages stay committed.
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
@@ -217,6 +218,7 @@ impl HeapGeometry {
             hard_max: 0,
             live_limit: 0,
             young_rate_limit: 0,
+            allocation_rate_limit: 0,
             uncommit: None,
             // A larger object could never be allocated below the reserve.
             max_large_payload: old_half - reserve_bytes - 4096,

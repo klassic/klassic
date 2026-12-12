@@ -205,6 +205,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V1);
     threads::init_main(a);
     super::masks::publish(a);
+    super::director::start_allocation_sample(a, g);
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();

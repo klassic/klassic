@@ -741,11 +741,67 @@ println(length(keep) + total)
     assert_eq!(
         lines.next(),
         Some(format!(
-            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"young_bytes_per_ms":{}}}"#,
+            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"young_bytes_per_ms":{},"allocation_bytes_per_ms":0}}"#,
             stats["assumption_violations"],
             stats["assumption_last_live_bytes"],
             stats["assumption_last_young_bytes_per_ms"],
         ).as_str())
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn admission_control_reports_direct_old_allocation_without_a_young_flip() {
+    let program = r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val seed = dbl(head(CommandLine#args()), 20)
+mutable count = 0
+mutable bytes = 0
+while (count < 180) {
+    bytes += length(seed + seed)
+    count += 1
+}
+println(bytes)
+"#;
+    let source = write_source("gc_old_rate", program);
+    let executable = temp_path("gc_old_rate", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &[
+            "--gc=generational",
+            "--gc-log",
+            "--gc-assume-allocation-bytes-per-ms=1",
+        ],
+        &source,
+        &executable,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(
+        &executable,
+        &["s"],
+        Some(std::time::Duration::from_secs(30)),
+    );
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"377487360\n");
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["collections"], 0, "{stderr}");
+    assert!(stats["old_marks_completed"] > 0, "{stderr}");
+    assert!(stats["assumption_violations"] > 0, "{stderr}");
+    assert!(
+        stats["assumption_last_allocation_bytes_per_ms"] > 1,
+        "{stderr}"
     );
 }
 
