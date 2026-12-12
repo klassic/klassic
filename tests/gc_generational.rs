@@ -2329,8 +2329,14 @@ mod linux_x86_64 {
             );
             let discarded = stats["discarded_payload_bytes"];
             if flags.contains(&"--gc-uncommit-delay-ms=0") {
+                // Independent Old marks can reclaim the churn without
+                // flipping a semispace. They report discarded pages
+                // separately from relocation's discarded payload.
+                let dead_old = stats["discarded_dead_old_bytes"];
                 assert!(
-                    discarded >= 4096 && discarded.is_multiple_of(4096),
+                    discarded + dead_old >= 4096
+                        && discarded.is_multiple_of(4096)
+                        && dead_old.is_multiple_of(4096),
                     "{stats:?}"
                 );
             } else {
