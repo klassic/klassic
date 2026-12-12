@@ -63,8 +63,11 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   `gc-acceptance-*` artifacts contain the 1/2/8 logs and the focused
   sparse Old and Young helper logs. A separate Linux combined executable
   matched output at all three counts, with one Old-only collection per
-  run and zero unmarked copies. The checked-in CI currently exercises
-  the isolated Old-only collection in a separate fixture.
+  run and zero unmarked copies. The Linux acceptance test now includes
+  a sparse Old prelude in the same executable. It requires an Old-only
+  collection and a moved Old object in every run before accepting the
+  aggregate counters. The prelude runs on the initial mutator; the rest
+  of the executable exercises concurrent allocation at the requested count.
 - [Linux, Windows, and Apple Silicon load run](https://github.com/klassic/klassic/actions/runs/47997025708)
   passed. Every run completed 2,813 Young collections with zero unmarked
   copies. Inspect `mark_young_overlaps`, `old_fields_traced_during_young`,
@@ -76,8 +79,9 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
 
 Dispatch `.github/workflows/ci.yml` with `gc_performance=true` for the
 three-platform workload. Supply a full `gc_baseline` SHA for the interleaved
-macOS comparison. On Linux, `docs/gc/repro/mutator-scaling.sh` checks the
-managed compute result and reports CPU utilization. Use `--gc-log-format=json`
+macOS comparison. Linux CI uses `docs/gc/repro/mutator-scaling.sh` to run
+one compute executable with 1, 2, and 8 mutators and verify parallel CPU
+execution without collections. Use `--gc-log-format=json`
 with `--gc-verify` for an executable's collector summary, and add
 `--gc-pause-samples` when individual stops and parks are needed.
 

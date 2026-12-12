@@ -125,6 +125,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      - name: Verify native mutators execute in parallel
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: bash docs/gc/repro/mutator-scaling.sh
+
   # Apple Silicon job. Beyond keeping the evaluator / REPL / C backend
   # honest on macOS, this runner is where the direct aarch64 Mach-O
   # backend's output is actually *executed*: the build-and-run tests

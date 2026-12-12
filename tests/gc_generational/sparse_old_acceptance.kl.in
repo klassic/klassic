@@ -1,0 +1,27 @@
+@HOLDER@
+enum SparseText { case SparseString(value: String) }
+def sparseUnwrap(item: SparseText): String = item match { case SparseString(value) => value }
+def sparseChurn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+def sparseAge(input: String): String = {
+  val keep = sparseUnwrap(SparseString("keep"))
+  val filler = sparseUnwrap(SparseString("@FILLER@"))
+  println(sparseChurn(input, 12000))
+  println(length(filler))
+  keep
+}
+def verifySparseOld(): Unit = {
+  val input = sparseUnwrap(SparseString("@SEED@"))
+  val holder = hold(sparseAge(input))
+  println(sparseChurn(input, 27000) + length(kept(holder)))
+  println(kept(holder))
+}
+verifySparseOld()

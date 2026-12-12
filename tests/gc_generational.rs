@@ -908,8 +908,7 @@ println(length(strong match { case Text(value) => value }))
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows")
 ))]
-#[test]
-fn native_moves_sparse_old_objects_while_two_mutators_churn() {
+fn sparse_old_holder() -> String {
     use std::fmt::Write;
 
     // The record is allocated directly in Old and provides an indexed
@@ -924,11 +923,19 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     holder.push_str(")\ndef kept(holder: OldHolder): String = holder match { case Wide(link");
     holder.push_str(&", _".repeat(extra_fields));
     holder.push_str(") => link }");
+    holder
+}
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     // The seed, live string, filler and temporary boxes age into an
     // integral Old page before the filler scope ends.
     let source = include_str!("gc_generational/sparse_old_move.kl.in")
-        .replace("@HOLDER@", &holder)
+        .replace("@HOLDER@", &sparse_old_holder())
         .replace("@SEED@", &"s".repeat(8192))
         .replace("@FILLER@", &"f".repeat(122644));
     let input = write_source("sparse_old_move", &source);
@@ -1106,6 +1113,16 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
 #[test]
 fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let source = format!(
+        "{}\n{source}",
+        include_str!("gc_generational/sparse_old_acceptance.kl.in")
+            .replace("@HOLDER@", &sparse_old_holder())
+            .replace("@SEED@", &"s".repeat(8192))
+            .replace("@FILLER@", &"f".repeat(122644))
+    );
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let source = source.as_str();
     let input = write_source("native_mutators", source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
     let log_dir = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from);
@@ -1134,8 +1151,23 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
-        assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\n");
+        let expected: &[u8] = if cfg!(target_os = "linux") {
+            b"196608000\n122644\n442368004\nkeep\n1048576000\n167772160\n3342337\n"
+        } else {
+            b"1048576000\n167772160\n3342337\n"
+        };
+        assert_eq!(run.stdout, expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
+        if cfg!(target_os = "linux") {
+            assert!(
+                stats["old_only_collections"] > 0,
+                "{mutators} mutators: {stats:?}"
+            );
+            assert!(
+                stats["old_sparse_moved_objects"] > 0,
+                "{mutators} mutators: {stats:?}"
+            );
+        }
         assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
         assert!(
             stats
