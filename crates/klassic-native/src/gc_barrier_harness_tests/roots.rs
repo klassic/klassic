@@ -195,6 +195,82 @@ fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
 }
 
 #[test]
+fn full_collection_waits_for_an_old_pin_before_stopping_mutators() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let threads = runtime.threads.unwrap();
+        let hooks = runtime.labels.mutators.unwrap();
+        let (begin, end) = (runtime.labels.pin_begin, runtime.labels.pin_end);
+        let mut h = H::begin(g);
+        h.alloc(1, crate::gc_abi::HEAP_PAGE_BYTES * 2, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_A);
+        h.root(A);
+
+        let ready = h.g.asm.data_label_with_i64s(&[0]);
+        let captures = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.extend([ready.0, captures.0]);
+        let child = h.g.create_text_label();
+        let parent_wait = h.g.create_text_label();
+        let child_wait = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.asm.lea_text_addr(Reg::Rdi, child);
+        h.g.mov_imm64(R::V6, 2048);
+        h.g.mov_data_addr(R::V2, captures);
+        h.g.call_label(threads.spawn);
+        h.g.bind_text_label(parent_wait);
+        h.g.mov_data_addr(R::V1, ready);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, parent_wait);
+        h.g.call_label(hooks.enter_gate);
+        emit_full_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
+        h.g.call_label(threads.join);
+        h.settle();
+        h.report_counter("pin_waits", Counter::OldPinWaits);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.mov_reg_reg(R::V4, R::V5);
+        h.g.sub_reg_imm32(R::V4, 2048);
+        h.value(Src::Raw(A));
+        h.g.call_label(begin);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.keep(B);
+        h.g.mov_data_addr(R::V1, ready);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(child_wait);
+        h.g.emit_mutator_poll();
+        h.counter(Counter::OldPinWaits);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, child_wait);
+        h.value(Src::Raw(B));
+        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(B));
+        h.g.call_label(end);
+        h.g.jmp_label(threads.exit);
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+    let output = super::run_with_mutators(probe);
+    assert!(output.get("pin_waits") > 0);
+    assert_eq!(output.get("full"), 1);
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+}
+
+#[test]
 fn native_wait_completion_can_close_relocation_without_allocating() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 

@@ -94,6 +94,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_reuse_pointer_objects", old_holes::POINTER_OBJECTS),
         ("worker_scanned", RT_WORKER_SCANNED),
         ("worker_finished_phases", RT_WORKER_FINISHED_PHASES),
+        ("old_pin_waits", pins::WAITS),
         ("young_cut_age_0_bytes", young_lane::CUT_AGE_BYTES),
         ("young_cut_age_1_bytes", young_lane::CUT_AGE_BYTES + 8),
         ("young_cut_age_2_bytes", young_lane::CUT_AGE_BYTES + 16),

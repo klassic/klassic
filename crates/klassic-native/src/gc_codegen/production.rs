@@ -52,6 +52,7 @@ mod old_window;
 mod pace;
 mod page_help;
 mod pause;
+mod pins;
 mod reclaim;
 mod reclaim_old;
 mod reloc_set;
@@ -287,6 +288,8 @@ pub(crate) struct Labels<T> {
     pub strong_new: T,
     pub strong_load_into: T,
     pub strong_release: T,
+    pub pin_begin: T,
+    pub pin_end: T,
     pub weak_load_into: T,
     pub weak_alive: T,
     pub weak_release: T,
@@ -435,6 +438,8 @@ impl<T: Copy> Labels<T> {
             strong_new: create(),
             strong_load_into: create(),
             strong_release: create(),
+            pin_begin: create(),
+            pin_end: create(),
             weak_load_into: create(),
             weak_alive: create(),
             weak_release: create(),
@@ -651,6 +656,7 @@ pub(crate) fn emit<E: PortableAsm>(
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
     handles::emit(a, l, data.runtime);
+    pins::emit(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);

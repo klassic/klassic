@@ -153,10 +153,13 @@ with `--gc-verify` for an executable's collector summary, and add
    page stays put while its two neighbors move. Old reclamation skips
    pinned pages during discard and stops forming runs at those pages.
    Large extent preparation checks the header page's count before
-   zeroing or publishing the extent for reuse. Scoped acquisition must
-   cover the complete object footprint and serialize with reclamation.
-   Acquisition, release, and pin handling during semispace flips
-   remain open.
+   zeroing or publishing the extent for reuse. The registered-mutator
+   Old pin leaves count the complete object footprint under the
+   collector lock. The caller keeps the source RootCell alive and
+   runs no managed allocation in the scope. Full collection waits for
+   Old pins before stopping mutators, and release needs no registry
+   gate. A two-mutator harness checks this ordering. Young pins and
+   connecting the leaves to native I/O remain open.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2

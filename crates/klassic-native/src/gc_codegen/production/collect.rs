@@ -67,6 +67,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     };
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
+    super::pins::wait_before_full(a, l);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);
@@ -203,6 +204,11 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::copy::bump(a, offset_of!(super::Runtime, full_young_retry), R::V0);
     }
     a.bind_text_label(forced);
+    if l.mutators.is_some() && l.worker.is_some() {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::pins::SCOPES));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
     if l.worker.is_some() {
         // A full flip can recycle Old addresses as well. Finish or
         // abandon the marker before changing the Old mapping.

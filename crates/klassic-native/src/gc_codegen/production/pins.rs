@@ -1,0 +1,133 @@
+//! Scoped pins for Old objects. The caller retains its registered
+//! RootCell throughout the scope and runs no managed allocation inside
+//! it. Pin release needs no registry gate, including while a collector
+//! holds that gate waiting outside a Full collection's pause.
+use super::{Labels, Runtime, copy, d, load_runtime, reloc_set, stall, worker};
+use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::{offset_of, size_of};
+
+pub(super) const SCOPES: usize = offset_of!(Runtime, old_pin_scopes);
+pub(super) const WAITS: usize = offset_of!(Runtime, old_pin_waits);
+const HEADER: i32 = size_of::<ObjectHeader>() as i32;
+
+/// Hold the registry gate and have finished the previous relocation.
+/// The conservative bound covers every open Young page, so no other
+/// mutator can make this allocation require a Full flip after the check.
+pub(super) fn wait_before_full<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let (Some(_), Some(worker)) = (l.mutators, &l.worker) else {
+        return;
+    };
+    let retry = a.create_text_label();
+    let done = a.create_text_label();
+    a.bind_text_label(retry);
+    super::lea_rt(a, R::V1, SCOPES);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    stall::unless_full(a, &l.geo, done);
+    copy::bump(a, WAITS, R::V0);
+    super::lea_rt(a, R::V7, super::RT_WORK_SEQ);
+    a.atomic_load_acquire(R::V6, R::V7);
+    a.push_reg(R::V3);
+    a.call_label(worker.hooks.park);
+    a.pop_reg(R::V3);
+    a.jmp_label(retry);
+    a.bind_text_label(done);
+}
+
+pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E::DataLabel) {
+    let saved = [
+        R::V1,
+        R::V2,
+        R::V3,
+        R::V6,
+        R::V7,
+        R::V8,
+        R::V9,
+        R::V10,
+        R::V11,
+    ];
+    let (Some(hooks), Some(_)) = (l.mutators, &l.worker) else {
+        a.bind_text_label(l.pin_begin);
+        a.bind_text_label(l.pin_end);
+        a.mov_imm64(R::V0, 0);
+        a.ret();
+        return;
+    };
+    let reject = a.create_text_label();
+    let leave = a.create_text_label();
+    let exit = a.create_text_label();
+    // V0 = registered source RootCell. Returns the stable payload, or
+    // zero for Young or external values. Keep the source cell live.
+    a.bind_text_label(l.pin_begin);
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    load_runtime(a, data);
+    a.call_label(hooks.enter_gate);
+    a.call_label(l.root_load);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.mov_reg_reg(R::V1, R::V0);
+    super::fields::heap_offset(a, &l.geo, R::V1, R::V2, reject);
+    a.cmp_reg_imm32(R::V2, l.geo.young_end as i32);
+    a.jcc_label(C::Below, reject);
+    worker::lock(a, l);
+    update(a, l, 1);
+    worker::unlock(a, l);
+    a.jmp_label(leave);
+    a.bind_text_label(reject);
+    a.mov_imm64(R::V8, 0);
+    a.bind_text_label(leave);
+    a.call_label(hooks.leave_gate);
+    a.mov_reg_reg(R::V0, R::V8);
+    a.jmp_label(exit);
+
+    // V0 = payload returned by pin_begin. Each successful acquisition
+    // has exactly one release, before removing the source RootCell.
+    a.bind_text_label(l.pin_end);
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    load_runtime(a, data);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.mov_reg_reg(R::V2, R::V0);
+    a.sub_reg_reg(R::V2, R::V1);
+    worker::lock(a, l);
+    update(a, l, -1);
+    worker::request_work(a);
+    worker::unlock(a, l);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(exit);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.ret();
+}
+
+/// V8 = payload, V2 = payload offset. The worker lock serializes every
+/// update against reclamation and other scopes. Cover split headers and
+/// tails as well as all intervening pages.
+fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
+    let page = a.create_text_label();
+    a.mov_reg_reg(R::V6, R::V2);
+    a.sub_reg_imm32(R::V6, HEADER);
+    a.load_ptr_disp32(R::V1, R::V8, copy::PAYLOAD);
+    copy::footprint(a, R::V7, R::V1);
+    a.add_reg_reg(R::V7, R::V6);
+    a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));
+    a.bind_text_label(page);
+    a.mov_reg_reg(R::V1, R::V6);
+    reloc_set::pin_count_address(a, &l.geo, R::V1);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.add_reg_imm32(R::V0, delta);
+    a.atomic_store_release(R::V1, R::V0);
+    a.add_reg_imm32(R::V6, HEAP_PAGE_BYTES as i32);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::Below, page);
+    super::lea_rt(a, R::V1, SCOPES);
+    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.add_reg_imm32(R::V0, delta);
+    a.atomic_store_release(R::V1, R::V0);
+}
