@@ -56,6 +56,8 @@ pub(crate) enum Counter {
     OldSparsePagesMovedMax,
     OldSparseFree,
     OldReusedAllocations,
+    OldPressureStarts,
+    OldTop,
     OldReusePointerObjects,
     OldHelperCopies,
     YoungHelperSurvivors,
@@ -133,6 +135,8 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldSparsePagesMovedMax => super::sparse_old::PAGES_MOVED_MAX,
         Counter::OldSparseFree => super::sparse_old::FREE,
         Counter::OldReusedAllocations => super::old_reuse::REUSED,
+        Counter::OldPressureStarts => mark::OLD_PRESSURE_STARTS,
+        Counter::OldTop => super::RT_OLD_TOP,
         Counter::OldReusePointerObjects => super::old_holes::POINTER_OBJECTS,
         Counter::OldHelperCopies => super::copy::OLD_HELPER_COPIES,
         Counter::YoungHelperSurvivors => super::copy::YOUNG_HELPER_SURVIVORS,
@@ -394,6 +398,17 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+}
+
+/// Arm an Old allocation watermark just beyond the frontier and let the
+/// harness drive the ordinary allocator trigger without a racing worker.
+pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u32) {
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.add_reg_imm32(R::V0, headroom as i32);
+    a.store_ptr_disp32(R::V3, d(mark::OLD_TRIGGER_BYTES), R::V0);
+    super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
 }
 
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0

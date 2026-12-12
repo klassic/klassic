@@ -126,3 +126,5 @@ with `--gc-verify` for an executable's collector summary, and add
    the workload for measuring the policy on back-to-back bursts.
    Old-mark pressure includes traffic into reused extents
    (`old_reused_bytes`) and promotion windows below the bump frontier.
+   The emitted runtime harness verifies that reusing an extent crosses the
+   Old watermark and starts a mark while the frontier stays fixed.

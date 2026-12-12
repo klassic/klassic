@@ -39,7 +39,7 @@ const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection
 pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
 pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
 pub(super) const ASSIST_BUDGET: u64 = 256;
-const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
+pub(super) const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
 /// Allocation traffic below the Old frontier at the last full collection.

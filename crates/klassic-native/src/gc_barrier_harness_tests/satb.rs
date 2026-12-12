@@ -95,6 +95,40 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
+fn reusing_an_old_extent_triggers_an_old_mark_without_moving_the_frontier() {
+    use crate::gc_codegen::production::test_support::emit_arm_old_pressure_probe;
+
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.alloc(1, BYTES, B);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report_counter("frontier_before", Counter::OldTop);
+        h.report_counter("pressure_before", Counter::OldPressureStarts);
+        emit_arm_old_pressure_probe(h.g, HEAP_PAGE_BYTES as u32);
+        h.alloc(1, BYTES, C);
+        h.root(C);
+        h.alloc(1, 16, B_AGAIN);
+        h.report_counter("frontier_after", Counter::OldTop);
+        h.report_counter("pressure_after", Counter::OldPressureStarts);
+        h.report_counter("reused", Counter::OldReusedAllocations);
+        h.report_counter("full", Counter::FullCollections);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("reused"), 1);
+    assert_eq!(output.get("full"), 0);
+    assert_eq!(output.get("frontier_before"), output.get("frontier_after"));
+    assert_eq!(output.get("pressure_before"), 0);
+    assert_eq!(output.get("pressure_after"), 1);
+}
+
+#[test]
 fn a_dead_old_extent_can_supply_three_smaller_allocations() {
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
     // The middle object's 32-byte header straddles a page boundary.
