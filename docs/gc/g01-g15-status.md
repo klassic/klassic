@@ -363,8 +363,20 @@ selected pin registry. In a follow-up trace the first Young relocation
 stage took 1,749,410 quanta and reached source retirement. The retirement
 stage then spent more than 34 million quanta traversing the heap for
 individual source ranges. A cycle-wide incoming-reference proof for the
-selected source set would address that repeated traversal. Full output
-and Young/Old marking overlap are still pending.
+selected source set addresses that repeated traversal. The driver now
+audits heap edges and forwarding entries against all evacuated pages
+before uncommitting any one source. The same trace spent about 1.08
+million driver quanta in the combined root repair, heap repair and
+incoming audit stage. A per-source queue traversal then dominated
+retirement. The driver now proves queue absence from the exact run's
+lease count and authenticated pin registry token when possible, and
+revalidates that proof under the heap lock before unmapping.
+
+The instrumented 192 MiB C executable started Young relocation while
+the Old mark frontier was frozen. With both retirement changes, actual
+C single- and two-worker trials completed Young and Old reclamation and
+passed heap verification after those cycles. Full output and the complete
+multi-worker acceptance matrix are still pending.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
