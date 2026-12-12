@@ -606,15 +606,16 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
     const REPLACEMENT: u32 = 4;
+    const SOURCE: u32 = 5;
     fn probe(g: &mut NativeCodeGenerator, _: u64) {
         let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
         let mut h = H::begin(g);
-        h.alloc(1, 16, A);
-        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
-        h.root(A);
         h.alloc(1, 16, REPLACEMENT);
         h.set_scalar(Src::Raw(REPLACEMENT), 0, MAGIC_B + 1);
         h.root(REPLACEMENT);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.root(A);
         h.value(Src::Root(A));
         h.g.call_label(h.l.weak_new);
         h.keep(B);
@@ -639,6 +640,13 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.g.atomic_load_acquire(R::V0, R::V1);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::Equal, wait);
+        // The reader's output cell is the only strong root left for A.
+        h.pop_root();
+        h.mark_start();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("collections", Counter::Collections);
+        h.report_counter("unmarked", Counter::Unmarked);
         h.report("released", |h| {
             h.value(Src::Raw(B));
             h.g.call_label(h.l.weak_release);
@@ -660,13 +668,19 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.g.bind_text_label(reader);
         h.g.mov_reg_reg(R::V4, R::V5);
         h.g.sub_reg_imm32(R::V4, 2048);
-        h.weak_value(B);
+        h.value(Src::Null);
+        h.keep(C);
+        h.root(C);
+        h.weak_load_into(B, C);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::Equal, fail);
+        h.value(Src::Root(C));
+        h.keep(SOURCE);
         h.g.mov_data_addr(R::V1, ready);
         h.g.mov_imm64(R::V0, 1);
         h.g.atomic_store_release(R::V1, R::V0);
         h.g.bind_text_label(retry);
+        h.g.emit_mutator_poll();
         h.weak_value(B);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::Equal, stale);
@@ -686,6 +700,15 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.weak_value(B);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::NotEqual, fail);
+        h.value(Src::Raw(SOURCE));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Root(C));
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::Equal, fail);
+        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.cmp_reg_imm32(R::V0, MAGIC_B as i32);
+        h.g.jcc_label(Cc::NotEqual, fail);
+        h.pop_root();
         h.g.mov_data_addr(R::V1, ready);
         h.g.mov_imm64(R::V0, 2);
         h.g.atomic_store_release(R::V1, R::V0);
@@ -696,6 +719,8 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
     assert_eq!(output.get("released"), 1);
     assert_eq!(output.get("replacement_handle"), 1_i64 << 32);
     assert_eq!(output.get("reader_state"), 2);
+    assert_eq!(output.get("collections"), 1);
+    assert_eq!(output.get("unmarked"), 0);
 }
 
 #[test]

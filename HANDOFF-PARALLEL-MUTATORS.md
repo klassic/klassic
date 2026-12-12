@@ -91,6 +91,8 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   recycles the weak entry and preserves already published strong roots.
   A second managed mutator also exercises load during release and
   verifies that the stale handle stays invalid after the slot is reused.
+  That mutator's output cell is the only strong root during a real Young
+  relocation, and still holds the original payload after weak slot reuse.
   Linux CI runs the emitted-runtime barrier harness alongside the CLI tests.
 - The uncommit tests exercise idle intervals followed by renewed allocation.
   `young_recommitted_pages` and `old_recommitted_pages` identify the
