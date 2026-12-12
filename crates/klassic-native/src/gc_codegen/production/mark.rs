@@ -675,7 +675,9 @@ fn emit_mark_start<E: PortableAsm>(
     let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
+    let done = a.create_text_label();
     a.bind_text_label(entry);
+    super::epoch_wrap::prepare_mark_tag(a, l, done);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Nothing is open, so the worker is idle and the lock free; if it is
@@ -712,9 +714,6 @@ fn emit_mark_start<E: PortableAsm>(
     {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
-    // The per-page liveness tag restarts after clearing its tables at
-    // the 32-bit wrap, instead of matching old table entries.
-    super::epoch_wrap::mark_tag(a, g);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
@@ -746,5 +745,6 @@ fn emit_mark_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
+    a.bind_text_label(done);
     a.ret();
 }

@@ -233,17 +233,38 @@ fn clear_space_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.pop_reg(R::V6);
 }
 
-/// At a lane start, before `mark_tag` is incremented (V3 = runtime, every
-/// mutator parked, collector lock held; clobbers V0, V1, V2): at the wrap
-/// zero both per-Old-page tables and restart the tag, so the increment
-/// that follows yields 1.
-pub(super) fn mark_tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// At the tag wrap, clear both Old liveness tables before asking
+/// mutators to park. The registry gate excludes other mark starts.
+/// If the previous cut still owns the tables, defer the new mark.
+pub(super) fn prepare_mark_tag<E: PortableAsm>(
+    a: &mut E,
+    l: &super::Labels<E::TextLabel>,
+    defer: E::TextLabel,
+) {
+    let g = &l.geo;
     let done = a.create_text_label();
+    let busy = a.create_text_label();
     let each = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(MARK_TAG));
     a.mov_imm64(R::V2, U32_MAX);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, done);
+    super::worker::lock(a, l);
+    for field in [
+        super::RT_PHASE_OPEN,
+        super::RT_RC_STAGE,
+        super::lane::OLD.active,
+        super::lane::OLD.valid,
+        super::sparse_old::READY,
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, busy);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+    a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, busy);
+    super::mark_help::if_inflight(a, busy);
     debug_assert_eq!(
         g.layout.old_mark_span_ends,
         g.layout.old_mark_pages + g.old_pages * 8
@@ -256,13 +277,17 @@ pub(super) fn mark_tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     );
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(each);
-    // An Old marker may still account a page (helper batch): it CASes.
-    a.atomic_store_release(R::V1, R::V0);
+    a.store_ptr_disp32(R::V1, 0, R::V0);
     a.add_reg_imm32(R::V1, 8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);
     store_rt_imm(a, MARK_TAG, 0);
     bump(a, WRAPS, R::V0);
+    super::worker::unlock(a, l);
+    a.jmp_label(done);
+    a.bind_text_label(busy);
+    super::worker::unlock(a, l);
+    a.jmp_label(defer);
     a.bind_text_label(done);
 }
 

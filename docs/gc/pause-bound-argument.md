@@ -30,8 +30,8 @@ phase's reclamation job before clearing the open-phase flag.
 
 ## Bounds still to establish
 
-- Mark bitmap and Old mark-tag wrap can clear metadata proportional to
-  the heap inside the stop. Scan-frontier wrap clears its table before
+- Mark bitmap wrap can clear metadata proportional to the heap inside the
+  stop. Scan-frontier and Old mark-tag wraps clear their tables before
   requesting the rendezvous. [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs#L133).
 - A Full flip selected by the exact promotion-bound check can still issue
   a heap-sized Old recommit request during the stop. A forced Full flip
