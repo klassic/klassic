@@ -26,6 +26,7 @@ mod alloc;
 mod bounds;
 mod collect;
 mod copy;
+mod director;
 mod enums;
 mod epoch_wrap;
 mod fields;

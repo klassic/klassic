@@ -150,6 +150,11 @@ with `--gc-verify` for an executable's collector summary, and add
    allocations fit the copy budget. High Old occupancy still defers
    promotion, and without a validated cut the occupancy policy supplies
    the threshold. Copy-time checks enforce the actual reserve.
+   Normal worker builds now sample `young_cycle_ewma_ns` from Young or
+   Full flip through relocation close and compute
+   `young_allocation_ewma_bytes_per_ms` from occupied Young bytes per
+   flip interval. The latter includes survivors and excludes page tails.
+   These samples are available for the director's exhaustion prediction.
 3. Improve Old-mark scheduling for back-to-back live bursts. The
    `old_run_promotions.kl.in` test drives Young allocation after each
    previous Old tree becomes unreachable and verifies that the resulting

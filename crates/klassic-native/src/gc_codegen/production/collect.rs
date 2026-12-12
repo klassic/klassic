@@ -85,6 +85,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::threads::close_all_tlabs(a, l);
     super::young_lane::account_post_snapshot(a);
     close_young_footprint(a, l);
+    if !stress && l.worker.is_some() {
+        super::director::open(a);
+    }
     // The idle semispace becomes to-space: recommit what was released.
     super::uncommit::at_young_flip(a, l);
 
@@ -634,6 +637,9 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // allocation quanta, complete before the next flip.
     super::reclaim::open_job(a, l);
     super::pace::retire_open(a, l);
+    if l.worker.is_some() {
+        super::director::close(a);
+    }
     let no_old_only = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V0, R::V0);

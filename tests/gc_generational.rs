@@ -1181,6 +1181,10 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         assert_eq!(run.stdout, expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         assert!(
+            stats["young_cycle_ewma_ns"] > 0 && stats["young_allocation_ewma_bytes_per_ms"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(
             stats["old_only_collections"] > 0,
             "{mutators} mutators: {stats:?}"
         );

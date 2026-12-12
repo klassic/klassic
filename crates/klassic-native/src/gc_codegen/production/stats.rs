@@ -18,6 +18,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
             offset_of!(Runtime, full_promotion_bound),
         ),
         ("young_from_bytes", RT_YOUNG_FROM_BYTES),
+        ("young_cycle_ewma_ns", director::CYCLE_NS),
+        (
+            "young_allocation_ewma_bytes_per_ms",
+            director::ALLOCATION_BYTES_PER_MS,
+        ),
         ("healed", RT_HEALED),
         ("load_recolored", fields::RECOLORED),
         ("slow_loads", fields::SLOW_LOADS),

@@ -531,6 +531,9 @@ pub(super) struct Runtime {
     pub(super) young_cut_age_bytes: [u64; 3],
     pub(super) young_mark_start_bytes: u64,
     pub(super) young_cut_allocated_bytes: u64,
+    pub(super) young_cycle_started_ns: u64,
+    pub(super) young_cycle_ewma_ns: u64,
+    pub(super) young_allocation_ewma_bytes_per_ms: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
     pub(super) nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
