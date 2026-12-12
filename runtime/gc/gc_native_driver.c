@@ -1020,13 +1020,17 @@ static void kgd_step(KgDriver *d){
  * lifetime here. Shutdown closes admission, waits for every peer/attach/detach,
  * then drains busy/cleanup owners and joins the worker before unpublishing and
  * disposing d. The common mutex closes the worker stale-stop decision window. */
-static bool kgd_acquire_for(KgDriver *d,bool graph){
-    KgRuntime *r=d->runtime;kg_lock(r);
+static bool kgd_acquire_locked(KgDriver *d,bool graph){
+    KgRuntime *r=d->runtime;
     /* Only this busy owner can advance phase. Reference transport must not
      * begin graph work in an already active rendezvous; metadata assistance
      * remains available to finish/release that rendezvous first. */
-    if(d->busy||d->stop==2||(graph&&r->native.handshake.active)){kg_unlock(r);return false;}
-    d->busy=1;kgd_adopt(d);kg_unlock(r);kg_owned_driver=d;return true;
+    if(d->busy||d->stop==2||(graph&&r->native.handshake.active))return false;
+    d->busy=1;kgd_adopt(d);kg_owned_driver=d;return true;
+}
+static bool kgd_acquire_for(KgDriver *d,bool graph){
+    KgRuntime *r=d->runtime;kg_lock(r);
+    bool acquired=kgd_acquire_locked(d,graph);kg_unlock(r);return acquired;
 }
 static bool kgd_acquire(KgDriver *d){return kgd_acquire_for(d,false);}
 static void kgd_leave(KgDriver *d){
@@ -1044,7 +1048,8 @@ void kg_driver_step(KgRuntime *r){
     kg_lock(r);bool native=!d->busy&&ctx&&d->state==12&&!kg_current_initializing(r)&&
         atomic_load_explicit(&ctx->state,memory_order_acquire)==GC_RUNNING&&
         !atomic_load_explicit(&ctx->access_epoch,memory_order_acquire)&&
-        !atomic_load_explicit(&ctx->private_producers,memory_order_acquire);kg_unlock(r);
+        !atomic_load_explicit(&ctx->private_producers,memory_order_acquire);
+    bool acquired=!native&&kgd_acquire_locked(d,false);kg_unlock(r);
     if(native){
         kg_enter_native(r);
         while(!kgd_acquire(d)){
@@ -1053,7 +1058,7 @@ void kg_driver_step(KgRuntime *r){
         }
         kgd_step(d);kgd_leave(d);kg_leave_native(r);return;
     }
-    if(kgd_acquire(d)){kgd_step(d);kgd_leave(d);}
+    if(acquired){kgd_step(d);kgd_leave(d);}
 }
 uint64_t kg_driver_cleanup_enter(KgRuntime *r,KgRun *run){
     KgDriver *d=r->driver;if(!d)return 2;
