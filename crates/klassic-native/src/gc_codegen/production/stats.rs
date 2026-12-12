@@ -6,6 +6,8 @@ use super::*;
 pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)> {
     [
         ("collections", RT_COLLECTIONS),
+        ("cycle_events", cycle_log::LEN),
+        ("cycle_events_dropped", cycle_log::DROPPED),
         ("full_collections", RT_FULL_COLLECTIONS),
         (
             "full_old_allocation",

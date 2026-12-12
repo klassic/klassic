@@ -74,8 +74,8 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
 #[allow(dead_code)]
 fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
     let fields = stderr
-        .trim()
-        .strip_prefix(r#"{"collector":"generational","event":"summary","#)
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"{"collector":"generational","event":"summary","#))
         .and_then(|fields| fields.strip_suffix('}'))
         .unwrap_or_else(|| panic!("expected a JSON summary in:\n{stderr}"));
     let mut values = std::collections::HashMap::new();
@@ -94,6 +94,49 @@ fn assert_json_gc_summary(stderr: &str) {
     assert!(json_gc_summary(stderr)["collections"] > 0, "{stderr}");
 }
 
+fn assert_cycle_events(stderr: &str) {
+    let summary = json_gc_summary(stderr);
+    let events = stderr.lines().filter_map(|line| {
+        line.strip_prefix(r#"{"collector":"generational","event":"cycle","version":1,"#)
+            .and_then(|row| row.strip_suffix('}'))
+            .map(|row| {
+                row.split(',')
+                    .map(|field| {
+                        let (name, value) = field.split_once(':').expect("cycle field");
+                        (name, value.parse::<u64>().expect("cycle field value"))
+                    })
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+    });
+    let mut counts = [0; 3];
+    let mut open = None;
+    let mut last_timestamp = 0;
+    let mut seen = 0;
+    for event in events {
+        let id = event[r#""cycle_id""#];
+        let generation = event[r#""generation""#] as usize;
+        let timestamp = event[r#""timestamp_ns""#];
+        assert!(generation < counts.len());
+        assert!(timestamp >= last_timestamp, "{event:?}");
+        last_timestamp = timestamp;
+        match event[r#""phase""#] {
+            0 => {
+                assert!(open.replace((id, generation)).is_none(), "{event:?}");
+                counts[generation] += 1;
+                assert_eq!(id, counts.iter().sum::<u64>());
+            }
+            1 => assert_eq!(open.take(), Some((id, generation))),
+            phase => panic!("unknown cycle phase {phase}"),
+        }
+        seen += 1;
+    }
+    assert_eq!(summary["cycle_events_dropped"], 0);
+    assert_eq!(summary["cycle_events"], seen);
+    assert_eq!(summary["full_collections"], counts[2]);
+    assert_eq!(summary["collections"], counts[0] + counts[2]);
+    assert!(counts[1].abs_diff(summary["old_only_collections"]) <= 1);
+}
+
 #[allow(dead_code)]
 fn assert_pause_samples(stderr: &str) -> u64 {
     let mut events = stderr.lines();
@@ -103,6 +146,9 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut safepoint = 0;
     let mut parks = 0;
     for event in events {
+        if event.starts_with(r#"{"collector":"generational","event":"cycle","#) {
+            continue;
+        }
         if let Some(park) =
             event.strip_prefix(r#"{"collector":"generational","event":"park","mutator_slot":"#)
         {
@@ -251,6 +297,7 @@ fn windows_generational_emits_a_json_summary() {
     assert!(run.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "37");
     assert_pause_samples(&stderr);
+    assert_cycle_events(&stderr);
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1367,6 +1414,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         let expected = b"196608000\n122644\n442368004\nkeep\n1048576000\n167772160\n3342337\n";
         assert_eq!(run.stdout, expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
+        assert_cycle_events(&stderr);
         assert!(
             stats["young_cycle_ewma_ns"] > 0 && stats["young_allocation_ewma_bytes_per_ms"] > 0,
             "{mutators} mutators: {stats:?}"

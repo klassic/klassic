@@ -116,7 +116,7 @@ def main():
             stdout, stderr, wall, user, system = measure([program, *(["worker"] * count)])
             if int(stdout) != expected:
                 raise SystemExit(f"{count} mutators: expected {expected}, got {stdout!r}")
-            stats = json.loads(stderr)
+            stats = json.loads(stderr.splitlines()[0])
             if any(stats[name] for name in ("collections", "old_only_collections", "mark_cycles")):
                 raise SystemExit(f"{count} mutators: unexpected GC work: {stats}")
             print(f"{count} mutators, {each * count} iterations: "

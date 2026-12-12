@@ -42,6 +42,7 @@ fn aarch64_generational_emits_a_json_summary() {
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"37\n");
     assert_pause_samples(&stderr);
+    assert_cycle_events(&stderr);
 }
 
 #[test]

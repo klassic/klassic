@@ -416,6 +416,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
 fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
+    super::cycle_log::record(a, l, false);
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
     // root load barrier covers a cell it has not reached (`roots.rs`).
@@ -657,6 +658,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_some() {
         super::director::close(a);
     }
+    super::cycle_log::record(a, l, true);
     let no_old_only = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V0, R::V0);

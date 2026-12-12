@@ -153,6 +153,7 @@ pub(super) struct Layout {
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
+    pub(super) cycle_events: u64,
     /// The root load barrier's bad-granule table (`root_window.rs`).
     pub(super) root_bad: u64,
     pub(super) total: u64,
@@ -349,6 +350,7 @@ impl Layout {
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
+        cycle_events: 0,
         root_bad: 0,
         total: 0,
     };
@@ -417,10 +419,11 @@ fn layout(g: &HeapGeometry) -> Layout {
     let root_bad = round_up(spill, 4096);
     let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
-    let total = round_up(
+    let cycle_events = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
         4096,
     );
+    let total = cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES;
     Layout {
         pages,
         starts,
@@ -452,6 +455,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         remset_page_moved,
         pause_samples,
         park_samples,
+        cycle_events,
         root_bad,
         total,
     }

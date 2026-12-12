@@ -14,8 +14,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Metadata mapping; the runtime block sits at its start.
     a.mov_imm64(
         R::V7,
-        if l.pause_samples {
+        if l.cycle_events {
             g.layout.total
+        } else if l.pause_samples {
+            g.layout.cycle_events
         } else {
             super::round_up(g.layout.pause_samples, 4096)
         },

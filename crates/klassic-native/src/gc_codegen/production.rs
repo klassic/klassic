@@ -26,6 +26,7 @@ mod alloc;
 mod bounds;
 mod collect;
 mod copy;
+mod cycle_log;
 mod director;
 mod enums;
 mod epoch_wrap;
@@ -81,6 +82,7 @@ mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;
 
+pub(crate) use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
 use offsets::*;
 use runtime::Runtime;
 pub(crate) use stats::{
@@ -331,12 +333,14 @@ pub(crate) struct Labels<T> {
     verify_masks: T,
     pub(crate) park_clock: T,
     pub(crate) park_end: T,
+    pub(crate) seal_cycle_events: T,
     pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
     /// `--gc-epoch-stress`: start the epochs near their wrap points
     /// (`epoch_wrap.rs`).
     pub(crate) epoch_stress: bool,
     pub(crate) pause_samples: bool,
+    pub(crate) cycle_events: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
     /// The heap geometry (`--gc-hard-max`), fixed at build time.
     pub(crate) geo: HeapGeometry,
@@ -468,10 +472,12 @@ impl<T: Copy> Labels<T> {
             verify_masks: create(),
             park_clock: create(),
             park_end: create(),
+            seal_cycle_events: create(),
             summarize_old_mark: create(),
             verify_heap: false,
             epoch_stress: false,
             pause_samples: false,
+            cycle_events: false,
             mutators: None,
             geo: HeapGeometry::default(),
         }
@@ -668,6 +674,7 @@ pub(crate) fn emit<E: PortableAsm>(
     pins::emit(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
+    cycle_log::emit_seal(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     masks::emit_verify(a, l);
     // drain: consumed = published (the journal has no consumer in M-G1).

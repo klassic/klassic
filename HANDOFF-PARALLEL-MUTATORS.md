@@ -214,6 +214,12 @@ with `--gc-verify` for an executable's collector summary, and add
    The Young refill rate instead measures page demand. GC logging reports the
    violation count and latest offending samples. JSON logging also emits
    one aggregate `assumption_violation` event at exit if a bound was exceeded.
+   Direct JSON logs begin with the summary and include buffered
+   `cycle` records at exit. Schema version 1 identifies each relocation
+   by `cycle_id`, reports `timestamp_ns` on the monotonic clock, and uses
+   generation values 0 (Young), 1 (Old-only), and 2 (Full). Phase 0 opens
+   the relocation and phase 1 closes it. The summary reports any records
+   beyond the 8192-entry buffer as `cycle_events_dropped`.
    The director checks the prediction when binding a new mutator page
    in the final eighth of Young. It can open a Young flip before
    exhaustion if the previous phase and the Young trace are ready and

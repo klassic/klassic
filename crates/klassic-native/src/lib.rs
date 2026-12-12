@@ -40620,6 +40620,7 @@ impl NativeCodeGenerator {
         labels.verify_heap = self.gc_verify;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
+        labels.cycle_events = self.gc_log_json;
         labels.geo = self.gc_geometry;
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
@@ -42194,8 +42195,12 @@ impl NativeCodeGenerator {
         };
         let verify = runtime.labels.verify;
         let cell = runtime.data.runtime;
+        let seal = runtime.labels.seal_cycle_events;
         let assumption_event = self.gc_log_json && runtime.labels.geo.has_assumptions();
         self.asm.call_label(verify);
+        if self.gc_log_json {
+            self.asm.call_label(seal);
+        }
         self.asm.call_label(runtime.labels.summarize_old_mark);
         let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
         self.emit_generational_log_fields(
@@ -42240,6 +42245,13 @@ impl NativeCodeGenerator {
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
+        if self.gc_log_json {
+            self.emit_generational_timing_samples(
+                cell,
+                gc_codegen::production::cycle_event_offsets(&self.gc_geometry),
+                gc_codegen::production::CYCLE_EVENT_FIELDS,
+            );
+        }
     }
 
     fn emit_generational_log_fields(
@@ -42275,13 +42287,13 @@ impl NativeCodeGenerator {
         self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
     }
 
-    fn emit_generational_timing_samples(
+    fn emit_generational_timing_samples<const N: usize>(
         &mut self,
         cell: DataLabel,
         (samples, len): (i32, i32),
-        fields: [&[u8]; 2],
+        fields: [&[u8]; N],
     ) {
-        use gc_codegen::production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
+        use gc_codegen::production::PAUSE_SAMPLE_END;
         let fd = self.platform.stderr_fd();
         let next = self.asm.create_text_label();
         let done = self.asm.create_text_label();
@@ -42294,7 +42306,8 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(next);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);
-        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+        for (index, prefix) in fields.into_iter().enumerate() {
+            let offset = (index * 8) as i32;
             let label = self.asm.data_label_with_bytes(prefix);
             self.emit_write_data_raw(fd, label, prefix.len());
             self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);
@@ -42304,7 +42317,7 @@ impl NativeCodeGenerator {
         }
         let suffix = self.asm.data_label_with_bytes(PAUSE_SAMPLE_END);
         self.emit_write_data_raw(fd, suffix, PAUSE_SAMPLE_END.len());
-        self.asm.add_reg_imm32(Reg::R12, PAUSE_SAMPLE_BYTES as i32);
+        self.asm.add_reg_imm32(Reg::R12, (N * 8) as i32);
         self.asm.sub_reg_imm8(Reg::R13, 1);
         self.asm.jmp_label(next);
         self.asm.bind_text_label(done);

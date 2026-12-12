@@ -84,6 +84,7 @@ impl Emitter {
         labels.verify_heap = self.gc_verify;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
+        labels.cycle_events = self.gc_log_json;
         labels.geo = self.gc_geometry;
         if labels.geo.uncommit.is_some() {
             labels.uncommit = Some(production::UncommitLabels::new(|| asm.new_label(), true));
@@ -368,6 +369,10 @@ impl Emitter {
             unreachable!("the runtime cell lives in __bss");
         };
         self.emit_generational_verify();
+        if self.gc_log_json {
+            let seal = self.gen_labels().seal_cycle_events;
+            PortableAsm::call_label(&mut self.asm, seal);
+        }
         let summarize = self.gen_labels().summarize_old_mark;
         PortableAsm::call_label(&mut self.asm, summarize);
         let (start, end) = production::log_delimiters(self.gc_log_json);
@@ -413,6 +418,13 @@ impl Emitter {
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
+        if self.gc_log_json {
+            self.emit_generational_timing_samples(
+                cell,
+                production::cycle_event_offsets(&self.gc_geometry),
+                production::CYCLE_EVENT_FIELDS,
+            );
+        }
     }
 
     fn emit_generational_log_fields(
@@ -452,13 +464,13 @@ impl Emitter {
         self.asm.add_sp_imm(32);
     }
 
-    fn emit_generational_timing_samples(
+    fn emit_generational_timing_samples<const N: usize>(
         &mut self,
         cell: super::DataLabel,
         (samples, len): (i32, i32),
-        fields: [&[u8]; 2],
+        fields: [&[u8]; N],
     ) {
-        use production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
+        use production::PAUSE_SAMPLE_END;
         let fd = super::STDERR_FD;
         let next = self.asm.new_label();
         let done = self.asm.new_label();
@@ -466,19 +478,20 @@ impl Emitter {
         self.asm.push(Reg::X20);
         self.asm.load_data_address(Reg::X19, cell);
         self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
-        self.asm.ldr_imm(Reg::X20, Reg::X19, len as u32);
+        self.asm.mov_imm64(Reg::X1, len as u64);
+        self.asm.add_reg(Reg::X1, Reg::X19, Reg::X1);
+        self.asm.ldr_imm(Reg::X20, Reg::X1, 0);
         self.asm.mov_imm64(Reg::X1, samples as u64);
         self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
         self.asm.bind(next);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
-        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+        for (index, prefix) in fields.into_iter().enumerate() {
             self.asm.emit_write_rodata(fd, prefix);
-            self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
+            self.asm.ldr_imm(Reg::X0, Reg::X19, (index * 8) as u32);
             self.emit_gc_stat_digits();
         }
         self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
-        self.asm
-            .add_reg_imm(Reg::X19, Reg::X19, PAUSE_SAMPLE_BYTES as u32);
+        self.asm.add_reg_imm(Reg::X19, Reg::X19, (N * 8) as u32);
         self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
         self.asm.branch(next, BranchKind::Unconditional);
         self.asm.bind(done);
