@@ -192,8 +192,10 @@ with `--gc-verify` for an executable's collector summary, and add
    checks enforce the actual reserve in either case.
    Normal worker builds now sample `young_cycle_ewma_ns` from Young or
    Full flip through relocation close and compute
-   `young_allocation_ewma_bytes_per_ms` from occupied Young bytes per
-   flip interval. The latter includes survivors and excludes page tails.
+   `young_allocation_ewma_bytes_per_ms` from pages bound at the mutator
+   frontier per flip interval, including unused tails. Worker copies
+   occupy space at the other frontier and reduce the remaining capacity.
+   `young_early_free_bytes` records the free bytes at the last predicted flip.
    The director checks the prediction when binding a new mutator page
    in the final eighth of Young. It can open a Young flip before
    exhaustion if the previous phase and the Young trace are ready and

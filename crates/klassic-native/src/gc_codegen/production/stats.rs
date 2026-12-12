@@ -20,6 +20,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("young_from_bytes", RT_YOUNG_FROM_BYTES),
         ("young_cycle_ewma_ns", director::CYCLE_NS),
         ("young_early_collections", director::EARLY_COLLECTIONS),
+        ("young_early_free_bytes", director::EARLY_FREE_BYTES),
         (
             "young_allocation_ewma_bytes_per_ms",
             director::ALLOCATION_BYTES_PER_MS,
