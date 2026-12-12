@@ -39,6 +39,18 @@ val sum = foldLeft(numbers)(0)((acc, n) => acc + n)
 println(sum)                 // 15
 ```
 
+### Concatenating lists
+
+`concat(xs, ys)` (from `std.list`) joins two lists into one — the
+equivalent of `+` for strings:
+
+```kl
+import std.list.{concat}
+
+println(concat([1, 2, 3], [4, 5, 6]))  // [1, 2, 3, 4, 5, 6]
+println(concat(["a", "b"], ["c"]))     // [a, b, c]
+```
+
 ### Sorting, zipping, grouping
 
 `std.list` ships higher-order helpers, each with a dot-callable
