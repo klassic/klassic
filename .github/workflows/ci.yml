@@ -115,11 +115,6 @@ jobs:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test
 
-      - name: Test emitted native GC barriers
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: cargo test -p klassic-native --lib gc_barrier_harness_tests
-
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

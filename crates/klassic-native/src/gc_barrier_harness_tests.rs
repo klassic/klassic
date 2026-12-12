@@ -21,8 +21,10 @@ use crate::{
     TextLabel, write_executable_for_target,
 };
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where an operand comes from.
 #[derive(Clone, Copy)]
@@ -541,12 +543,27 @@ fn run_built(
     });
     let object = generator.compile(&expr).expect("harness program compiles");
     let bytes = write_executable_for_target(target, object);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir().join(format!("klassic-harness-{}-{nanos}", std::process::id()));
-    std::fs::write(&path, bytes).expect("write harness executable");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    static NEXT_EXECUTABLE: AtomicU64 = AtomicU64::new(0);
+    let path = loop {
+        let sequence = NEXT_EXECUTABLE.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("klassic-harness-{}-{sequence}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&path)
+        {
+            Ok(mut executable) => {
+                executable
+                    .write_all(&bytes)
+                    .expect("write harness executable");
+                break path;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create harness executable: {error}"),
+        }
+    };
     let output = (0..50)
         .find_map(|attempt| match Command::new(&path).output() {
             Ok(output) => Some(output),
