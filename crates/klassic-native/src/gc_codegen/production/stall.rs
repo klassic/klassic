@@ -36,10 +36,10 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    // Closed pages have exact sizes. Each registered mutator can still
-    // contribute at most one open page. Allow for the bootstrap mutator and
-    // the primary worker even when there is no parallel mutator registry.
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_THREAD_HIGH));
+    // Closed pages have exact sizes. An exiting child closes its TLAB
+    // before decrementing LIVE_THREADS, under the same registry gate.
+    // Add one open page each for the main mutator and primary worker.
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_LIVE_THREADS));
     a.add_reg_imm32(R::V1, 2);
     for page in [super::copy::HELPER_PAGE, super::copy::SCANNER_PAGE] {
         let unbound = a.create_text_label();

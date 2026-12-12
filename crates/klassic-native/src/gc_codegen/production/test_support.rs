@@ -400,6 +400,38 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
 }
 
+/// Probe the pre-stall bound with eight historical child slots and four
+/// pages of Old headroom. V0 reports whether a Young flip is possible.
+pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: u64) {
+    let g = &HeapGeometry::default();
+    let fields = [
+        super::RT_THREAD_HIGH,
+        super::RT_LIVE_THREADS,
+        super::RT_OLD_TOP,
+    ];
+    for field in fields {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.push_reg(R::V0);
+    }
+    super::store_rt_imm(a, super::RT_THREAD_HIGH, 9);
+    super::store_rt_imm(a, super::RT_LIVE_THREADS, live_children);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V0, (g.old_capacity - 4 * super::HEAP_PAGE_BYTES) as i32);
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    let fits = a.create_text_label();
+    let done = a.create_text_label();
+    super::stall::unless_full(a, g, fits);
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(done);
+    a.bind_text_label(fits);
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(done);
+    for field in fields.into_iter().rev() {
+        a.pop_reg(R::V1);
+        a.store_ptr_disp32(R::V3, d(field), R::V1);
+    }
+}
+
 /// Arm an Old allocation watermark just beyond the frontier and let the
 /// harness drive the ordinary allocator trigger without a racing worker.
 pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u32) {

@@ -135,3 +135,7 @@ with `--gc-verify` for an executable's collector summary, and add
    On the Linux back-to-back burst, all 11 Full flips were attributed to
    the conservative promotion bound. Relocation can still copy an unmarked
    object, so any future tighter bound needs to account for that path.
+   The pre-stall estimate now excludes retired mutators' TLABs, whose
+   occupied bytes were already counted on close. Before the collection
+   pause, the allocator can trim successive prepared tail extents until
+   the promotion estimate fits or there is no further extent to trim.

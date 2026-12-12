@@ -6,7 +6,7 @@
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
-    emit_old_pressure, emit_scan_budget, emit_unpublished_promotion_probe,
+    emit_old_pressure, emit_promotion_headroom, emit_scan_budget, emit_unpublished_promotion_probe,
 };
 use crate::portable_asm::PortableAsm;
 use crate::{NativeCodeGenerator, Reg};
@@ -18,6 +18,16 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn promotion_headroom_excludes_retired_mutators() {
+    fn probe(g: &mut NativeCodeGenerator, live_children: u64) {
+        let mut h = H::begin(g);
+        h.report("fits", |h| emit_promotion_headroom(h.g, live_children));
+    }
+    assert_eq!(run(probe, 0, false).get("fits"), 1);
+    assert_eq!(run(probe, 8, false).get("fits"), 0);
+}
 
 #[test]
 fn relocation_resumes_inside_a_large_object() {

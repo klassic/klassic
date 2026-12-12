@@ -430,15 +430,20 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 }
 
 /// Make cleared tail bytes available to the promotion reserve before the
-/// stop. Check again after stalling, since a job may have prepared the tail.
+/// stop. A successful trim can expose another cleared extent. Check again
+/// after stalling, since a job may have prepared the tail.
 fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
     let done = a.create_text_label();
+    let retry = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
+    a.bind_text_label(retry);
     super::stall::unless_full(a, g, done);
     a.call_label(l.trim_old_tail);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, retry);
     a.bind_text_label(done);
 }
 
