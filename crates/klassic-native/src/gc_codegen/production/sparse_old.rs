@@ -28,6 +28,7 @@ pub(super) const READY: usize = offset_of!(Runtime, old_candidate_ready);
 pub(super) const LIMIT: usize = offset_of!(Runtime, old_sparse_limit);
 pub(super) const OLD_ONLY: usize = offset_of!(Runtime, old_only_phase);
 pub(super) const OLD_ONLY_COLLECTIONS: usize = offset_of!(Runtime, old_only_collections);
+pub(super) const OLD_ONLY_MUTATORS_MAX: usize = offset_of!(Runtime, old_only_mutators_max);
 pub(super) const RETIRED: usize = offset_of!(Runtime, old_sparse_retired);
 pub(super) const FREE: usize = offset_of!(Runtime, old_sparse_free);
 pub(super) const LEN: usize = offset_of!(Runtime, old_sparse_len);

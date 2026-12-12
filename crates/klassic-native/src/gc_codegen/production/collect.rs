@@ -326,6 +326,19 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
+    if l.timing {
+        // The registry gate is held. LIVE_THREADS counts the children;
+        // the main mutator also has a registered record.
+        let observed = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_LIVE_THREADS));
+        a.add_reg_imm32(R::V0, 1);
+        let offset = d(super::sparse_old::OLD_ONLY_MUTATORS_MAX);
+        a.load_ptr_disp32(R::V1, R::V3, offset);
+        a.cmp_reg_reg(R::V1, R::V0);
+        a.jcc_label(C::AboveOrEqual, observed);
+        a.store_ptr_disp32(R::V3, offset, R::V0);
+        a.bind_text_label(observed);
+    }
     // The sparse page moves before Young can use this snapshot. Its saved
     // starts govern the move, and reclamation will retire the old epoch.
     super::store_rt_imm(a, super::lane::OLD.cut, 0);

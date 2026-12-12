@@ -214,6 +214,7 @@ pub(super) struct Runtime {
     pub(super) old_sparse_limit: u64,
     pub(super) old_only_phase: u64,
     pub(super) old_only_collections: u64,
+    pub(super) old_only_mutators_max: u64,
     pub(super) old_sparse_retired: u64,
     pub(super) old_sparse_free: u64,
     pub(super) old_sparse_cycles: u64,

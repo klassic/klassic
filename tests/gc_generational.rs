@@ -1188,6 +1188,10 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             stats["old_sparse_moved_objects"] > 0,
             "{mutators} mutators: {stats:?}"
         );
+        assert_eq!(
+            stats["old_only_mutators_max"], mutators as u64,
+            "{mutators} mutators: {stats:?}"
+        );
         assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
         assert!(
             stats

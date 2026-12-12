@@ -26,6 +26,7 @@ def verifySparseOld(): Unit = {
   val workers = size(CommandLine#args())
   val each = 27000 / workers
   mutable start = false
+  mutable finish = false
   mutable a = 0
   mutable b = 0
   mutable c = 0
@@ -53,6 +54,8 @@ def verifySparseOld(): Unit = {
       else if (id == 5) { e = bytes }
       else if (id == 6) { f = bytes }
       else { g = bytes }
+      while (!finish) { sleep(1) }
+      ()
     })
     index += 1
   }
@@ -66,5 +69,7 @@ def verifySparseOld(): Unit = {
   }
   println(main + a + b + c + d + e + f + g + length(kept(holder)))
   println(kept(holder))
+  finish = true
+  ()
 }
 verifySparseOld()

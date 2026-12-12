@@ -70,6 +70,9 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   collection and a moved Old object in every run before accepting the
   aggregate counters. The prelude first ages its sparse fixture, then
   splits its allocation burst across the requested mutator count.
+  `old_only_mutators_max` verifies the number of registered mutators at
+  the opening rendezvous. The CPU probe independently checks simultaneous
+  mutator execution.
 - The shared sparse Old prelude ran on Windows x86-64 and Apple Silicon
   at each of 1, 2, and 8 mutators. Every run recorded one Old-only
   collection, two moved Old objects, concurrent Old marking across Young
