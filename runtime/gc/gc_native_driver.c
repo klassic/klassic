@@ -827,10 +827,14 @@ static void kgd_step(KgDriver *d){
         if(d->cleanup_waiters){kg_unlock(r);return;}
         if(n->backing.heap.pressure&&!d->stop){d->requested[0]=1;if(d->young_cycles>=2)d->requested[1]=1;}
         if(!d->requested[0]&&!d->requested[1]){kg_unlock(r);return;}
-        /* A pending Major starts with a Young tracing lane as well. */
-        d->generation=GC_YOUNG;d->serial=++d->next_serial;kgd_begin_locked(d,GC_YOUNG);
+        /* Overlap requested lanes when both are pending. A lone Old
+         * request must see the Young objects left by the preceding
+         * relocation, even when they would die in a new Young mark. */
+        unsigned next=d->requested[GC_YOUNG]?GC_YOUNG:GC_OLD;
+        d->generation=next;d->serial=++d->next_serial;kgd_begin_locked(d,next);
+        if(next==GC_OLD)d->old_frozen=d->old_pin_done=d->old_scan_quanta=0;
         d->state=1;d->root_started=d->heap_started=d->pin_started=0;d->target[0]=d->target[1]=NULL;kg_unlock(r);
-        kg_remembered_begin(r,n->remembered.epoch);return;
+        if(next==GC_YOUNG)kg_remembered_begin(r,n->remembered.epoch);return;
     }
     /* An active Old mark is a suspended snapshot, not a prerequisite drain
      * for a later Young request. No raw cursor from the Old conservative
