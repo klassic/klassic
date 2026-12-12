@@ -343,7 +343,7 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn old_heap_string_uses_scoped_pins_when_writing_a_regular_file() {
+fn heap_strings_use_scoped_pins_when_writing_a_regular_file() {
     let source = write_source(
         "pinned_regular_output",
         r#"
@@ -351,6 +351,7 @@ def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
 val seed = head(CommandLine#args())
 thread(() => {
     println(dbl(seed, 18))
+    println(dbl(seed, 16))
 })
 "#,
     );
@@ -382,14 +383,20 @@ thread(() => {
     assert!(run.status.success(), "{stderr}");
     let mut expected = vec![b'x'; 1 << 18];
     expected.push(b'\n');
+    expected.extend(vec![b'x'; 1 << 16]);
+    expected.push(b'\n');
     assert_eq!(actual, expected);
     let stats = gc_stats(&stderr);
     assert!(stats["old_pins_acquired"] >= 4, "{stats:?}");
     assert_eq!(stats["old_pin_scopes"], 0, "{stats:?}");
+    assert!(stats["young_pins_acquired"] > 0, "{stats:?}");
+    assert_eq!(stats["young_pin_scopes"], 0, "{stats:?}");
     let pipe_stderr = String::from_utf8_lossy(&piped.stderr);
     assert!(piped.status.success(), "{pipe_stderr}");
     assert_eq!(piped.stdout, expected);
-    assert_eq!(gc_stats(&pipe_stderr)["old_pins_acquired"], 0);
+    let pipe_stats = gc_stats(&pipe_stderr);
+    assert_eq!(pipe_stats["old_pins_acquired"], 0);
+    assert_eq!(pipe_stats["young_pins_acquired"], 0);
 }
 
 #[test]

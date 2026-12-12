@@ -1,8 +1,8 @@
-//! Scoped pins for Old objects. The caller retains its registered
+//! Scoped pins for heap objects. The caller retains its registered
 //! RootCell throughout the scope and runs no managed allocation inside
 //! it. The collector leaves the registry gate and managed execution
-//! while it waits for a pin to release before a Full flip.
-use super::{Labels, Runtime, copy, d, load_runtime, reloc_set, stall, worker};
+//! while it waits for a pin to release before flipping its semispace.
+use super::{Labels, Runtime, copy, d, load_runtime, stall, worker};
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
@@ -10,12 +10,15 @@ use std::mem::{offset_of, size_of};
 pub(super) const SCOPES: usize = offset_of!(Runtime, old_pin_scopes);
 pub(super) const WAITS: usize = offset_of!(Runtime, old_pin_waits);
 pub(super) const ACQUIRED: usize = offset_of!(Runtime, old_pins_acquired);
+pub(super) const YOUNG_SCOPES: usize = offset_of!(Runtime, young_pin_scopes);
+pub(super) const YOUNG_ACQUIRED: usize = offset_of!(Runtime, young_pins_acquired);
+pub(super) const YOUNG_WAITS: usize = offset_of!(Runtime, young_pin_waits);
 const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 
 /// Hold the registry gate and have finished the previous relocation.
 /// The conservative bound covers every open Young page, so no other
 /// mutator can make this allocation require a Full flip after the check.
-pub(super) fn wait_before_full<E: PortableAsm>(
+pub(super) fn wait_before_flip<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     retry: E::TextLabel,
@@ -24,12 +27,22 @@ pub(super) fn wait_before_full<E: PortableAsm>(
         return;
     };
     let done = a.create_text_label();
+    let old = a.create_text_label();
+    let wait = a.create_text_label();
+    super::lea_rt(a, R::V1, YOUNG_SCOPES);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, old);
+    copy::bump(a, YOUNG_WAITS, R::V0);
+    a.jmp_label(wait);
+    a.bind_text_label(old);
     super::lea_rt(a, R::V1, SCOPES);
     a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     stall::unless_full(a, &l.geo, done);
     copy::bump(a, WAITS, R::V0);
+    a.bind_text_label(wait);
     // Take this allocation's request with us. Another mutator can
     // start an ordinary Young flip while we wait for our Full flip.
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
@@ -72,7 +85,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E:
     let leave = a.create_text_label();
     let exit = a.create_text_label();
     // V0 = registered source RootCell. Returns the stable payload, or
-    // zero for Young or external values. Keep the source cell live.
+    // zero for external values. Keep the source cell live.
     a.bind_text_label(l.pin_begin);
     for reg in saved {
         a.push_reg(reg);
@@ -83,11 +96,8 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E:
     a.mov_reg_reg(R::V8, R::V0);
     a.mov_reg_reg(R::V1, R::V0);
     super::fields::heap_offset(a, &l.geo, R::V1, R::V2, reject);
-    a.cmp_reg_imm32(R::V2, l.geo.young_end as i32);
-    a.jcc_label(C::Below, reject);
     worker::lock(a, l);
     update(a, l, 1);
-    copy::bump(a, ACQUIRED, R::V0);
     worker::unlock(a, l);
     a.jmp_label(leave);
     a.bind_text_label(reject);
@@ -125,23 +135,41 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E:
 /// tails as well as all intervening pages.
 fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     let page = a.create_text_label();
+    let young = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V2);
     a.sub_reg_imm32(R::V6, HEADER);
     a.load_ptr_disp32(R::V1, R::V8, copy::PAYLOAD);
     copy::footprint(a, R::V7, R::V1);
     a.add_reg_reg(R::V7, R::V6);
     a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));
+    a.cmp_reg_imm32(R::V2, l.geo.young_end as i32);
+    a.jcc_label(C::Below, young);
+    a.sub_reg_imm32(R::V6, l.geo.young_end as i32);
+    a.sub_reg_imm32(R::V7, l.geo.young_end as i32);
+    super::lea_rt(a, R::V9, l.geo.layout.old_pin_counts as usize);
+    super::lea_rt(a, R::V10, SCOPES);
+    if delta > 0 {
+        copy::bump(a, ACQUIRED, R::V0);
+    }
+    a.jmp_label(page);
+    a.bind_text_label(young);
+    super::lea_rt(a, R::V9, l.geo.layout.young_pin_counts as usize);
+    super::lea_rt(a, R::V10, YOUNG_SCOPES);
+    if delta > 0 {
+        copy::bump(a, YOUNG_ACQUIRED, R::V0);
+    }
     a.bind_text_label(page);
     a.mov_reg_reg(R::V1, R::V6);
-    reloc_set::pin_count_address(a, &l.geo, R::V1);
+    a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(R::V1, 3);
+    a.add_reg_reg(R::V1, R::V9);
     a.load_ptr_disp32(R::V0, R::V1, 0);
     a.add_reg_imm32(R::V0, delta);
     a.atomic_store_release(R::V1, R::V0);
     a.add_reg_imm32(R::V6, HEAP_PAGE_BYTES as i32);
     a.cmp_reg_reg(R::V6, R::V7);
     a.jcc_label(C::Below, page);
-    super::lea_rt(a, R::V1, SCOPES);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.load_ptr_disp32(R::V0, R::V10, 0);
     a.add_reg_imm32(R::V0, delta);
-    a.atomic_store_release(R::V1, R::V0);
+    a.atomic_store_release(R::V10, R::V0);
 }

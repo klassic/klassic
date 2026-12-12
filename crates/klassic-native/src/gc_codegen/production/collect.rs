@@ -69,7 +69,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     };
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
-    super::pins::wait_before_full(a, l, retry);
+    super::pins::wait_before_flip(a, l, retry);
+    if l.mutators.is_some() && l.worker.is_some() {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::pins::YOUNG_SCOPES));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);

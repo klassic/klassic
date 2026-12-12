@@ -17,7 +17,7 @@ pub(super) const EARLY_COLLECTIONS: usize = offset_of!(Runtime, young_early_coll
 /// Do not turn a speculative flip into a stall or a Full flip.
 pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
-    for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
+    for flag in [RT_PHASE_OPEN, RT_RC_STAGE, super::pins::YOUNG_SCOPES] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);

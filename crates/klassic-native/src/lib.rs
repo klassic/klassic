@@ -41877,7 +41877,7 @@ impl NativeCodeGenerator {
     }
 
     /// Keep the string rooted across blocking writes. Regular
-    /// files can use an Old pin; other writes use the stack buffer.
+    /// files can pin the string; other writes use the stack buffer.
     fn emit_parallel_heap_write(
         &mut self,
         entry: TextLabel,

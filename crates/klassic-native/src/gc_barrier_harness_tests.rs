@@ -520,11 +520,15 @@ fn run_epoch_stressed(
 }
 
 fn run_with_mutators(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+    run_with_mutators_arg(body, 0)
+}
+
+fn run_with_mutators_arg(body: fn(&mut NativeCodeGenerator, u64), arg: u64) -> Observed {
     // This expression selects managed thread hooks. The probe supplies the
     // executable body, including the actual spawn.
     observe(run_built(
         body,
-        0,
+        arg,
         true,
         false,
         false,

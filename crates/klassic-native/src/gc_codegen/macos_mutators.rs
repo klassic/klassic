@@ -141,8 +141,8 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     ret(a, &CALLER[1..]);
 }
 
-/// Pin Old strings for individual writes to regular files. The stack
-/// buffer remains the path for other descriptors and Young strings.
+/// Pin strings for individual writes to regular files. Other
+/// descriptors use the stack buffer.
 fn emit_pinned_regular_heap_write(
     a: &mut Assembler,
     t: Mutators,
