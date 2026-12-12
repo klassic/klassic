@@ -301,7 +301,8 @@ fn gc_windows_worker_launch_layout() {
 #[test]
 fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
     use crate::gc_codegen::production::test_support::{
-        emit_collection, emit_weak_chunk_boundary, harness_labels,
+        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_weak_chunk_boundary, harness_labels,
     };
     use crate::{GcTestProgram, NativeTarget, NativeTargetContext, SourceFile};
 
@@ -365,6 +366,11 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
         g.asm.mov_imm64(Reg::Rcx, payload);
         g.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
+        emit_object_identity(g);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.push_reg(Reg::Rax);
+        g.asm.mov_reg_reg(Reg::Rax, Reg::R14);
         g.asm.push_reg(Reg::Rax);
         g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
         g.asm.call_label(l.root_adopt);
@@ -383,8 +389,39 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.call_label(l.root_load);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.push_reg(Reg::Rax);
+        emit_object_identity(g);
+        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 16);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.pop_reg(Reg::Rax);
         g.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
         g.asm.cmp_reg_imm32(Reg::Rax, payload as i32);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        emit_settle(g, &l);
+        for _ in 0..4 {
+            g.asm.call_label(hooks.enter_gate);
+            emit_collection(g, &l);
+            g.asm.call_label(hooks.leave_gate);
+            emit_settle(g, &l);
+        }
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.call_label(l.root_load);
+        g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
+        emit_is_old(g);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.call_label(hooks.enter_gate);
+        emit_full_collection(g, &l);
+        g.asm.call_label(hooks.leave_gate);
+        emit_settle(g, &l);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.call_label(l.root_load);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
+        g.asm.jcc_label(Condition::Equal, failed);
+        emit_object_identity(g);
+        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 8);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.call_label(detach);
         g.emit_win_shim_align_stack(32);

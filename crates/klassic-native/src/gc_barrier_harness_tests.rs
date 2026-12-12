@@ -356,14 +356,7 @@ impl<'a> H<'a> {
 
     /// Small allocations until the relocation phase has finished.
     pub(super) fn settle(&mut self) {
-        let top = self.g.create_text_label();
-        self.g.bind_text_label(top);
-        self.g.mov_imm64(R::V7, 16);
-        self.g.mov_imm64(R::V6, 1);
-        self.g.call_label(self.l.alloc);
-        self.counter(Counter::PhaseOpen);
-        self.g.test_reg_reg(R::V0, R::V0);
-        self.g.jcc_label(C::NotEqual, top);
+        crate::gc_codegen::production::test_support::emit_settle(self.g, &self.l);
     }
 
     /// Repeat `body` `times` times (the count lives in a frame slot).

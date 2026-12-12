@@ -405,6 +405,18 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
     a.call_label(l.collect);
 }
 
+/// Drive an open relocation to completion through ordinary allocation assists.
+pub(crate) fn emit_settle<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    let again = a.create_text_label();
+    a.bind_text_label(again);
+    a.mov_imm64(R::V7, 16);
+    a.mov_imm64(R::V6, 1);
+    a.call_label(l.alloc);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, again);
+}
+
 /// V0 is the source RootCell. Return the first handle in the second chunk.
 pub(crate) fn emit_weak_chunk_boundary<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     let next = a.create_text_label();

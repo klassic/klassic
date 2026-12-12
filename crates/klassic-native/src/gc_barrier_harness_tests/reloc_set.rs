@@ -4,7 +4,7 @@ use super::{H, Src};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_old_pin_count, emit_scan_budget,
+    Counter, emit_collection, emit_object_identity, emit_old_pin_count, emit_scan_budget,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -38,6 +38,10 @@ fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
         h.alloc(2, 16, FIRST_SOURCE + i);
         h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
         h.root(FIRST_SOURCE + i);
+        h.report(&format!("young_id{i}"), |h| {
+            h.value(Src::Root(FIRST_SOURCE + i));
+            emit_object_identity(h.g);
+        });
         h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER + i);
         h.root(FIRST_FILLER + i);
     }
@@ -56,6 +60,10 @@ fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
     for i in 0..SOURCES {
         h.report(&format!("before{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i)
+        });
+        h.report(&format!("old_id{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i);
+            emit_object_identity(h.g);
         });
     }
     if pin_timing == 1 {
@@ -85,6 +93,10 @@ fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
         h.report(&format!("after{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i)
         });
+        h.report(&format!("moved_id{i}"), |h| {
+            h.load_barriered(Src::Root(HOLDER), i);
+            emit_object_identity(h.g);
+        });
         h.report(&format!("value{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
@@ -112,6 +124,10 @@ fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
     for i in 0..SOURCES {
         h.report(&format!("replacement{i}"), |h| {
             h.value(Src::Root(FIRST_REPLACEMENT + i))
+        });
+        h.report(&format!("replacement_id{i}"), |h| {
+            h.value(Src::Root(FIRST_REPLACEMENT + i));
+            emit_object_identity(h.g);
         });
     }
     collect(&mut h);
@@ -147,6 +163,15 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
         let page = |i: u32| holder - HEADER as i64 + ((2 + i as u64) * PAGE) as i64;
         assert_ne!(output.get("candidate"), 0, "{text}");
         for i in 0..SOURCES {
+            let identity = output.get(&format!("young_id{i}"));
+            assert!(identity > 0, "{text}");
+            assert_eq!(output.get(&format!("old_id{i}")), identity, "{text}");
+            assert_eq!(output.get(&format!("moved_id{i}")), identity, "{text}");
+            assert_ne!(
+                output.get(&format!("replacement_id{i}")),
+                identity,
+                "{text}"
+            );
             assert_eq!(output.get(&format!("before{i}")), page(i) + HEADER as i64);
             assert_ne!(
                 output.get(&format!("before{i}")),

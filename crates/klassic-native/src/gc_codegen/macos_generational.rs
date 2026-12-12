@@ -913,7 +913,10 @@ impl PortableAsm for FlagAsm<'_> {
 #[test]
 fn native_pthread_attaches_relocates_a_root_and_detaches() {
     use super::gc_macos;
-    use production::test_support::{emit_collection, emit_weak_chunk_boundary, harness_labels};
+    use production::test_support::{
+        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_weak_chunk_boundary, harness_labels,
+    };
 
     let mut emitter = Emitter {
         box_mutable_captures: true,
@@ -964,6 +967,11 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.branch(labels.alloc, BranchKind::Link);
     a.mov_imm64(Reg::X1, 1234);
     a.str_imm(Reg::X1, Reg::X0, 0);
+    a.mov_reg(Reg::X1, Reg::X0);
+    emit_object_identity(&mut FlagAsm(a));
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.push(Reg::X0);
+    a.mov_reg(Reg::X0, Reg::X1);
     // Keep the original address as an opaque value for the move check.
     a.push(Reg::X0);
     a.push(Reg::X0);
@@ -990,11 +998,48 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.ldr_imm(Reg::X1, Reg::X1, 0);
     a.cmp_reg(Reg::X0, Reg::X1);
     a.branch(failed, BranchKind::Conditional(Cond::Eq));
+    a.mov_reg(Reg::X2, Reg::X0);
+    emit_object_identity(&mut FlagAsm(a));
+    a.add_reg_sp_imm(Reg::X1, 32);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.mov_reg(Reg::X0, Reg::X2);
     a.ldr_imm(Reg::X0, Reg::X0, 0);
     a.cmp_imm(Reg::X0, 1234);
     a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    emit_settle(&mut FlagAsm(a), &labels);
+    for _ in 0..4 {
+        a.branch(threads.hooks.enter_gate, BranchKind::Link);
+        emit_collection(&mut FlagAsm(a), &labels);
+        a.branch(threads.hooks.leave_gate, BranchKind::Link);
+        emit_settle(&mut FlagAsm(a), &labels);
+    }
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.str_imm(Reg::X0, Reg::X1, 0);
+    emit_is_old(&mut FlagAsm(a));
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.branch(threads.hooks.enter_gate, BranchKind::Link);
+    emit_full_collection(&mut FlagAsm(a), &labels);
+    a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    emit_settle(&mut FlagAsm(a), &labels);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Eq));
+    emit_object_identity(&mut FlagAsm(a));
+    a.add_reg_sp_imm(Reg::X1, 32);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
     a.branch(threads.detach, BranchKind::Link);
-    a.add_sp_imm(32);
+    a.add_sp_imm(48);
     a.pop(Reg::X28);
     a.pop_frame_record();
     a.mov_imm64(Reg::X0, 0);
