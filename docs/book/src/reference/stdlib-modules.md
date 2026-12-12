@@ -526,8 +526,27 @@ enum Json {
   case JBool(b: Bool)
   case JNum(n: Int)
   case JStr(s: String)
-  case JArr(items: List<Json>)
-  case JObj(entries: List<JsonMember>)
+  case JArr(items: JsonValues)
+  case JObj(entries: JsonMembers)
+}
+```
+
+`JArr` and `JObj` carry their children as the internal cons-cell types
+`JsonValues` and `JsonMembers` rather than plain `List<Json>` /
+`List<JsonMember>`. This is intentional: a list of heap-allocated JSON
+values cannot be represented uniformly across all native targets.
+Use the helper functions `jsonValues` and `jsonMembers` to convert to
+ordinary lists when you need list operations:
+
+```klassic
+import std.json.{parse, jsonValues, jsonMembers}
+
+parse("[1, 2, 3]") match {
+  case Ok(j) => j match {
+    case JArr(items) => jsonValues(items)   // [JNum(1), JNum(2), JNum(3)]
+    case _           => []
+  }
+  case Err(_) => []
 }
 ```
 
@@ -576,7 +595,7 @@ the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
 `std.math`, `std.option`, `std.result`, `std.time`, and the rest run
 in `klassic build` output just like in the evaluator. The one current
-exception is `std.json`, whose `List<Json>` payload fields the native
-enum lowering does not support yet — importing it in a native build
-keeps the source-located "not yet available in native builds"
-diagnostic and runs fine under the evaluator.
+exception is `std.json`, whose `JsonValues` / `JsonMembers` recursive
+enum fields the native enum lowering does not support yet — importing
+it in a native build keeps the source-located "not yet available in
+native builds" diagnostic and runs fine under the evaluator.

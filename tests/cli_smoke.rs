@@ -25801,6 +25801,37 @@ fn evaluator_parses_and_stringifies_json() {
     );
 }
 
+/// jsonValues / jsonMembers convert the internal JsonValues / JsonMembers
+/// cons-cell types to ordinary List<Json> / List<JsonMember>.
+#[test]
+fn evaluator_json_values_and_members_converters() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.json.{parse, jsonValues, jsonMembers, stringify}\n\
+             val arr = parse(\"[10, 20, 30]\") match {\n\
+               case Ok(j) => j match { case JArr(xs) => jsonValues(xs); case _ => [] }\n\
+               case Err(_) => []\n\
+             }\n\
+             println(size(arr))\n\
+             println(stringify(head(arr)))\n\
+             val obj = parse(\"{\\\"a\\\": 1, \\\"b\\\": 2}\") match {\n\
+               case Ok(j) => j match { case JObj(ms) => jsonMembers(ms); case _ => [] }\n\
+               case Err(_) => []\n\
+             }\n\
+             println(size(obj))",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "jsonValues/jsonMembers should work\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n10\n2\n()\n");
+}
+
 /// Stdlib v0.2 ships ADT-based Option / Result modules. Both expose
 /// pattern matching via `match` so callers stay decoupled from the
 /// underlying representation.
