@@ -1,5 +1,60 @@
 # Generational GC latency report
 
+## Hosted cross-platform overlap workload, 2026-12-13 JST
+
+The [GitHub Actions run](https://github.com/klassic/klassic/actions/runs/49041889846)
+built commit `3ab2a832` and ran the five-mutator direct workload once per
+platform at the default 192 MiB hard limit. The collector completed
+2,930, 2,896, and 2,911 Young collections on Linux, Windows, and macOS,
+respectively. Each trial verified the output and reported zero unmarked
+copies and zero dropped stop or park samples. Stop percentiles omit the
+first 200 stops. The linked run retains the raw logs and reports.
+
+| Runner | Logical CPUs | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux x86-64 | 4 | 70,674 | 0.320 | 6.180 | 23.877 | 113.540 |
+| Windows x86-64 | 4 | 29,882 | 0.200 | 5.500 | 18.000 | 37.400 |
+| macOS arm64 | 3 | 39,915 | 0.167 | 12.083 | 40.000 | 1,025.166 |
+
+| Runner | Safepoint p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Largest mutator park p99.9 (us) | Park samples in that slot |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux x86-64 | 37.475 | 87.074 | 163.711 | 2,980.332 | 2,590.966 | 671 |
+| Windows x86-64 | 0.200 | 79.800 | 102.200 | 11,160.900 | 11,182.200 | 884 |
+| macOS arm64 | 0.209 | 126.875 | 1,944.500 | 12,716.000 | 7,219.292 | 4,095 |
+
+All three hosted stopped p99.9 values are below 1 ms. The macOS
+safepoint p99.9 and the highest per-mutator park p99.9 on each runner
+exceeded 1 ms. These trials cover one hosted workload with five mutators.
+The dedicated-host matrix, throughput versus the legacy collector,
+collector CPU, and resident bytes remain pending.
+
+## Direct Linux mutator-count sweep, 2026-12-13 JST
+
+The WSL2 development host used a debug build of the compiler at
+`d29a5211`, which has the same compiler and runtime code as `3ab2a832`.
+Each cell used a 192 MiB hard limit, a 16 MiB soft limit, a retained
+511-node tree, and 100 recursive frames per mutator. The parallel cells
+start managed workers together and split the 500,000 allocation-loop
+iterations evenly among them. Every trial checked the program output and
+recorded zero unmarked copies and zero dropped samples. Eight warmup
+stops per trial are excluded.
+
+| Mutators | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Safepoint p99.9 (us) | Largest mutator park p99.9 (us) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 28 | 10,057 | 0.740 | 3.830 | 17.730 | 40.179 | 0 | n/a |
+| 2 | 30 | 10,200 | 0.750 | 5.339 | 28.210 | 55.689 | 50.900 | 99.329 |
+| 8 | 29 | 10,150 | 1.130 | 9.120 | 31.070 | 70.640 | 79.199 | 358.387 |
+
+Both parallel cells recorded zero Young collections during Old marking.
+The raw logs are in `~/.cache/klassic-parallel-pause-sweep.9tURXQ` on
+the development WSL host. Reproduce the three cells with:
+
+```sh
+cargo build
+python3 docs/gc/repro/pause-bound-sweep.py --klassic target/debug/klassic \
+  --output /tmp/klassic-parallel-sweep --cell control --cell mutators-2 --cell mutators-8
+```
+
 ## Direct Linux pause-bound sweep, 2026-12-13 JST
 
 Measured the release compiler at commit `99a0d28b` on the development
@@ -40,9 +95,7 @@ The deep-stack cell had a 2.50x higher maximum. The sweep does not
 establish flat tails within run-to-run noise. The 2 GiB setting is the
 configured heap limit, and the program does not keep 2 GiB resident.
 The single-mutator runs recorded zero safepoint wait and no mutator
-parks. Parallel stop behavior, dedicated-host results, throughput,
-collector CPU, resident bytes, and the cross-platform matrix remain
-to be measured.
+parks. The mutator-count sweep above measures parallel stops separately.
 
 Reproduce with a release compiler and an empty output directory. The
 script preserves the generated sources, raw JSON Lines and summaries.

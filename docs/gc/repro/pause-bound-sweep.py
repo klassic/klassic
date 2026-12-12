@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the three independent direct-GC pause sweeps from completion-plan Step 8b."""
+"""Run independent direct-GC sweeps for heap, live set, stack, and mutators."""
 
 import argparse
 import json
@@ -8,14 +8,16 @@ import subprocess
 import sys
 
 MIB = 1024 * 1024
-# (hard max in MiB, retained tree depth, stack depth).
+# (hard max in MiB, retained tree depth, stack depth, mutators).
 # The 192 MiB, 8, 100 case is the shared control.
 CELLS = [
-    ("control", 192, 8, 100),
-    ("heap-32m", 32, 8, 100),
-    ("heap-2g", 2048, 8, 100),
-    ("live-large", 192, 17, 100),
-    ("stack-5000", 192, 8, 5000),
+    ("control", 192, 8, 100, 1),
+    ("heap-32m", 32, 8, 100, 1),
+    ("heap-2g", 2048, 8, 100, 1),
+    ("live-large", 192, 17, 100, 1),
+    ("stack-5000", 192, 8, 5000, 1),
+    ("mutators-2", 192, 8, 100, 2),
+    ("mutators-8", 192, 8, 100, 8),
 ]
 
 SOURCE = """enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }
@@ -37,22 +39,44 @@ def deep(n: Int, tag: String): Int = if (n <= 0) churn(ROUNDS) else {
   below + length(mine)
 }
 val kept = build(LIVE_DEPTH)
-println(deep(STACK_DEPTH, "t"))
-println(total(kept))
 """
 
 
+def workload(rounds, live, stack, mutators):
+    source = SOURCE.replace("ROUNDS", str(rounds))
+    source = source.replace("LIVE_DEPTH", str(live))
+    call = f'deep({stack}, "t")'
+    if mutators == 1:
+        return source + f"println({call})\nprintln(total(kept))\n"
+
+    results = [f"result{i}" for i in range(1, mutators)]
+    lines = ["mutable start = false"]
+    lines.extend(f"mutable {result} = 0" for result in results)
+    for result in results:
+        lines.append(
+            f"thread(() => {{ {result} = -1; while (!start) {{ sleep(1) }}; "
+            f"{result} = {call} }})"
+        )
+    waiting = " || ".join(f"{result} == 0" for result in results)
+    running = " || ".join(f"{result} < 0" for result in results)
+    lines.extend([
+        f"while ({waiting}) {{ sleep(1) }}",
+        "start = true",
+        f"val main = {call}",
+        f"while ({running}) {{ sleep(1) }}",
+        f"println(main + {' + '.join(results)})",
+        "println(total(kept))",
+    ])
+    return source + "\n".join(lines) + "\n"
+
+
 def run_cell(args, cell):
-    name, heap, live, stack = cell
+    name, heap, live, stack, mutators = cell
     directory = args.output / name
     directory.mkdir()
     source = directory / "workload.kl"
-    source.write_text(
-        SOURCE.replace("ROUNDS", str(args.rounds))
-        .replace("LIVE_DEPTH", str(live))
-        .replace("STACK_DEPTH", str(stack)),
-        encoding="ascii",
-    )
+    rounds = args.rounds // mutators
+    source.write_text(workload(rounds, live, stack, mutators), encoding="ascii")
     binary = directory / "workload"
     subprocess.run(
         [
@@ -69,7 +93,7 @@ def run_cell(args, cell):
         ],
         check=True,
     )
-    expected = f"{30 * args.rounds + 2 * stack}\n{1 << live}\n".encode("ascii")
+    expected = f"{mutators * (30 * rounds + 2 * stack)}\n{1 << live}\n".encode("ascii")
     samples = 0
     logs = []
     for trial in range(args.max_runs):
@@ -103,7 +127,10 @@ def run_cell(args, cell):
     if not result.stdout:
         raise RuntimeError(result.stderr)
     report = json.loads(result.stdout)
-    report.update(heap_mib=heap, tree_depth=live, stack_depth=stack, trials=len(logs))
+    report.update(
+        heap_mib=heap, tree_depth=live, stack_depth=stack,
+        mutators=mutators, rounds=rounds * mutators, trials=len(logs),
+    )
     (directory / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="ascii")
     print(name, json.dumps(report), flush=True)
     return result.returncode == 0
@@ -122,7 +149,10 @@ def main():
     if min(args.rounds, args.max_runs, args.min_samples) < 1 or args.warmup_samples < 0:
         parser.error("run, round and sample counts must be positive and warmup nonnegative")
     args.output.mkdir(exist_ok=True, parents=True)
-    results = [run_cell(args, cell) for cell in CELLS if not args.cell or cell[0] in args.cell]
+    cells = [cell for cell in CELLS if not args.cell or cell[0] in args.cell]
+    if args.rounds < max(cell[4] for cell in cells):
+        parser.error("rounds must be at least the largest selected mutator count")
+    results = [run_cell(args, cell) for cell in cells]
     return 0 if all(results) else 1
 
 
