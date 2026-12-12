@@ -418,6 +418,21 @@ canonical backends with the to-space heap-limit diagnostic. The observed
 failure is a process abort during relocation, and does not establish the
 successful-allocation boundary for that workload.
 
+Mutator run admission now checks pressure and reserves the run under the
+same heap lock, with the owner already in BlockedNative. The check before
+mapping run control still protects its metadata budget. A failed relocation
+reservation emits its requested page count and the committed, pending, and
+metadata totals. At 16 MiB, the live-allocation workload requested nine
+more pages with 15 MiB already committed and none pending.
+
+A 192 MiB build from the admission investigation completed both LLVM
+one- and two-worker runs with the expected output. The same intermediate
+build timed out with eight C workers after 16 completed cycles. The
+earlier 192 MiB C trial using a 96 MiB soft limit completed 18 cycles,
+including Young during Old marking, and timed out at 320 seconds.
+The final admission build retains the Native ownership invariant covered
+by the delayed-uncommit race test.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
