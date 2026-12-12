@@ -141,7 +141,9 @@ const fn round_up(value: u64, align: u64) -> u64 {
     value.div_ceil(align) * align
 }
 
-const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
+// Long hosted traces can record more than 200,000 stops in one run.
+// This buffer is mapped only when pause sampling is enabled.
+const PAUSE_SAMPLE_CAPACITY: u64 = 524_288;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
