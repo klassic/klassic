@@ -480,6 +480,7 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
     a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
+    super::handles::snapshot(a, snap_field, rec_field, cell_field);
 }
 
 /// V2 = the next snapshotted cell of the cursor, without consuming it, or
@@ -495,6 +496,7 @@ pub(super) fn peek<E: PortableAsm>(
     let have = a.create_text_label();
     let next_record = a.create_text_label();
     let found = a.create_text_label();
+    super::handles::peek(a, snap_field, rec_field, cell_field, found);
     a.bind_text_label(entry);
     a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));

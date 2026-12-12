@@ -297,7 +297,7 @@ fn pop_all<E: PortableAsm>(a: &mut E, regs: &[R]) {
 
 // Handle lookup must hold the same lock as release through its last access
 // to the entry. Neither lock operation polls. Clobbers V1 and V2.
-fn lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.mutators.is_some() {
         let retry = a.create_text_label();
         a.push_reg(R::V0);
@@ -312,7 +312,7 @@ fn lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn unlock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.mutators.is_some() {
         super::lea_rt(a, R::V1, super::RT_WEAK_WRITE_LOCK);
         a.mov_imm64(R::V2, 0);

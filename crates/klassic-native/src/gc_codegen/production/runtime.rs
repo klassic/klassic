@@ -152,6 +152,9 @@ pub(super) struct Runtime {
     /// Weak handle high-water mark, number cleared, and the one-based free
     /// list head (`weak.rs`). The table is at the end of the block.
     pub(super) weak_len: u64,
+    pub(super) strong_len: u64,
+    pub(super) strong_free: u64,
+    pub(super) strong_snapshot_end: [u64; 3],
     pub(super) weak_cleared: u64,
     pub(super) weak_free: u64,
     pub(super) weak_sweep_cursor: u64,
@@ -585,6 +588,7 @@ pub(super) struct Runtime {
     /// The weak table, last: it is large and a program without weak
     /// handles never touches it.
     pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
+    pub(super) strong: [RootCell; handles::CAPACITY],
     /// Delayed uncommit and the committed heap size (`uncommit.rs`). After
     /// the weak table, so every earlier field keeps its offset.
     pub(super) uncommit: uncommit::State,

@@ -21,6 +21,78 @@ const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
 
 #[test]
+fn a_strong_handle_keeps_its_referent_across_relocation() {
+    const HANDLE: u32 = 5;
+    const REUSED: u32 = 6;
+    const CURRENT: u32 = 7;
+
+    fn get(h: &mut H<'_>, handle: u32) {
+        h.value(Src::Raw(B));
+        use crate::portable_asm::Reg as R;
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(handle));
+        h.g.call_label(h.g.gc_gen.as_ref().unwrap().labels.strong_load_into);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let labels = &g.gc_gen.as_ref().unwrap().labels;
+        let (new, release) = (labels.strong_new, labels.strong_release);
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Raw(A));
+        h.g.call_label(new);
+        h.keep(HANDLE);
+        h.pop_root();
+
+        h.young_mark_start();
+        h.drain_young();
+        h.report_counter("marked", Counter::YoungMarked);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.value(Src::Null);
+        h.keep(B);
+        h.root(B);
+        h.report("loaded", |h| get(h, HANDLE));
+        h.report("relocated", |h| h.value(Src::Root(B)));
+        h.report("original", |h| h.value(Src::Raw(A_RAW)));
+        h.report("payload", |h| h.load(Src::Root(B), 1));
+        h.report("released", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(release);
+        });
+        h.value(Src::Raw(B));
+        h.g.call_label(new);
+        h.keep(REUSED);
+        h.value(Src::Null);
+        h.set_root(B);
+        h.report("stale", |h| get(h, HANDLE));
+        h.report("reused", |h| get(h, REUSED));
+        h.value(Src::Root(B));
+        h.keep(CURRENT);
+        h.value(Src::Null);
+        h.set_root(B);
+        h.young_mark_start();
+        h.report("released_during_mark", |h| {
+            h.value(Src::Raw(REUSED));
+            h.g.call_label(release);
+        });
+        h.drain_young();
+        h.report("retained_by_satb", |h| h.marked(Src::Raw(CURRENT)));
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("marked"), 1);
+    assert_eq!(output.get("loaded"), 1);
+    assert_ne!(output.get("relocated"), output.get("original"));
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+    assert_eq!(output.get("released"), 1);
+    assert_eq!(output.get("stale"), 0);
+    assert_eq!(output.get("reused"), 1);
+    assert_eq!(output.get("released_during_mark"), 1);
+    assert_eq!(output.get("retained_by_satb"), 1);
+}
+
+#[test]
 fn native_wait_completion_can_close_relocation_without_allocating() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 

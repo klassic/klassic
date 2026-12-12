@@ -137,8 +137,13 @@ with `--gc-verify` for an executable's collector summary, and add
    concurrent traces. Verify the corresponding default builds natively
    on Windows and Apple Silicon.
 2. Continue the G01-G15 audit. The direct collector still uses a fixed
-   Young/Old partition. Adaptive generation sizing, native handles and
-   pins, and dedicated-host performance qualification remain open.
+   Young/Old partition. Adaptive generation sizing, native scoped pins
+   and foreign thread attach/detach, and dedicated-host performance
+   qualification remain open. The registered-mutator strong handle
+   leaves now create from a RootCell, load into an empty RootCell,
+   and release with SATB publication. The shared table is scanned by
+   the same budgeted cursors as mutator roots. It grows within reserved
+   storage for 4096 entries and rejects stale handle generations.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2

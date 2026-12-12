@@ -31,6 +31,7 @@ mod enums;
 mod epoch_wrap;
 mod fields;
 mod geometry;
+mod handles;
 mod identity;
 mod lane;
 mod mark;
@@ -283,6 +284,9 @@ pub(crate) struct Labels<T> {
     /// `weak_release`: V0 = handle -> V0 = whether it was retired.
     /// Each preserves every other register.
     pub weak_new: T,
+    pub strong_new: T,
+    pub strong_load_into: T,
+    pub strong_release: T,
     pub weak_load_into: T,
     pub weak_alive: T,
     pub weak_release: T,
@@ -428,6 +432,9 @@ impl<T: Copy> Labels<T> {
             flush_satb_locked: create(),
             deep_equal: backend.deep_equal,
             weak_new: create(),
+            strong_new: create(),
+            strong_load_into: create(),
+            strong_release: create(),
             weak_load_into: create(),
             weak_alive: create(),
             weak_release: create(),
@@ -643,6 +650,7 @@ pub(crate) fn emit<E: PortableAsm>(
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
+    handles::emit(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
