@@ -484,18 +484,21 @@ static uint64_t kg_run_capacity(uint64_t pages,uint64_t first_bytes){
     return capacity;
 }
 /* Bring allocation pressure forward to leave both payload and metadata
- * available to the collector. Coalesce refillers while the cycle runs. */
+ * available to the collector. Coalesce refillers while the cycle runs.
+ * A run reservation returns in Native with the heap lock held, so OS
+ * preparation sees the exact budget used for admission. */
 static uint64_t kg_pressure_rearm(uint64_t used,uint64_t soft,uint64_t limit){
     if(used<soft)return soft;
     if(used>=limit)return limit;
     return used+(limit-used)/8;
 }
-static void kg_mutator_run_pressure(KgRuntime *r,uint64_t pages){
+static void kg_lock_run_admission(KgRuntime *r,uint64_t pages){
     HeapPool *heap=&r->native.backing.heap;
     for(;;){
+        if(pages)kg_enter_native(r);
         kg_lock(r);
         if(r->allocation_pressure_pending){
-            kg_unlock(r);kg_enter_native(r);
+            kg_unlock(r);if(!pages)kg_enter_native(r);
             for(;;){
                 kg_lock(r);bool pending=r->allocation_pressure_pending;kg_unlock(r);
                 if(!pending)break;
@@ -510,28 +513,31 @@ static void kg_mutator_run_pressure(KgRuntime *r,uint64_t pages){
         if(!r->heap_pressure_at||payload<payload_soft)r->heap_pressure_at=payload_soft;
         uint64_t bytes=pages*GC_HEAP_PAGE_BYTES;
         bool metadata_pressure=metadata>=r->metadata_pressure_at;
-        bool payload_pressure=payload>=r->heap_pressure_at||
-            (payload&&bytes>=r->heap_pressure_at-payload);
-        if(!metadata_pressure&&!payload_pressure){kg_unlock(r);return;}
+        bool payload_pressure=pages&&(payload>=r->heap_pressure_at||
+            (payload&&bytes>=r->heap_pressure_at-payload));
+        if(!metadata_pressure&&!payload_pressure)return;
         r->allocation_pressure_pending=true;kg_unlock(r);
 
+        if(pages)kg_leave_native(r);
         kg_driver_pressure(r,metadata_pressure?KG_PRESSURE_METADATA:KG_PRESSURE_SOFT_HEAP);
+        if(pages)kg_enter_native(r);
 
         kg_lock(r);
         /* A retained live set can exceed a soft watermark. Allow progress
          * up to the next watermark, still within the pool's hard limits. */
         r->metadata_pressure_at=kg_pressure_rearm(heap->metadata_committed+heap->metadata_pending,metadata_soft,heap->metadata_max);
         r->heap_pressure_at=kg_pressure_rearm(heap->committed+heap->pending,payload_soft,limit);
-        r->allocation_pressure_pending=false;kg_notify(r);kg_unlock(r);return;
+        r->allocation_pressure_pending=false;kg_notify(r);return;
     }
 }
 KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation){
-    kg_mutator_run_pressure(r,pages);
+    /* A control mapping itself consumes part of the metadata budget. */
+    kg_lock_run_admission(r,0);kg_unlock(r);
     MetadataCharge receipt={0};KgRun *run=kg_control_map(r,sizeof(*run),&receipt);
     run->control=receipt;receipt=(MetadataCharge){0};
     uint64_t capacity=kg_run_capacity(pages,first_bytes);
     for(unsigned attempts=0;;attempts++){
-        kg_enter_native(r);kg_lock(r);
+        kg_lock_run_admission(r,pages);
         uint64_t s=gc_native_allocation_reserve_generation_locked(&run->native,&r->native,pages,capacity,generation,&r->os.metadata);kg_unlock(r);
         if(s==GC_POOL_OK){
             kg_prepare_run_native_retry(r,run,kg_context(r));

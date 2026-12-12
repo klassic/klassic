@@ -278,6 +278,16 @@ static KgRun *kgd_target(KgDriver *d,uint64_t total,unsigned gen){
     KgRuntime *r=d->runtime;uint64_t status,pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;
     kgd_native(d,true);KgRun *run=kg_try_reserve_run_native(r,pages,total,gen,&d->actor,&status);
     if(!run){
+        if(r->flags&KG_LOG_JSON){
+            kg_lock(r);HeapPool *heap=&r->native.backing.heap;
+            uint64_t committed=heap->committed,pending=heap->pending;
+            uint64_t metadata=heap->metadata_committed+heap->metadata_pending;
+            kg_unlock(r);
+            fprintf(stderr,"{\"collector\":\"generational\",\"event\":\"relocation_admission_failed\","
+                "\"generation\":%u,\"pages\":%llu,\"committed\":%llu,\"pending\":%llu,\"metadata\":%llu,\"status\":%llu}\n",
+                gen,(unsigned long long)pages,(unsigned long long)committed,(unsigned long long)pending,
+                (unsigned long long)metadata,(unsigned long long)status);
+        }
         if(status==GC_POOL_METADATA_LIMIT)kg_fail("relocation metadata budget exhausted",status);
         kg_fail("relocation to-space exhausted",status);
     }
