@@ -1,0 +1,39 @@
+enum Tree { case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+
+def total(tree: Tree): Int = tree match {
+  case Leaf(value) => value
+  case Branch(left, right) => total(left) + total(right)
+}
+
+def build(depth: Int, seed: Int): Tree =
+  if (depth <= 0) Leaf(seed)
+  else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
+
+def churn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val chunk = input + input
+    bytes += length(chunk)
+    i += 1
+  }
+  bytes
+}
+
+def round(input: String, seed: Int): Int = {
+  val held = build(17, seed)
+  val bytes = churn(input, 2000)
+  bytes + total(held)
+}
+
+mutable input = "x"
+mutable exponent = 0
+while (exponent < 14) { input = input + input; exponent += 1 }
+mutable seed = 0
+mutable acc = 0
+while (seed < 12) {
+  acc += round(input, seed)
+  churn(input, 1000)
+  seed += 1
+}
+println(acc)

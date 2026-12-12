@@ -1,7 +1,7 @@
-# Claude Code handoff: Generational ZGC (2026-12-08 JST)
+# Claude Code handoff for Generational ZGC
 
-Start from `main` after the merge of `gc/generational-pause-latency`.
-The runtime described here is commit `56ecc2796cd4870c544f13f6671fd421ed87b88b`.
+The December 13 baseline on `main` is `09231da0`. The follow-up
+acceptance work is on `gc/generational-pause-latency`.
 Read [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md), the
 [capability contract](klassic-generational-zgc-instructions.md), and the
 [G01-G15 status](docs/gc/g01-g15-status.md). Use the current source and CI
@@ -30,7 +30,8 @@ paths. Shared mutable captures are GC-managed boxes. Linux parks at
 safepoints on a futex, and Apple Silicon uses a pthread condition variable.
 
 The primary worker and helper can relocate Young referents and indexed
-Old referents. Old can move a sparse page while Young TLABs stay active.
+Old referents. Old can move up to 16 sparse pages in a phase while Young
+TLABs stay active.
 Young relocation remaps the Young work of an active Old trace. The
 helper can keep scanning Old and publish cross-generation discoveries;
 phase close waits for its outstanding batch. After two Young flips in
@@ -40,9 +41,10 @@ marking retains its queue order. Stress-only flips skip that assist.
 
 `production/mark_bits.rs` tags each bitmap word with its semispace's epoch.
 A Young flip advances the destination epoch and retains the source and
-Old marks. After weak processing, a swept mark can restart in one
-rendezvous. The current worker graph trace still shares a SATB snapshot.
-An independent Young mark start, termination, and weak cut are open.
+Old marks. Young and Old now have separate logical SATB lanes. Young
+captures its own root and remembered-slot cut, and Old scans the Young
+boundary for Old referents. See `production/young_lane.rs` and
+`production/lane.rs` for the shared worker and cut state.
 
 ## Reproduce and verify
 
@@ -87,22 +89,15 @@ with `--gc-verify` for an executable's collector summary, and add
 
 ## Next implementation
 
-1. Add a separate Young mark lane with its own bitmap, work queue, root
-   snapshot, and remembered-slot scan before relocation. Keep Old's
-   Young visitation metadata alive during that lane. Walk bounded root
-   and field batches, preserve overwritten Young references through
-   SATB, and publish a complete Young cut only after draining producers
-   and in-flight work. Reuse the canonical C driver's phase and test
-   contracts in `runtime/gc/gc_native_driver.c` and
-   `runtime/gc/klassic_gen_old_young_test.c` as references.
-2. Validate the new lane on a generated Linux executable with Young
-   reachability from Old slots, shared overwrites, promotion, and weak
-   lookups during an active Old trace. Keep the live-Young overlap
-   fixture in `tests/gc_generational/old_mark_with_live_young.kl` to
-   exercise an actual relocation backlog.
-3. Continue the contract audit in G01-G15. In particular, the direct
-   backend still needs dynamic mark-good colors, broader Old relocation
-   sets, bounded Mach-O shadow-root processing, direct heap bounds and
-   delayed uncommit, native handles and pins, and the full runtime
-   acceptance matrix. The hosted results give a repeatable baseline for
-   continuing the performance work.
+1. Complete the runtime acceptance matrix. Keep the Linux 1/2/8 fixture
+   and extend coverage of weak lookups and controlled OOM under active
+   concurrent traces. Verify the corresponding default builds natively
+   on Windows and Apple Silicon.
+2. Continue the G01-G15 audit. The direct collector still uses a fixed
+   Young/Old partition. Adaptive generation sizing, native handles and
+   pins, and dedicated-host performance qualification remain open.
+3. Improve Old-mark scheduling for back-to-back live bursts. The
+   `old_run_promotions.kl.in` test drives Young allocation after each
+   previous Old tree becomes unreachable and verifies that the resulting
+   runs take promotions. The original `latency-stall-burst.kl` remains
+   the workload for measuring the policy on back-to-back bursts.

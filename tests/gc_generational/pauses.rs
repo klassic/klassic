@@ -337,12 +337,10 @@ fn initializing_stores_into_young_objects_skip_the_slow_path() {
 
 #[test]
 fn dead_old_runs_take_promotions_that_would_have_forced_full_collections() {
-    // Each round of the stall burst promotes a tree that dies in the next
-    // round. The mark job after a standalone Old mark turns the dead tree's
-    // pages into runs (`old_runs.rs`), and a Young flip whose promotions
-    // no longer fit above the Old frontier takes them in a run's window
-    // instead of flipping Old (`old_window.rs`).
-    let source = include_str!("../../docs/gc/repro/latency-stall-burst.kl");
+    // Return from the function that owns each tree, then drive Young
+    // collection before allocating its replacement. An Old mark started
+    // while the tree is rooted can retain it through that mark.
+    let source = include_str!("old_run_promotions.kl.in");
     let expected = include_str!("../../docs/gc/repro/latency-stall-burst.expected");
     let (stdout, stats) = run_logged(
         "dead_runs",
