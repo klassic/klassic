@@ -66,6 +66,10 @@ pub(super) const MARKED: usize = offset_of!(Runtime, young_marked);
 /// concurrent marking (`mark_end_check`), in all and for the coming flip.
 pub(super) const RETURNS: usize = offset_of!(Runtime, young_mark_returns);
 const RETURNS_NOW: usize = offset_of!(Runtime, young_mark_returns_now);
+/// Footprint of the Young objects the lane marked or saw allocated black.
+pub(super) const LIVE_BYTES: usize = offset_of!(Runtime, young_live_bytes);
+/// Young flips that `bound_by_live` kept from becoming full collections.
+pub(super) const FULL_AVERTED: usize = offset_of!(Runtime, young_live_full_averted);
 /// Returns to concurrent marking one flip may make before it abandons.
 const MAX_RETURNS: i32 = 2;
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
@@ -137,6 +141,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         YOUNG.done,
         YOUNG.valid,
         cursor,
+        LIVE_BYTES,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
@@ -223,6 +228,46 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jmp_label(done);
     a.bind_text_label(abandon);
     abandon_active(a);
+    a.bind_text_label(done);
+}
+
+/// After `at_flip`, in the flip's stop: lower `bytes`, the footprint of
+/// from-space, to the marked bytes when the cut is valid. The relocation
+/// copies marked Young objects only (`unmarked_copied` verifies it), so no
+/// more than this is promoted. Without a valid cut `bytes` stays.
+/// Clobbers `scratch`.
+pub(super) fn bound_by_live<E: PortableAsm>(a: &mut E, bytes: R, scratch: R) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(scratch, R::V3, d(YOUNG.valid));
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(scratch, R::V3, d(LIVE_BYTES));
+    a.cmp_reg_reg(scratch, bytes);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.mov_reg_reg(bytes, scratch);
+    a.bind_text_label(done);
+}
+
+/// Before the flip's stop: `bytes` += the marked bytes if the lane has
+/// drained, else `bytes` = `otherwise`. The caller passes the room of every
+/// open allocation page, which is all the mutators can still allocate, and
+/// the flip decides again on the final count. `done` is read with acquire
+/// before the count. Clobbers `scratch`.
+pub(super) fn drained_live<E: PortableAsm>(a: &mut E, bytes: R, scratch: R, otherwise: u64) {
+    let unknown = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(scratch, R::V3, d(YOUNG.active));
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::Equal, unknown);
+    super::lea_rt(a, scratch, YOUNG.done);
+    a.atomic_load_acquire(scratch, scratch);
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::Equal, unknown);
+    a.load_ptr_disp32(scratch, R::V3, d(LIVE_BYTES));
+    a.add_reg_reg(bytes, scratch);
+    a.jmp_label(done);
+    a.bind_text_label(unknown);
+    a.mov_imm64(bytes, otherwise);
     a.bind_text_label(done);
 }
 

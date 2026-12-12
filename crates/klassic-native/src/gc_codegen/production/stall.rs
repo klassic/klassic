@@ -51,6 +51,13 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
         a.bind_text_label(unbound);
     }
     a.shl_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
+    // A drained Young lane bounds the promotions by what it marked, plus
+    // what the open pages can still take.
+    a.push_reg(R::V1);
+    super::young_lane::drained_live(a, R::V1, R::V2, g.young_semi_bytes);
+    a.pop_reg(R::V2);
+    a.push_reg(R::V1);
+    a.mov_reg_reg(R::V1, R::V2);
     let scanners = (0..super::scanner::MAX).map(super::copy::scanner_closed_bytes);
     for field in [
         super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
@@ -68,6 +75,12 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     a.jcc_label(C::Below, sized);
     a.mov_imm64(R::V1, g.young_semi_bytes);
     a.bind_text_label(sized);
+    let bounded = a.create_text_label();
+    a.pop_reg(R::V2);
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::AboveOrEqual, bounded);
+    a.mov_reg_reg(R::V1, R::V2);
+    a.bind_text_label(bounded);
     a.add_reg_reg(R::V0, R::V1);
     // As the flip decides: against the capacity, not the reserve.
     a.cmp_reg_imm32(R::V0, super::imm(g.old_capacity));

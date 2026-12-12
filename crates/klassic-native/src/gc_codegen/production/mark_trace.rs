@@ -144,7 +144,27 @@ pub(super) fn remap_pending<E: PortableAsm>(
 /// V9 and `addr`.
 pub(super) fn set_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, addr: R, bit: R) {
     super::mark_bits::set(a, g, off, addr, bit);
+    account_young_mark(a, g, off, bit);
     account_old_mark(a, g, off, addr, bit);
+}
+
+/// The first mark of a Young object adds its footprint to the lane's live
+/// bytes (`young_lane::LIVE_BYTES`). Every Young mark, by the trace or by a
+/// black allocation, comes through here, and the bitmap CAS picks one
+/// winner, so an object counts once. Preserves V0 and `bit`; clobbers V8
+/// and V9.
+fn account_young_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, bit: R) {
+    let done = a.create_text_label();
+    a.cmp_reg_imm32(off, g.young_end as i32 + HEADER);
+    a.jcc_label(C::AboveOrEqual, done);
+    a.test_reg_reg(R::V0, bit);
+    a.jcc_label(C::NotEqual, done);
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, off);
+    a.load_ptr_disp32(R::V8, R::V8, PAYLOAD);
+    footprint(a, R::V8, R::V8);
+    a.add_shared_word(R::V3, d(super::young_lane::LIVE_BYTES), R::V8, R::V9);
+    a.bind_text_label(done);
 }
 
 /// The first mark of an Old object charges its footprint to the page that

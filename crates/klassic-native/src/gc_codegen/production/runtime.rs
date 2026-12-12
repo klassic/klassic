@@ -543,6 +543,16 @@ pub(super) struct Runtime {
     /// Claims completed while a sparse Old move rides a Young flip.
     pub(super) page_help_sparse_pages: u64,
     pub(super) young_mark_returns_now: u64,
+    /// Young flips that the live bound kept from becoming full collections.
+    pub(super) young_live_full_averted: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_young_live: [u64; 8],
+    /// Footprint of the Young objects marked since the Young lane started.
+    /// Mutators (black allocation) and tracers add atomically; the start
+    /// stop clears it.
+    pub(super) young_live_bytes: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_young_live: [u64; 8],
     /// The primary worker's next lane when both have work (collector lock).
     pub(super) mark_lane_turn: u64,
     /// Nonzero while either lane still scans its root snapshot: the inline

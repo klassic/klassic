@@ -158,9 +158,10 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.worker.is_some() {
         super::mark::adopt_cut(a, &super::lane::OLD);
     }
-    // Flip Old too if it cannot absorb the footprint of every occupied
-    // source block in Young. Closing pages accounts their used bytes, so
-    // page-tail slack need not be reserved for promotion.
+    // Flip Old too if it cannot absorb what this flip may promote: the
+    // marked bytes of a valid Young cut, else the footprint of every
+    // occupied source block in Young. Closing pages accounts their used
+    // bytes, so page-tail slack need not be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
     // A large allocation that did not fit Old asks for one outright.
@@ -177,11 +178,20 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
+    a.mov_reg_reg(R::V7, R::V2);
+    super::young_lane::bound_by_live(a, R::V2, R::V6);
     a.add_reg_reg(R::V2, R::V0);
     // Promotions are reserved against the accounted capacity; the
     // relocation reserve beyond it is left to evacuation copies.
+    let over = a.create_text_label();
     a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.jcc_label(C::AboveOrEqual, over);
+    a.add_reg_reg(R::V7, R::V0);
+    a.cmp_reg_imm32(R::V7, imm(g.old_capacity));
     a.jcc_label(C::Below, young_only);
+    super::copy::bump(a, super::young_lane::FULL_AVERTED, R::V0);
+    a.jmp_label(young_only);
+    a.bind_text_label(over);
     // A dead Old run can take the promotions the frontier cannot: open
     // its window now, so the phase is certain to have it. A page of its
     // room is left for a copy that does not fit its tail.

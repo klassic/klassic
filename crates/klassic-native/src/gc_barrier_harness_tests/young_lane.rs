@@ -100,6 +100,36 @@ fn young_lane_marks_through_remembered_slots() {
     assert_eq!(output.get("z_magic"), MAGIC as i64, "{text}");
 }
 
+/// The live bytes that bound a flip's promotions count each marked Young
+/// object once: Y and Z by the trace (Z is reached twice) and B, allocated
+/// black. D is unreachable and the Old holder A is not Young.
+#[test]
+fn young_live_bytes_count_each_marked_object_once() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, HEAP_PAGE_BYTES, A);
+        h.alloc(2, 16, Y);
+        h.alloc(2, 16, Z);
+        h.alloc(2, 16, D);
+        h.store(Src::Raw(Y), 0, Src::Raw(Z), true);
+        h.store(Src::Raw(A), 0, Src::Raw(Y), true);
+        h.store(Src::Raw(A), 1, Src::Raw(Z), true);
+        h.root(A);
+        h.young_mark_start();
+        h.report_counter("at_start", Counter::YoungLiveBytes);
+        h.alloc(2, 16, B);
+        h.report_counter("after_black", Counter::YoungLiveBytes);
+        h.drain_young();
+        h.report_counter("after_trace", Counter::YoungLiveBytes);
+    }
+    let output = run(probe, 0, false);
+    let text = output.text();
+    let object = (std::mem::size_of::<crate::gc_abi::ObjectHeader>() + 16) as i64;
+    assert_eq!(output.get("at_start"), 0, "{text}");
+    assert_eq!(output.get("after_black"), object, "{text}");
+    assert_eq!(output.get("after_trace"), 3 * object, "{text}");
+}
+
 /// The Old lane traces A (Old) -> P (Old) while the Young lane traces the
 /// Young object Y that A holds. Neither lane marks the other generation or
 /// touches the other's stacks or counters. The flip validates the Young

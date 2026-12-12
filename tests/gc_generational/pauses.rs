@@ -346,6 +346,61 @@ fn initializing_stores_into_young_objects_skip_the_slow_path() {
 }
 
 #[test]
+fn dead_young_garbage_does_not_force_full_collections() {
+    // The held tree takes about 8 MiB of an 11.6 MiB Old half, so a whole
+    // Young semispace (4 MiB) does not fit beside it. Nearly all of Young is
+    // dead strings, though: the completed Young mark bounds what a flip can
+    // promote (`young_lane::bound_by_live`), and Old need not flip too.
+    const ROUNDS: u64 = 150_000;
+    for mutators in [1u64, 2] {
+        let thread = if mutators == 2 {
+            format!("thread(() => {{ other = churn(input, {ROUNDS}) }})\n")
+        } else {
+            "other = churn(input, 150000)\n".to_string()
+        };
+        let source = format!(
+            "enum Tree {{ case Leaf(value: Int); case Branch(left: Tree, right: Tree) }}\n\
+             def total(t: Tree): Int = t match {{ case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }}\n\
+             def build(d: Int, s: Int): Tree = if (d <= 0) Leaf(s) else Branch(build(d - 1, s + 1), build(d - 1, s + 2))\n\
+             def churn(input: String, rounds: Int): Int = {{\n\
+               mutable i = 0\n\
+               mutable acc = 0\n\
+               while (i < rounds) {{ acc += length(input + input); i += 1 }}\n\
+               acc\n\
+             }}\n\
+             mutable seed = \"x\"\n\
+             mutable n = 0\n\
+             while (n < 10) {{ seed = seed + seed; n += 1 }}\n\
+             val input = seed\n\
+             val held = build(15, 0)\n\
+             mutable other = 0\n\
+             {thread}\
+             val mine = churn(input, {ROUNDS})\n\
+             while (other == 0) {{ sleep(1) }}\n\
+             println(mine + other)\n\
+             println(total(held))\n"
+        );
+        let (stdout, stats) = run_logged(
+            "dead_young",
+            &[
+                "--gc=generational",
+                "--gc-log",
+                "--gc-verify",
+                "--gc-hard-max=33554432",
+            ],
+            &source,
+        );
+        assert_eq!(stdout, format!("{}\n737280\n", 2 * ROUNDS * 2048));
+        assert_eq!(stats["unmarked_copied"], 0, "{mutators}: {stats:?}");
+        assert!(stats["collections"] > 100, "{mutators}: {stats:?}");
+        assert!(
+            stats["full_collections"] * 10 <= stats["collections"],
+            "{mutators}: {stats:?}"
+        );
+    }
+}
+
+#[test]
 fn dead_old_runs_take_promotions_that_would_have_forced_full_collections() {
     // Each round of the stall burst promotes a tree that dies in the next
     // round. The mark job after a standalone Old mark turns the dead tree's
