@@ -50,6 +50,38 @@ fn native_wait_completion_can_close_relocation_without_allocating() {
 }
 
 #[test]
+fn worker_finishes_relocation_while_the_mutator_is_blocked() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_A);
+        h.root(A);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(threads.block);
+        let closed = h.g.create_text_label();
+        h.repeat(100_000, |h| {
+            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+            h.g.test_reg_reg(R::V0, R::V0);
+            h.g.jcc_label(Cc::Equal, closed);
+            h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
+            h.g.asm.syscall();
+        });
+        h.g.bind_text_label(closed);
+        h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+        h.g.push_reg(R::V0);
+        h.g.call_label(threads.unblock);
+        h.report("blocked_phase_open", |h| h.g.pop_reg(R::V0));
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("blocked_phase_open"), 0);
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+}
+
+#[test]
 fn promotion_headroom_excludes_retired_mutators() {
     fn probe(g: &mut NativeCodeGenerator, live_children: u64) {
         let mut h = H::begin(g);

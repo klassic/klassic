@@ -542,28 +542,52 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 
     a.bind_text_label(l.finish);
+    let finish_checks = a.create_text_label();
+    let finish_scan = a.create_text_label();
+    let finish_skip = a.create_text_label();
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(finish_checks);
+    a.bind_text_label(l.worker_finish);
+    // A blocked mutator flushed its buffers before clearing its running
+    // word. The collector thread has no mutator TLS to flush.
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(finish_checks);
+    a.push_reg(R::V0);
     let bounded = l.mutators.is_some();
     let resume = (bounded || l.worker.is_some()).then(|| a.create_text_label());
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, closed);
+    a.jcc_label(C::Equal, finish_skip);
     if l.worker.is_some() {
         // The helper may still hold encoded field words from Young
         // from-space. It needs the lock to publish them into the mark
         // queues. Keep the phase open and let the next pass remap them.
         a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.helper_inflight));
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, closed);
+        a.jcc_label(C::NotEqual, finish_skip);
         // A page the second worker claimed may still be scanning.
-        super::page_help::if_inflight(a, closed);
+        super::page_help::if_inflight(a, finish_skip);
         // Every Old buffer is closed, so its chunk is scanned whole.
-        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), closed);
+        super::old_lab::if_open(a, &l.geo, l.discard_payload.is_some(), finish_skip);
         // The Old lane's boundary walk may still read from-space. Keep the
         // phase open and hand the walk back to the worker until it is
         // complete (`old_boundary.rs`).
-        super::old_boundary::if_pending(a, resume.expect("a worker build resumes"));
+        let boundary_pending = a.create_text_label();
+        let boundary_done = a.create_text_label();
+        super::old_boundary::if_pending(a, boundary_pending);
+        a.jmp_label(boundary_done);
+        a.bind_text_label(boundary_pending);
+        a.pop_reg(R::V0);
+        a.jmp_label(resume.expect("a worker build resumes"));
+        a.bind_text_label(boundary_done);
     }
+    a.pop_reg(R::V0);
+    a.push_reg(R::V0);
+    let flushed = a.create_text_label();
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, flushed);
     a.call_label(l.flush_satb_locked);
+    a.bind_text_label(flushed);
     // Other mutators may have published copies since the worker's last
     // complete pass. Give the closing pass a budget and reopen concurrent
     // scanning if it needs more work.
@@ -575,7 +599,20 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::NotEqual, scan);
     super::scan::rewind_chain_a(a);
     a.bind_text_label(scan);
+    a.pop_reg(R::V0);
+    if let Some(worker) = &l.worker {
+        let mutator_scan = a.create_text_label();
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, mutator_scan);
+        a.call_label(worker.wcheney);
+        a.push_reg(R::V0);
+        super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
+        a.pop_reg(R::V0);
+        a.jmp_label(finish_scan);
+        a.bind_text_label(mutator_scan);
+    }
     a.call_label(l.cheney);
+    a.bind_text_label(finish_scan);
     if let Some(resume) = resume {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, resume);
@@ -653,6 +690,9 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // the mutators, which reread their masks when released.
     super::masks::publish(a);
     a.bind_text_label(closed);
+    a.ret();
+    a.bind_text_label(finish_skip);
+    a.pop_reg(R::V0);
     a.ret();
     if let Some(resume) = resume {
         a.bind_text_label(resume);

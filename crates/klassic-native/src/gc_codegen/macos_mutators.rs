@@ -24,6 +24,7 @@ pub(super) struct Mutators {
 
 impl Mutators {
     pub(super) fn new(a: &mut Assembler) -> Self {
+        let start = a.new_label();
         Self {
             spawn: a.new_label(),
             join: a.new_label(),
@@ -41,7 +42,8 @@ impl Mutators {
                 enter_gate: a.new_label(),
                 leave_gate: a.new_label(),
                 stop: a.new_label(),
-                start: a.new_label(),
+                start,
+                start_from_worker: start,
                 poll: a.new_label(),
             },
         }
@@ -289,6 +291,9 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.bind(arm);
     a.mov_imm64(Reg::X0, 1);
     publish(a, Reg::X28, o.running, Reg::X0);
+    // Pair with the collector's fence between publishing its pause
+    // request and reading the running words.
+    a.atomic_fence();
     PortableAsm::atomic_load_acquire(a, P::V0, P::V2);
     a.branch(running, BranchKind::CompareZero(Reg::X0));
     a.mov_imm64(Reg::X0, 0);

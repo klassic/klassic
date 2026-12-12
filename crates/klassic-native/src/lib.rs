@@ -40618,6 +40618,7 @@ impl NativeCodeGenerator {
                 leave_gate: self.asm.create_text_label(),
                 stop: self.asm.create_text_label(),
                 start: self.asm.create_text_label(),
+                start_from_worker: self.asm.create_text_label(),
                 poll: self.asm.create_text_label(),
             });
         }
@@ -41148,6 +41149,17 @@ impl NativeCodeGenerator {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, resumed);
+            let wake = self.asm.create_text_label();
+            self.asm.jmp_label(wake);
+
+            // The main mutator may be the only waiter when the worker
+            // owns the pause. The live count only tracks its children.
+            self.asm.bind_text_label(h.start_from_worker);
+            self.asm.push_reg(Reg::Rax);
+            self.asm.mov_imm64(Reg::Rax, 0);
+            self.asm
+                .store_ptr_disp32(Reg::Rbx, o.pause_requested, Reg::Rax);
+            self.asm.bind_text_label(wake);
             let args = [Reg::Rcx, Reg::Rdx, Reg::Rsi, Reg::Rdi, Reg::R10, Reg::R11];
             for reg in args {
                 self.asm.push_reg(reg);

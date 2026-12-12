@@ -254,6 +254,7 @@ pub(crate) struct Labels<T> {
     forward: T,
     cheney: T,
     finish: T,
+    worker_finish: T,
     quantum: T,
     pub(crate) finish_ready: T,
     /// Heap-field load: V0 = reference bits -> V0 = payload address.
@@ -362,6 +363,7 @@ pub(crate) struct MutatorHooks<T> {
     pub(crate) leave_gate: T,
     pub(crate) stop: T,
     pub(crate) start: T,
+    pub(crate) start_from_worker: T,
     pub(crate) poll: T,
 }
 
@@ -413,6 +415,7 @@ impl<T: Copy> Labels<T> {
             forward: create(),
             cheney: create(),
             finish: create(),
+            worker_finish: create(),
             quantum: create(),
             finish_ready: create(),
             field_load: create(),
