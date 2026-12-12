@@ -29,7 +29,7 @@ failed=0
 run_case() {
   local label="$1"
   shift
-  if ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 +    "${runner[@]}" "$@" >"$tmp/result.log" 2>&1; then
+  if ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "${runner[@]}" "$@" >"$tmp/result.log" 2>&1; then
     cat "$tmp/result.log"
     echo "PASS $label"
     passed=$((passed + 1))
