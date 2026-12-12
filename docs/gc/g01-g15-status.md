@@ -322,6 +322,15 @@ test exceeded its overrun allowance under parallel test load, with
 102 overruns in 4,887 assists. Run on its own, it passed with a
 71,189 ns maximum assist and zero overruns in 2,268 live-burst assists.
 
+The first three-OS hosted performance dispatch rejected its input logs:
+the 32,768-entry stop sample buffer overflowed on all three runners.
+The captured stop totals were 219,298 on Linux x86-64, 78,569 on Windows
+x86-64, and 45,725 on macOS arm64. The optional buffer now holds 524,288
+stops. The same reporter passed locally under WSL2 with all 167,081 stops
+and 131,283 park samples recorded. Its stopped p99.9 was 10.4 us and the
+maximum was 60.2 us. The hosted rerun and dedicated-host qualification
+are tracked separately.
+
 ## Canonical executable acceptance
 
 Run [the canonical matrix checker](repro/canonical-mutator-acceptance.py)
