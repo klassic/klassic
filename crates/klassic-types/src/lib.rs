@@ -71,6 +71,13 @@ pub enum KnownType {
     Named(String),
 }
 
+/// A local whose inferred type has a concrete scalar or String representation.
+pub struct InferredLocal {
+    pub name: String,
+    pub span: Span,
+    pub ty: KnownType,
+}
+
 impl Type {
     fn is_dynamic_like(&self) -> bool {
         matches!(self, Self::Dynamic | Self::Null | Self::Generic(_))
@@ -173,6 +180,7 @@ struct TypeChecker {
     /// into a `def`'s generalized signature, or defaulted to `Int` for
     /// vars that never become generalizable.
     inferred_constraints: Vec<Constraint>,
+    inferred_locals: Option<Vec<(String, Span, Type)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -288,6 +296,28 @@ pub fn typecheck_programs_isolated(exprs: &[&Expr]) -> Result<(), (usize, Diagno
     Ok(())
 }
 
+/// Check a module bundle and report concrete local types after all
+/// constraints in each translation unit have settled.
+pub fn typecheck_programs_with_local_types_isolated(
+    exprs: &[&Expr],
+) -> Result<Vec<Vec<InferredLocal>>, (usize, Diagnostic)> {
+    let _scope = isolated::UserTypesGuard::enter();
+    exprs
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| {
+            let mut locals = Vec::new();
+            check_program(
+                expr,
+                std::iter::empty::<(String, KnownType)>(),
+                Some(&mut locals),
+            )
+            .map_err(|error| (index, error))?;
+            Ok(locals)
+        })
+        .collect()
+}
+
 pub fn typecheck_program(expr: &Expr) -> Result<(), Diagnostic> {
     typecheck_program_with_bindings(expr, std::iter::empty::<(String, KnownType)>())
 }
@@ -311,7 +341,22 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
-    let mut checker = TypeChecker::default();
+    check_program(expr, bindings, None)
+}
+
+fn check_program<I, S>(
+    expr: &Expr,
+    bindings: I,
+    inferred: Option<&mut Vec<InferredLocal>>,
+) -> Result<String, Diagnostic>
+where
+    I: IntoIterator<Item = (S, KnownType)>,
+    S: Into<String>,
+{
+    let mut checker = TypeChecker {
+        inferred_locals: inferred.as_ref().map(|_| Vec::new()),
+        ..TypeChecker::default()
+    };
     checker.push_scope();
     checker.install_builtins();
     checker.record_schemas.extend(resolve_user_record_schemas());
@@ -338,6 +383,23 @@ where
         .infer_program(expr)
         .map(|ty| display_type(&checker.resolve(&ty)));
     if result.is_ok() {
+        if let Some(inferred) = inferred {
+            for (name, span, ty) in checker.inferred_locals.take().unwrap() {
+                let ty = match checker.resolve(&ty) {
+                    Type::Byte => KnownType::Byte,
+                    Type::Short => KnownType::Short,
+                    Type::Int => KnownType::Int,
+                    Type::Long => KnownType::Long,
+                    Type::Float => KnownType::Float,
+                    Type::Double => KnownType::Double,
+                    Type::Bool => KnownType::Bool,
+                    Type::String => KnownType::String,
+                    _ => continue,
+                };
+                inferred.push(InferredLocal { name, span, ty });
+            }
+        }
+
         export_user_record_schemas(checker.user_record_schemas());
         export_user_enum_schemas(checker.user_enum_schemas());
         export_user_typeclass_infos(checker.user_typeclass_infos());
@@ -1874,6 +1936,11 @@ impl TypeChecker {
                         *span,
                     )?
                 };
+                if annotation.is_none()
+                    && let Some(locals) = &mut self.inferred_locals
+                {
+                    locals.push((name.clone(), *span, final_type.clone()));
+                }
                 self.declare(
                     name.clone(),
                     *mutable,

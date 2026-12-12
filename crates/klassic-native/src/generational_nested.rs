@@ -277,12 +277,7 @@ impl Lowering<'_> {
             pass_captures(expr, &signatures);
         }
     }
-    fn lift_thread(
-        &mut self,
-        body: Box<Expr>,
-        span: Span,
-        scope: &Scope,
-    ) -> Result<Expr, Diagnostic> {
+    fn lift_thread(&mut self, body: Expr, span: Span, scope: &Scope) -> Result<Expr, Diagnostic> {
         let entry = self.fresh();
         let function = self.function(
             Expr::DefDecl {
@@ -296,7 +291,7 @@ impl Lowering<'_> {
                     span,
                 }),
                 body: Box::new(Expr::Block {
-                    expressions: vec![*body, Expr::Unit { span }],
+                    expressions: vec![body, Expr::Unit { span }],
                     span,
                 }),
                 span,
@@ -386,7 +381,7 @@ impl Lowering<'_> {
                     ] = arguments.as_slice()
                     && params.is_empty()
                 {
-                    let callback = self.lift_thread(body.clone(), *lambda_span, scope)?;
+                    let callback = self.lift_thread(body.as_ref().clone(), *lambda_span, scope)?;
                     return Ok(Expr::Call {
                         callee,
                         arguments: vec![callback],
@@ -783,14 +778,11 @@ pub(crate) fn typecheck_view(expr: &Expr, shared: &HashSet<String>) -> Expr {
                 }
             }
             if !aliases.is_empty() {
-                aliases.push(*std::mem::replace(
-                    body,
-                    Box::new(Expr::Unit { span: *span }),
-                ));
-                *body = Box::new(Expr::Block {
+                aliases.push(std::mem::replace(&mut **body, Expr::Unit { span: *span }));
+                **body = Expr::Block {
                     expressions: aliases,
                     span: *span,
-                });
+                };
             }
         }
     }

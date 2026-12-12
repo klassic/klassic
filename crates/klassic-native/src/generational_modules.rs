@@ -633,7 +633,8 @@ pub(crate) fn prepare(
         public,
     });
     let refs = units.iter().map(|unit| &unit.expr).collect::<Vec<_>>();
-    klassic_types::typecheck_programs_isolated(&refs).map_err(|(_, d)| loader.sources.error(d))?;
+    let inferred = klassic_types::typecheck_programs_with_local_types_isolated(&refs)
+        .map_err(|(_, d)| loader.sources.error(d))?;
     let all_text = units
         .iter()
         .map(|unit| unit.source.text())
@@ -646,7 +647,46 @@ pub(crate) fn prepare(
     let mut serial = 0;
     let mut alpha = crate::generational_lexical::Alpha::new(&all_text);
     let mut global_values = HashSet::new();
-    for unit in units {
+    for (mut unit, inferred) in units.into_iter().zip(inferred) {
+        let annotations: HashMap<_, _> = inferred
+            .into_iter()
+            .map(|local| {
+                use klassic_types::KnownType;
+                let text = match local.ty {
+                    KnownType::Byte => "Byte",
+                    KnownType::Short => "Short",
+                    KnownType::Int => "Int",
+                    KnownType::Long => "Long",
+                    KnownType::Float => "Float",
+                    KnownType::Double => "Double",
+                    KnownType::Bool => "Bool",
+                    KnownType::String => "String",
+                    _ => unreachable!("type checker reports only representable local types"),
+                };
+                (
+                    (local.span.start, local.span.end, local.name),
+                    klassic_syntax::TypeAnnotation {
+                        text: text.into(),
+                        span: local.span,
+                    },
+                )
+            })
+            .collect();
+        walk(&mut unit.expr, &mut |node| {
+            if let Expr::VarDecl {
+                name,
+                annotation,
+                span,
+                ..
+            } = node
+                && annotation.is_none()
+                && let Some(inferred) = annotations.get(&(span.start, span.end, name.clone()))
+            {
+                *annotation = Some(inferred.clone());
+            }
+            Ok(())
+        })
+        .map_err(|d| loader.sources.error(d))?;
         let mut lowered = alpha
             .lower(unit.expr)
             .map_err(|d| loader.sources.error(d))?;

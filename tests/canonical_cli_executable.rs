@@ -394,9 +394,9 @@ fn canonical_inline_threads_import_immutable_rooted_captures() {
             println(length(label + label) + number)
         mutable index = 0
         while (index < 8) {
-            val label: String = "ca" + "t"
-            val number: Int = index
-            val enabled: Bool = number >= 0
+            val label = "ca" + "t"
+            val number = index
+            val enabled = number >= 0
             thread(() => {
                 if (enabled) { report(label, number) }
             })
@@ -428,9 +428,9 @@ fn canonical_inline_threads_share_mutable_cells_across_relocation() {
     std::fs::write(
         &input,
         r#"
-        mutable start: Bool = false
-        mutable done: Bool = false
-        mutable text: String = "before"
+        mutable start = false
+        mutable done = false
+        mutable text = "be" + "fore"
         thread(() => {
             while (!start) { }
             text = text + "!"
