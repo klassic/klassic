@@ -45,6 +45,7 @@ enum LType {
     /// A heap record pointer; the `usize` indexes `Emitter::shapes` for the
     /// field layout. Its LLVM type is an opaque `ptr`.
     Record(usize),
+    Enum,
 }
 
 impl LType {
@@ -55,13 +56,13 @@ impl LType {
             LType::F32 => "float",
             LType::I1 => "i1",
             LType::Unit => "void",
-            LType::String | LType::Record(_) => "ptr",
+            LType::String | LType::Record(_) | LType::Enum => "ptr",
         }
     }
 
     /// A heap pointer whose barriered loads/stores go through the GC.
     fn is_heap(self) -> bool {
-        matches!(self, LType::String | LType::Record(_))
+        matches!(self, LType::String | LType::Record(_) | LType::Enum)
     }
 }
 
@@ -121,6 +122,7 @@ struct Emitter {
     gen_next_string: u64,
     gen_next_error: u64,
     gen_shared: std::collections::HashSet<String>,
+    gen_enums: crate::generational_enums::Enums,
     gen_thread_entries: std::collections::BTreeSet<String>,
     gen_source: Option<crate::generational_modules::Sources>,
     gen_current_function: Option<String>,
@@ -317,8 +319,34 @@ impl Emitter {
                 ty: LType::I1,
             }),
             Expr::String { value, .. } if self.generational => Ok(self.gen_string(value)),
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } if self.generational => {
+                let identity = self.next_temp;
+                self.next_temp += 1;
+                let lowered =
+                    self.gen_enums
+                        .lower_match(scrutinee, arms, *span, identity as u64)?;
+                self.expr(&lowered)
+            }
             Expr::Identifier { name, span } => {
-                let value = self.gen_local_value(name, *span)?;
+                let value = match self.gen_local_value(name, *span) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if let Some(variant) = self
+                            .gen_enums
+                            .variants
+                            .get(name)
+                            .filter(|v| v.fields.is_empty())
+                            .cloned()
+                        {
+                            return self.gen_enum_construct(variant, &[], *span);
+                        }
+                        return Err(error);
+                    }
+                };
                 if self.gen_shared.contains(name) {
                     self.gen_field_value(value, "value", *span)
                 } else {
@@ -428,6 +456,35 @@ impl Emitter {
                 "a call whose callee is not a plain function name",
             ));
         };
+        if self.generational {
+            use crate::generational_enums::Operation;
+            if let Some(operation) = self.gen_enums.operation(name) {
+                let (index, ty) = match operation {
+                    Operation::Tag => (0, LType::I64),
+                    Operation::Field(index, annotation) => {
+                        (index, self.gen_annotation(annotation, span)?)
+                    }
+                    Operation::Miss => {
+                        let (prefix, length) = self.gen_error_prefix(span);
+                        self.emit(&format!(
+                            "call void @kg_match_fail_at(ptr {prefix}, i64 {length})"
+                        ));
+                        return Ok(Value {
+                            operand: String::new(),
+                            ty: LType::Unit,
+                        });
+                    }
+                };
+                let base = self.expr(&arguments[0])?;
+                if base.ty != LType::Enum {
+                    return Err(unsupported(span, "a constructor pattern on a non-enum"));
+                }
+                return self.gen_read_field(&base, index, ty, span);
+            }
+            if let Some(variant) = self.gen_enums.variants.get(name).cloned() {
+                return self.gen_enum_construct(variant, arguments, span);
+            }
+        }
         if self.generational && name == "thread" && !self.functions.iter().any(|f| f.name == *name)
         {
             let Some((entry, captures)) = crate::generational_nested::thread_entry(arguments)
@@ -741,7 +798,7 @@ impl Emitter {
                 LType::Unit => {
                     return Err(unsupported(value_expr.span(), "a unit record field"));
                 }
-                LType::String | LType::Record(_) => {
+                LType::String | LType::Record(_) | LType::Enum => {
                     return Err(unsupported(
                         value_expr.span(),
                         "a record field that is itself a heap value",
@@ -844,7 +901,7 @@ impl Emitter {
                 self.emit(&format!("{widened} = load i64, ptr {raw_ptr}"));
                 self.emit(&format!("{result} = trunc i64 {widened} to i1"));
             }
-            LType::Unit | LType::String | LType::Record(_) => {
+            LType::Unit | LType::String | LType::Record(_) | LType::Enum => {
                 return Err(unsupported(span, "a field of an unsupported type"));
             }
         }
@@ -1065,8 +1122,8 @@ impl Emitter {
                         value.operand
                     )),
                     LType::Unit => return Err(unsupported(expr.span(), "printing unit")),
-                    LType::Record(_) => {
-                        return Err(unsupported(expr.span(), "printing a record"));
+                    LType::Record(_) | LType::Enum => {
+                        return Err(unsupported(expr.span(), "printing this heap value"));
                     }
                 }
                 if self.generational && value.ty != LType::String {
@@ -1113,8 +1170,8 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
             let Some(annotation) = annotation else {
                 return Err(unsupported(*span, "an unannotated function parameter"));
             };
-            let ty = if emitter.generational && annotation.text.trim() == "Float" {
-                LType::F32
+            let ty = if emitter.generational {
+                emitter.gen_annotation(&annotation.text, *span)?
             } else {
                 ltype_from_annotation(&annotation.text, *span)?
             };
@@ -1140,8 +1197,8 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
         let Some(return_annotation) = return_annotation else {
             return Err(unsupported(*span, "a function without a return annotation"));
         };
-        let ret = if emitter.generational && return_annotation.text.trim() == "Float" {
-            LType::F32
+        let ret = if emitter.generational {
+            emitter.gen_annotation(&return_annotation.text, *span)?
         } else {
             ltype_from_annotation(&return_annotation.text, *span)?
         };
@@ -1265,7 +1322,12 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
         other => vec![other],
     };
     for statement in statements {
-        if !emitter.generational || !matches!(statement, Expr::DefDecl { .. }) {
+        if !emitter.generational
+            || !matches!(
+                statement,
+                Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+            )
+        {
             emitter.statement(statement)?;
         }
     }

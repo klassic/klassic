@@ -71,7 +71,7 @@ pub enum KnownType {
     Named(String),
 }
 
-/// A local whose inferred type has a concrete scalar or String representation.
+/// A local inferred as a scalar, String, or concrete non-generic enum.
 pub struct InferredLocal {
     pub name: String,
     pub span: Span,
@@ -394,6 +394,7 @@ where
                     Type::Double => KnownType::Double,
                     Type::Bool => KnownType::Bool,
                     Type::String => KnownType::String,
+                    Type::Enum(name, args) if args.is_empty() => KnownType::Named(name),
                     _ => continue,
                 };
                 inferred.push(InferredLocal { name, span, ty });

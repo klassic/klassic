@@ -96,6 +96,7 @@ pub(crate) struct Program {
     pub names: HashMap<String, String>,
     pub sources: Sources,
     pub shared: HashSet<String>,
+    pub enums: crate::generational_enums::Enums,
 }
 #[derive(Clone)]
 struct Import {
@@ -171,6 +172,17 @@ fn walk(
                 walk(child, visitor)?;
             }
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            walk(scrutinee, visitor)?;
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    walk(guard, visitor)?;
+                }
+                walk(&mut arm.body, visitor)?;
+            }
+        }
         Expr::While {
             condition, body, ..
         } => {
@@ -203,6 +215,25 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
                 {
                     annotation.span.start += base;
                     annotation.span.end += base;
+                }
+            }
+            Expr::EnumDeclaration { variants, .. } => {
+                for variant in variants {
+                    let shift = |span: &mut Span| {
+                        span.start += base;
+                        span.end += base;
+                    };
+                    shift(&mut variant.span);
+                    for (_, annotation) in &mut variant.params {
+                        shift(&mut annotation.span);
+                    }
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    arm.span.start += base;
+                    arm.span.end += base;
+                    crate::generational_enums::offset_pattern(&mut arm.pattern, base);
                 }
             }
             Expr::Lambda {
@@ -242,7 +273,9 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
             | Expr::Block { span, .. }
             | Expr::If { span, .. }
             | Expr::While { span, .. }
-            | Expr::Lambda { span, .. } => *span = shifted,
+            | Expr::Lambda { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::EnumDeclaration { span, .. } => *span = shifted,
             _ => return Err(unsupported(shifted, "this module function syntax")),
         }
         Ok(())
@@ -569,6 +602,17 @@ fn qualified(
                     visit(child, bound, exports, functions, labels)?;
                 }
             }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                visit(scrutinee, bound, exports, functions, labels)?;
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        visit(guard, bound, exports, functions, labels)?;
+                    }
+                    visit(&mut arm.body, bound, exports, functions, labels)?;
+                }
+            }
             Expr::While {
                 condition, body, ..
             } => {
@@ -661,6 +705,7 @@ pub(crate) fn prepare(
                     KnownType::Double => "Double",
                     KnownType::Bool => "Bool",
                     KnownType::String => "String",
+                    KnownType::Named(ref name) => name,
                     _ => unreachable!("type checker reports only representable local types"),
                 };
                 (
@@ -897,7 +942,9 @@ pub(crate) fn prepare(
     // One package-wide pass transports immutable module environments through
     // all cross-module and diagnostic-variant calls using actual rooted args.
     loader.sources.symbols.extend(names.clone());
-    let lowered = generational_nested::lower(expr, &loader.sources.segments[0].source)
+    let enums =
+        crate::generational_enums::Enums::collect(&expr).map_err(|d| loader.sources.error(d))?;
+    let lowered = generational_nested::lower(expr, &loader.sources.segments[0].source, &enums)
         .map_err(|d| loader.sources.error(d))?;
     for (symbol, original) in &lowered.binding_names {
         let display = loader
@@ -930,5 +977,6 @@ pub(crate) fn prepare(
         names,
         sources: loader.sources,
         shared: lowered.shared,
+        enums,
     })
 }

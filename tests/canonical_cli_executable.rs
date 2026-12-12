@@ -455,3 +455,38 @@ fn canonical_inline_threads_share_mutable_cells_across_relocation() {
         assert_eq!(output.stdout, b"parent!\n", "{backend}");
     }
 }
+
+#[test]
+fn canonical_recursive_enums_survive_collection_and_shared_mutation() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("shared tree.kl");
+    std::fs::write(
+        &input,
+        r#"
+        enum Tree { case Empty; case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+        def total(tree: Tree): Int = tree match {
+          case Branch(Empty, Leaf(value)) => value
+          case Empty => 0
+          case Leaf(value) => value
+          case Branch(left, right) => total(left) + total(right)
+        }
+        mutable held = Branch(Empty, Leaf(41))
+        mutable done = false
+        thread(() => { held = Branch(held, Leaf(1)); done = true })
+        while (!done) { }
+        println(total(held))
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42\n", "{backend}");
+    }
+}

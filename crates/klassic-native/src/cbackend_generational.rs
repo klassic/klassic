@@ -13,6 +13,7 @@ enum Ty {
     Bool,
     String,
     Record(usize),
+    Enum,
     Unit,
 }
 impl Ty {
@@ -21,12 +22,12 @@ impl Ty {
             Self::Int | Self::Bool => "int64_t",
             Self::Double => "double",
             Self::Float => "float",
-            Self::String | Self::Record(_) => "RootCell *",
+            Self::String | Self::Record(_) | Self::Enum => "RootCell *",
             Self::Unit => "void",
         }
     }
     fn managed(self) -> bool {
-        matches!(self, Self::String | Self::Record(_))
+        matches!(self, Self::String | Self::Record(_) | Self::Enum)
     }
 }
 #[derive(Clone)]
@@ -50,6 +51,7 @@ struct Function {
 struct Emitter {
     functions: Vec<Function>,
     shared: std::collections::HashSet<String>,
+    enums: crate::generational_enums::Enums,
     thread_entries: std::collections::BTreeSet<String>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
@@ -240,6 +242,9 @@ impl Emitter {
             return Err(unsupported(span, "an unknown record field"));
         };
         let (index, ty) = (index, *ty);
+        Ok(self.read_field(&base, index, ty))
+    }
+    fn read_field(&mut self, base: &Value, index: usize, ty: Ty) -> Value {
         let leaf = self.root();
         self.line(&format!(
             "kg_load_ref_into({}, UINT64_C({}), {});",
@@ -248,10 +253,10 @@ impl Emitter {
             leaf.code
         ));
         if ty.managed() {
-            return Ok(Value {
+            return Value {
                 code: leaf.code,
                 ty,
-            });
+            };
         }
         let bits = self.fresh();
         self.line(&format!(
@@ -266,7 +271,35 @@ impl Emitter {
         } else {
             format!("(int64_t){bits}")
         };
-        Ok(self.temp(ty, &code))
+        self.temp(ty, &code)
+    }
+    fn enum_construct(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        if arguments.len() != variant.fields.len() {
+            return Err(unsupported(span, "an enum constructor arity mismatch"));
+        }
+        let record = self.root();
+        self.line(&format!("kg_root_clear({});", record.code));
+        let tag = Value {
+            code: format!("INT64_C({})", variant.tag),
+            ty: Ty::Int,
+        };
+        let mut fields = vec![("tag".into(), Ty::Int, self.box_leaf(tag))];
+        for (index, (argument, annotation)) in arguments.iter().zip(variant.fields).enumerate() {
+            let value = self.expression(argument)?;
+            let expected = ty(&annotation, span, &self.enums)?;
+            if value.ty != expected {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            fields.push((format!("field_{index}"), expected, self.box_leaf(value)));
+        }
+        let mut value = self.record(record, fields);
+        value.ty = Ty::Enum;
+        Ok(value)
     }
     fn expression(&mut self, e: &Expr) -> Result<Value, Diagnostic> {
         match e {
@@ -316,8 +349,32 @@ impl Emitter {
                 ));
                 Ok(out)
             }
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => {
+                let identity = self.next;
+                self.next += 1;
+                let lowered = self.enums.lower_match(scrutinee, arms, *span, identity)?;
+                self.expression(&lowered)
+            }
             Expr::Identifier { name, span } => {
-                let value = self.lookup(name, *span)?;
+                let value = match self.lookup(name, *span) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if let Some(variant) = self
+                            .enums
+                            .variants
+                            .get(name)
+                            .filter(|v| v.fields.is_empty())
+                            .cloned()
+                        {
+                            return self.enum_construct(variant, &[], *span);
+                        }
+                        return Err(error);
+                    }
+                };
                 if self.shared.contains(name) {
                     self.field_value(value, "value", *span)
                 } else {
@@ -551,6 +608,31 @@ impl Emitter {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return Err(unsupported(*span, "a non-identifier call"));
                 };
+                use crate::generational_enums::Operation;
+                if let Some(operation) = self.enums.operation(name) {
+                    let (index, field_type) = match operation {
+                        Operation::Tag => (0, Ty::Int),
+                        Operation::Field(index, annotation) => {
+                            (index, ty(annotation, *span, &self.enums)?)
+                        }
+                        Operation::Miss => {
+                            let (prefix, length) = self.error_prefix(*span);
+                            self.line(&format!("kg_match_fail_at({prefix}, UINT64_C({length}));"));
+                            return Ok(Value {
+                                code: String::new(),
+                                ty: Ty::Unit,
+                            });
+                        }
+                    };
+                    let base = self.expression(&arguments[0])?;
+                    if base.ty != Ty::Enum {
+                        return Err(unsupported(*span, "a constructor pattern on a non-enum"));
+                    }
+                    return Ok(self.read_field(&base, index, field_type));
+                }
+                if let Some(variant) = self.enums.variants.get(name).cloned() {
+                    return self.enum_construct(variant, arguments, *span);
+                }
                 if name == "thread" && !self.functions.iter().any(|f| f.name == *name) {
                     let Some((entry, captures)) =
                         crate::generational_nested::thread_entry(arguments)
@@ -825,7 +907,10 @@ impl Emitter {
         self.open();
     }
 }
-fn ty(text: &str, span: Span) -> Result<Ty, Diagnostic> {
+fn ty(text: &str, span: Span, enums: &crate::generational_enums::Enums) -> Result<Ty, Diagnostic> {
+    if enums.names.contains(text.trim()) {
+        return Ok(Ty::Enum);
+    }
     if text.trim() == "Float" {
         return Ok(Ty::Float);
     }
@@ -843,10 +928,12 @@ pub(super) fn emit(
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
     shared: &std::collections::HashSet<String>,
+    enums: &crate::generational_enums::Enums,
 ) -> Result<String, Diagnostic> {
     let mut e = Emitter {
         source: Some(source.clone()),
         shared: shared.clone(),
+        enums: enums.clone(),
         ..Default::default()
     };
     let statements: Vec<&Expr> = if let Expr::Block { expressions, .. } = expr {
@@ -870,7 +957,7 @@ pub(super) fn emit(
                 let Some(a) = annotation else {
                     return Err(unsupported(*span, "an unannotated function parameter"));
                 };
-                let parameter = ty(&a.text, *span)?;
+                let parameter = ty(&a.text, *span, enums)?;
                 if parameter == Ty::Unit {
                     return Err(unsupported(
                         *span,
@@ -890,7 +977,7 @@ pub(super) fn emit(
             e.functions.push(Function {
                 name: name.clone(),
                 params: ps,
-                ret: ty(&a.text, *span)?,
+                ret: ty(&a.text, *span, enums)?,
                 body: body.as_ref().clone(),
             });
         }
@@ -963,7 +1050,10 @@ pub(super) fn emit(
     e.reset();
     e.line("kg_poll();");
     for statement in statements {
-        if !matches!(statement, Expr::DefDecl { .. }) {
+        if !matches!(
+            statement,
+            Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+        ) {
             e.statement(statement)?;
         }
     }

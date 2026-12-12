@@ -337,6 +337,56 @@ impl Emitter {
             ));
         };
         let ty = *ty;
+        self.gen_read_field(&value, index, ty, span)
+    }
+    pub(super) fn gen_annotation(&self, text: &str, span: Span) -> Result<LType, Diagnostic> {
+        if self.gen_enums.names.contains(text.trim()) {
+            Ok(LType::Enum)
+        } else if text.trim() == "Float" {
+            Ok(LType::F32)
+        } else {
+            ltype_from_annotation(text, span)
+        }
+    }
+    pub(super) fn gen_enum_construct(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        if arguments.len() != variant.fields.len() {
+            return Err(unsupported(span, "an enum constructor arity mismatch"));
+        }
+        let record = self.gen_root();
+        self.emit(&format!("call void @kg_root_clear(ptr {record})"));
+        let tag = Value {
+            operand: variant.tag.to_string(),
+            ty: LType::I64,
+        };
+        let mut fields = vec![("tag".into(), LType::I64, self.gen_box_leaf(tag, span)?)];
+        for (index, (argument, annotation)) in arguments.iter().zip(variant.fields).enumerate() {
+            let value = self.expr(argument)?;
+            let expected = self.gen_annotation(&annotation, span)?;
+            if value.ty != expected {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            fields.push((
+                format!("field_{index}"),
+                expected,
+                self.gen_box_leaf(value, argument.span())?,
+            ));
+        }
+        let mut value = self.gen_record(record, fields);
+        value.ty = LType::Enum;
+        Ok(value)
+    }
+    pub(super) fn gen_read_field(
+        &mut self,
+        value: &Value,
+        index: usize,
+        ty: LType,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
         let leaf = self.gen_root();
         self.emit(&format!(
             "call void @kg_load_ref_into(ptr {}, i64 {}, ptr {leaf})",
@@ -382,6 +432,7 @@ pub(crate) fn emit_llvm_generational_program(
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
     shared: &std::collections::HashSet<String>,
+    enums: &crate::generational_enums::Enums,
 ) -> Result<String, Diagnostic> {
     if config.flags & !15 != 0 {
         return Err(unsupported(
@@ -395,6 +446,7 @@ pub(crate) fn emit_llvm_generational_program(
         gen_source: Some(source.clone()),
         gen_function_names: function_names.clone(),
         gen_shared: shared.clone(),
+        gen_enums: enums.clone(),
         ..Emitter::default()
     };
     collect_functions(expr, &mut emitter)?;
@@ -468,6 +520,7 @@ pub(crate) fn emit_llvm_generational_program(
         }
         out.push_str("  ret i64 0\n}\n");
     }
+    out.push_str("declare void @kg_match_fail_at(ptr, i64)\n");
     out.push_str(&emitter.gen_string_globals);
     out.push('\n');
     out.push_str(&code);

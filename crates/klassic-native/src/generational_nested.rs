@@ -31,6 +31,7 @@ pub(crate) struct Program {
 }
 struct Lowering<'a> {
     source: &'a SourceFile,
+    enums: &'a crate::generational_enums::Enums,
     next: usize,
     lifted: Vec<Expr>,
     names: HashMap<String, String>,
@@ -107,7 +108,8 @@ impl Lowering<'_> {
                             | "Bool"
                             | "Boolean"
                             | "String"
-                    ) {
+                    ) && !self.enums.names.contains(annotation.text.trim())
+                    {
                         return Err(unsupported(
                             span,
                             &format!(
@@ -399,6 +401,35 @@ impl Lowering<'_> {
                     span,
                 }
             }
+            Expr::Match {
+                scrutinee,
+                mut arms,
+                span,
+            } => {
+                let scrutinee = Box::new(self.expression(*scrutinee, scope, owner)?);
+                for arm in &mut arms {
+                    let mut inner = scope.clone();
+                    crate::generational_enums::rename_pattern_bindings(
+                        &mut arm.pattern,
+                        &mut |name| {
+                            let symbol = self.variable(name, owner, false, None);
+                            inner.insert(name.to_owned(), Binding::Variable(symbol.clone()));
+                            symbol
+                        },
+                    );
+                    arm.guard = arm
+                        .guard
+                        .take()
+                        .map(|guard| self.expression(guard, &mut inner, owner))
+                        .transpose()?;
+                    arm.body = self.expression(arm.body.clone(), &mut inner, owner)?;
+                }
+                Expr::Match {
+                    scrutinee,
+                    arms,
+                    span,
+                }
+            }
             Expr::RecordLiteral { fields, span } => Expr::RecordLiteral {
                 fields: fields
                     .into_iter()
@@ -530,6 +561,17 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
                 pass_captures(branch, signatures);
             }
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            pass_captures(scrutinee, signatures);
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    pass_captures(guard, signatures);
+                }
+                pass_captures(&mut arm.body, signatures);
+            }
+        }
         Expr::While {
             condition, body, ..
         } => {
@@ -593,6 +635,17 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
                 calls(branch, output);
             }
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            calls(scrutinee, output);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    calls(guard, output);
+                }
+                calls(&arm.body, output);
+            }
+        }
         Expr::While {
             condition, body, ..
         } => {
@@ -646,7 +699,11 @@ fn validate_initialization(
     Ok(())
 }
 
-pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnostic> {
+pub(crate) fn lower(
+    expr: Expr,
+    source: &SourceFile,
+    enums: &crate::generational_enums::Enums,
+) -> Result<Program, Diagnostic> {
     let span = expr.span();
     let expressions = match expr {
         // parse_source returns its sole expression directly. A braced block's
@@ -678,6 +735,7 @@ pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnost
     let top_level = scope.keys().cloned().collect::<HashSet<_>>();
     let mut lowering = Lowering {
         source,
+        enums,
         next: 0,
         lifted: Vec::new(),
         names: HashMap::new(),

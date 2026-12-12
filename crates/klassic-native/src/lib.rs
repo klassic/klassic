@@ -558,6 +558,7 @@ pub use generational_link::{
     GenerationalInstrumentation, GenerationalLinkError, GenerationalLinkOptions,
     GenerationalSourceKind, link_generational_program,
 };
+mod generational_enums;
 mod generational_lexical;
 mod generational_modules;
 mod generational_nested;
@@ -626,6 +627,7 @@ pub fn compile_source_to_c_generational_with_modules(
         &program.sources,
         &program.names,
         &program.shared,
+        &program.enums,
     )
     .map_err(|diagnostic| program.sources.error(diagnostic))
 }
@@ -655,6 +657,7 @@ pub fn compile_source_to_llvm_generational_with_modules(
         &program.sources,
         &program.names,
         &program.shared,
+        &program.enums,
     )
     .map_err(|diagnostic| program.sources.error(diagnostic))
 }
