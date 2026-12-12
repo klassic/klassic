@@ -474,15 +474,12 @@ static void kg_mutate_root(RootCell *out,const RootCell *source,uint64_t operati
 void kg_root_copy(RootCell *out,const RootCell *source){if(!source)kg_fail("null root source",0);kg_mutate_root(out,source,GC_ROOT_STORE);}
 void kg_root_clear(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_STORE);}
 void kg_root_release(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_RELEASE);}
-/* Size metadata using the first object's footprint. If only one object
- * of that size fits, reserve a bounded number of additional slots for
- * mixed allocation. The allocator refills if those slots run out. */
+/* The first object is known before allocating its run. Allow a slot
+ * for it and for every minimum-sized object that fits in the tail. */
 static uint64_t kg_run_capacity(uint64_t pages,uint64_t first_bytes){
     uint64_t bytes=pages*GC_HEAP_PAGE_BYTES;
     if(first_bytes<sizeof(ObjectHeader)+16||first_bytes>bytes)kg_fail("run first object footprint",first_bytes);
-    uint64_t capacity=1+(bytes-first_bytes)/(sizeof(ObjectHeader)+16);
-    if(first_bytes>bytes/2&&capacity>64)capacity=64;
-    return capacity;
+    return 1+(bytes-first_bytes)/(sizeof(ObjectHeader)+16);
 }
 /* The collector needs budget for mark leases, copying and native cleanup
  * before a mutator run can hit the hard metadata limit. Coalesce concurrent

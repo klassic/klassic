@@ -370,17 +370,7 @@ static void large_run_capacity(void){
     assert(run&&run->native.lease.page_count==2&&run->native.marks.capacity==1);
     kg_unlock(r);
     kg_driver_pressure(r,KG_PRESSURE_HEAP);
-    assert(kg_load_i64(root,0)==771);
-    kg_alloc_into(GC_HEAP_PAGE_BYTES/2,1,root);kg_store_i64(root,0,772);
-    kg_lock(r);run=kg_current_mutator(r)->current;
-    assert(run&&run->native.lease.page_count==1&&run->native.marks.capacity==64);
-    kg_unlock(r);
-    RootCell *small=kg_root_new();
-    for(unsigned i=0;i<64;i++)kg_alloc_into(16,1,small);
-    kg_lock(r);assert(kg_current_mutator(r)->current!=run);kg_unlock(r);
-    kg_root_release(small);
-    kg_driver_pressure(r,KG_PRESSURE_HEAP);
-    assert(kg_load_i64(root,0)==772);kg_root_release(root);
+    assert(kg_load_i64(root,0)==771);kg_root_release(root);
 }
 static void root_slot_reuse(void){
     KgRuntime *r=&kg_runtime;RootCell *retained=kg_root_new(),*scratch=NULL;
