@@ -503,6 +503,14 @@ recorded six Young relocations that finished during Old marking. The
 final verifier showed zero roots, objects, and active heap bytes. This
 build preceded the additional empty-buffer claim check.
 
+The subsequent matrix included both transport changes. At 192 MiB,
+the Linux x86-64 C and LLVM builds each passed with one, two, and eight
+mutators. All six processes exited normally with the same three expected
+output lines, passed heap verification at shutdown with zero roots,
+objects, and active bytes, and reported 18 Young and six Old collections.
+Each trial finished six Young cycles during an active Old mark, including
+overlap while application roots were still live.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
