@@ -42,6 +42,11 @@ during Old marking.
 | 2 | 30 | 10,201 | 0.692 | 9.381 | 16.864 | 31.348 | 10.745 | 44.039 |
 | 8 | 29 | 10,026 | 0.808 | 3.356 | 16.806 | 26.500 | 11.474 | 95.478 |
 
+The macOS arm64 sweep failed validation on control trial 28. It
+reported 2,008,248 global stops for 67 Young collections and dropped
+1,483,960 stop samples. The saved trace cannot establish a percentile
+for that trial. The cause of the excess stops remains to be determined.
+
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
 The WSL2 development host used a debug build of the compiler at

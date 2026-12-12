@@ -106,6 +106,13 @@ def run_cell(args, cell):
             raise RuntimeError(f"{name}: native output or exit mismatch, see {log}")
         with log.open(encoding="utf-8") as stream:
             summary = json.loads(next(stream))
+        dropped_stops = summary["pause_samples_dropped"]
+        dropped_parks = summary.get("park_samples_dropped", 0)
+        if dropped_stops or dropped_parks:
+            raise RuntimeError(
+                f"{name}: {log} dropped {dropped_stops} of "
+                f"{summary['global_stops']} stops and {dropped_parks} park samples"
+            )
         if summary["unmarked_copied"] or not summary["global_stops"]:
             raise RuntimeError(f"{name}: invalid collection counters, see {log}")
         logs.append(log)
