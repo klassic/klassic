@@ -28,6 +28,20 @@ exceeded 1 ms. These trials cover one hosted workload with five mutators.
 The dedicated-host matrix, throughput versus the legacy collector,
 collector CPU, and resident bytes remain pending.
 
+## Hosted mutator-count sweep, 2026-12-13 JST
+
+The [hosted sweep](https://github.com/klassic/klassic/actions/runs/49042493598)
+used a release compiler at `77fad944` with the same workload and limits
+as the WSL2 sweep below. The Linux x86-64 job passed output and trace
+validation for all trials. None of its trials recorded a Young flip
+during Old marking.
+
+| Mutators | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Safepoint p99.9 (us) | Largest mutator park p99.9 (us) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 29 | 10,193 | 0.903 | 3.353 | 15.464 | 24.125 | 0 | n/a |
+| 2 | 30 | 10,201 | 0.692 | 9.381 | 16.864 | 31.348 | 10.745 | 44.039 |
+| 8 | 29 | 10,026 | 0.808 | 3.356 | 16.806 | 26.500 | 11.474 | 95.478 |
+
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
 The WSL2 development host used a debug build of the compiler at
