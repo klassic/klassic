@@ -58,8 +58,8 @@ pub(super) const TH_SNAP: i32 = 32;
 pub(super) const TH_MSNAP: i32 = 40;
 /// Its machine stack mapping.
 const TH_STACK: i32 = 48;
-// Offset 56 is unused: it held the direct AArch64 compiler's raw
-// shadow stack, which RootCells replaced.
+/// Linux foreign attachment saves the native FS base for detachment.
+const TH_NATIVE_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
 /// Its private data base, used by managed code through FS.
@@ -319,6 +319,7 @@ pub(crate) struct ThreadOffsets {
     pub heap_base: i32,
     pub runtime_heap_base: i32,
     pub stack: i32,
+    pub native_fs: i32,
     pub arm_entry: i32,
     pub arm_argc: i32,
     pub arm_argv: i32,
@@ -362,6 +363,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         heap_base: TH_HEAP_BASE,
         runtime_heap_base: d(super::RT_HEAP_BASE),
         stack: TH_STACK,
+        native_fs: TH_NATIVE_FS,
         arm_entry: TH_ARM_ENTRY,
         arm_argc: TH_ARM_ARGC,
         arm_argv: TH_ARM_ARGV,

@@ -195,6 +195,124 @@ fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
 }
 
 #[test]
+fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const STACK_BYTES: i32 = 1 << 20;
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let (attach, detach) = runtime.threads.unwrap().foreign.unwrap();
+        let hooks = runtime.labels.mutators.unwrap();
+        let mut h = H::begin(g);
+        let stage = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.insert(stage.0);
+        let child = h.g.create_text_label();
+        let wait_ready = h.g.create_text_label();
+        let wait_exit = h.g.create_text_label();
+        let wait_collection = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.mov_imm64(R::V6, STACK_BYTES as u64);
+        h.g.mov_imm64(R::V7, 0);
+        h.g.mov_imm64(R::V2, 3);
+        h.g.mov_imm64(R::V10, 0x22);
+        h.g.mov_imm64(R::V8, u64::MAX);
+        h.g.mov_imm64(R::V9, 0);
+        h.g.mov_imm64(R::V0, 9); // mmap
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Less, failed);
+        h.g.asm.mov_reg_reg(Reg::R12, Reg::Rax);
+        h.g.mov_reg_reg(R::V6, R::V0);
+        h.g.add_reg_imm32(R::V6, STACK_BYTES);
+        h.g.asm.mov_reg_reg(Reg::R8, Reg::R12);
+        h.g.mov_imm64(R::V7, 0x000d_0f00); // clone with its own FS base
+        h.g.mov_imm64(R::V2, 0);
+        h.g.mov_imm64(R::V10, 0);
+        h.g.mov_imm64(R::V0, 56);
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, child);
+        h.g.jcc_label(Cc::Less, failed);
+
+        h.g.bind_text_label(wait_ready);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, wait_ready);
+        h.g.call_label(hooks.enter_gate);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
+        h.settle();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 2);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(wait_exit);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 3);
+        h.g.jcc_label(Cc::NotEqual, wait_exit);
+        h.report_counter("collections", Counter::Collections);
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
+        h.g.call_label(attach);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_imm64(R::V7, 16);
+        h.g.mov_imm64(R::V6, 1);
+        h.g.call_label(h.l.alloc);
+        h.g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.store_ptr_disp32(R::V0, 0, R::V1);
+        h.g.push_reg(R::V0);
+        h.g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
+        h.g.call_label(h.l.root_adopt);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(wait_collection);
+        h.g.emit_mutator_poll();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 2);
+        h.g.jcc_label(Cc::NotEqual, wait_collection);
+        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.call_label(h.l.root_load);
+        h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.call_label(detach);
+        h.g.mov_imm64(R::V7, 0x1003); // ARCH_GET_FS
+        h.g.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+        h.g.mov_imm64(R::V0, 158);
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R12);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 3);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.mov_imm64(R::V7, 0);
+        h.g.mov_imm64(R::V0, 60); // exit just this thread
+        h.g.asm.syscall();
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("collections"), 1);
+}
+
+#[test]
 fn a_pinned_semispace_waits_before_stopping_mutators() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 

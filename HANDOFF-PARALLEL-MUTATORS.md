@@ -137,9 +137,9 @@ with `--gc-verify` for an executable's collector summary, and add
    concurrent traces. Verify the corresponding default builds natively
    on Windows and Apple Silicon.
 2. Continue the G01-G15 audit. The direct collector still uses a fixed
-   Young/Old partition. Adaptive generation sizing, native scoped pins
-   and foreign thread attach/detach, and dedicated-host performance
-   qualification remain open. The registered-mutator strong handle
+   Young/Old partition. Adaptive generation sizing, foreign-thread
+   support across targets, and dedicated-host performance qualification
+   remain open. The registered-mutator strong handle
    leaves now create from a RootCell, load into an empty RootCell,
    and release with SATB publication. The shared table is scanned by
    the same budgeted cursors as mutator roots. It grows within reserved
@@ -167,6 +167,13 @@ with `--gc-verify` for an executable's collector summary, and add
    pin Young and Old strings for each write of up to 64 KiB to a regular
    file and release the pin before handling the result. Other
    descriptors use their rooted native-buffer paths.
+   The Linux x86-64 direct runtime has internal attach/detach leaves
+   for existing OS threads. The caller supplies its stack floor, uses
+   runtime leaves during attachment, and returns to native TLS on
+   detach. The raw-clone harness allocates, observes a relocated
+   RootCell, detaches with the root live, and checks the restored FS
+   base. Native library calls that require the caller's TLS and
+   arbitrary generated-language entry points are outside this bracket.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2
