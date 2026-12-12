@@ -355,8 +355,16 @@ A stage trace completed the first Young marking pass in 262,297 driver
 quanta. The same attempt then spent more than 44 million quanta in the
 first Young relocation stage and timed out after 80 seconds. The next
 bottleneck is the per-source work in that stage, including rebinding the
-frozen Old mark queue. Full output and Young/Old marking overlap are still
-pending.
+frozen Old mark queue.
+
+The driver now scans up to 64 unrelated Old queue entries per lock
+interval and skips a source when it has no metadata leases beyond its
+selected pin registry. In a follow-up trace the first Young relocation
+stage took 1,749,410 quanta and reached source retirement. The retirement
+stage then spent more than 34 million quanta traversing the heap for
+individual source ranges. A cycle-wide incoming-reference proof for the
+selected source set would address that repeated traversal. Full output
+and Young/Old marking overlap are still pending.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
