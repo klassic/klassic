@@ -82,11 +82,15 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
     a.call_label(l.flush_satb_locked);
-    // The stall completed the previous phase and its reclamation; the worker
-    // cannot have opened new work since. These are the fallback for a
-    // collection that reaches here some other way.
-    a.call_label(l.finish);
-    a.call_label(l.reclaim_all);
+    // The stall must have closed the previous phase and drained its job.
+    // The registry gate keeps any other mutator from opening new work.
+    // The worker can only open reclamation while closing an existing
+    // phase, and publishes the job before clearing RT_PHASE_OPEN.
+    for field in [super::RT_PHASE_OPEN, super::RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
     // Every SATB buffer is published: the Young lane's cut is decided here.
     super::young_lane::at_flip(a, l);
     clear_scratch(a, l);
