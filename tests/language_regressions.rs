@@ -2059,3 +2059,36 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn enum_name_conflicts_with_builtin_collection_type_gives_clear_diagnostic() {
+    // Declaring an enum named List (or Set / Map) used to silently produce a
+    // confusing "type mismatch: List<Int> is not compatible with List<'a>"
+    // error because parse_schema_type_annotation hard-codes those names as
+    // the builtin Type::List / Type::Set / Type::Map.  The type checker now
+    // rejects the declaration early with a source-located diagnostic that
+    // names the conflict and suggests renaming.
+    for name in ["List", "Set", "Map"] {
+        let src = format!("enum {name}<a> {{ case Cons(head: a, tail: {name}<a>); case Nil }}");
+        let err = evaluate_text("<expr>", &src).expect_err(&format!(
+            "enum {name} should be rejected with a clear error"
+        ));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&format!("conflicts with the built-in `{name}`")),
+            "enum {name}: unexpected error message: {msg}"
+        );
+    }
+
+    // Enums with other names must continue to work.
+    assert_eq!(
+        evaluate_text(
+            "<expr>",
+            "enum LinkedList<a> { case Cons(head: a, tail: LinkedList<a>); case Nil }\n\
+             val xs = Cons(1, Cons(2, Nil))\n\
+             xs match { case Cons(h, _) => h; case Nil => 0 }",
+        )
+        .unwrap(),
+        klassic_eval::Value::Int(1),
+    );
+}
