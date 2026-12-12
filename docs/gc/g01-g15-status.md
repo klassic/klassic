@@ -473,6 +473,13 @@ operations still assist the driver, and an access that retries does so
 as well. This avoids redundant driver work on each successful chunk
 while preserving polling and guarded access.
 
+Collector transport skips a root journal inventory walk after a fully
+drained pass if the root revision is unchanged. A root change during the
+walk invalidates its revision for the next quantum. Empty SATB and
+remembered buffers also skip claim attempts, while any published work
+continues through its normal receipt, processing, and acknowledgement.
+The canonical runtime, thread, C, and LLVM integration tests passed.
+
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
 /tmp/klassic-acceptance worker worker
