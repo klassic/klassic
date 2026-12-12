@@ -149,3 +149,9 @@ with `--gc-verify` for an executable's collector summary, and add
    extra trigger is limited to one start per interval. Four local Linux
    runs of the back-to-back burst recorded 2, 4, 2, and 2 Full collections
    and zero unmarked copies.
+   An interleaved local Linux comparison of `2672bbf4` and `57c718cd`
+   used the same verified workload, four trials per build. Full flips fell
+   from 8-11 to 1-3 and Old runs rose from 0-3 to 8-10. Wall times were
+   1.53-1.63 s for both. Peak Young allocation stall ranged from 24.6-36.8
+   ms before and 30.3-41.3 ms after. Every run matched the expected output
+   with zero unmarked copies.

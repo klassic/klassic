@@ -466,6 +466,22 @@ pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u
     super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
 }
 
+/// Set a near-full frontier below the regular allocation watermark. The
+/// probe runs without a real worker and observes mark start, not scanning.
+pub(crate) fn emit_low_headroom_pressure_probe<E: PortableAsm>(a: &mut E, started: u64) {
+    let g = &HeapGeometry::default();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V0, super::imm(g.old_capacity - g.young_semi_bytes));
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    super::store_rt_imm(a, mark::OLD_TRIGGER_BYTES, u64::MAX);
+    super::store_rt_imm(
+        a,
+        std::mem::offset_of!(super::Runtime, mark_start_collection),
+        started,
+    );
+    super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
+}
+
 /// V0 = payload address -> V0 = 1 if its mark bit is set, else 0
 /// (V3 = runtime; clobbers V1, V2, V6, V8).
 pub(crate) fn emit_marked<E: PortableAsm>(a: &mut E) {

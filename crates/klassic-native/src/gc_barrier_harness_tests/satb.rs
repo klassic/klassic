@@ -95,6 +95,29 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 }
 
 #[test]
+fn low_promotion_headroom_starts_at_most_one_extra_old_mark_per_interval() {
+    use crate::gc_codegen::production::test_support::emit_low_headroom_pressure_probe;
+
+    fn probe(g: &mut NativeCodeGenerator, started: u64) {
+        let mut h = H::begin(g);
+        emit_low_headroom_pressure_probe(h.g, started);
+        // The Old allocation latches pressure; the next Young allocation
+        // enters the ordinary mark trigger.
+        h.alloc(1, HEAP_PAGE_BYTES, A);
+        h.alloc(1, 16, B);
+        h.report_counter("pressure_starts", Counter::OldPressureStarts);
+        h.report_counter("full", Counter::FullCollections);
+    }
+    let fresh = run(probe, 0, false);
+    assert_eq!(fresh.get("pressure_starts"), 1);
+    assert_eq!(fresh.get("full"), 0);
+
+    let already_started = run(probe, 1, false);
+    assert_eq!(already_started.get("pressure_starts"), 0);
+    assert_eq!(already_started.get("full"), 0);
+}
+
+#[test]
 fn promotion_capacity_uses_the_largest_prepared_run() {
     use crate::gc_codegen::production::test_support::{
         emit_add_promotion_run, emit_promotion_window_room,
