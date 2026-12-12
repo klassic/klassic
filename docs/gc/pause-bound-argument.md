@@ -1,0 +1,44 @@
+# Direct generational GC pause bounds
+
+This is the source audit for Step 8b of the [completion plan](completion-plan.md).
+Its scope is the direct native collector. The C and LLVM runtime paths need
+their own audit.
+
+The interval after the last acknowledgement and before release is the
+stopped interval. Time to reach the safepoint is measured separately.
+Registry walks may visit the configured thread slots, including inactive
+ones. Use the slot limit, not just the count of live mutators, when
+bounding those walks. An individual mutator's pending remembered and SATB
+logs hold at most 16 and 32 entries respectively. [Pause timing](../../crates/klassic-native/src/gc_codegen/production/pause.rs#L131),
+[thread records](../../crates/klassic-native/src/gc_codegen/production/threads.rs#L102).
+
+| Stop | Work during the stop |
+| --- | --- |
+| Old mark start | Try the worker lock, initialize lane state, advance bitmap epochs, publish masks and snapshot the root-list heads. The snapshot is bounded by thread slots. Trace traversal follows the snapshot after release. [mark.rs](../../crates/klassic-native/src/gc_codegen/production/mark.rs#L680) |
+| Young mark start | Publish the initiator's remembered buffer, try the worker lock, initialize the lane and record the extent of the remembered slice, then snapshot root-list heads. The mark worker consumes the slice after release. [young_lane.rs](../../crates/klassic-native/src/gc_codegen/production/young_lane.rs#L111) |
+| Old mark finish | Publish the initiator's SATB buffer and validate the mark cut. If publication reopens tracing, release and retry. Sweep weak slots in slices of up to 128, then publish a reclamation job. [mark.rs](../../crates/klassic-native/src/gc_codegen/production/mark.rs#L638), [weak.rs](../../crates/klassic-native/src/gc_codegen/production/weak.rs#L49) |
+| Young or Full relocation open | Close allocation buffers, sample occupancy, publish space bounds, update epochs and masks, and open a relocation phase. The regular path drains the previous phase and reclamation before stopping. Young destination recommit also precedes the stop. Full has additional Old state transitions and may recommit Old in the pause. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L61) |
+| Old-only relocation open | Check the validated mark and prepared candidate, publish sparse relocation, flip the remembered and barrier state and open the phase. The relocation selection has a fixed page-count cap. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L352) |
+| Relocation finish by a mutator or worker | Publish outstanding buffers, check remaining leases and scan frontiers, and run the closure quantum. Production uses a 1,024-unit closure budget and slices the weak sweep. An incomplete close returns work to the concurrent phase. A second worker path closes while every mutator is already blocked. [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L546), [worker.rs](../../crates/klassic-native/src/gc_codegen/production/worker.rs#L184), [blocked finish](../../crates/klassic-native/src/gc_codegen/production/worker.rs#L757) |
+
+## Bounds still to establish
+
+- Bitmap and scan-frontier epoch wrap can clear metadata proportional
+  to the heap inside the stop. [epoch_wrap.rs](../../crates/klassic-native/src/gc_codegen/production/epoch_wrap.rs#L133).
+- A Full flip selected by the exact promotion-bound check can still issue
+  a heap-sized Old recommit request during the stop. A forced Full flip
+  and a remembered epoch wrap prepare the destination earlier.
+  [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L160),
+  [uncommit.rs](../../crates/klassic-native/src/gc_codegen/production/uncommit.rs#L124).
+- The relocation open path still calls the finish and reclamation
+  fallbacks after stopping. A general bound requires proving they do no
+  work on every production entry or moving the fallbacks out of the stop.
+  [collect.rs](../../crates/klassic-native/src/gc_codegen/production/collect.rs#L80).
+- Closure accounting bounds units. A wall-clock argument also needs an
+  upper bound on the work of a unit, publication, collector-lock waits
+  and OS scheduling. RootCell snapshots avoid walking each thread's
+  shadow stack at snapshot time. Literal hooks and root-window closure
+  need their own work bounds for every target.
+- The heap-size, live-set-size and stack-depth sweeps required by Step 8b
+  are outstanding. The structural audit alone cannot establish the
+  p99.9 latency target or the Step 8c allocation-stall guarantee.

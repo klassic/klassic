@@ -25,7 +25,8 @@
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
 //! release happens on the reclamation worker. Young recommit runs before
-//! requesting the rendezvous. Old recommit still runs inside a Full flip.
+//! requesting the rendezvous. Old recommit can run there if the Full flip
+//! is already required. The final promotion-bound decision runs stopped.
 //! An idle Old half is zero before release (the reclamation job zeroed
 //! it, or it was never used). An idle Young semispace may still hold the
 //! payload the job left to the next bind (`Runtime::young_dirty`); the
@@ -124,13 +125,26 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
 /// The registry gate excludes other collectors. Suspend Young uncommit
 /// under the worker lock until the flip publishes the next idle region.
-pub(super) fn prepare_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.geo.uncommit.is_none() {
         return;
     }
     super::worker::lock(a, l);
     recommit(a, l, YOUNG);
     clear_release_state(a, YOUNG);
+
+    // These two Full reasons are stable under the registry gate. The
+    // promotion bound can still change while mutators use their TLABs.
+    let full = a.create_text_label();
+    let prepared = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, full);
+    super::epoch_wrap::remset_at_wrap(a, prepared);
+    a.bind_text_label(full);
+    recommit(a, l, OLD);
+    clear_release_state(a, OLD);
+    a.bind_text_label(prepared);
     super::worker::unlock(a, l);
 }
 
