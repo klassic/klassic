@@ -189,6 +189,21 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     a.atomic_compare_exchange(addr, R::V9);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, retry);
+    if g.live_limit != 0 {
+        // Mark helpers can claim different objects concurrently.
+        a.push_reg(addr);
+        super::lea_rt(a, addr, super::director::OLD_LIVE);
+        let charge = a.create_text_label();
+        a.bind_text_label(charge);
+        a.atomic_load_acquire(R::V0, addr);
+        a.mov_reg_reg(R::V1, R::V0);
+        a.mov_reg_reg(R::V9, R::V0);
+        a.add_reg_reg(R::V9, R::V8);
+        a.atomic_compare_exchange(addr, R::V9);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, charge);
+        a.pop_reg(addr);
+    }
     let no_span = a.create_text_label();
     a.mov_reg_reg(R::V1, off);
     a.sub_reg_imm32(R::V1, g.young_end as i32 + HEADER);

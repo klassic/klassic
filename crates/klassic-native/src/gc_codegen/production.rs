@@ -83,7 +83,10 @@ pub(crate) use geometry::HeapGeometry;
 
 use offsets::*;
 use runtime::Runtime;
-pub(crate) use stats::{log_delimiters, log_fields};
+pub(crate) use stats::{
+    ASSUMPTION_COUNT_OFFSET, ASSUMPTION_EVENT_START, assumption_log_fields, log_delimiters,
+    log_fields,
+};
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 

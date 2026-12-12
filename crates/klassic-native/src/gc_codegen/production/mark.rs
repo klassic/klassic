@@ -525,6 +525,10 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     }
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
+    if g.live_limit != 0 {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::director::OLD_LIVE));
+        super::director::check_assumption(a, g.live_limit, super::director::ASSUMPTION_LAST_LIVE);
+    }
     super::weak::publish_mark(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
     a.bind_text_label(tune);
@@ -673,6 +677,7 @@ fn emit_mark_start<E: PortableAsm>(
         lane.done,
         RT_MARK_FINISHED_PAGES,
         super::RT_MARK_RELOC_CURSOR,
+        super::director::OLD_LIVE,
         lane.valid,
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);

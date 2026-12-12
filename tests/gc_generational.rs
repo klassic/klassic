@@ -689,6 +689,74 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
+fn admission_control_reports_live_set_beyond_the_bound() {
+    let program = r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val input = head(CommandLine#args())
+val keep = dbl(input, 22)
+val seed = dbl(input, 15)
+mutable i = 0
+mutable total = 0
+while (i < 2400) {
+    total += length(seed + seed)
+    i += 1
+}
+println(length(keep) + total)
+"#;
+    let source = write_source("gc_assumptions", program);
+    let executable = temp_path("gc_assumptions", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &[
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-assume-live-bytes=1048576",
+            "--gc-assume-young-bytes-per-ms=1",
+        ],
+        &source,
+        &executable,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(
+        &executable,
+        &["s"],
+        Some(std::time::Duration::from_secs(30)),
+    );
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"161480704\n");
+    let mut lines = stderr.lines();
+    let stats = json_gc_summary(lines.next().expect("GC summary"));
+    assert!(stats["assumption_violations"] >= 2, "{stderr}");
+    assert!(
+        stats["assumption_last_live_bytes"] >= 4 * 1024 * 1024,
+        "{stderr}"
+    );
+    assert!(stats["assumption_last_young_bytes_per_ms"] > 1, "{stderr}");
+    assert_eq!(
+        lines.next(),
+        Some(format!(
+            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"young_bytes_per_ms":{}}}"#,
+            stats["assumption_violations"],
+            stats["assumption_last_live_bytes"],
+            stats["assumption_last_young_bytes_per_ms"],
+        ).as_str())
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
 fn native_old_mark_reuses_and_splits_large_extents() {
     let definitions = r#"
 enum Holder { case Text(bytes: String) }

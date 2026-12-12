@@ -20,6 +20,12 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("young_from_bytes", RT_YOUNG_FROM_BYTES),
         ("young_cycle_ewma_ns", director::CYCLE_NS),
         ("young_early_collections", director::EARLY_COLLECTIONS),
+        ("assumption_violations", director::ASSUMPTION_VIOLATIONS),
+        ("assumption_last_live_bytes", director::ASSUMPTION_LAST_LIVE),
+        (
+            "assumption_last_young_bytes_per_ms",
+            director::ASSUMPTION_LAST_RATE,
+        ),
         ("young_early_free_bytes", director::EARLY_FREE_BYTES),
         (
             "young_allocation_ewma_bytes_per_ms",
@@ -264,4 +270,18 @@ pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
     } else {
         (b"gc[generational]:", b"\n")
     }
+}
+
+pub(crate) const ASSUMPTION_COUNT_OFFSET: i32 = director::ASSUMPTION_VIOLATIONS as i32;
+pub(crate) const ASSUMPTION_EVENT_START: &[u8] =
+    b"{\"collector\":\"generational\",\"event\":\"assumption_violation\"";
+
+pub(crate) fn assumption_log_fields() -> impl Iterator<Item = (String, i32, bool)> {
+    [
+        ("count", director::ASSUMPTION_VIOLATIONS),
+        ("live_bytes", director::ASSUMPTION_LAST_LIVE),
+        ("young_bytes_per_ms", director::ASSUMPTION_LAST_RATE),
+    ]
+    .into_iter()
+    .map(|(name, offset)| (format!(",\"{name}\":"), d(offset), false))
 }

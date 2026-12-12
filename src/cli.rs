@@ -44,6 +44,8 @@ pub struct ExecutionConfig {
     pub gc_generational: bool,
     /// Whether the user requires the generational collector.
     pub gc_generational_explicit: bool,
+    pub gc_live_limit: u64,
+    pub gc_young_rate_limit: u64,
     pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
 
@@ -67,6 +69,8 @@ impl ExecutionConfig {
             gc_poison: false,
             gc_generational: false,
             gc_generational_explicit: false,
+            gc_live_limit: 0,
+            gc_young_rate_limit: 0,
             canonical_gc_options: None,
         }
     }
@@ -135,6 +139,8 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_poison = false;
     let mut gc_mode = None;
     let mut canonical_gc_options = None;
+    let mut gc_live_limit = 0;
+    let mut gc_young_rate_limit = 0;
     let mut others = Vec::new();
     let mut script_args = Vec::new();
     let mut seen_separator = false;
@@ -214,6 +220,20 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
+            flag if flag.starts_with("--gc-assume-live-bytes=")
+                || flag.starts_with("--gc-assume-young-bytes-per-ms=") =>
+            {
+                let (name, value) = flag.split_once('=').expect("GC assumption with value");
+                let value = value
+                    .parse::<u64>()
+                    .map_err(|_| CommandLineError::InvalidGcOption(flag.to_owned()))?;
+                if name == "--gc-assume-live-bytes" {
+                    gc_live_limit = value;
+                } else {
+                    gc_young_rate_limit = value;
+                }
+                index += 1;
+            }
             flag if flag.starts_with("--gc-hard-max=")
                 || flag.starts_with("--gc-soft-max=")
                 || flag.starts_with("--gc-min-heap=")
@@ -286,6 +306,8 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_epoch_stress = gc_epoch_stress;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
+    config.gc_live_limit = gc_live_limit;
+    config.gc_young_rate_limit = gc_young_rate_limit;
     config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
@@ -347,6 +369,8 @@ pub fn usage() -> String {
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
        --gc-min-heap=<bytes> : committed heap that uncommit keeps (at most the soft max)\n\
+       --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
+       --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\

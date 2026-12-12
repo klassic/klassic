@@ -32,13 +32,20 @@ pub(crate) struct UncommitPolicy {
 }
 
 impl HeapGeometry {
+    pub(crate) fn has_assumptions(&self) -> bool {
+        self.live_limit != 0 || self.young_rate_limit != 0
+    }
+
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
-        Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
+        let mut geometry = Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
             soft_max: config.gc_soft_max,
             min_heap: config.gc_min_heap,
             uncommit_delay_ns: config.gc_uncommit_delay_ns,
-        })
+        })?;
+        geometry.live_limit = config.gc_live_limit;
+        geometry.young_rate_limit = config.gc_young_rate_limit;
+        Ok(geometry)
     }
 
     /// Apply `bounds`, or explain which combination is invalid: the soft

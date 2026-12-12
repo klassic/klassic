@@ -241,6 +241,18 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
         a.store_ptr_disp32(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
     }
+    if l.geo.live_limit != 0 {
+        a.mov_imm64(R::V0, 0);
+        for age in 0..=super::MAX_YOUNG_AGE {
+            a.load_ptr_disp32(R::V1, R::V3, d(CUT_AGE_BYTES + 8 * age));
+            a.add_reg_reg(R::V0, R::V1);
+        }
+        super::director::check_assumption(
+            a,
+            l.geo.live_limit,
+            super::director::ASSUMPTION_LAST_LIVE,
+        );
+    }
     bump(a, COMPLETED, R::V0);
     a.jmp_label(done);
     a.bind_text_label(abandon);

@@ -94,7 +94,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::young_lane::account_post_snapshot(a);
     close_young_footprint(a, l);
     if !stress && l.worker.is_some() {
-        super::director::open(a);
+        super::director::open(a, g);
     }
     // The idle semispace becomes to-space: recommit what was released.
     super::uncommit::at_young_flip(a, l);

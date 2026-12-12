@@ -61,6 +61,8 @@ pub struct NativeCompilerConfig {
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark
     /// triggers (`gc_codegen::production::HeapBounds`).
     pub gc_soft_max: u64,
+    pub gc_live_limit: u64,
+    pub gc_young_rate_limit: u64,
     /// `--gc-min-heap` (0: unset): committed bytes delayed uncommit keeps.
     pub gc_min_heap: u64,
     /// `--gc-uncommit-delay-ms` in nanoseconds: release idle free heap
@@ -42132,12 +42134,64 @@ impl NativeCodeGenerator {
         };
         let verify = runtime.labels.verify;
         let cell = runtime.data.runtime;
+        let assumption_event = self.gc_log_json && runtime.labels.geo.has_assumptions();
         self.asm.call_label(verify);
         self.asm.call_label(runtime.labels.summarize_old_mark);
         let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
+        self.emit_generational_log_fields(
+            cell,
+            start,
+            end,
+            gc_codegen::production::log_fields(self.gc_log_json),
+        );
+        if assumption_event {
+            let done = self.asm.create_text_label();
+            self.asm.mov_data_addr(Reg::Rax, cell);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+            self.asm.load_ptr_disp32(
+                Reg::Rax,
+                Reg::Rax,
+                gc_codegen::production::ASSUMPTION_COUNT_OFFSET,
+            );
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, done);
+            self.emit_generational_log_fields(
+                cell,
+                gc_codegen::production::ASSUMPTION_EVENT_START,
+                end,
+                gc_codegen::production::assumption_log_fields(),
+            );
+            self.asm.bind_text_label(done);
+        }
+        if self.gc_pause_samples {
+            use gc_codegen::production::{
+                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
+                park_sample_offsets, pause_sample_offsets,
+            };
+            let geometry = self.gc_geometry;
+            self.emit_generational_timing_samples(
+                cell,
+                pause_sample_offsets(&geometry),
+                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
+            );
+            self.emit_generational_timing_samples(
+                cell,
+                park_sample_offsets(&geometry),
+                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+            );
+        }
+    }
+
+    fn emit_generational_log_fields(
+        &mut self,
+        cell: DataLabel,
+        start: &[u8],
+        end: &[u8],
+        fields: impl Iterator<Item = (String, i32, bool)>,
+    ) {
         let label = self.asm.data_label_with_bytes(start);
         self.emit_write_data_raw(self.platform.stderr_fd(), label, start.len());
-        for (name, offset, invert) in gc_codegen::production::log_fields(self.gc_log_json) {
+        for (name, offset, invert) in fields {
             let label = self.asm.data_label_with_bytes(name.as_bytes());
             self.emit_write_data_raw(self.platform.stderr_fd(), label, name.len());
             self.asm.mov_data_addr(Reg::Rdi, cell);
@@ -42159,23 +42213,6 @@ impl NativeCodeGenerator {
         }
         let label = self.asm.data_label_with_bytes(end);
         self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
-        if self.gc_pause_samples {
-            use gc_codegen::production::{
-                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                park_sample_offsets, pause_sample_offsets,
-            };
-            let geometry = self.gc_geometry;
-            self.emit_generational_timing_samples(
-                cell,
-                pause_sample_offsets(&geometry),
-                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
-            );
-            self.emit_generational_timing_samples(
-                cell,
-                park_sample_offsets(&geometry),
-                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
-            );
-        }
     }
 
     fn emit_generational_timing_samples(

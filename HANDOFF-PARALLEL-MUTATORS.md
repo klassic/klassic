@@ -196,6 +196,12 @@ with `--gc-verify` for an executable's collector summary, and add
    frontier per flip interval, including unused tails. Worker copies
    occupy space at the other frontier and reduce the remaining capacity.
    `young_early_free_bytes` records the free bytes at the last predicted flip.
+   Direct builds can set `--gc-assume-live-bytes` and
+   `--gc-assume-young-bytes-per-ms`. The first compares the traced live
+   footprint of each validated generation with the bound. The second
+   checks the director's Young refill rate. GC logging reports the
+   violation count and latest offending samples. JSON logging also emits
+   one aggregate `assumption_violation` event at exit if a bound was exceeded.
    The director checks the prediction when binding a new mutator page
    in the final eighth of Young. It can open a Young flip before
    exhaustion if the previous phase and the Young trace are ready and

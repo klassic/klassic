@@ -368,23 +368,31 @@ impl Emitter {
         let summarize = self.gen_labels().summarize_old_mark;
         PortableAsm::call_label(&mut self.asm, summarize);
         let (start, end) = production::log_delimiters(self.gc_log_json);
-        self.asm.emit_write_rodata(super::STDERR_FD, start);
-        for (name, offset, invert) in production::log_fields(self.gc_log_json) {
-            self.asm
-                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
+        self.emit_generational_log_fields(
+            cell,
+            start,
+            end,
+            production::log_fields(self.gc_log_json),
+        );
+        if self.gc_log_json && self.gc_geometry.has_assumptions() {
+            let done = self.asm.new_label();
             self.asm.load_data_address(Reg::X0, cell);
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
-            if invert {
-                let none = self.asm.new_label();
-                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
-                self.asm.mov_imm64(Reg::X1, u64::MAX);
-                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
-                self.asm.bind(none);
-            }
-            self.emit_gc_stat_digits();
+            PortableAsm::load_ptr_disp32(
+                &mut self.asm,
+                P::V0,
+                P::V0,
+                production::ASSUMPTION_COUNT_OFFSET,
+            );
+            self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+            self.emit_generational_log_fields(
+                cell,
+                production::ASSUMPTION_EVENT_START,
+                end,
+                production::assumption_log_fields(),
+            );
+            self.asm.bind(done);
         }
-        self.asm.emit_write_rodata(super::STDERR_FD, end);
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
@@ -402,6 +410,32 @@ impl Emitter {
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
+    }
+
+    fn emit_generational_log_fields(
+        &mut self,
+        cell: super::DataLabel,
+        start: &[u8],
+        end: &[u8],
+        fields: impl Iterator<Item = (String, i32, bool)>,
+    ) {
+        self.asm.emit_write_rodata(super::STDERR_FD, start);
+        for (name, offset, invert) in fields {
+            self.asm
+                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
+            self.asm.load_data_address(Reg::X0, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
+            if invert {
+                let none = self.asm.new_label();
+                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+                self.asm.mov_imm64(Reg::X1, u64::MAX);
+                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.bind(none);
+            }
+            self.emit_gc_stat_digits();
+        }
+        self.asm.emit_write_rodata(super::STDERR_FD, end);
     }
 
     fn emit_gc_stat_digits(&mut self) {

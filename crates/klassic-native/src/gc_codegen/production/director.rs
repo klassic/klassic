@@ -1,7 +1,7 @@
 //! Samples used to predict Young exhaustion and collection duration.
 use super::{
-    Labels, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_RC_STAGE, RT_SPACE_BASE, RT_WORKER_ALIVE, Runtime, d,
-    imm, pace, threads,
+    HeapGeometry, Labels, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_RC_STAGE, RT_SPACE_BASE, RT_WORKER_ALIVE,
+    Runtime, d, imm, pace, threads,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -12,6 +12,26 @@ pub(super) const ALLOCATION_BYTES_PER_MS: usize =
     offset_of!(Runtime, young_allocation_ewma_bytes_per_ms);
 pub(super) const EARLY_COLLECTIONS: usize = offset_of!(Runtime, young_early_collections);
 pub(super) const EARLY_FREE_BYTES: usize = offset_of!(Runtime, young_early_free_bytes);
+pub(super) const ASSUMPTION_VIOLATIONS: usize = offset_of!(Runtime, assumption_violations);
+pub(super) const OLD_LIVE: usize = offset_of!(Runtime, assumption_old_live_bytes);
+pub(super) const ASSUMPTION_LAST_LIVE: usize = offset_of!(Runtime, assumption_last_live_bytes);
+pub(super) const ASSUMPTION_LAST_RATE: usize =
+    offset_of!(Runtime, assumption_last_young_bytes_per_ms);
+
+/// Report a sample that exceeds a configured bound. V0 is the measured
+/// value and remains available to the caller.
+pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usize) {
+    if limit == 0 {
+        return;
+    }
+    let within = a.create_text_label();
+    a.mov_imm64(R::V1, limit);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::AboveOrEqual, within);
+    a.store_ptr_disp32(R::V3, d(field), R::V0);
+    super::copy::bump(a, ASSUMPTION_VIOLATIONS, R::V1);
+    a.bind_text_label(within);
+}
 
 /// At a TLAB refill, under the registry gate. Start a Young flip when
 /// the predicted consumption during a cycle exceeds remaining space.
@@ -92,7 +112,7 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
 }
 
 /// At a Young flip before the allocation frontier is reset.
-pub(super) fn open<E: PortableAsm>(a: &mut E) {
+pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     pace::monotonic_ns(a);
     a.load_ptr_disp32(R::V1, R::V3, d(STARTED));
@@ -115,6 +135,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E) {
     a.mul_unsigned_wide(R::V1);
     a.div_unsigned(R::V8);
     ewma(a, ALLOCATION_BYTES_PER_MS);
+    check_assumption(a, g.young_rate_limit, ASSUMPTION_LAST_RATE);
     a.bind_text_label(done);
 }
 
