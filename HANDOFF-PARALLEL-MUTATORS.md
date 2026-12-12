@@ -150,8 +150,13 @@ with `--gc-verify` for an executable's collector summary, and add
    The sparse Old relocation selector now consults per-page pin counts
    both during candidate discovery and when opening the set. The
    harness seeds a pin at each point and verifies that the protected
-   page stays put while its two neighbors move. Scoped acquisition
-   and release, and pin handling during semispace flips, remain open.
+   page stays put while its two neighbors move. Old reclamation skips
+   pinned pages during discard and stops forming runs at those pages.
+   Large extent preparation checks the header page's count before
+   zeroing or publishing the extent for reuse. Scoped acquisition must
+   cover the complete object footprint and serialize with reclamation.
+   Acquisition, release, and pin handling during semispace flips
+   remain open.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2

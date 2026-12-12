@@ -397,7 +397,9 @@ pub(super) fn pin_count_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg
     a.add_reg_imm32(reg, g.layout.old_pin_counts as i32);
 }
 
-fn if_pinned<E: PortableAsm>(
+/// Jump when the page containing the Old offset is pinned. Clobbers
+/// V0 and `scratch`.
+pub(super) fn if_pinned<E: PortableAsm>(
     a: &mut E,
     g: &HeapGeometry,
     page: R,

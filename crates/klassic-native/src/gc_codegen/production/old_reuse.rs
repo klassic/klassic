@@ -155,6 +155,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     let size = a.create_text_label();
     let finished = a.create_text_label();
     let prepared = a.create_text_label();
+    let pinned = a.create_text_label();
     let fits = a.create_text_label();
     let budget_ready = a.create_text_label();
     let done = a.create_text_label();
@@ -177,6 +178,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.load_ptr_disp32(R::V0, R::V3, d(END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, skip);
+    super::reloc_set::if_pinned(a, g, R::V8, R::V7, pinned);
     a.mov_reg_reg(R::V2, R::V8);
     a.add_reg_imm32(R::V2, HEADER);
     mark::test_mark(a, g, R::V2, R::V0, R::V7);
@@ -246,6 +248,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(LEN), R::V0);
     a.bind_text_label(prepared);
+    a.bind_text_label(pinned);
     store_rt_imm(a, ZEROED, 0);
     a.bind_text_label(skip);
     // Charge directory inspection as well as actual zeroing to this quantum.

@@ -6,7 +6,8 @@ use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
     emit_full_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
-    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_scan_budget,
+    emit_old_candidate_start, emit_old_mark_page_bytes, emit_old_mark_span_end, emit_old_pin_count,
+    emit_scan_budget,
 };
 use crate::portable_asm::PortableAsm;
 
@@ -15,6 +16,38 @@ const B: u32 = 1;
 const C: u32 = 2;
 const B_AGAIN: u32 = 3;
 const MAGIC_B: u64 = 0x1b1b;
+
+#[test]
+fn old_reclamation_does_not_reuse_an_extent_with_a_pinned_header_page() {
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    fn probe(g: &mut NativeCodeGenerator, pins: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.value(Src::Raw(A));
+        emit_old_pin_count(h.g, pins);
+        h.alloc(1, BYTES, B);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.alloc(1, BYTES, C);
+        h.report("pinned_address", |h| h.value(Src::Raw(A)));
+        h.report("new_address", |h| h.value(Src::Raw(C)));
+        h.report("pinned_payload", |h| h.load(Src::Raw(A), 0));
+        h.report_counter("full", Counter::FullCollections);
+    }
+    let unpinned = run(probe, 0, false);
+    assert_eq!(unpinned.get("pinned_address"), unpinned.get("new_address"));
+    assert_eq!(unpinned.get("pinned_payload"), 0);
+
+    let output = run(probe, 1, false);
+    assert_ne!(output.get("pinned_address"), output.get("new_address"));
+    assert_eq!(output.get("pinned_payload"), MAGIC_B as i64);
+    assert_eq!(output.get("full"), 0);
+}
 
 #[test]
 fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {

@@ -131,7 +131,16 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
     // Dead pointer objects lose their fields before any run is reused.
     if l.discard_payload.is_none() {
+        let pinned = a.create_text_label();
+        let accounted = a.create_text_label();
+        reloc_set::if_pinned(a, g, R::V8, R::V7, pinned);
         super::old_runs::neutralize_page(a, g);
+        a.jmp_label(accounted);
+        a.bind_text_label(pinned);
+        // A dead object in the pending run can span this page. Abandon
+        // the run instead of clipping it in the middle of a footprint.
+        super::store_rt_imm(a, super::old_runs::FIRST, 0);
+        a.bind_text_label(accounted);
     }
 
     a.mov_reg_reg(R::V9, R::V8);
@@ -174,6 +183,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.jmp_label(next);
 
     a.bind_text_label(empty);
+    reloc_set::if_pinned(a, g, R::V8, R::V7, next);
     super::copy::bump(a, OLD_DEAD_PAGES, R::V0);
     if l.discard_payload.is_none() {
         let window = a.create_text_label();
@@ -203,7 +213,17 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.bind_text_label(save);
     // The last, partial page below the mark limit, then any open run.
     if l.discard_payload.is_none() {
+        let close = a.create_text_label();
+        let pinned_tail = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
+        a.cmp_reg_reg(R::V8, R::V0);
+        a.jcc_label(C::AboveOrEqual, close);
+        reloc_set::if_pinned(a, g, R::V8, R::V7, pinned_tail);
         super::old_runs::neutralize_page(a, g);
+        a.jmp_label(close);
+        a.bind_text_label(pinned_tail);
+        super::store_rt_imm(a, super::old_runs::FIRST, 0);
+        a.bind_text_label(close);
         super::old_runs::close(a, g);
     }
     super::copy::bump(a, OLD_PAGE_WALKS, R::V0);
