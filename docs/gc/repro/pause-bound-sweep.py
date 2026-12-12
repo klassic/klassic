@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -77,7 +78,7 @@ def run_cell(args, cell):
     source = directory / "workload.kl"
     rounds = args.rounds // mutators
     source.write_text(workload(rounds, live, stack, mutators), encoding="ascii")
-    binary = directory / "workload"
+    binary = directory / ("workload.exe" if os.name == "nt" else "workload")
     subprocess.run(
         [
             args.klassic,
