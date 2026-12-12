@@ -83,6 +83,8 @@ typedef struct KgRuntime {
     KgRun *current;
     KgRootBlock initial_roots,*root_blocks,*allocation_roots;
     uint64_t hard_max,min_heap,soft_max,flags,initialized,closing;
+    uint64_t metadata_pressure_at;
+    bool metadata_pressure_pending;
     uint64_t uncommit_delay_ns;
     uint64_t root_capacity,journal_capacity,initializing;
     void *driver;

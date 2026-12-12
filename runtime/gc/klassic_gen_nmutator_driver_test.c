@@ -372,6 +372,24 @@ static void large_run_capacity(void){
     kg_driver_pressure(r,KG_PRESSURE_HEAP);
     assert(kg_load_i64(root,0)==771);kg_root_release(root);
 }
+static void metadata_headroom(void){
+    KgRuntime *r=&kg_runtime;RootCell *scratch=kg_root_new();
+    kg_lock(r);
+    HeapPool *heap=&r->native.backing.heap;
+    heap->metadata_max=heap->metadata_committed+4*1024*1024;
+    uint64_t completed=r->native.cycles.completed[GC_YOUNG];
+    kg_unlock(r);
+    for(unsigned i=0;i<512;i++){
+        kg_alloc_into(4096,1,scratch);
+        kg_store_i64(scratch,0,i);
+        assert(kg_load_i64(scratch,0)==i);
+        kg_root_clear(scratch);
+    }
+    kg_lock(r);
+    assert(r->metadata_pressure_at>=heap->metadata_max/2&&!r->metadata_pressure_pending);
+    assert(r->native.cycles.completed[GC_YOUNG]>completed&&heap->committed<heap->soft_max);
+    kg_unlock(r);kg_root_release(scratch);
+}
 int main(int argc,char **argv){
     unsigned count=argc>1?(unsigned)strtoul(argv[1],NULL,10):2;
     bool pin=argc>2&&!strcmp(argv[2],"pin");
@@ -379,19 +397,22 @@ int main(int argc,char **argv){
     bool peer_publication=argc>2&&!strcmp(argv[2],"peer-publication");
     bool prelock=argc>2&&!strcmp(argv[2],"prelock");
     bool rendezvous=argc>2&&!strcmp(argv[2],"rendezvous");
+    bool headroom=argc>2&&!strcmp(argv[2],"metadata-headroom");
     bool large_run=argc>2&&!strcmp(argv[2],"large-run");
     bool late_old=argc>2&&!strcmp(argv[2],"late-old");
     bool lease_worker=argc>2&&!strcmp(argv[2],"lease-worker");
     kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,0);kg_init();
     if(prelock){shutdown_prelock_race();puts("N-mutator driver: actual prelock admission survives shutdown and rejects late mutex access PASS");return 0;}
-    if(large_run)large_run_capacity();
+    if(headroom)metadata_headroom();
+    else if(large_run)large_run_capacity();
     else if(late_old)late_old_request();
     else if(lease_worker)worker_lease_growth();
     else if(rendezvous)graph_admission_rendezvous();
     else if(pin)pinned_detach();else if(publication)publication_retirement();
     else if(peer_publication)peer_publication_retirement();else pressure(count,80);
     kg_verify();kg_shutdown();
-    puts(large_run?"N-mutator driver: one full-run object reserves one metadata slot PASS":
+    puts(headroom?"N-mutator driver: metadata pressure starts before the hard budget PASS":
+        large_run?"N-mutator driver: one full-run object reserves one metadata slot PASS":
         late_old?"N-mutator driver: late Old request waits for Young retirement PASS":
         lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
         rendezvous?"N-mutator driver: actual rendezvous excludes graph work and permits metadata assistance PASS":

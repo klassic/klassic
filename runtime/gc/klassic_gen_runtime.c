@@ -460,7 +460,31 @@ static uint64_t kg_run_capacity(uint64_t pages,uint64_t first_bytes){
     if(first_bytes<sizeof(ObjectHeader)+16||first_bytes>bytes)kg_fail("run first object footprint",first_bytes);
     return 1+(bytes-first_bytes)/(sizeof(ObjectHeader)+16);
 }
+/* The collector needs budget for mark leases, copying and native cleanup
+ * before a mutator run can hit the hard metadata limit. Coalesce concurrent
+ * refill waiters; let them perform collector work before admitting more runs. */
+static void kg_metadata_run_pressure(KgRuntime *r){
+    HeapPool *heap=&r->native.backing.heap;
+    for(;;){
+        kg_lock(r);
+        if(r->metadata_pressure_pending){kg_unlock(r);kg_poll();kg_yield();continue;}
+        uint64_t used=heap->metadata_committed+heap->metadata_pending,soft=heap->metadata_max/2;
+        if(used<soft)r->metadata_pressure_at=soft;
+        uint64_t at=r->metadata_pressure_at?r->metadata_pressure_at:soft;
+        if(used<at){kg_unlock(r);return;}
+        r->metadata_pressure_pending=true;kg_unlock(r);
+
+        kg_driver_pressure(r,KG_PRESSURE_METADATA);
+
+        kg_lock(r);used=heap->metadata_committed+heap->metadata_pending;
+        /* A retained live set can remain above the watermark. Recheck after
+         * part of the remaining budget has been consumed, not at every bind. */
+        r->metadata_pressure_at=used<soft?soft:used+(heap->metadata_max-used)/8;
+        r->metadata_pressure_pending=false;kg_notify(r);kg_unlock(r);return;
+    }
+}
 KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation){
+    kg_metadata_run_pressure(r);
     MetadataCharge receipt={0};KgRun *run=kg_control_map(r,sizeof(*run),&receipt);
     run->control=receipt;receipt=(MetadataCharge){0};
     uint64_t capacity=kg_run_capacity(pages,first_bytes);

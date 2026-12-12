@@ -215,6 +215,10 @@ fn actual_c_driver_handles_two_and_eight_owners_and_pinned_detach() {
 fn actual_c_rooted_publication_cannot_be_overtaken_by_source_retirement() {
     let fixture = Fixture::compile();
     fixture.run(
+        &["1", "metadata-headroom"],
+        "metadata pressure starts before the hard budget PASS",
+    );
+    fixture.run(
         &["1", "large-run"],
         "one full-run object reserves one metadata slot PASS",
     );
