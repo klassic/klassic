@@ -50,6 +50,28 @@ fn old_reclamation_does_not_reuse_an_extent_with_a_pinned_header_page() {
 }
 
 #[test]
+fn independent_old_mark_prepares_reusable_extents_with_physical_discard() {
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.alloc(1, BYTES, B);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        h.g.call_label(h.l.mark_finish);
+        h.g.call_label(h.l.reclaim_all);
+        h.alloc(1, BYTES, C);
+        h.report("dead", |h| h.value(Src::Raw(A)));
+        h.report("reused", |h| h.value(Src::Raw(C)));
+        h.report_counter("young_collections", Counter::Collections);
+    }
+    let output = super::run_with_discard(probe);
+    assert_eq!(output.get("reused"), output.get("dead"));
+    assert_eq!(output.get("young_collections"), 0);
+}
+
+#[test]
 fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {
     use crate::gc_codegen::production::test_support::emit_object_identity;
     use crate::portable_asm::Reg as R;
