@@ -1776,12 +1776,24 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::PegRuleBlock { .. } => Ok(Type::Unit),
-            Expr::EnumDeclaration { .. } => {
-                // Real enum typecheck would register constructor
-                // signatures + a sum type, but the MVP only adds
-                // the constructors to the runtime scope via eval.
-                // Typecheck accepts the declaration as Unit so the
-                // syntax flows through.
+            Expr::EnumDeclaration { name, span, .. } => {
+                // Reject names that shadow builtin collection types.
+                // Those names are hard-wired in several type-annotation
+                // parsers and in substitute_generics, so a user-defined
+                // enum with the same name produces an irreconcilable
+                // Type::List / Type::Enum("List", ...) mismatch that
+                // appears as a confusing unification error rather than a
+                // clear declaration error.
+                const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map"];
+                if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) {
+                    return Err(type_error(
+                        *span,
+                        format!(
+                            "enum name `{name}` conflicts with the built-in `{name}` \
+                             collection type; choose a different name (e.g., `Linked{name}`)"
+                        ),
+                    ));
+                }
                 self.register_enum_declaration(expr);
                 Ok(Type::Unit)
             }
