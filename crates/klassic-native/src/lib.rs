@@ -4405,6 +4405,7 @@ struct WindowsRuntime {
     /// `write(fd, buf, len)`-shaped shim: rdi=fd (1 or 2), rsi=buf,
     /// rdx=len in, rax=bytes written out. Wraps `WriteFile`.
     win_write: TextLabel,
+    win_output_file_type: TextLabel,
     /// `mmap`-shaped shim: rsi=len in (other Linux mmap staging
     /// registers are ignored), rax=base pointer or -1 out. Wraps
     /// `VirtualAlloc`, converting its 0-on-failure return to -1 so
@@ -5124,6 +5125,7 @@ impl NativeCodeGenerator {
             Some(WindowsRuntime {
                 win_init: asm.create_text_label(),
                 win_write: asm.create_text_label(),
+                win_output_file_type: asm.create_text_label(),
                 win_mmap: asm.create_text_label(),
                 win_exit: asm.create_text_label(),
                 win_sleep: asm.create_text_label(),
@@ -39407,8 +39409,29 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
 
-        // Select the cached handle by fd into rcx before rdi/rsi/rdx
-        // get reused for the WriteFile argument registers below.
+        self.emit_win_output_handle();
+
+        // r8 = len (original rdx) captured before rdx is overwritten
+        // with the buffer pointer below.
+        self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
+        self.emit_win_io_count(ImportSymbol::WriteFile);
+        self.emit_win_shim_epilogue();
+
+        self.asm.bind_text_label(windows.win_output_file_type);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        self.emit_win_output_handle();
+        self.emit_win_shim_align_stack(32);
+        self.asm.call_import(ImportSymbol::GetFileType);
+        self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+        self.emit_win_shim_epilogue();
+    }
+
+    /// Select the cached standard output handle in rcx from the fd in rdi.
+    fn emit_win_output_handle(&mut self) {
+        let windows = self.windows_runtime();
         let use_stderr = self.asm.create_text_label();
         let handle_loaded = self.asm.create_text_label();
         self.asm.cmp_reg_imm8(Reg::Rdi, 2);
@@ -39419,13 +39442,6 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::R10, windows.stderr_handle);
         self.asm.bind_text_label(handle_loaded);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
-
-        // r8 = len (original rdx) captured before rdx is overwritten
-        // with the buffer pointer below.
-        self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
-        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
-        self.emit_win_io_count(ImportSymbol::WriteFile);
-        self.emit_win_shim_epilogue();
     }
 
     /// Synchronous ReadFile/WriteFile: reserve the fifth argument and the
@@ -41860,7 +41876,7 @@ impl NativeCodeGenerator {
         self.asm.ret();
     }
 
-    /// Keep the string rooted across blocking writes. Linux regular
+    /// Keep the string rooted across blocking writes. Regular
     /// files can use an Old pin; other writes use the stack buffer.
     fn emit_parallel_heap_write(
         &mut self,
@@ -41884,7 +41900,7 @@ impl NativeCodeGenerator {
         self.asm.call_label(labels.root_adopt);
         self.asm.sub_reg_imm32(Reg::Rsp, bytes);
         self.asm.mov_imm64(Reg::Rbx, 8);
-        if !self.is_windows && labels.mutators.is_some() {
+        if labels.mutators.is_some() {
             self.emit_pinned_regular_heap_write(threads, labels, chunk, done);
         }
         self.asm.bind_text_label(chunk);
@@ -41928,7 +41944,7 @@ impl NativeCodeGenerator {
         self.asm.ret();
     }
 
-    /// Attempt direct Linux writes only for regular files. Holding
+    /// Attempt direct writes only for regular files. Holding
     /// a pin across a write to a pipe could delay a Full collection
     /// needed by the consumer. Each regular-file syscall owns one pin.
     fn emit_pinned_regular_heap_write(
@@ -41940,27 +41956,34 @@ impl NativeCodeGenerator {
     ) {
         const AT_EMPTY_PATH: u64 = 0x1000;
         const STAT_MODE: i32 = 24;
+        const FILE_TYPE_DISK: i8 = 1;
         const MAX_WRITE: u64 = 64 * 1024;
         let bytes = gc_codegen::production::COPY_OUT_BYTES as i32;
-        let empty = self.asm.data_label_with_bytes(&[0]);
         let next = self.asm.create_text_label();
         let sized = self.asm.create_text_label();
 
         self.asm.cmp_reg_imm32(Reg::R13, bytes);
         self.asm.jcc_label(Condition::Below, fallback);
         self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
-        self.asm.mov_data_addr(Reg::Rsi, empty);
-        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsp);
-        self.asm.mov_imm64(Reg::R10, AT_EMPTY_PATH);
-        self.emit_syscall_number(PlatformSyscall::Newfstatat);
-        Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
-        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-        self.asm.jcc_label(Condition::NotEqual, fallback);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, STAT_MODE);
-        self.asm
-            .and_reg_imm32(Reg::Rax, self.platform.stat_file_type_mask() as i32);
-        self.asm
-            .cmp_reg_imm32(Reg::Rax, self.platform.stat_regular_file_type() as i32);
+        if self.is_windows {
+            let file_type = self.windows_runtime().win_output_file_type;
+            Self::emit_blocking_win_call_with(&mut self.asm, file_type, Some(threads));
+            self.asm.cmp_reg_imm8(Reg::Rax, FILE_TYPE_DISK);
+        } else {
+            let empty = self.asm.data_label_with_bytes(&[0]);
+            self.asm.mov_data_addr(Reg::Rsi, empty);
+            self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsp);
+            self.asm.mov_imm64(Reg::R10, AT_EMPTY_PATH);
+            self.emit_syscall_number(PlatformSyscall::Newfstatat);
+            Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, fallback);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, STAT_MODE);
+            self.asm
+                .and_reg_imm32(Reg::Rax, self.platform.stat_file_type_mask() as i32);
+            self.asm
+                .cmp_reg_imm32(Reg::Rax, self.platform.stat_regular_file_type() as i32);
+        }
         self.asm.jcc_label(Condition::NotEqual, fallback);
 
         self.asm.bind_text_label(next);
@@ -41977,15 +42000,22 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::Below, sized);
         self.asm.mov_imm64(Reg::Rdx, MAX_WRITE);
         self.asm.bind_text_label(sized);
-        self.emit_syscall_number(PlatformSyscall::Write);
-        Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+        if self.is_windows {
+            let write = self.windows_runtime().win_write;
+            Self::emit_blocking_win_call_with(&mut self.asm, write, Some(threads));
+        } else {
+            self.emit_syscall_number(PlatformSyscall::Write);
+            Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+        }
         self.asm.push_reg(Reg::Rax);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 8);
         self.asm.call_label(labels.pin_end);
         self.asm.pop_reg(Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rsp, 8);
-        self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
-        self.asm.jcc_label(Condition::Equal, next);
+        if !self.is_windows {
+            self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
+            self.asm.jcc_label(Condition::Equal, next);
+        }
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::LessEqual, done);
         self.asm.add_reg_reg(Reg::Rbx, Reg::Rax);
@@ -45928,10 +45958,11 @@ enum ImportSymbol {
     TlsGetValue,
     CreateEventA,
     SetEvent,
+    GetFileType,
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 37] = [
+    const ALL: [ImportSymbol; 38] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -45969,12 +46000,14 @@ impl ImportSymbol {
         ImportSymbol::TlsGetValue,
         ImportSymbol::CreateEventA,
         ImportSymbol::SetEvent,
+        ImportSymbol::GetFileType,
     ];
 
     /// Exact, case-sensitive export name from `kernel32.dll`.
     fn name(self) -> &'static str {
         match self {
             ImportSymbol::GetStdHandle => "GetStdHandle",
+            ImportSymbol::GetFileType => "GetFileType",
             ImportSymbol::WriteFile => "WriteFile",
             ImportSymbol::ExitProcess => "ExitProcess",
             ImportSymbol::VirtualAlloc => "VirtualAlloc",

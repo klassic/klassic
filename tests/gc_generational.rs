@@ -339,6 +339,7 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
 
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
@@ -353,7 +354,10 @@ thread(() => {
 })
 "#,
     );
-    let binary = temp_path("pinned_regular_output", "bin");
+    let binary = temp_path(
+        "pinned_regular_output",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
     let stdout = temp_path("pinned_regular_output", "txt");
     let built = build(&["--gc-log", "--gc-verify"], &source, &binary);
     let _ = fs::remove_file(source);
@@ -367,6 +371,10 @@ thread(() => {
         .stdout(fs::File::create(&stdout).expect("create regular output file"))
         .output()
         .expect("run the compiled program");
+    let piped = Command::new(&binary)
+        .arg("x")
+        .output()
+        .expect("run the compiled program with piped output");
     let actual = fs::read(&stdout).expect("read regular output file");
     let _ = fs::remove_file(stdout);
     let _ = fs::remove_file(binary);
@@ -378,6 +386,10 @@ thread(() => {
     let stats = gc_stats(&stderr);
     assert!(stats["old_pins_acquired"] >= 4, "{stats:?}");
     assert_eq!(stats["old_pin_scopes"], 0, "{stats:?}");
+    let pipe_stderr = String::from_utf8_lossy(&piped.stderr);
+    assert!(piped.status.success(), "{pipe_stderr}");
+    assert_eq!(piped.stdout, expected);
+    assert_eq!(gc_stats(&pipe_stderr)["old_pins_acquired"], 0);
 }
 
 #[test]
