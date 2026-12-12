@@ -2236,30 +2236,27 @@ impl TypeChecker {
                         let _ = self.unify(target_type, expected, *span)?;
                         Ok(self.resolve(&field_type))
                     }
-                    other => Err(type_error(
-                        *span,
-                        match stdlib_module_defining(field) {
-                            // The evaluator loads every stdlib module, so a
-                            // program that runs can still fail to compile with
-                            // the same source: the native path only sees the
-                            // modules it was told to import. Saying where the
-                            // name lives covers that and the plain typo.
-                            Some(module) => format!(
-                                "no method or field `{}` on {} -- `{module}` defines a `{}`, \
-                                 so check the receiver's type and that `import {module}` is there",
-                                field,
-                                display_type(&other),
-                                field
-                            ),
-                            None => {
-                                format!(
-                                    "no method or field `{}` on {}",
-                                    field,
-                                    display_type(&other)
-                                )
-                            }
-                        },
-                    )),
+                    other => {
+                        let receiver_str = display_type(&other);
+                        Err(type_error(
+                            *span,
+                            match stdlib_module_defining(field, &receiver_str) {
+                                // The evaluator loads every stdlib module, so a
+                                // program that runs can still fail to compile with
+                                // the same source: the native path only sees the
+                                // modules it was told to import. Saying where the
+                                // name lives covers that and the plain typo.
+                                Some(module) => format!(
+                                    "no method or field `{}` on {} -- `{module}` defines a `{}`, \
+                                     so check the receiver's type and that `import {module}` is there",
+                                    field, receiver_str, field
+                                ),
+                                None => {
+                                    format!("no method or field `{}` on {}", field, receiver_str)
+                                }
+                            },
+                        ))
+                    }
                 }
             }
             Expr::Cleanup {
@@ -6130,14 +6127,49 @@ impl TypeVarNamer {
     }
 }
 
-/// Which embedded stdlib module defines a `def` with this name, if any.
-/// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
-    let needle = format!("def {name}(");
-    klassic_runtime::STDLIB_MODULES
-        .iter()
-        .find(|module| module.source.contains(&needle))
-        .map(|module| module.path)
+/// Which embedded stdlib module defines an extension method for `receiver_display`
+/// with this name, if any.
+///
+/// Only extension methods are considered (indented `  def name(` inside an
+/// `extension` block whose header mentions the receiver's base type).  Top-level
+/// free functions are intentionally excluded: pointing a "no method" diagnostic
+/// at a module that only has a free function is misleading because the import
+/// does not add a dot-callable method to the receiver.
+fn stdlib_module_defining(name: &str, receiver_display: &str) -> Option<&'static str> {
+    // "List<Int>" -> "List", "Option<a>" -> "Option", "String" -> "String".
+    let base_type = receiver_display
+        .split('<')
+        .next()
+        .unwrap_or(receiver_display)
+        .trim();
+    let method_in_block = format!("\n  def {name}(");
+    for module in klassic_runtime::STDLIB_MODULES.iter() {
+        let src = module.source;
+        let mut pos = 0usize;
+        // Walk each extension block header in this module.
+        while let Some(rel) = src[pos..].find("\nextension ") {
+            // rel is the offset of '\n'; +1 gives the 'e' of "extension".
+            let header_start = pos + rel + 1;
+            let header_end = src[header_start..]
+                .find('\n')
+                .map(|p| header_start + p)
+                .unwrap_or(src.len());
+            let header = &src[header_start..header_end];
+            // Block body extends to the next "\nextension " or end of file.
+            let body_end = src[header_end..]
+                .find("\nextension ")
+                .map(|p| header_end + p + 1)
+                .unwrap_or(src.len());
+            if header.contains(base_type) {
+                let body = &src[header_end..body_end];
+                if body.contains(&method_in_block) {
+                    return Some(module.path);
+                }
+            }
+            pos = header_end;
+        }
+    }
+    None
 }
 
 fn display_type(ty: &Type) -> String {

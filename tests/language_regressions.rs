@@ -2059,3 +2059,22 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+/// `std.list` defines `filter` only as a free function, not as an extension
+/// method.  The "no method" diagnostic must not hint at importing `std.list`
+/// because the import does not add a dot-callable `.filter()` to `List<a>`.
+/// The correct extension method is `filterBy`.
+#[test]
+fn filter_on_list_does_not_suggest_std_list_import() {
+    let err = evaluate_text("<expr>", "[1 2 3].filter((x) => x > 1)")
+        .expect_err("filter is not an extension method on List");
+    let msg = err.diagnostic.message.as_str();
+    assert!(
+        msg.contains("filter"),
+        "expected 'filter' in error message, got: {msg}"
+    );
+    assert!(
+        !msg.contains("std.list"),
+        "diagnostic must not hint at std.list for dot-method filter (filter is a free function there, not an extension method); got: {msg}"
+    );
+}
