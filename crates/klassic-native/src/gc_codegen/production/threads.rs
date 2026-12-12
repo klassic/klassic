@@ -29,7 +29,9 @@ use super::{
     RT_LAST_REF, RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD,
     RT_THREAD_HIGH, RT_THREADS, d,
 };
-use crate::gc_abi::{ABI_VERSION, AllocationRequest, BufferCursor, MutatorContext, RootCell};
+use crate::gc_abi::{
+    ABI_VERSION, AllocationPage, AllocationRequest, BufferCursor, MutatorContext, RootCell,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -215,6 +217,42 @@ pub(super) fn tlab_context<E: PortableAsm>(a: &mut E) {
     } else {
         super::lea_rt(a, R::V7, RT_CTX);
     }
+}
+
+/// V0 = closed plus open mutator pages' published footprint. All
+/// mutators are stopped and no relocation is open.
+pub(super) fn young_mutator_footprint<E: PortableAsm>(a: &mut E) {
+    let add_page = |a: &mut E| {
+        a.load_ptr_disp32(R::V7, R::V6, d(offset_of!(AllocationPage, allocated_top)));
+        a.load_ptr_disp32(R::V8, R::V6, d(offset_of!(AllocationPage, start)));
+        a.sub_reg_reg(R::V7, R::V8);
+        a.add_reg_reg(R::V0, R::V7);
+    };
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    if a.mutator_uses_tls() {
+        let each = a.create_text_label();
+        let next = a.create_text_label();
+        super::lea_rt(a, R::V1, RT_THREADS);
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_THREAD_HIGH));
+        a.bind_text_label(each);
+        a.test_reg_reg(R::V2, R::V2);
+        a.jcc_label(C::Equal, done);
+        a.load_ptr_disp32(R::V6, R::V1, TH_PAGE);
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, next);
+        add_page(a);
+        a.bind_text_label(next);
+        a.add_reg_imm32(R::V1, 1 << RECORD_SHIFT);
+        a.sub_reg_imm32(R::V2, 1);
+        a.jmp_label(each);
+    } else {
+        TLAB_PAGE.load(a, R::V6);
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, done);
+        add_page(a);
+    }
+    a.bind_text_label(done);
 }
 
 /// Close every mutator's TLAB while all mutators are stopped.

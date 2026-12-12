@@ -83,6 +83,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
+    super::young_lane::account_post_snapshot(a);
     close_young_footprint(a, l);
     // The idle semispace becomes to-space: recommit what was released.
     super::uncommit::at_young_flip(a, l);
@@ -702,8 +703,8 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// V0 is Old occupancy before Young relocation. Use the validated
-/// Young cut to budget an extra survival when Old has promotion room.
+/// Use the validated Young cut to budget an extra survival when Old
+/// has promotion room.
 /// At high Old pressure, defer promotion regardless of the estimate.
 /// The copy-time space check still governs where any survivor fits.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
@@ -712,6 +713,9 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let legacy = a.create_text_label();
     let normal = a.create_text_label();
     let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));
     a.jcc_label(C::AboveOrEqual, raise);
     a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
@@ -720,6 +724,8 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let ages = super::young_lane::CUT_AGE_BYTES;
     a.load_ptr_disp32(R::V1, R::V3, d(ages));
     a.load_ptr_disp32(R::V2, R::V3, d(ages + 8));
+    a.add_reg_reg(R::V1, R::V2);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::young_lane::CUT_ALLOCATED_BYTES));
     a.add_reg_reg(R::V1, R::V2);
     // At threshold 2 only these two cohorts are kept in Young. Leave
     // the allocation half and one extra page out of the copy budget.

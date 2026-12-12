@@ -64,6 +64,8 @@ pub(super) const ABANDONED: usize = offset_of!(Runtime, young_marks_abandoned);
 pub(super) const MARKED: usize = offset_of!(Runtime, young_marked);
 const MARK_AGE_BYTES: usize = offset_of!(Runtime, young_mark_age_bytes);
 pub(super) const CUT_AGE_BYTES: usize = offset_of!(Runtime, young_cut_age_bytes);
+const MARK_START_BYTES: usize = offset_of!(Runtime, young_mark_start_bytes);
+pub(super) const CUT_ALLOCATED_BYTES: usize = offset_of!(Runtime, young_cut_allocated_bytes);
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
 /// `lit_mark` value that sends the literal cells to the Young lane.
 pub(super) const LITERALS_TO_YOUNG: u64 = 2;
@@ -138,6 +140,8 @@ pub(super) fn emit_start<E: PortableAsm>(
     for age in 0..3 {
         a.store_ptr_disp32(R::V3, d(MARK_AGE_BYTES + 8 * age), R::V0);
     }
+    super::threads::young_mutator_footprint(a);
+    a.store_ptr_disp32(R::V3, d(MARK_START_BYTES), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_LEN));
     a.store_ptr_disp32(R::V3, d(end), R::V0);
     store_rt_imm(a, YOUNG.active, 1);
@@ -261,6 +265,20 @@ pub(super) fn account_age<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V1, R::V0, d(MARK_AGE_BYTES));
     a.add_reg_reg(R::V1, R::V6);
     a.store_ptr_disp32(R::V0, d(MARK_AGE_BYTES), R::V1);
+}
+
+/// Snapshot the nursery bytes allocated while marking. Called after
+/// all mutator TLABs have been closed at a Young flip.
+pub(super) fn account_post_snapshot<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.valid));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.load_ptr_disp32(R::V1, R::V3, d(MARK_START_BYTES));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(CUT_ALLOCATED_BYTES), R::V0);
+    a.bind_text_label(done);
 }
 
 /// Give up an active lane (lock held, mutators stopped): its marks are

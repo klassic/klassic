@@ -91,6 +91,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("young_cut_age_0_bytes", young_lane::CUT_AGE_BYTES),
         ("young_cut_age_1_bytes", young_lane::CUT_AGE_BYTES + 8),
         ("young_cut_age_2_bytes", young_lane::CUT_AGE_BYTES + 16),
+        ("young_cut_allocated_bytes", young_lane::CUT_ALLOCATED_BYTES),
         ("worker_copies", RT_WORKER_COPIES),
         ("worker_lost", RT_WORKER_LOST),
         ("scanner_started", super::scanner::ALIVE),

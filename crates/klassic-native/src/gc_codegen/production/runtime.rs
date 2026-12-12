@@ -529,6 +529,8 @@ pub(super) struct Runtime {
     /// Footprint by source age in the in-progress and last validated Young cuts.
     pub(super) young_mark_age_bytes: [u64; 3],
     pub(super) young_cut_age_bytes: [u64; 3],
+    pub(super) young_mark_start_bytes: u64,
+    pub(super) young_cut_allocated_bytes: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
     pub(super) nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
