@@ -243,14 +243,14 @@ pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V3, d(REUSE_BASE), R::V0);
 }
 
-/// Latch pressure on the committed bump frontier. A direct Old allocation
-/// does this after publication so the next TLAB allocation can start the
-/// trace. The registry gate serializes requests. Preserves V0.
+/// Latch Old pressure after publication or on an allocation slow path.
+/// The registry gate serializes requests. Preserves V0.
 pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
     }
     let done = a.create_text_label();
+    let request = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
@@ -260,7 +260,26 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     old_usage(a, R::V1, R::V2);
     a.load_ptr_disp32(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
     a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, request);
+    // If the frontier leaves less than a Young semispace of promotion
+    // headroom, take a fresh Old snapshot early in the next interval.
+    // Limit this extra trigger to one start per Young/Full collection.
+    let headroom_watermark = l
+        .geo
+        .old_capacity
+        .saturating_sub(l.geo.young_semi_bytes)
+        .max(l.geo.old_trigger);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::imm(headroom_watermark));
     a.jcc_label(C::Below, done);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V1, 1);
+    a.load_ptr_disp32(R::V2, R::V3, d(START_COLLECTION));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Equal, done);
+    a.bind_text_label(request);
     a.mov_imm64(R::V1, 1);
     a.store_ptr_disp32(R::V3, d(OLD_START_PENDING), R::V1);
     a.bind_text_label(done);

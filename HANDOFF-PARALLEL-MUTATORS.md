@@ -143,3 +143,9 @@ with `--gc-verify` for an executable's collector summary, and add
    its lock before deciding whether it needs to finish an Old trace.
    When promotion needs a window to fit, the stall and flip both choose
    the largest eligible prepared run from the bounded extent pool.
+   When the Old frontier leaves less than a Young semispace of headroom,
+   the allocator also requests an Old mark in the next Young interval
+   even if the regular Old byte watermark has yet to be crossed. This
+   extra trigger is limited to one start per interval. Four local Linux
+   runs of the back-to-back burst recorded 2, 4, 2, and 2 Full collections
+   and zero unmarked copies.
