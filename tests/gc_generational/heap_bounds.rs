@@ -87,18 +87,20 @@ fn uncommit_returns_idle_pages_after_delay() {
         released["committed_bytes"] <= HEAP_BYTES - (64 << 20),
         "{released:?}"
     );
-    // The min heap stops it early.
+    // Both inactive halves are available at startup. Check the exact
+    // floor while they stay idle, without a late flip recommitting pages.
     let floor = 150_000_000;
     let bounded = run_stats(
         "uncommit_floor",
         &["--gc-uncommit-delay-ms=50", "--gc-min-heap=150000000"],
-        CHURN_THEN_IDLE,
-        OUTPUT,
+        "sleep(500)\nprintln(\"idle\")\n",
+        "idle\n",
     );
+    assert_eq!(bounded["collections"], 0, "{bounded:?}");
     assert!(bounded["uncommitted_pages"] > 0, "{bounded:?}");
     assert!(bounded["committed_bytes"] >= floor, "{bounded:?}");
     assert!(
-        bounded["committed_bytes"] < floor + 8 * PAGE_BYTES,
+        bounded["committed_bytes"] < floor + PAGE_BYTES,
         "{bounded:?}"
     );
 }
