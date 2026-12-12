@@ -17,6 +17,41 @@ const Z: u32 = 5;
 const D: u32 = 6;
 const MAGIC: u64 = 0x5eed;
 
+#[test]
+fn tenuring_age_follows_the_young_copy_budget() {
+    fn probe(g: &mut NativeCodeGenerator, post_snapshot_objects: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC);
+        h.root(A);
+        emit_collection(h.g, &h.l);
+        h.settle();
+
+        h.young_mark_start();
+        h.drain_young();
+        if post_snapshot_objects != 0 {
+            h.repeat(post_snapshot_objects, |h| h.alloc(1, 60_000, D));
+        }
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("cut_allocated_bytes", Counter::YoungCutAllocatedBytes);
+        h.report("promoted", |h| h.is_old(Src::Root(A)));
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+
+    let room = run(probe, 0, false);
+    assert_eq!(room.get("cut_allocated_bytes"), 0);
+    assert_eq!(room.get("promoted"), 0);
+    assert_eq!(room.get("payload"), MAGIC as i64);
+
+    // More than half of the default 32 MiB Young semispace is allocated
+    // after the snapshot. The estimate reserves room for all of it.
+    let burst = run(probe, 300, false);
+    assert!(burst.get("cut_allocated_bytes") > 16 << 20);
+    assert_eq!(burst.get("promoted"), 1);
+    assert_eq!(burst.get("payload"), MAGIC as i64);
+}
+
 /// O (Old, rooted) holds Y (Young) through a remembered slot, and Y holds Z.
 /// Nothing else reaches Y or Z. D (Young) is unreachable. The Young lane
 /// marks Y and Z through the remembered set, leaves D and every Old object
