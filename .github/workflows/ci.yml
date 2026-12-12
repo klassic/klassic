@@ -180,6 +180,13 @@ jobs:
           cargo build --release
           KLASSIC=target/release/klassic bash docs/gc/repro/pause-report.sh 3
 
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
+
   # Windows x86_64 job. This is the execution runner for the direct
   # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
   # are cfg-gated to Windows, so the generated machine code is
@@ -211,6 +218,13 @@ jobs:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
           if-no-files-found: error
+
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: python docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic.exe 320000000
 
   # --------------------------------------------------------------------
   # Cross-execution guarantee.

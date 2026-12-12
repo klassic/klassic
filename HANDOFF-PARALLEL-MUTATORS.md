@@ -97,9 +97,10 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
 
 Dispatch `.github/workflows/ci.yml` with `gc_performance=true` for the
 three-platform workload. Supply a full `gc_baseline` SHA for the interleaved
-macOS comparison. Linux CI uses `docs/gc/repro/mutator-scaling.sh` to run
-one compute executable with 1, 2, and 8 mutators and verify parallel CPU
-execution without collections. Use `--gc-log-format=json`
+macOS comparison. Native CI uses `docs/gc/repro/mutator-scaling.py` to run
+one compute executable with 1, 2, and 8 mutators on each host. The probe
+checks the output and absence of collection or marking, then compares
+process user CPU time with elapsed time. Use `--gc-log-format=json`
 with `--gc-verify` for an executable's collector summary, and add
 `--gc-pause-samples` when individual stops and parks are needed.
 
