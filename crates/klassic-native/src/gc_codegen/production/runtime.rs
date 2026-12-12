@@ -547,6 +547,8 @@ pub(super) struct Runtime {
     pub(super) assumption_violations: u64,
     pub(super) assumption_old_live_bytes: u64,
     pub(super) assumption_last_live_bytes: u64,
+    pub(super) full_survivor_bytes: u64,
+    pub(super) assumption_last_full_live_bytes: u64,
     pub(super) assumption_last_young_bytes_per_ms: u64,
     pub(super) assumption_last_allocation_bytes_per_ms: u64,
     pub(super) allocation_rate_sample_ns: u64,

@@ -738,6 +738,28 @@ fn emit_claim<E: PortableAsm>(
     } else {
         a.store_ptr_disp32(R::V7, 0, R::V6);
     }
+    if g.live_limit != 0 {
+        let done = a.create_text_label();
+        let charge = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, done);
+        // Charge the source footprint once, after the forwarding claim.
+        // Allocation into to-space and losing copies are excluded.
+        c.src.load(a, R::V7);
+        a.load_ptr_disp32(R::V2, R::V7, PAYLOAD);
+        footprint(a, R::V2, R::V2);
+        super::lea_rt(a, R::V7, super::director::FULL_SURVIVORS);
+        a.bind_text_label(charge);
+        a.atomic_load_acquire(R::V0, R::V7);
+        a.mov_reg_reg(R::V1, R::V0);
+        a.mov_reg_reg(R::V6, R::V0);
+        a.add_reg_reg(R::V6, R::V2);
+        a.atomic_compare_exchange(R::V7, R::V6);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, charge);
+        a.bind_text_label(done);
+    }
     bump(a, c.copies, R::V1);
     if c.kind == CopierKind::YoungHelper && !promoted {
         bump(a, YOUNG_HELPER_SURVIVORS, R::V1);

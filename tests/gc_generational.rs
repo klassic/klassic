@@ -741,9 +741,10 @@ println(length(keep) + total)
     assert_eq!(
         lines.next(),
         Some(format!(
-            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"young_bytes_per_ms":{},"allocation_bytes_per_ms":0}}"#,
+            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"full_live_bytes":{},"young_bytes_per_ms":{},"allocation_bytes_per_ms":0}}"#,
             stats["assumption_violations"],
             stats["assumption_last_live_bytes"],
+            stats["assumption_last_full_live_bytes"],
             stats["assumption_last_young_bytes_per_ms"],
         ).as_str())
     );
@@ -2329,7 +2330,11 @@ mod linux_x86_64 {
                       println(churn(\"\", 9300))\n";
         let run = build_and_run_with_timeout(
             "combined_headroom",
-            &["--gc=generational", "--gc-log"],
+            &[
+                "--gc=generational",
+                "--gc-log",
+                "--gc-assume-live-bytes=1048576",
+            ],
             source,
             Some(std::time::Duration::from_secs(45)),
         );
@@ -2338,6 +2343,11 @@ mod linux_x86_64 {
         assert_eq!(run.stdout, b"18600\n");
         let stats = gc_stats(&stderr);
         assert!(stats["full_promotion_bound"] > 0, "{stderr}");
+        assert!(stats["full_survivor_bytes"] > 32 * 1024 * 1024, "{stderr}");
+        assert_eq!(
+            stats["assumption_last_full_live_bytes"], stats["full_survivor_bytes"],
+            "{stderr}"
+        );
         assert_eq!(
             stats["full_collections"], stats["full_promotion_bound"],
             "{stderr}"

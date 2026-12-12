@@ -15,6 +15,9 @@ pub(super) const EARLY_FREE_BYTES: usize = offset_of!(Runtime, young_early_free_
 pub(super) const ASSUMPTION_VIOLATIONS: usize = offset_of!(Runtime, assumption_violations);
 pub(super) const OLD_LIVE: usize = offset_of!(Runtime, assumption_old_live_bytes);
 pub(super) const ASSUMPTION_LAST_LIVE: usize = offset_of!(Runtime, assumption_last_live_bytes);
+pub(super) const FULL_SURVIVORS: usize = offset_of!(Runtime, full_survivor_bytes);
+pub(super) const ASSUMPTION_LAST_FULL_LIVE: usize =
+    offset_of!(Runtime, assumption_last_full_live_bytes);
 pub(super) const ASSUMPTION_LAST_RATE: usize =
     offset_of!(Runtime, assumption_last_young_bytes_per_ms);
 

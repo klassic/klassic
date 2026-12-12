@@ -20,6 +20,9 @@ pub(crate) const SATB_CAPACITY: u32 = super::threads::SATB_CAPACITY as u32;
 pub(crate) enum Counter {
     Collections,
     FullCollections,
+    FullSurvivorBytes,
+    AssumptionLastFullLive,
+    AssumptionViolations,
     YoungFromBytes,
     Marked,
     MarkCycles,
@@ -102,6 +105,9 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
     d(match counter {
         Counter::Collections => RT_COLLECTIONS,
         Counter::FullCollections => RT_FULL_COLLECTIONS,
+        Counter::FullSurvivorBytes => super::director::FULL_SURVIVORS,
+        Counter::AssumptionLastFullLive => super::director::ASSUMPTION_LAST_FULL_LIVE,
+        Counter::AssumptionViolations => super::director::ASSUMPTION_VIOLATIONS,
         Counter::YoungFromBytes => super::RT_YOUNG_FROM_BYTES,
         Counter::Marked => RT_MARKED,
         Counter::MarkCycles => RT_MARK_CYCLES,

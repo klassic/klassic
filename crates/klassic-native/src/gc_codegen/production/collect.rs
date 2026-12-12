@@ -237,6 +237,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM), R::V1);
+    if g.live_limit != 0 {
+        super::store_rt_imm(a, super::director::FULL_SURVIVORS, 0);
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_FROM_END), R::V0);
     super::uncommit::at_old_flip(a, l);
@@ -667,6 +670,14 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, no_full);
+    if g.live_limit != 0 {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::director::FULL_SURVIVORS));
+        super::director::check_assumption(
+            a,
+            g.live_limit,
+            super::director::ASSUMPTION_LAST_FULL_LIVE,
+        );
+    }
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(no_full);

@@ -199,7 +199,10 @@ with `--gc-verify` for an executable's collector summary, and add
    Direct builds can set `--gc-assume-live-bytes`,
    `--gc-assume-young-bytes-per-ms`, and
    `--gc-assume-allocation-bytes-per-ms`. The live bound applies to the
-   traced footprint of each validated generation. The total allocation
+   traced footprint of each validated generation and to the combined
+   source-object footprint evacuated by a Full collection. The Full
+   sample counts forwarding winners from both generations and excludes
+   fresh to-space allocations. The total allocation
    rate samples the managed allocation counter at Young flips and Old
    validation, including direct Old allocations and excluding GC copies.
    The Young refill rate instead measures page demand. GC logging reports the

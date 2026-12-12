@@ -30,6 +30,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("assumption_violations", director::ASSUMPTION_VIOLATIONS),
         ("assumption_last_live_bytes", director::ASSUMPTION_LAST_LIVE),
+        ("full_survivor_bytes", director::FULL_SURVIVORS),
+        (
+            "assumption_last_full_live_bytes",
+            director::ASSUMPTION_LAST_FULL_LIVE,
+        ),
         (
             "assumption_last_young_bytes_per_ms",
             director::ASSUMPTION_LAST_RATE,
@@ -288,6 +293,7 @@ pub(crate) fn assumption_log_fields() -> impl Iterator<Item = (String, i32, bool
     [
         ("count", director::ASSUMPTION_VIOLATIONS),
         ("live_bytes", director::ASSUMPTION_LAST_LIVE),
+        ("full_live_bytes", director::ASSUMPTION_LAST_FULL_LIVE),
         ("young_bytes_per_ms", director::ASSUMPTION_LAST_RATE),
         (
             "allocation_bytes_per_ms",

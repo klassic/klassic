@@ -21,6 +21,50 @@ const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
 
 #[test]
+fn full_assumption_counts_young_and_old_survivors_once() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+
+    const OLD: u64 = 2 * HEAP_PAGE_BYTES;
+    const YOUNG: u64 = 4096;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        g.gc_gen.as_mut().unwrap().labels.geo =
+            crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
+                gc_live_limit: OLD + HEADER + YOUNG / 2,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut h = H::begin(g);
+        h.alloc(1, OLD, A);
+        h.root(A);
+        h.alloc(1, YOUNG, B);
+        h.root(B);
+        h.value(Src::Root(B));
+        h.keep(C);
+        h.root(C);
+        h.alloc(1, YOUNG, A_RAW);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("first_bytes", Counter::FullSurvivorBytes);
+        h.report_counter("first_violation", Counter::AssumptionLastFullLive);
+        h.pop_root();
+        h.pop_root();
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("second_bytes", Counter::FullSurvivorBytes);
+        h.report_counter("violations", Counter::AssumptionViolations);
+    }
+    for worker in [false, true] {
+        let output = run(probe, 0, worker);
+        let combined = (OLD + YOUNG + 2 * HEADER) as i64;
+        assert_eq!(output.get("first_bytes"), combined, "{}", output.text());
+        assert_eq!(output.get("first_violation"), combined);
+        assert_eq!(output.get("second_bytes"), (OLD + HEADER) as i64);
+        assert_eq!(output.get("violations"), 1);
+    }
+}
+
+#[test]
 fn a_strong_handle_keeps_its_referent_across_relocation() {
     const HANDLE: u32 = 5;
     const REUSED: u32 = 6;
