@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 typedef SRWLOCK KgMutex;
@@ -30,6 +31,14 @@ typedef pthread_mutex_t KgMutex;
 typedef pthread_cond_t KgCondition;
 typedef pthread_t KgOwnerId;
 #endif
+static inline void kg_pressure_pause(void){
+#ifdef _WIN32
+    Sleep(1);
+#else
+    const struct timespec delay={0,1000000};
+    nanosleep(&delay,NULL);
+#endif
+}
 _Noreturn void kg_fail(const char *operation,uint64_t status);
 typedef struct KgRun {
     NativeAllocationRun native; /* first; NativeRuntimeOwner.allocations links these */

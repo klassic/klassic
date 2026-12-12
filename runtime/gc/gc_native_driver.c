@@ -1192,11 +1192,17 @@ void kg_driver_start(KgRuntime *r){
     kg_leave_native(r);
 }
 static void kgd_wait(KgRuntime *r,uint64_t young,uint64_t old){
+    /* This owner cannot allocate until the requested collections finish.
+     * Publish buffers and close its TLAB once, so retirement can audit the
+     * blocked owner and other waiters do not spin on the collector lock. */
+    kg_enter_native(r);
     for(;;){
         kg_lock(r);bool done=r->native.cycles.completed[0]>=young&&r->native.cycles.completed[1]>=old;kg_unlock(r);
-        if(done)return;
-        kg_poll();kg_yield();
+        if(done)break;
+        kg_driver_step(r);
+        kg_pressure_pause();
     }
+    kg_leave_native(r);
 }
 void kg_driver_pressure(KgRuntime *r,uint64_t reason){
     KgDriver *d=r->driver;if(!d)kg_fail("pressure before collector initialization",reason);

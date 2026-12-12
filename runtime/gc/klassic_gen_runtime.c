@@ -487,7 +487,15 @@ static void kg_metadata_run_pressure(KgRuntime *r){
     HeapPool *heap=&r->native.backing.heap;
     for(;;){
         kg_lock(r);
-        if(r->metadata_pressure_pending){kg_unlock(r);kg_poll();kg_yield();continue;}
+        if(r->metadata_pressure_pending){
+            kg_unlock(r);kg_enter_native(r);
+            for(;;){
+                kg_lock(r);bool pending=r->metadata_pressure_pending;kg_unlock(r);
+                if(!pending)break;
+                kg_driver_step(r);kg_pressure_pause();
+            }
+            kg_leave_native(r);continue;
+        }
         uint64_t used=heap->metadata_committed+heap->metadata_pending,soft=heap->metadata_max/2;
         if(used<soft)r->metadata_pressure_at=soft;
         uint64_t at=r->metadata_pressure_at?r->metadata_pressure_at:soft;
