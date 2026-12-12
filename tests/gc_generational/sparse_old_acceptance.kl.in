@@ -1,4 +1,6 @@
-@HOLDER@
+enum OldHolder { case Wide(link: String) }
+def hold(link: String): OldHolder = Wide(link)
+def kept(holder: OldHolder): String = holder match { case Wide(link) => link }
 enum SparseText { case SparseString(value: String) }
 def sparseUnwrap(item: SparseText): String = item match { case SparseString(value) => value }
 def sparseChurn(input: String, count: Int): Int = {
