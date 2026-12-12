@@ -337,6 +337,46 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
     assert_eq!(run.stdout.len(), 16 * 65536 + 16);
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn old_heap_string_uses_scoped_pins_when_writing_a_regular_file() {
+    let source = write_source(
+        "pinned_regular_output",
+        r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val seed = head(CommandLine#args())
+thread(() => {
+    println(dbl(seed, 18))
+})
+"#,
+    );
+    let binary = temp_path("pinned_regular_output", "bin");
+    let stdout = temp_path("pinned_regular_output", "txt");
+    let built = build(&["--gc-log", "--gc-verify"], &source, &binary);
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&binary)
+        .arg("x")
+        .stdout(fs::File::create(&stdout).expect("create regular output file"))
+        .output()
+        .expect("run the compiled program");
+    let actual = fs::read(&stdout).expect("read regular output file");
+    let _ = fs::remove_file(stdout);
+    let _ = fs::remove_file(binary);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let mut expected = vec![b'x'; 1 << 18];
+    expected.push(b'\n');
+    assert_eq!(actual, expected);
+    let stats = gc_stats(&stderr);
+    assert!(stats["old_pins_acquired"] >= 4, "{stats:?}");
+    assert_eq!(stats["old_pin_scopes"], 0, "{stats:?}");
+}
+
 #[test]
 fn generational_c_and_llvm_reject_foreign_targets() {
     for backend in ["llvm", "c"] {

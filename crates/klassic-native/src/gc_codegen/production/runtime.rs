@@ -155,6 +155,7 @@ pub(super) struct Runtime {
     pub(super) strong_len: u64,
     pub(super) strong_free: u64,
     pub(super) old_pin_scopes: u64,
+    pub(super) old_pins_acquired: u64,
     pub(super) old_pin_waits: u64,
     pub(super) strong_snapshot_end: [u64; 3],
     pub(super) weak_cleared: u64,

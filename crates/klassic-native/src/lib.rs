@@ -41860,9 +41860,8 @@ impl NativeCodeGenerator {
         self.asm.ret();
     }
 
-    /// Write from a stack buffer while retaining only a RootCell and the
-    /// byte offset across each blocking syscall. A pause can move the
-    /// string while the kernel is writing the previous chunk.
+    /// Keep the string rooted across blocking writes. Linux regular
+    /// files can use an Old pin; other writes use the stack buffer.
     fn emit_parallel_heap_write(
         &mut self,
         entry: TextLabel,
@@ -41885,6 +41884,9 @@ impl NativeCodeGenerator {
         self.asm.call_label(labels.root_adopt);
         self.asm.sub_reg_imm32(Reg::Rsp, bytes);
         self.asm.mov_imm64(Reg::Rbx, 8);
+        if !self.is_windows && labels.mutators.is_some() {
+            self.emit_pinned_regular_heap_write(threads, labels, chunk, done);
+        }
         self.asm.bind_text_label(chunk);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);
@@ -41924,6 +41926,72 @@ impl NativeCodeGenerator {
             self.asm.pop_reg(reg);
         }
         self.asm.ret();
+    }
+
+    /// Attempt direct Linux writes only for regular files. Holding
+    /// a pin across a write to a pipe could delay a Full collection
+    /// needed by the consumer. Each regular-file syscall owns one pin.
+    fn emit_pinned_regular_heap_write(
+        &mut self,
+        threads: GenerationalThreads,
+        labels: &gc_codegen::production::Labels<TextLabel>,
+        fallback: TextLabel,
+        done: TextLabel,
+    ) {
+        const AT_EMPTY_PATH: u64 = 0x1000;
+        const STAT_MODE: i32 = 24;
+        const MAX_WRITE: u64 = 64 * 1024;
+        let bytes = gc_codegen::production::COPY_OUT_BYTES as i32;
+        let empty = self.asm.data_label_with_bytes(&[0]);
+        let next = self.asm.create_text_label();
+        let sized = self.asm.create_text_label();
+
+        self.asm.cmp_reg_imm32(Reg::R13, bytes);
+        self.asm.jcc_label(Condition::Below, fallback);
+        self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
+        self.asm.mov_data_addr(Reg::Rsi, empty);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsp);
+        self.asm.mov_imm64(Reg::R10, AT_EMPTY_PATH);
+        self.emit_syscall_number(PlatformSyscall::Newfstatat);
+        Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, fallback);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, STAT_MODE);
+        self.asm
+            .and_reg_imm32(Reg::Rax, self.platform.stat_file_type_mask() as i32);
+        self.asm
+            .cmp_reg_imm32(Reg::Rax, self.platform.stat_regular_file_type() as i32);
+        self.asm.jcc_label(Condition::NotEqual, fallback);
+
+        self.asm.bind_text_label(next);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, bytes);
+        self.asm.call_label(labels.pin_begin);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, fallback);
+        self.asm.push_reg(Reg::Rax);
+        self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
+        self.asm.add_reg_reg(Reg::Rsi, Reg::Rbx);
+        self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
+        self.asm.mov_reg_reg(Reg::Rdx, Reg::R13);
+        self.asm.cmp_reg_imm32(Reg::Rdx, MAX_WRITE as i32);
+        self.asm.jcc_label(Condition::Below, sized);
+        self.asm.mov_imm64(Reg::Rdx, MAX_WRITE);
+        self.asm.bind_text_label(sized);
+        self.emit_syscall_number(PlatformSyscall::Write);
+        Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
+        self.asm.push_reg(Reg::Rax);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 8);
+        self.asm.call_label(labels.pin_end);
+        self.asm.pop_reg(Reg::Rax);
+        self.asm.add_reg_imm32(Reg::Rsp, 8);
+        self.asm.cmp_reg_imm8(Reg::Rax, -4); // EINTR
+        self.asm.jcc_label(Condition::Equal, next);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::LessEqual, done);
+        self.asm.add_reg_reg(Reg::Rbx, Reg::Rax);
+        self.asm.sub_reg_reg(Reg::R13, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, next);
+        self.asm.jmp_label(done);
     }
 
     /// `--gc-log` under `--gc=generational`: publish the pending object,

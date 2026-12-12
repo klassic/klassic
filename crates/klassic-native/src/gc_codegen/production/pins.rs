@@ -9,6 +9,7 @@ use std::mem::{offset_of, size_of};
 
 pub(super) const SCOPES: usize = offset_of!(Runtime, old_pin_scopes);
 pub(super) const WAITS: usize = offset_of!(Runtime, old_pin_waits);
+pub(super) const ACQUIRED: usize = offset_of!(Runtime, old_pins_acquired);
 const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 
 /// Hold the registry gate and have finished the previous relocation.
@@ -86,6 +87,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E:
     a.jcc_label(C::Below, reject);
     worker::lock(a, l);
     update(a, l, 1);
+    copy::bump(a, ACQUIRED, R::V0);
     worker::unlock(a, l);
     a.jmp_label(leave);
     a.bind_text_label(reject);
