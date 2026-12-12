@@ -359,6 +359,10 @@ fn actual_c_tiny_queues_keep_old_snapshot_through_young_copy_and_retirement() {
     ] {
         fixture.run(&[mode], "PASS");
     }
+    let trace = std::fs::read_to_string(fixture.0.join("partial.stderr")).unwrap();
+    assert!(trace.lines().any(|line| {
+        line.contains(r#""generation":0,"phase":1"#) && line.contains(r#""old_marking":1"#)
+    }));
 }
 
 #[test]

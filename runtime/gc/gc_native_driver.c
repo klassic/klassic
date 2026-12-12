@@ -819,9 +819,9 @@ static void kgd_log_relocation(KgDriver *d, unsigned generation, bool close){
     if(!close)d->log_cycle_id++;
     fprintf(stderr,
         "{\"collector\":\"generational\",\"event\":\"cycle\",\"version\":1,"
-        "\"cycle_id\":%llu,\"generation\":%u,\"phase\":%u,\"timestamp_ns\":%llu}\n",
+        "\"cycle_id\":%llu,\"generation\":%u,\"phase\":%u,\"timestamp_ns\":%llu,\"old_marking\":%u}\n",
         (unsigned long long)d->log_cycle_id,generation==GC_OLD?1u:0u,close?1u:0u,
-        (unsigned long long)kg_policy_clock());
+        (unsigned long long)kg_policy_clock(),generation==GC_YOUNG&&d->background_old==3?1u:0u);
 }
 
 static void kgd_step(KgDriver *d){
