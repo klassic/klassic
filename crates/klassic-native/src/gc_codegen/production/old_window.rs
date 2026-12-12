@@ -98,15 +98,15 @@ fn find<E: PortableAsm>(
     a.jcc_label(C::NotEqual, scan);
 }
 
-/// The collection decision of a Young flip: V0 = the footprint of the
-/// extent a window would take, or 0. Clobbers V1, V2 and V6-V9.
+/// V0 = available promotion room in the window, or 0. Keep a page of
+/// headroom for a copy that does not fit the tail. Clobbers V1, V2, V6-V9.
 pub(super) fn room<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let none = a.create_text_label();
-    let done = a.create_text_label();
     if l.worker.is_none() || l.discard_payload.is_some() {
         a.mov_imm64(R::V0, 0);
         return;
     }
+    let none = a.create_text_label();
+    let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, none);
@@ -119,6 +119,8 @@ pub(super) fn room<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
     );
     copy::footprint(a, R::V0, R::V1);
+    a.sub_reg_imm32(R::V0, super::imm(crate::gc_abi::HEAP_PAGE_BYTES));
+    a.jcc_label(C::LessEqual, none);
     a.jmp_label(done);
     a.bind_text_label(none);
     a.mov_imm64(R::V0, 0);

@@ -139,3 +139,5 @@ with `--gc-verify` for an executable's collector summary, and add
    occupied bytes were already counted on close. Before the collection
    pause, the allocator can trim successive prepared tail extents until
    the promotion estimate fits or there is no further extent to trim.
+   During the stall, the collector checks prepared promotion windows under
+   its lock before deciding whether it needs to finish an Old trace.

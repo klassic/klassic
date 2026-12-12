@@ -171,8 +171,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::old_window::room(a, l);
         a.pop_reg(R::V2);
         a.pop_reg(R::V1);
-        a.sub_reg_imm32(R::V0, crate::gc_abi::HEAP_PAGE_BYTES as i32);
-        a.jcc_label(C::LessEqual, promotion_bound);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, promotion_bound);
         a.sub_reg_reg(R::V2, R::V0);
         a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
         a.jcc_label(C::AboveOrEqual, promotion_bound);
@@ -439,6 +439,10 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
+    let not_wrapping = a.create_text_label();
+    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
+    a.jmp_label(done);
+    a.bind_text_label(not_wrapping);
     a.bind_text_label(retry);
     super::stall::unless_full(a, g, done);
     a.call_label(l.trim_old_tail);

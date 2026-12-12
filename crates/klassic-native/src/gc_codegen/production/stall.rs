@@ -29,10 +29,25 @@ pub(super) enum Cause {
 /// Jump to `target` when this allocation can carry a mark into a Young flip.
 /// Call after any pending phase has finished adding promotions to Old.
 pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
+    estimate_young_flip(a, g, None, target);
+}
+
+/// The stall holds the collector lock when it can read the prepared
+/// extent pool. Other callers use the frontier-only estimate.
+fn estimate_young_flip<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    locked: Option<&Labels<E::TextLabel>>,
+    target: E::TextLabel,
+) {
     let full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, full);
+    let not_wrapping = a.create_text_label();
+    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
+    a.jmp_label(full);
+    a.bind_text_label(not_wrapping);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
@@ -68,6 +83,18 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     // As the flip decides: against the capacity, not the reserve.
     a.cmp_reg_imm32(R::V0, super::imm(g.old_capacity));
     a.jcc_label(C::Below, target);
+    if let Some(l) = locked {
+        // Use the same conservative room as the opening pause, including
+        // its allowance for the last object that cannot fit the window.
+        a.push_reg(R::V0);
+        super::old_window::room(a, l);
+        a.pop_reg(R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, full);
+        a.sub_reg_reg(R::V1, R::V0);
+        a.cmp_reg_imm32(R::V1, super::imm(g.old_capacity));
+        a.jcc_label(C::Below, target);
+    }
     a.bind_text_label(full);
 }
 
@@ -214,7 +241,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         // in time-bounded lock holds, while mutators still run.
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
-            unless_full(a, g, young);
+            estimate_young_flip(a, g, Some(l), young);
             trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
             a.jmp_label(next);
             a.bind_text_label(young);
