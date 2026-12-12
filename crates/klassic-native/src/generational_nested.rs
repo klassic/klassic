@@ -1,6 +1,6 @@
 //! Lift lexical functions onto the canonical backend's existing direct call
-//! ABI. Explicitly typed immutable captures become hidden value/root arguments;
-//! mutable cells, unknown capture types and escaping function values are unsupported.
+//! ABI. Explicitly typed captures become hidden arguments. A mutable capture
+//! passes the same managed cell through every lexical caller and child.
 //! Declarations may follow a call-free immutable initialization prefix: all
 //! evaluator placeholder cells are filled before any body can run, including
 //! mutual recursion.
@@ -27,6 +27,7 @@ pub(crate) struct Program {
     pub expr: Expr,
     pub function_names: HashMap<String, String>,
     pub binding_names: HashMap<String, String>,
+    pub shared: HashSet<String>,
 }
 struct Lowering<'a> {
     source: &'a SourceFile,
@@ -86,15 +87,6 @@ impl Lowering<'_> {
             Some(Binding::Variable(symbol)) => {
                 let variable = &self.variables[symbol];
                 if variable.owner != owner {
-                    if variable.mutable {
-                        return Err(unsupported(
-                            span,
-                            &format!(
-                                "a mutable nested function capture of `{}`",
-                                variable.original
-                            ),
-                        ));
-                    }
                     let Some(annotation) = &variable.annotation else {
                         return Err(unsupported(
                             span,
@@ -709,12 +701,20 @@ pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnost
     output.append(&mut lowering.lifted);
     lowering.bind_captures(&mut output);
     validate_initialization(&output, &top_level)?;
+    let shared = lowering
+        .captures
+        .values()
+        .flatten()
+        .filter(|name| lowering.variables[*name].mutable)
+        .cloned()
+        .collect();
     Ok(Program {
         expr: Expr::Block {
             expressions: output,
             span,
         },
         function_names: lowering.names,
+        shared,
         binding_names: lowering
             .variables
             .into_iter()
@@ -748,4 +748,51 @@ pub(crate) fn capture_fields(captures: &[Expr]) -> Vec<(String, Expr)> {
         .enumerate()
         .map(|(index, expr)| (format!("capture_{index}"), expr.clone()))
         .collect()
+}
+
+/// Reconstruct the original mutable binding for the second type pass.
+/// Actual lowering passes its cell, so this alias is only used for validation.
+pub(crate) fn typecheck_view(expr: &Expr, shared: &HashSet<String>) -> Expr {
+    let mut checked = expr.clone();
+    if let Expr::Block { expressions, .. } = &mut checked {
+        for item in expressions {
+            let Expr::DefDecl {
+                params,
+                param_annotations,
+                body,
+                span,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let mut aliases = Vec::new();
+            for (name, annotation) in params.iter_mut().zip(param_annotations) {
+                if shared.contains(name) {
+                    let incoming = format!("{name}__incoming");
+                    aliases.push(Expr::VarDecl {
+                        mutable: true,
+                        name: std::mem::replace(name, incoming.clone()),
+                        annotation: annotation.clone(),
+                        value: Box::new(Expr::Identifier {
+                            name: incoming,
+                            span: *span,
+                        }),
+                        span: *span,
+                    });
+                }
+            }
+            if !aliases.is_empty() {
+                aliases.push(*std::mem::replace(
+                    body,
+                    Box::new(Expr::Unit { span: *span }),
+                ));
+                *body = Box::new(Expr::Block {
+                    expressions: aliases,
+                    span: *span,
+                });
+            }
+        }
+    }
+    checked
 }

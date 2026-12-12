@@ -420,3 +420,38 @@ fn canonical_inline_threads_import_immutable_rooted_captures() {
         assert_eq!(values, (6..14).collect::<Vec<_>>(), "{backend}");
     }
 }
+
+#[test]
+fn canonical_inline_threads_share_mutable_cells_across_relocation() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("shared workers.kl");
+    std::fs::write(
+        &input,
+        r#"
+        mutable start: Bool = false
+        mutable done: Bool = false
+        mutable text: String = "before"
+        thread(() => {
+            while (!start) { }
+            text = text + "!"
+            done = true
+        })
+        text = "parent"
+        start = true
+        while (!done) { }
+        println(text)
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"parent!\n", "{backend}");
+    }
+}

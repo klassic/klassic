@@ -49,6 +49,7 @@ struct Function {
 #[derive(Default)]
 struct Emitter {
     functions: Vec<Function>,
+    shared: std::collections::HashSet<String>,
     thread_entries: std::collections::BTreeSet<String>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
@@ -133,6 +134,140 @@ impl Emitter {
             .collect::<String>();
         (format!("\"{bytes}\""), prefix.len())
     }
+    fn box_leaf(&mut self, value: Value) -> Value {
+        if value.ty.managed() {
+            let out = self.result(value.ty);
+            self.copy(&out, &value);
+            out
+        } else {
+            let bits = if value.ty == Ty::Float {
+                format!("kg_f32_bits({})", value.code)
+            } else if value.ty == Ty::Double {
+                format!("kg_f64_bits({})", value.code)
+            } else {
+                format!("(uint64_t)({})", value.code)
+            };
+            let leaf = self.root();
+            self.line(&format!(
+                "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
+                leaf.code
+            ));
+            self.line(&format!(
+                "kg_store_i64({}, UINT64_C(0), {bits});",
+                leaf.code
+            ));
+            leaf
+        }
+    }
+    fn record_literal(
+        &mut self,
+        fields: &[(String, Expr)],
+        span: Span,
+        captures: bool,
+    ) -> Result<Value, Diagnostic> {
+        if fields.is_empty() {
+            return Err(unsupported(span, "an empty record"));
+        }
+        let record = self.root();
+        self.line(&format!("kg_root_clear({});", record.code));
+        let mut values = Vec::new();
+        for (name, expr) in fields {
+            let value = if captures {
+                self.capture_value(expr)?
+            } else {
+                self.expression(expr)?
+            };
+            if value.ty == Ty::Unit {
+                return Err(unsupported(expr.span(), "a unit record field"));
+            }
+            let ty = value.ty;
+            values.push((name.clone(), ty, self.box_leaf(value)));
+        }
+        Ok(self.record(record, values))
+    }
+    fn capture_value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
+        if let Expr::Identifier { name, span } = expr
+            && self.shared.contains(name)
+        {
+            return self.lookup(name, *span);
+        }
+        self.expression(expr)
+    }
+    fn record(&mut self, mut record: Value, values: Vec<(String, Ty, Value)>) -> Value {
+        let mut shape = Vec::new();
+        let mut leaves = Vec::new();
+        for (name, ty, leaf) in values {
+            shape.push((name, ty));
+            leaves.push(leaf);
+        }
+        self.line(&format!(
+            "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
+            leaves.len() * 8,
+            record.code
+        ));
+        for (i, leaf) in leaves.into_iter().enumerate() {
+            self.line(&format!(
+                "kg_store_ref({}, UINT64_C({}), {});",
+                record.code,
+                i * 8,
+                leaf.code
+            ));
+            self.line(&format!("kg_root_clear({});", leaf.code));
+        }
+        record.ty = self.record_type(shape);
+        record
+    }
+    fn record_type(&mut self, shape: Vec<(String, Ty)>) -> Ty {
+        let id = self
+            .shapes
+            .iter()
+            .position(|s| s == &shape)
+            .unwrap_or_else(|| {
+                self.shapes.push(shape);
+                self.shapes.len() - 1
+            });
+        Ty::Record(id)
+    }
+    fn field_value(&mut self, base: Value, field: &str, span: Span) -> Result<Value, Diagnostic> {
+        let Ty::Record(shape) = base.ty else {
+            return Err(unsupported(span, "a field on a non-record"));
+        };
+        let Some((index, (_, ty))) = self.shapes[shape]
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name == field)
+        else {
+            return Err(unsupported(span, "an unknown record field"));
+        };
+        let (index, ty) = (index, *ty);
+        let leaf = self.root();
+        self.line(&format!(
+            "kg_load_ref_into({}, UINT64_C({}), {});",
+            base.code,
+            index * 8,
+            leaf.code
+        ));
+        if ty.managed() {
+            return Ok(Value {
+                code: leaf.code,
+                ty,
+            });
+        }
+        let bits = self.fresh();
+        self.line(&format!(
+            "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
+            leaf.code
+        ));
+        self.line(&format!("kg_root_clear({});", leaf.code));
+        let code = if ty == Ty::Float {
+            format!("kg_bits_f32((uint32_t){bits})")
+        } else if ty == Ty::Double {
+            format!("kg_bits_f64({bits})")
+        } else {
+            format!("(int64_t){bits}")
+        };
+        Ok(self.temp(ty, &code))
+    }
     fn expression(&mut self, e: &Expr) -> Result<Value, Diagnostic> {
         match e {
             Expr::Int { value, .. } => Ok(Value {
@@ -181,7 +316,14 @@ impl Emitter {
                 ));
                 Ok(out)
             }
-            Expr::Identifier { name, span } => self.lookup(name, *span),
+            Expr::Identifier { name, span } => {
+                let value = self.lookup(name, *span)?;
+                if self.shared.contains(name) {
+                    self.field_value(value, "value", *span)
+                } else {
+                    Ok(value)
+                }
+            }
             Expr::Unary { op, expr, span } => {
                 let value = self.expression(expr)?;
                 let code = match (op, value.ty) {
@@ -321,114 +463,14 @@ impl Emitter {
                 };
                 Ok(self.temp(ty, &format!("({} {operator} {})", left.code, right.code)))
             }
-            Expr::RecordLiteral { fields, span } => {
-                if fields.is_empty() {
-                    return Err(unsupported(*span, "an empty record"));
-                }
-                let mut record = self.root();
-                let mut leaves = Vec::new();
-                let mut shape = Vec::new();
-                self.line(&format!("kg_root_clear({});", record.code));
-                for (name, expr) in fields {
-                    let value = self.expression(expr)?;
-                    if value.ty == Ty::Unit {
-                        return Err(unsupported(expr.span(), "a unit record field"));
-                    }
-                    let leaf = if value.ty.managed() {
-                        let out = self.result(value.ty);
-                        self.copy(&out, &value);
-                        out
-                    } else {
-                        let bits = if value.ty == Ty::Float {
-                            format!("kg_f32_bits({})", value.code)
-                        } else if value.ty == Ty::Double {
-                            format!("kg_f64_bits({})", value.code)
-                        } else {
-                            format!("(uint64_t)({})", value.code)
-                        };
-                        let leaf = self.root();
-                        self.line(&format!(
-                            "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
-                            leaf.code
-                        ));
-                        self.line(&format!(
-                            "kg_store_i64({}, UINT64_C(0), {bits});",
-                            leaf.code
-                        ));
-                        leaf
-                    };
-                    leaves.push(leaf);
-                    shape.push((name.clone(), value.ty));
-                }
-                self.line(&format!(
-                    "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
-                    fields.len() * 8,
-                    record.code
-                ));
-                for (i, leaf) in leaves.into_iter().enumerate() {
-                    self.line(&format!(
-                        "kg_store_ref({}, UINT64_C({}), {});",
-                        record.code,
-                        i * 8,
-                        leaf.code
-                    ));
-                    self.line(&format!("kg_root_clear({});", leaf.code));
-                }
-                let id = self
-                    .shapes
-                    .iter()
-                    .position(|s| s == &shape)
-                    .unwrap_or_else(|| {
-                        self.shapes.push(shape);
-                        self.shapes.len() - 1
-                    });
-                record.ty = Ty::Record(id);
-                Ok(record)
-            }
+            Expr::RecordLiteral { fields, span } => self.record_literal(fields, *span, false),
             Expr::FieldAccess {
                 target,
                 field,
                 span,
             } => {
                 let base = self.expression(target)?;
-                let Ty::Record(shape) = base.ty else {
-                    return Err(unsupported(*span, "a field on a non-record"));
-                };
-                let Some((index, (_, ty))) = self.shapes[shape]
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (name, _))| name == field)
-                else {
-                    return Err(unsupported(*span, "an unknown record field"));
-                };
-                let (index, ty) = (index, *ty);
-                let leaf = self.root();
-                self.line(&format!(
-                    "kg_load_ref_into({}, UINT64_C({}), {});",
-                    base.code,
-                    index * 8,
-                    leaf.code
-                ));
-                if ty.managed() {
-                    return Ok(Value {
-                        code: leaf.code,
-                        ty,
-                    });
-                }
-                let bits = self.fresh();
-                self.line(&format!(
-                    "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
-                    leaf.code
-                ));
-                self.line(&format!("kg_root_clear({});", leaf.code));
-                let code = if ty == Ty::Float {
-                    format!("kg_bits_f32((uint32_t){bits})")
-                } else if ty == Ty::Double {
-                    format!("kg_bits_f64({bits})")
-                } else {
-                    format!("(int64_t){bits}")
-                };
-                Ok(self.temp(ty, &code))
+                self.field_value(base, field, *span)
             }
             Expr::Block { expressions, .. } => {
                 self.open();
@@ -530,11 +572,7 @@ impl Emitter {
                         "NULL".to_owned()
                     } else {
                         let fields = crate::generational_nested::capture_fields(captures);
-                        self.expression(&Expr::RecordLiteral {
-                            fields,
-                            span: *span,
-                        })?
-                        .code
+                        self.record_literal(&fields, *span, true)?.code
                     };
                     self.line(&format!(
                         "kg_thread_spawn(kl_thread_{entry}, {environment});"
@@ -568,8 +606,12 @@ impl Emitter {
                     return Err(unsupported(*span, "a function arity mismatch"));
                 }
                 let mut values = Vec::new();
-                for (arg, (_, expected)) in arguments.iter().zip(&function.params) {
-                    let v = self.expression(arg)?;
+                for (arg, (parameter, expected)) in arguments.iter().zip(&function.params) {
+                    let v = if self.shared.contains(parameter) {
+                        self.capture_value(arg)?
+                    } else {
+                        self.expression(arg)?
+                    };
                     if v.ty != *expected {
                         return Err(unsupported(arg.span(), "an argument type"));
                     }
@@ -635,7 +677,13 @@ impl Emitter {
                 if value.ty == Ty::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
-                let out = if value.ty.managed() {
+                let out = if self.shared.contains(name) {
+                    let ty = value.ty;
+                    let record = self.root();
+                    self.line(&format!("kg_root_clear({});", record.code));
+                    let leaf = self.box_leaf(value);
+                    self.record(record, vec![("value".into(), ty, leaf)])
+                } else if value.ty.managed() {
                     let mut v = self.root();
                     v.ty = value.ty;
                     self.copy(&v, &value);
@@ -652,6 +700,15 @@ impl Emitter {
             Expr::Assign { name, value, span } => {
                 let out = self.lookup(name, *span)?;
                 let value = self.expression(value)?;
+                if self.shared.contains(name) {
+                    let leaf = self.box_leaf(value);
+                    self.line(&format!(
+                        "kg_store_ref({}, UINT64_C(0), {});",
+                        out.code, leaf.code
+                    ));
+                    self.line(&format!("kg_root_clear({});", leaf.code));
+                    return Ok(());
+                }
                 if out.ty != value.ty {
                     return Err(unsupported(*span, "an assignment type"));
                 }
@@ -785,9 +842,11 @@ pub(super) fn emit(
     c: crate::GenerationalBackendConfig,
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
+    shared: &std::collections::HashSet<String>,
 ) -> Result<String, Diagnostic> {
     let mut e = Emitter {
         source: Some(source.clone()),
+        shared: shared.clone(),
         ..Default::default()
     };
     let statements: Vec<&Expr> = if let Expr::Block { expressions, .. } = expr {
@@ -818,6 +877,11 @@ pub(super) fn emit(
                         "a Unit function parameter in canonical mode",
                     ));
                 }
+                let parameter = if shared.contains(name) {
+                    e.record_type(vec![("value".into(), parameter)])
+                } else {
+                    parameter
+                };
                 ps.push((name.clone(), parameter));
             }
             let Some(a) = return_annotation else {

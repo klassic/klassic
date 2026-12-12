@@ -620,8 +620,14 @@ pub fn compile_source_to_c_generational_with_modules(
     config: GenerationalBackendConfig,
 ) -> Result<String, NativeCompileError> {
     let program = generational_modules::prepare(name, text, modules)?;
-    cbackend::emit_c_generational_program(&program.expr, config, &program.sources, &program.names)
-        .map_err(|diagnostic| program.sources.error(diagnostic))
+    cbackend::emit_c_generational_program(
+        &program.expr,
+        config,
+        &program.sources,
+        &program.names,
+        &program.shared,
+    )
+    .map_err(|diagnostic| program.sources.error(diagnostic))
 }
 
 /// Emit rooted LLVM IR against the canonical generational runtime adapter.
@@ -643,8 +649,14 @@ pub fn compile_source_to_llvm_generational_with_modules(
     config: GenerationalBackendConfig,
 ) -> Result<String, NativeCompileError> {
     let program = generational_modules::prepare(name, text, modules)?;
-    llvm::emit_llvm_generational_program(&program.expr, config, &program.sources, &program.names)
-        .map_err(|diagnostic| program.sources.error(diagnostic))
+    llvm::emit_llvm_generational_program(
+        &program.expr,
+        config,
+        &program.sources,
+        &program.names,
+        &program.shared,
+    )
+    .map_err(|diagnostic| program.sources.error(diagnostic))
 }
 
 /// Compile Klassic source to a textual LLVM IR module (migration plan

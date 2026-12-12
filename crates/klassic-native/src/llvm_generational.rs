@@ -199,82 +199,114 @@ impl Emitter {
             self.emit(&format!("call void @kg_root_release(ptr {root})"));
         }
     }
+    pub(super) fn gen_box_leaf(&mut self, value: Value, span: Span) -> Result<String, Diagnostic> {
+        let leaf = if value.ty.is_heap() {
+            self.gen_snapshot(Value {
+                operand: value.operand,
+                ty: value.ty,
+            })
+            .operand
+        } else {
+            let bits = match value.ty {
+                LType::I64 => value.operand,
+                LType::F32 => {
+                    let narrow = self.fresh();
+                    self.emit(&format!(
+                        "{narrow} = bitcast float {} to i32",
+                        value.operand
+                    ));
+                    let bits = self.fresh();
+                    self.emit(&format!("{bits} = zext i32 {narrow} to i64"));
+                    bits
+                }
+                LType::F64 => {
+                    let bits = self.fresh();
+                    self.emit(&format!("{bits} = bitcast double {} to i64", value.operand));
+                    bits
+                }
+                LType::I1 => {
+                    let bits = self.fresh();
+                    self.emit(&format!("{bits} = zext i1 {} to i64", value.operand));
+                    bits
+                }
+                LType::Unit => {
+                    return Err(unsupported(span, "a unit record field"));
+                }
+                _ => unreachable!("managed fields handled above"),
+            };
+            let leaf = self.gen_root();
+            self.emit(&format!(
+                "call void @kg_alloc_into(i64 8, i64 1, ptr {leaf})"
+            ));
+            self.emit(&format!(
+                "call void @kg_store_i64(ptr {leaf}, i64 0, i64 {bits})"
+            ));
+            leaf
+        };
+        Ok(leaf)
+    }
+    pub(super) fn gen_capture_value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
+        if let Expr::Identifier { name, span } = expr
+            && self.gen_shared.contains(name)
+        {
+            return self.gen_local_value(name, *span);
+        }
+        self.expr(expr)
+    }
     pub(super) fn gen_record_literal(
         &mut self,
         fields: &[(String, Expr)],
         span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.gen_record_from_exprs(fields, span, false)
+    }
+    pub(super) fn gen_record_from_exprs(
+        &mut self,
+        fields: &[(String, Expr)],
+        span: Span,
+        captures: bool,
     ) -> Result<Value, Diagnostic> {
         if fields.is_empty() {
             return Err(unsupported(span, "an empty record"));
         }
         let record = self.gen_root();
         self.emit(&format!("call void @kg_root_clear(ptr {record})"));
-        let mut leaves = Vec::new();
-        let mut shape = Vec::new();
+        let mut values = Vec::new();
         for (name, expression) in fields {
-            let value = self.expr(expression)?;
-            let leaf = if value.ty.is_heap() {
-                self.gen_snapshot(Value {
-                    operand: value.operand,
-                    ty: value.ty,
-                })
-                .operand
+            let value = if captures {
+                self.gen_capture_value(expression)?
             } else {
-                let bits = match value.ty {
-                    LType::I64 => value.operand,
-                    LType::F32 => {
-                        let narrow = self.fresh();
-                        self.emit(&format!(
-                            "{narrow} = bitcast float {} to i32",
-                            value.operand
-                        ));
-                        let bits = self.fresh();
-                        self.emit(&format!("{bits} = zext i32 {narrow} to i64"));
-                        bits
-                    }
-                    LType::F64 => {
-                        let bits = self.fresh();
-                        self.emit(&format!("{bits} = bitcast double {} to i64", value.operand));
-                        bits
-                    }
-                    LType::I1 => {
-                        let bits = self.fresh();
-                        self.emit(&format!("{bits} = zext i1 {} to i64", value.operand));
-                        bits
-                    }
-                    LType::Unit => {
-                        return Err(unsupported(expression.span(), "a unit record field"));
-                    }
-                    _ => unreachable!("managed fields handled above"),
-                };
-                let leaf = self.gen_root();
-                self.emit(&format!(
-                    "call void @kg_alloc_into(i64 8, i64 1, ptr {leaf})"
-                ));
-                self.emit(&format!(
-                    "call void @kg_store_i64(ptr {leaf}, i64 0, i64 {bits})"
-                ));
-                leaf
+                self.expr(expression)?
             };
-            leaves.push(leaf);
-            shape.push((name.clone(), value.ty));
+            let ty = value.ty;
+            let leaf = self.gen_box_leaf(value, expression.span())?;
+            values.push((name.clone(), ty, leaf));
         }
+        Ok(self.gen_record(record, values))
+    }
+    pub(super) fn gen_record(
+        &mut self,
+        record: String,
+        fields: Vec<(String, LType, String)>,
+    ) -> Value {
         self.emit(&format!(
             "call void @kg_alloc_into(i64 {}, i64 2, ptr {record})",
             fields.len() * 8
         ));
-        for (index, leaf) in leaves.into_iter().enumerate() {
+        let mut shape = Vec::new();
+        for (index, (name, ty, leaf)) in fields.into_iter().enumerate() {
             self.emit(&format!(
                 "call void @kg_store_ref(ptr {record}, i64 {}, ptr {leaf})",
                 index * 8
             ));
             self.emit(&format!("call void @kg_root_clear(ptr {leaf})"));
+            shape.push((name, ty));
         }
         let shape_id = self.intern_shape(shape);
-        Ok(Value {
+        Value {
             operand: record,
             ty: LType::Record(shape_id),
-        })
+        }
     }
     pub(super) fn gen_field_access(
         &mut self,
@@ -283,6 +315,14 @@ impl Emitter {
         span: Span,
     ) -> Result<Value, Diagnostic> {
         let value = self.expr(target)?;
+        self.gen_field_value(value, field, span)
+    }
+    pub(super) fn gen_field_value(
+        &mut self,
+        value: Value,
+        field: &str,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
         let LType::Record(shape_id) = value.ty else {
             return Err(unsupported(span, "a field access on a non-record value"));
         };
@@ -341,6 +381,7 @@ pub(crate) fn emit_llvm_generational_program(
     config: crate::GenerationalBackendConfig,
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
+    shared: &std::collections::HashSet<String>,
 ) -> Result<String, Diagnostic> {
     if config.flags & !15 != 0 {
         return Err(unsupported(
@@ -353,6 +394,7 @@ pub(crate) fn emit_llvm_generational_program(
         gen_config: config,
         gen_source: Some(source.clone()),
         gen_function_names: function_names.clone(),
+        gen_shared: shared.clone(),
         ..Emitter::default()
     };
     collect_functions(expr, &mut emitter)?;

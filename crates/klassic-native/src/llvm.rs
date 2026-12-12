@@ -120,6 +120,7 @@ struct Emitter {
     gen_string_globals: String,
     gen_next_string: u64,
     gen_next_error: u64,
+    gen_shared: std::collections::HashSet<String>,
     gen_thread_entries: std::collections::BTreeSet<String>,
     gen_source: Option<crate::generational_modules::Sources>,
     gen_current_function: Option<String>,
@@ -278,6 +279,14 @@ impl Emitter {
     }
 
     /// Lower an expression to a value, appending any instructions.
+    fn gen_local_value(&mut self, name: &str, span: Span) -> Result<Value, Diagnostic> {
+        let (ptr, ty) = self
+            .lookup(name)
+            .ok_or_else(|| unsupported(span, &format!("identifier `{name}`")))?;
+        let temp = self.fresh();
+        self.emit(&format!("{temp} = load {}, ptr {ptr}", ty.llvm()));
+        Ok(Value { operand: temp, ty })
+    }
     fn expr(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         match expr {
             Expr::Int { value, .. } => Ok(Value {
@@ -309,12 +318,12 @@ impl Emitter {
             }),
             Expr::String { value, .. } if self.generational => Ok(self.gen_string(value)),
             Expr::Identifier { name, span } => {
-                let (ptr, ty) = self
-                    .lookup(name)
-                    .ok_or_else(|| unsupported(*span, &format!("identifier `{name}`")))?;
-                let temp = self.fresh();
-                self.emit(&format!("{temp} = load {}, ptr {ptr}", ty.llvm()));
-                Ok(Value { operand: temp, ty })
+                let value = self.gen_local_value(name, *span)?;
+                if self.gen_shared.contains(name) {
+                    self.gen_field_value(value, "value", *span)
+                } else {
+                    Ok(value)
+                }
             }
             Expr::Unary { op, expr, span } => {
                 let value = self.expr(expr)?;
@@ -440,7 +449,7 @@ impl Emitter {
                 "null".to_owned()
             } else {
                 let fields = crate::generational_nested::capture_fields(captures);
-                self.gen_record_literal(&fields, span)?.operand
+                self.gen_record_from_exprs(&fields, span, true)?.operand
             };
             self.emit(&format!(
                 "call void @kg_thread_spawn(ptr @klassic_thread_{entry}, ptr {environment})"
@@ -492,8 +501,12 @@ impl Emitter {
             ));
         }
         let mut argument_operands = Vec::with_capacity(arguments.len());
-        for (argument, (_, param_ty)) in arguments.iter().zip(params.iter()) {
-            let mut value = self.expr(argument)?;
+        for (argument, (parameter, param_ty)) in arguments.iter().zip(params.iter()) {
+            let mut value = if self.gen_shared.contains(parameter) {
+                self.gen_capture_value(argument)?
+            } else {
+                self.expr(argument)?
+            };
             if self.generational && value.ty.is_heap() {
                 value = self.gen_snapshot(value);
             }
@@ -897,6 +910,15 @@ impl Emitter {
                 if self.generational && value.ty == LType::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
+                let value = if self.gen_shared.contains(name) {
+                    let ty = value.ty;
+                    let record = self.gen_root();
+                    self.emit(&format!("call void @kg_root_clear(ptr {record})"));
+                    let leaf = self.gen_box_leaf(value, *span)?;
+                    self.gen_record(record, vec![("value".into(), ty, leaf)])
+                } else {
+                    value
+                };
                 let ptr = self.declare_local(name, value.ty);
                 if value.ty != LType::Unit {
                     self.emit(&format!(
@@ -917,6 +939,16 @@ impl Emitter {
                     .lookup(name)
                     .ok_or_else(|| unsupported(*span, &format!("assignment to `{name}`")))?;
                 let value = self.expr(value)?;
+                if self.gen_shared.contains(name) {
+                    let leaf = self.gen_box_leaf(value, *span)?;
+                    let destination = self.fresh();
+                    self.emit(&format!("{destination} = load ptr, ptr {ptr}"));
+                    self.emit(&format!(
+                        "call void @kg_store_ref(ptr {destination}, i64 0, ptr {leaf})"
+                    ));
+                    self.emit(&format!("call void @kg_root_clear(ptr {leaf})"));
+                    return Ok(());
+                }
                 if value.ty != expected {
                     return Err(unsupported(*span, "assignment changing a type"));
                 }
@@ -1098,6 +1130,11 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
                     "a Unit function parameter in canonical mode",
                 ));
             }
+            let ty = if emitter.gen_shared.contains(param) {
+                LType::Record(emitter.intern_shape(vec![("value".into(), ty)]))
+            } else {
+                ty
+            };
             lowered.push((param.clone(), ty));
         }
         let Some(return_annotation) = return_annotation else {

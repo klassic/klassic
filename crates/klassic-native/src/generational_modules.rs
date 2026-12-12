@@ -95,6 +95,7 @@ pub(crate) struct Program {
     pub expr: Expr,
     pub names: HashMap<String, String>,
     pub sources: Sources,
+    pub shared: HashSet<String>,
 }
 #[derive(Clone)]
 struct Import {
@@ -877,10 +878,17 @@ pub(crate) fn prepare(
         .collect();
     let expr = lowered.expr;
     loader.sources.symbols.extend(names.clone());
-    klassic_types::typecheck_program_isolated(&expr).map_err(|d| loader.sources.error(d))?;
+    if lowered.shared.is_empty() {
+        klassic_types::typecheck_program_isolated(&expr)
+    } else {
+        let checked = generational_nested::typecheck_view(&expr, &lowered.shared);
+        klassic_types::typecheck_program_isolated(&checked)
+    }
+    .map_err(|d| loader.sources.error(d))?;
     Ok(Program {
         expr,
         names,
         sources: loader.sources,
+        shared: lowered.shared,
     })
 }
