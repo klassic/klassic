@@ -375,8 +375,12 @@ revalidates that proof under the heap lock before unmapping.
 The instrumented 192 MiB C executable started Young relocation while
 the Old mark frontier was frozen. With both retirement changes, actual
 C single- and two-worker trials completed Young and Old reclamation and
-passed heap verification after those cycles. Full output and the complete
-multi-worker acceptance matrix are still pending.
+passed heap verification after those cycles. In the 210-second trials the
+C executable completed 14 Young and 13 Old cycles with one worker, 5 Young
+and 5 Old with two workers, and started its first Young relocation with
+eight workers. The LLVM executable completed 5 Young and 5 Old cycles with
+two workers. All four trials timed out with empty stdout. Full output and
+the complete multi-worker acceptance matrix are still pending.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
