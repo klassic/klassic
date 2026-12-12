@@ -462,8 +462,15 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
 pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
     super::store_rt_imm(a, super::director::CYCLE_NS, cycle_ns);
     super::store_rt_imm(a, super::director::ALLOCATION_BYTES_PER_MS, 1 << 20);
-    // Keep concurrent marking progress out of the prediction probe.
+    // Keep marking progress out of the first prediction interval. The
+    // combined soft limit can request Old independently of the Young trigger.
     super::store_rt_imm(a, super::RT_MARK_TRIGGER_PAGES, u64::MAX);
+    super::store_rt_imm(a, mark::OLD_TRIGGER_BYTES, u64::MAX);
+    super::store_rt_imm(
+        a,
+        std::mem::offset_of!(super::Runtime, mark_start_collection),
+        1,
+    );
 }
 
 /// Simulate a pin count on the Old page holding the payload in V0.

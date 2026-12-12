@@ -846,12 +846,14 @@ println(length(keep) + total)
 ))]
 #[test]
 fn admission_control_reports_direct_old_allocation_without_a_young_flip() {
+    // Cross the Old mark watermark while keeping total allocation below one
+    // Old half. Exhaustion tests cover the fallback when reclamation falls behind.
     let program = r#"
 def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
 val seed = dbl(head(CommandLine#args()), 20)
 mutable count = 0
 mutable bytes = 0
-while (count < 180) {
+while (count < 24) {
     bytes += length(seed + seed)
     count += 1
 }
@@ -882,7 +884,7 @@ println(bytes)
     let _ = fs::remove_file(executable);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"377487360\n");
+    assert_eq!(run.stdout, b"50331648\n");
     let stats = gc_stats(&stderr);
     assert_eq!(stats["collections"], 0, "{stderr}");
     assert!(stats["old_marks_completed"] > 0, "{stderr}");
