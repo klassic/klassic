@@ -12,6 +12,7 @@ pub(super) const ALLOCATION_BYTES_PER_MS: usize =
     offset_of!(Runtime, young_allocation_ewma_bytes_per_ms);
 pub(super) const EARLY_COLLECTIONS: usize = offset_of!(Runtime, young_early_collections);
 pub(super) const EARLY_FREE_BYTES: usize = offset_of!(Runtime, young_early_free_bytes);
+pub(super) const YOUNG_SOFT_TARGET: usize = offset_of!(Runtime, young_soft_target_bytes);
 pub(super) const ASSUMPTION_VIOLATIONS: usize = offset_of!(Runtime, assumption_violations);
 pub(super) const OLD_LIVE: usize = offset_of!(Runtime, assumption_old_live_bytes);
 pub(super) const ASSUMPTION_LAST_LIVE: usize = offset_of!(Runtime, assumption_last_live_bytes);
@@ -105,6 +106,7 @@ pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usi
 /// the predicted consumption during a cycle exceeds remaining space.
 /// Do not turn a speculative flip into a stall or a Full flip.
 pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     let done = a.create_text_label();
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE, super::pins::YOUNG_SCOPES] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
@@ -123,7 +125,10 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, imm(l.geo.old_capacity - l.geo.young_semi_bytes));
+    if g.soft_max != 0 {
+        update_soft_target(a, g);
+    }
+    a.cmp_reg_imm32(R::V0, imm(g.old_capacity - g.young_semi_bytes));
     a.jcc_label(C::AboveOrEqual, done);
     a.load_ptr_disp32(R::V6, R::V3, d(CYCLE_NS));
     a.test_reg_reg(R::V6, R::V6);
@@ -139,14 +144,32 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V1, R::V0);
-    // A stale duration sample must not cut the allocation interval
-    // short enough to starve Old reclamation. Anticipate at most the
-    // final eighth of the semispace.
-    a.cmp_reg_imm32(R::V1, imm(l.geo.half - l.geo.half / 8));
+    // Keep an allocation interval for Old reclamation. An explicit
+    // soft max can start Young sooner after at least half a semispace
+    // has been bound by mutators.
+    let earliest = if g.soft_max == 0 {
+        g.half - g.half / 8
+    } else {
+        g.half / 2
+    };
+    a.cmp_reg_imm32(R::V1, imm(earliest));
     a.jcc_label(C::Below, done);
 
     a.shl_reg_imm8(R::V8, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.mov_reg_reg(R::V0, R::V8);
+    if g.soft_max != 0 {
+        let remaining = a.create_text_label();
+        let positive = a.create_text_label();
+        a.load_ptr_disp32(R::V1, R::V3, d(YOUNG_SOFT_TARGET));
+        a.add_reg_reg(R::V0, R::V1);
+        a.cmp_reg_imm32(R::V0, imm(g.young_semi_bytes));
+        a.jcc_label(C::AboveOrEqual, positive);
+        a.mov_imm64(R::V0, 0);
+        a.jmp_label(remaining);
+        a.bind_text_label(positive);
+        a.sub_reg_imm32(R::V0, imm(g.young_semi_bytes));
+        a.bind_text_label(remaining);
+    }
     a.mov_imm64(R::V1, 1_000_000);
     a.mul_unsigned_wide(R::V1);
     a.mov_reg_reg(R::V9, R::V0);
@@ -177,6 +200,27 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.bind_text_label(pending);
     a.pop_reg(R::V8);
     a.bind_text_label(done);
+}
+
+/// V0 is the occupied Old frontier span. Reassign the unused part of
+/// the soft footprint budget to Young, within its allocation floor and
+/// its reserved maximum. The physical relocation reserve remains intact.
+pub(super) fn update_soft_target<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let floor = a.create_text_label();
+    let save = a.create_text_label();
+    let min = g.young_semi_bytes / 2;
+    a.cmp_reg_imm32(R::V0, imm(g.soft_max.saturating_sub(min)));
+    a.jcc_label(C::AboveOrEqual, floor);
+    a.mov_imm64(R::V1, g.soft_max);
+    a.sub_reg_reg(R::V1, R::V0);
+    a.cmp_reg_imm32(R::V1, imm(g.young_semi_bytes));
+    a.jcc_label(C::Below, save);
+    a.mov_imm64(R::V1, g.young_semi_bytes);
+    a.jmp_label(save);
+    a.bind_text_label(floor);
+    a.mov_imm64(R::V1, min);
+    a.bind_text_label(save);
+    a.store_ptr_disp32(R::V3, d(YOUNG_SOFT_TARGET), R::V1);
 }
 
 /// At a Young flip before the allocation frontier is reset.

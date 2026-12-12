@@ -196,6 +196,12 @@ with `--gc-verify` for an executable's collector summary, and add
    frontier per flip interval, including unused tails. Worker copies
    occupy space at the other frontier and reduce the remaining capacity.
    `young_early_free_bytes` records the free bytes at the last predicted flip.
+   With a soft max, the director subtracts the Old frontier span from
+   the shared target to derive `young_soft_target_bytes`. The Young
+   target is bounded by half and all of its semispace. In the other
+   direction, occupied Young pages can advance an Old mark when the
+   combined footprint reaches the soft max. These are scheduling
+   targets within the statically partitioned heap.
    Direct builds can set `--gc-assume-live-bytes`,
    `--gc-assume-young-bytes-per-ms`, and
    `--gc-assume-allocation-bytes-per-ms`. The live bound applies to the

@@ -4,7 +4,8 @@ use super::{H, Src, run};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked, emit_young_prediction,
+    Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
+    emit_sample_old_pressure, emit_young_prediction,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -47,6 +48,57 @@ fn young_flip_starts_before_exhaustion_when_prediction_is_due() {
     assert_eq!(free_bytes % HEAP_PAGE_BYTES as i64, 0);
     assert_eq!(long.get("collections"), 1);
     assert_eq!(long.get("payload"), MAGIC as i64);
+}
+
+#[test]
+fn occupied_old_space_reduces_the_young_soft_target() {
+    const MIB: u64 = 1 << 20;
+    fn probe(g: &mut NativeCodeGenerator, old_bytes: u64) {
+        g.gc_gen.as_mut().unwrap().labels.geo =
+            crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
+                gc_soft_max: 24 * MIB,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut h = H::begin(g);
+        if old_bytes != 0 {
+            h.alloc(1, old_bytes, A);
+            h.root(A);
+        }
+        emit_young_prediction(h.g, 1_000);
+        h.repeat(360, |h| h.alloc(1, 60_000, D));
+        h.settle();
+        h.report_counter("target", Counter::YoungSoftTargetBytes);
+        h.report_counter("early", Counter::YoungEarlyCollections);
+    }
+
+    let empty = run(probe, 0, true);
+    assert_eq!(empty.get("target"), (24 * MIB) as i64);
+    assert_eq!(empty.get("early"), 0);
+    let occupied = run(probe, 8 * MIB, true);
+    assert_eq!(occupied.get("target"), (16 * MIB) as i64);
+    assert!(occupied.get("early") > 0, "{}", occupied.text());
+}
+
+#[test]
+fn occupied_young_space_advances_the_old_soft_mark() {
+    fn probe(g: &mut NativeCodeGenerator, young_pages: u64) {
+        g.gc_gen.as_mut().unwrap().labels.geo =
+            crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
+                gc_soft_max: 24 << 20,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut h = H::begin(g);
+        let runtime = h.g.gc_gen.take().unwrap();
+        h.report("old_pressure", |h| {
+            emit_sample_old_pressure(h.g, &runtime.labels, young_pages)
+        });
+        h.g.gc_gen = Some(runtime);
+    }
+
+    assert_eq!(run(probe, 0, false).get("old_pressure"), 0);
+    assert_eq!(run(probe, 128, false).get("old_pressure"), 1);
 }
 
 #[test]

@@ -5,7 +5,8 @@
 //!   the first Young trigger, the cap its adaptive tuning may reach, and
 //!   the Old trigger and its per-start headroom. Concurrent marking then
 //!   starts at a smaller footprint, so the heap tends to stay below the
-//!   soft max while the hard max still bounds it.
+//!   soft max while the hard max still bounds it. Young relocation and
+//!   Old pressure also use the remaining share of that soft footprint.
 //! - `--gc-uncommit-delay-ms` lets the reclamation worker release idle
 //!   free pages that stayed idle that long (`uncommit.rs`).
 //! - `--gc-min-heap` is the committed size uncommit never goes below.
@@ -76,6 +77,7 @@ impl HeapGeometry {
             ));
         }
         if soft_max != 0 && soft_max < hard_max {
+            self.soft_max = soft_max;
             let scale = |value: u64| {
                 (u128::from(value) * u128::from(soft_max) / u128::from(hard_max)) as u64
             };

@@ -81,6 +81,7 @@ pub(crate) enum Counter {
     YoungPromotionAge,
     YoungEarlyCollections,
     YoungEarlyFreeBytes,
+    YoungSoftTargetBytes,
     OldPinWaits,
     YoungPinWaits,
     YoungStackLen,
@@ -174,6 +175,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::YoungCutAllocatedBytes => super::young_lane::CUT_ALLOCATED_BYTES,
         Counter::YoungEarlyCollections => super::director::EARLY_COLLECTIONS,
         Counter::YoungEarlyFreeBytes => super::director::EARLY_FREE_BYTES,
+        Counter::YoungSoftTargetBytes => super::director::YOUNG_SOFT_TARGET,
         Counter::OldPinWaits => super::pins::WAITS,
         Counter::YoungPinWaits => super::pins::YOUNG_WAITS,
         Counter::YoungStackLen => super::lane::YOUNG.young_stack_len,
@@ -538,6 +540,26 @@ pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u
     a.add_reg_imm32(R::V0, headroom as i32);
     a.store_ptr_disp32(R::V3, d(mark::OLD_TRIGGER_BYTES), R::V0);
     super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
+}
+
+pub(crate) fn emit_sample_old_pressure<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    young_pages: u64,
+) {
+    // Simulate the two frontiers without starting a collector thread.
+    super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
+    super::store_rt_imm(a, mark::OLD_TRIGGER_BYTES, u64::MAX);
+    super::store_rt_imm(a, super::RT_NEXT_PAGE, young_pages);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.add_reg_imm32(R::V0, 8 << 20);
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    super::mark::latch_old_pressure(a, l);
+    super::store_rt_imm(a, super::RT_WORKER_ALIVE, 0);
+    super::store_rt_imm(a, super::RT_NEXT_PAGE, 0);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(mark::OLD_START_PENDING));
 }
 
 /// Set a near-full frontier below the regular allocation watermark. The

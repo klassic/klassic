@@ -251,6 +251,7 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     }
     let done = a.create_text_label();
     let request = a.create_text_label();
+    let check_interval = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
@@ -261,6 +262,29 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     a.load_ptr_disp32(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, request);
+    if l.geo.soft_max != 0 {
+        let normal_headroom = a.create_text_label();
+        // When the two active generations share a soft footprint limit,
+        // more Young pages leave less room for the Old frontier.
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+        a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+        a.sub_reg_reg(R::V1, R::V2);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, normal_headroom);
+        a.push_reg(R::V0);
+        super::copy::load_copy_low(a, R::V2);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+        a.sub_reg_reg(R::V2, R::V0);
+        a.mov_imm64(R::V0, l.geo.half);
+        a.sub_reg_reg(R::V0, R::V2);
+        a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+        a.add_reg_reg(R::V1, R::V0);
+        a.pop_reg(R::V0);
+        a.mov_imm64(R::V2, l.geo.soft_max);
+        a.cmp_reg_reg(R::V1, R::V2);
+        a.jcc_label(C::AboveOrEqual, check_interval);
+        a.bind_text_label(normal_headroom);
+    }
     // If the frontier leaves less than a Young semispace of promotion
     // headroom, take a fresh Old snapshot early in the next interval.
     // Limit this extra trigger to one start per Young/Full collection.
@@ -274,6 +298,7 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, super::imm(headroom_watermark));
     a.jcc_label(C::Below, done);
+    a.bind_text_label(check_interval);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
     a.load_ptr_disp32(R::V2, R::V3, d(START_COLLECTION));

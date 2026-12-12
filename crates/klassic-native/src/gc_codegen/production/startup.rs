@@ -206,6 +206,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     threads::init_main(a);
     super::masks::publish(a);
     super::director::start_allocation_sample(a, g);
+    if g.soft_max != 0 {
+        a.mov_imm64(R::V0, 0);
+        super::director::update_soft_target(a, g);
+    }
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();
