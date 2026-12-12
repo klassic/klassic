@@ -342,6 +342,7 @@ pub(super) struct Runtime {
     pub(super) old_reuse_len: u64,
     pub(super) old_reuse_extents: [u64; old_reuse::CAPACITY],
     pub(super) old_reused_allocations: u64,
+    pub(super) old_reused_bytes: u64,
     pub(super) old_split_allocations: u64,
     pub(super) old_coalesced_extents: u64,
     pub(super) old_hole_promotions: u64,
@@ -390,7 +391,7 @@ pub(super) struct Runtime {
     /// Young/Full collection count at the last mark start, plus one.
     pub(super) mark_start_collection: u64,
     pub(super) old_mark_trigger_bytes: u64,
-    pub(super) old_trigger_window_base: u64,
+    pub(super) old_trigger_reuse_base: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
     /// Keeps the words around it off this cache line (`isolate`).

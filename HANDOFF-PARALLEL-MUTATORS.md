@@ -70,6 +70,11 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   collection and a moved Old object in every run before accepting the
   aggregate counters. The prelude runs on the initial mutator; the rest
   of the executable exercises concurrent allocation at the requested count.
+- The shared sparse Old prelude ran on Windows x86-64 and Apple Silicon
+  at each of 1, 2, and 8 mutators. Every run recorded one Old-only
+  collection, two moved Old objects, concurrent Old marking across Young
+  collections, and zero unmarked copies.
+  [Native acceptance artifacts](https://github.com/klassic/klassic/actions/runs/49005363299)
 - [Linux, Windows, and Apple Silicon load run](https://github.com/klassic/klassic/actions/runs/47997025708)
   passed. Every run completed 2,813 Young collections with zero unmarked
   copies. Inspect `mark_young_overlaps`, `old_fields_traced_during_young`,
@@ -83,6 +88,7 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
   recycles the weak entry and preserves already published strong roots.
   A second managed mutator also exercises load during release and
   verifies that the stale handle stays invalid after the slot is reused.
+  Linux CI runs the emitted-runtime barrier harness alongside the CLI tests.
 - The uncommit tests exercise idle intervals followed by renewed allocation.
   `young_recommitted_pages` and `old_recommitted_pages` identify the
   generation that actually recommitted pages during reuse.
@@ -118,3 +124,5 @@ with `--gc-verify` for an executable's collector summary, and add
    previous Old tree becomes unreachable and verifies that the resulting
    runs take promotions. The original `latency-stall-burst.kl` remains
    the workload for measuring the policy on back-to-back bursts.
+   Old-mark pressure includes traffic into reused extents
+   (`old_reused_bytes`) and promotion windows below the bump frontier.

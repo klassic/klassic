@@ -758,6 +758,7 @@ assert(length(guard) == 229376)
         );
         assert_eq!(stats["full_collections"], 0, "{stats:?}");
         assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
+        assert!(stats["old_reused_bytes"] >= expected_bytes, "{stats:?}");
         if split {
             assert!(stats["old_split_allocations"] > 0, "{stats:?}");
             assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");

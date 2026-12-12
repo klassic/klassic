@@ -30,6 +30,7 @@ const ZEROED: usize = offset_of!(Runtime, old_reuse_zeroed);
 pub(super) const LEN: usize = offset_of!(Runtime, old_reuse_len);
 pub(super) const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
+pub(super) const REUSED_BYTES: usize = offset_of!(Runtime, old_reused_bytes);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
 pub(super) const TRIMMED: usize = offset_of!(Runtime, old_trimmed_bytes);
@@ -410,6 +411,7 @@ pub(super) fn take_extent<E: PortableAsm>(
         forget_discarded_pages(a, g, R::V6, R::V2);
     }
     copy::bump(a, REUSED, R::V0);
+    a.add_shared_word(R::V3, d(REUSED_BYTES), R::V2, R::V0);
     a.jmp_label(found);
     a.bind_text_label(miss);
 }
