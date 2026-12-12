@@ -1209,7 +1209,8 @@ void kg_driver_pressure(KgRuntime *r,uint64_t reason){
     if(kg_owned_driver==d)kg_fail("recursive to-space exhaustion",reason);
     kg_lock(r);uint64_t young=r->native.cycles.completed[0]+1,old=0;
     d->requested[0]=1;
-    if(reason!=KG_PRESSURE_STRESS||r->native.cycles.completed[0]%4==3){d->requested[1]=1;old=r->native.cycles.completed[1]+1;}
+    bool periodic_old=reason==KG_PRESSURE_STRESS||reason==KG_PRESSURE_SOFT_HEAP;
+    if(!periodic_old||r->native.cycles.completed[0]%4==3){d->requested[1]=1;old=r->native.cycles.completed[1]+1;}
     kg_unlock(r);kgd_wait(r,young,old);
 }
 void kg_driver_stop(KgRuntime *r){

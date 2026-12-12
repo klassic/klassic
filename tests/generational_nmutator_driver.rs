@@ -219,6 +219,10 @@ fn actual_c_rooted_publication_cannot_be_overtaken_by_source_retirement() {
         "metadata pressure starts before the hard budget PASS",
     );
     fixture.run(
+        &["1", "heap-headroom"],
+        "heap headroom triggers an early Young collection PASS",
+    );
+    fixture.run(
         &["1", "large-run"],
         "one full-run object reserves one metadata slot PASS",
     );

@@ -92,8 +92,8 @@ typedef struct KgRuntime {
     KgRun *current;
     KgRootBlock initial_roots,*root_blocks,*allocation_roots;
     uint64_t hard_max,min_heap,soft_max,flags,initialized,closing;
-    uint64_t metadata_pressure_at;
-    bool metadata_pressure_pending;
+    uint64_t metadata_pressure_at,heap_pressure_at;
+    bool allocation_pressure_pending;
     uint64_t uncommit_delay_ns;
     uint64_t root_capacity,journal_capacity,initializing;
     void *driver;
@@ -142,7 +142,7 @@ void kg_pin_dispose_native(KgRuntime *,const MutatorContext *);
 bool kg_managed_callback_active(void);
 void kg_threads_shutdown_native(KgRuntime *);
 void kg_threads_shutdown_request_locked(KgRuntime *);
-enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE_STRESS=4 };
+enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE_STRESS=4,KG_PRESSURE_SOFT_HEAP=5 };
 /* Driver entries are invoked without the shared mutex and without a raw
  * guard. step drives bounded shared leaves and retains no raw guard on return.
  * Transport/assistance can span multiple leaves. reference must complete canonical mark handoff for
