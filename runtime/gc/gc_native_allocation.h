@@ -68,7 +68,7 @@ static inline uint64_t gc_native_allocation_reserve_kind_locked(NativeAllocation
     for(size_t i=0;i<sizeof(*run);i++)if(raw[i])return GC_POOL_INVALID;
     uint64_t forward_bytes=0,mark_bytes=0;
     if(gc_native_metadata_size(sizeof(ForwardTable)+capacity*(sizeof(ForwardCell)+sizeof(uint64_t)),ops->quantum,&forward_bytes)||
-       gc_native_metadata_size(capacity*sizeof(MarkRecord),ops->quantum,&mark_bytes))return GC_POOL_INVALID;
+       (!relocation&&gc_native_metadata_size(capacity*sizeof(MarkRecord),ops->quantum,&mark_bytes)))return GC_POOL_INVALID;
     NativeAllocationRun *first=(void *)(uintptr_t)runtime->allocations;
     if(first&&(!gc_native_allocation_valid(first)||first->runtime!=runtime||first->previous))return GC_POOL_INVALID;
     HeapPool *heap=&runtime->backing.heap;
@@ -80,7 +80,8 @@ static inline uint64_t gc_native_allocation_reserve_kind_locked(NativeAllocation
         run->forwarding.bytes=forward_bytes;
         status=gc_budget_step_locked(heap,&run->forwarding,GC_BUDGET_RESERVE);
     }
-    if(!status){
+    /* Collector targets import the original arena for every installed copy. */
+    if(!status&&!relocation){
         run->mark_records.bytes=mark_bytes;
         status=gc_budget_step_locked(heap,&run->mark_records,GC_BUDGET_RESERVE);
     }
@@ -129,12 +130,12 @@ static inline uint64_t gc_native_allocation_prepare_native_with(NativeAllocation
        atomic_load_explicit(&actor->access_epoch,memory_order_acquire)||run->stage!=1||
        (run->bitmap.stage!=1&&run->bitmap.stage!=2)||
        (run->bitmap.mapping&&run->bitmap.stage!=2)||
-       run->forwarding.stage!=1||run->mark_records.stage!=1)return GC_POOL_INVALID;
+       run->forwarding.stage!=1||run->mark_records.stage!=(run->lease.relocation?0u:1u))return GC_POOL_INVALID;
     uint64_t status=0;
     if(!run->lease.committed_mapping)status=(commit?commit:gc_native_heap_commit_lease)(&run->runtime->backing,&run->lease);
     if(!status&&run->bitmap.stage==1)status=gc_native_bitmap_prepare(&run->bitmap,ops);
     if(!status&&!run->forwarding.allocation)status=gc_native_metadata_prepare(&run->forwarding,ops);
-    if(!status&&!run->mark_records.allocation)status=gc_native_metadata_prepare(&run->mark_records,ops);
+    if(!status&&!run->lease.relocation&&!run->mark_records.allocation)status=gc_native_metadata_prepare(&run->mark_records,ops);
     if(status)return status==GC_NATIVE_METADATA_OS_ERROR?GC_NATIVE_RUN_OS_ERROR:GC_POOL_INVALID;
     ForwardTable *table=(void *)(uintptr_t)run->forwarding.allocation;
     table->cells=(uintptr_t)(table+1);table->capacity=run->marks.capacity;atomic_init(&table->used,0);
@@ -152,7 +153,7 @@ static inline uint64_t gc_native_allocation_publish_locked(NativeAllocationRun *
     if(!gc_native_allocation_valid(run)||run->stage!=2||
        !gc_native_pool_lease_valid(&run->runtime->backing.heap,&run->lease))return GC_POOL_INVALID;
     MetadataCharge *charges[]={&run->forwarding,&run->mark_records};
-    for(unsigned i=0;i<2;i++){
+    for(unsigned i=0;i<(run->lease.relocation?1u:2u);i++){
         if(charges[i]->stage==1&&gc_budget_step_locked(&run->runtime->backing.heap,charges[i],GC_BUDGET_COMMIT)!=GC_BUDGET_OK)
             return GC_POOL_INVALID;
         if(charges[i]->stage!=2)return GC_POOL_INVALID;
@@ -163,7 +164,7 @@ static inline uint64_t gc_native_allocation_publish_locked(NativeAllocationRun *
     run->stage=3;return GC_POOL_OK;
 }
 static inline uint64_t gc_native_allocation_bind_context_locked(NativeAllocationRun *run,MutatorContext *context){
-    if(!gc_native_allocation_valid(run)||!context||run->stage!=3||
+    if(!gc_native_allocation_valid(run)||!context||run->stage!=3||run->lease.relocation||
        gc_tlab_page_locked(context,gc_native_allocation_page(run),0)!=GC_ALLOC_OK)return GC_POOL_INVALID;
     run->stage=4;return GC_POOL_OK;
 }
