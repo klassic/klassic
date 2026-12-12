@@ -274,10 +274,13 @@ static void kgd_native(KgDriver *d,bool enter){
     if(atomic_load_explicit(&d->actor.access_epoch,memory_order_acquire))kg_fail("collector native guard",0);
     atomic_store_explicit(&d->actor.state,enter?GC_BLOCKED_NATIVE:GC_RUNNING,memory_order_release);
 }
-static KgRun *kgd_target(KgDriver *d,uint64_t pages,unsigned gen){
-    KgRuntime *r=d->runtime;uint64_t status;
-    kgd_native(d,true);KgRun *run=kg_try_reserve_run_native(r,pages,gen,&d->actor,&status);
-    if(!run)kg_fail("relocation to-space exhausted",status);
+static KgRun *kgd_target(KgDriver *d,uint64_t total,unsigned gen){
+    KgRuntime *r=d->runtime;uint64_t status,pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;
+    kgd_native(d,true);KgRun *run=kg_try_reserve_run_native(r,pages,total,gen,&d->actor,&status);
+    if(!run){
+        if(status==GC_POOL_METADATA_LIMIT)kg_fail("relocation metadata budget exhausted",status);
+        kg_fail("relocation to-space exhausted",status);
+    }
     if(gen==GC_OLD){status=kg_remembered_attach(r,run,&d->actor);kgd_check("relocation remembered backing",status,GC_BUDGET_OK);}
     kgd_native(d,false);return run;
 }
@@ -357,8 +360,8 @@ static bool kgd_copy(KgDriver *d){
             bool fits=total<=page->limit-top&&atomic_load_explicit(&forward->used,memory_order_acquire)<forward->capacity;kg_unlock(r);
             if(!fits)target=NULL;
         }
-        if(!target){uint64_t pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;
-            target=kgd_target(d,pages,target_gen);d->target[target_gen]=target;}
+        if(!target){
+            target=kgd_target(d,total,target_gen);d->target[target_gen]=target;}
         kg_lock(r);status=gc_relocate_target_locked(gc_native_allocation_page(&target->native),&d->copy,GC_TARGET_PREPARE);kg_unlock(r);
         kgd_check("relocation target preparation",status,GC_TARGET_OK);d->copy_stage=2;
     }

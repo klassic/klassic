@@ -39,6 +39,7 @@ RootCell *kg_root_new(void);
 void kg_root_copy(RootCell *out,const RootCell *source);
 void kg_root_clear(RootCell *root);
 void kg_root_release(RootCell *root);
+void kg_define_word_layout(uint64_t id,uint64_t words,uint64_t references);
 void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out);
 void kg_store_ref(const RootCell *base,uint64_t byte_offset,const RootCell *value);
 void kg_load_ref_into(const RootCell *base,uint64_t byte_offset,RootCell *out);

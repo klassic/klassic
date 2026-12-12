@@ -13,6 +13,12 @@ pub(crate) struct Variant {
     pub fields: Vec<String>,
 }
 
+impl Variant {
+    pub(crate) fn layout_id(&self) -> u64 {
+        self.tag as u64 + 15
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct Enums {
     pub names: HashSet<String>,
@@ -68,6 +74,40 @@ impl Enums {
             }
         }
         Ok(enums)
+    }
+
+    pub(crate) fn inline_payloads(&self) -> bool {
+        self.variants.len() <= 240
+            && self
+                .variants
+                .values()
+                .all(|variant| variant.fields.len() < 64)
+    }
+
+    pub(crate) fn layouts(&self) -> Vec<(u64, usize, u64)> {
+        if !self.inline_payloads() {
+            return Vec::new();
+        }
+        let mut layouts = self
+            .variants
+            .values()
+            .map(|variant| {
+                let references = variant
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (index, ty)| {
+                        if ty.trim() == "String" || self.names.contains(ty.trim()) {
+                            mask | (1 << (index + 1))
+                        } else {
+                            mask
+                        }
+                    });
+                (variant.layout_id(), variant.fields.len() + 1, references)
+            })
+            .collect::<Vec<_>>();
+        layouts.sort_unstable();
+        layouts
     }
 
     pub(crate) fn operation(&self, name: &str) -> Option<Operation<'_>> {

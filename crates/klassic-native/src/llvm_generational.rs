@@ -207,33 +207,7 @@ impl Emitter {
             })
             .operand
         } else {
-            let bits = match value.ty {
-                LType::I64 => value.operand,
-                LType::F32 => {
-                    let narrow = self.fresh();
-                    self.emit(&format!(
-                        "{narrow} = bitcast float {} to i32",
-                        value.operand
-                    ));
-                    let bits = self.fresh();
-                    self.emit(&format!("{bits} = zext i32 {narrow} to i64"));
-                    bits
-                }
-                LType::F64 => {
-                    let bits = self.fresh();
-                    self.emit(&format!("{bits} = bitcast double {} to i64", value.operand));
-                    bits
-                }
-                LType::I1 => {
-                    let bits = self.fresh();
-                    self.emit(&format!("{bits} = zext i1 {} to i64", value.operand));
-                    bits
-                }
-                LType::Unit => {
-                    return Err(unsupported(span, "a unit record field"));
-                }
-                _ => unreachable!("managed fields handled above"),
-            };
+            let bits = self.gen_scalar_bits(value, span)?;
             let leaf = self.gen_root();
             self.emit(&format!(
                 "call void @kg_alloc_into(i64 8, i64 1, ptr {leaf})"
@@ -244,6 +218,35 @@ impl Emitter {
             leaf
         };
         Ok(leaf)
+    }
+    fn gen_scalar_bits(&mut self, value: Value, span: Span) -> Result<String, Diagnostic> {
+        Ok(match value.ty {
+            LType::I64 => value.operand,
+            LType::F32 => {
+                let narrow = self.fresh();
+                self.emit(&format!(
+                    "{narrow} = bitcast float {} to i32",
+                    value.operand
+                ));
+                let bits = self.fresh();
+                self.emit(&format!("{bits} = zext i32 {narrow} to i64"));
+                bits
+            }
+            LType::F64 => {
+                let bits = self.fresh();
+                self.emit(&format!("{bits} = bitcast double {} to i64", value.operand));
+                bits
+            }
+            LType::I1 => {
+                let bits = self.fresh();
+                self.emit(&format!("{bits} = zext i1 {} to i64", value.operand));
+                bits
+            }
+            LType::Unit => {
+                return Err(unsupported(span, "a unit record field"));
+            }
+            _ => unreachable!("managed fields handled above"),
+        })
     }
     pub(super) fn gen_capture_value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         if let Expr::Identifier { name, span } = expr
@@ -348,6 +351,54 @@ impl Emitter {
             ltype_from_annotation(text, span)
         }
     }
+    fn gen_enum_inline(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let operand = self.gen_root();
+        let mut values = Vec::new();
+        for (argument, annotation) in arguments.iter().zip(&variant.fields) {
+            let value = self.expr(argument)?;
+            if value.ty != self.gen_annotation(annotation, span)? {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            values.push(if value.ty.is_heap() {
+                self.gen_snapshot(value)
+            } else {
+                value
+            });
+        }
+        self.emit(&format!(
+            "call void @kg_alloc_into(i64 {}, i64 {}, ptr {operand})",
+            (values.len() + 1) * 8,
+            variant.layout_id()
+        ));
+        self.emit(&format!(
+            "call void @kg_store_i64(ptr {operand}, i64 0, i64 {})",
+            variant.tag
+        ));
+        for (index, field) in values.into_iter().enumerate() {
+            let offset = (index + 1) * 8;
+            if field.ty.is_heap() {
+                self.emit(&format!(
+                    "call void @kg_store_ref(ptr {operand}, i64 {offset}, ptr {})",
+                    field.operand
+                ));
+                self.emit(&format!("call void @kg_root_clear(ptr {})", field.operand));
+            } else {
+                let bits = self.gen_scalar_bits(field, span)?;
+                self.emit(&format!(
+                    "call void @kg_store_i64(ptr {operand}, i64 {offset}, i64 {bits})"
+                ));
+            }
+        }
+        Ok(Value {
+            operand,
+            ty: LType::Enum,
+        })
+    }
     pub(super) fn gen_enum_construct(
         &mut self,
         variant: crate::generational_enums::Variant,
@@ -356,6 +407,9 @@ impl Emitter {
     ) -> Result<Value, Diagnostic> {
         if arguments.len() != variant.fields.len() {
             return Err(unsupported(span, "an enum constructor arity mismatch"));
+        }
+        if self.gen_enums.inline_payloads() {
+            return self.gen_enum_inline(variant, arguments, span);
         }
         let record = self.gen_root();
         self.emit(&format!("call void @kg_root_clear(ptr {record})"));
@@ -401,6 +455,14 @@ impl Emitter {
             "{bits} = call i64 @kg_load_i64(ptr {leaf}, i64 0)"
         ));
         self.emit(&format!("call void @kg_root_clear(ptr {leaf})"));
+        self.gen_scalar_from_bits(bits, ty, span)
+    }
+    pub(super) fn gen_scalar_from_bits(
+        &mut self,
+        bits: String,
+        ty: LType,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
         let operand = match ty {
             LType::I64 => bits,
             LType::F32 => {
@@ -520,7 +582,7 @@ pub(crate) fn emit_llvm_generational_program(
         }
         out.push_str("  ret i64 0\n}\n");
     }
-    out.push_str("declare void @kg_match_fail_at(ptr, i64)\n");
+    out.push_str("declare void @kg_match_fail_at(ptr, i64)\ndeclare void @kg_define_word_layout(i64, i64, i64)\n");
     out.push_str("declare void @kg_args_install(i32, ptr)\ndeclare void @kg_args_into(ptr)\ndeclare i64 @kg_args_size(ptr)\ndeclare void @kg_sleep_at(i64, ptr, i64)\ndeclare void @kg_assert_at(i64, ptr, i64)\n");
     out.push_str(&emitter.gen_string_globals);
     out.push('\n');

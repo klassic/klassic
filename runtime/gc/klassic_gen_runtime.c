@@ -91,7 +91,7 @@ void kg_init(void){
     r->root_capacity=128;r->journal_capacity=256;
     NativeRuntimeConfig config={
         .heap={r->hard_max,r->soft_max,r->hard_max/8,UINT64_C(256)*1024*1024},
-        .root_cells=r->root_capacity,.root_changes=r->journal_capacity,.descriptor_capacity=64,
+        .root_cells=r->root_capacity,.root_changes=r->journal_capacity,.descriptor_capacity=256,
         .work={256,1,1024}};
     uint64_t s=gc_native_runtime_prepare(&r->native,&config,&r->os);
     if(s)kg_fail("native heap/bootstrap",s);
@@ -453,10 +453,17 @@ static void kg_mutate_root(RootCell *out,const RootCell *source,uint64_t operati
 void kg_root_copy(RootCell *out,const RootCell *source){if(!source)kg_fail("null root source",0);kg_mutate_root(out,source,GC_ROOT_STORE);}
 void kg_root_clear(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_STORE);}
 void kg_root_release(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_RELEASE);}
-KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t generation){
+/* The first object is known before allocating its run. Allow a slot
+ * for it and for every minimum-sized object that fits in the tail. */
+static uint64_t kg_run_capacity(uint64_t pages,uint64_t first_bytes){
+    uint64_t bytes=pages*GC_HEAP_PAGE_BYTES;
+    if(first_bytes<sizeof(ObjectHeader)+16||first_bytes>bytes)kg_fail("run first object footprint",first_bytes);
+    return 1+(bytes-first_bytes)/(sizeof(ObjectHeader)+16);
+}
+KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation){
     MetadataCharge receipt={0};KgRun *run=kg_control_map(r,sizeof(*run),&receipt);
     run->control=receipt;receipt=(MetadataCharge){0};
-    uint64_t capacity=(pages*GC_HEAP_PAGE_BYTES)/(sizeof(ObjectHeader)+16)+1;
+    uint64_t capacity=kg_run_capacity(pages,first_bytes);
     for(unsigned attempts=0;;attempts++){
         kg_enter_native(r);kg_lock(r);
         uint64_t s=gc_native_allocation_reserve_generation_locked(&run->native,&r->native,pages,capacity,generation,&r->os.metadata);kg_unlock(r);
@@ -477,7 +484,7 @@ void kg_release_run_control(KgRuntime *r,KgRun *run){
 }
 /* Collector OS thread variant: never transitions, reads or borrows the
  * registered mutator's private context. Caller owns actor in BlockedNative. */
-KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t generation,
+KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation,
         const MutatorContext *actor,uint64_t *status){
     if(!status||!actor||actor->abi_version!=GC_ABI_VERSION||!actor->thread_id||
        atomic_load_explicit(&actor->state,memory_order_acquire)!=GC_BLOCKED_NATIVE||
@@ -492,7 +499,7 @@ KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t generation
     if(*status)kg_fail("collector control commit",*status);
     KgRun *run=(void *)(uintptr_t)receipt.allocation;
     run->control=receipt;receipt=(MetadataCharge){0};
-    uint64_t capacity=pages*GC_HEAP_PAGE_BYTES/(sizeof(ObjectHeader)+16)+1;
+    uint64_t capacity=kg_run_capacity(pages,first_bytes);
     kg_lock(r);*status=gc_native_allocation_reserve_target_locked(&run->native,&r->native,pages,capacity,generation,&r->os.metadata);kg_unlock(r);
     if(*status){
         kg_release_run_control_native(r,run,actor);
@@ -533,9 +540,26 @@ static void kg_initialization_ready(KgRuntime *r,RootCell *root,MetadataLeaseReq
     if(status)kg_fail("initialization publication",status);
 }
 
+/* Compiler-defined small word layouts are immutable after publication. */
+static struct {uint64_t references;TypeDescriptor descriptor;} kg_word_layouts[256];
+void kg_define_word_layout(uint64_t id,uint64_t words,uint64_t references){
+    KgRuntime *r=&kg_runtime;kg_require_owner(r);
+    if(id<16||id>=256||!words||words>64||(words<64&&(references>>words)))
+        kg_fail("word layout definition",id);
+    kg_lock(r);
+    if(kg_word_layouts[id].descriptor.id)kg_fail("word layout already defined",id);
+    kg_word_layouts[id].references=references;
+    TypeDescriptor *descriptor=&kg_word_layouts[id].descriptor;
+    *descriptor=(TypeDescriptor){.id=id,.alignment=8,.fixed_bytes=words*8,
+        .fixed_bitmap=references?(uintptr_t)&kg_word_layouts[id].references:0,
+        .fixed_bitmap_words=references!=0};
+    uint64_t status=gc_descriptor_register(kg_descriptors(r),descriptor);
+    kg_unlock(r);if(status)kg_fail("word layout registration",status);
+}
+
 void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out){
     KgRuntime *r=&kg_runtime;kg_require_owner(r);
-    if(kind!=1&&kind!=2)kg_fail("allocation descriptor",kind);
+    if(kind!=1&&kind!=2&&(kind<16||kind>=256))kg_fail("allocation descriptor",kind);
     if(bytes>r->hard_max-sizeof(ObjectHeader)-16)kg_fail("oversized object",bytes);
     kg_root_clear(out);
     if(r->flags&1)kg_driver_pressure(r,KG_PRESSURE_STRESS);
@@ -565,9 +589,9 @@ void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out){
         if(s==GC_ALLOC_ROOT_FLUSH){kg_drain_journals(r);continue;}
         if(s!=GC_ALLOC_REFILL&&s!=GC_ALLOC_METADATA_REFILL)kg_fail("rooted allocation",s);
         kg_lock(r);kg_close_tlab_locked(r);kg_unlock(r);
-        uint64_t total=sizeof(ObjectHeader)+((bytes+15)&~UINT64_C(15));
+        uint64_t total=sizeof(ObjectHeader)+(bytes?(bytes+15)&~UINT64_C(15):16);
         uint64_t pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;if(!pages)pages=1;
-        KgRun *run=kg_reserve_run(r,pages,GC_YOUNG);
+        KgRun *run=kg_reserve_run(r,pages,total,GC_YOUNG);
         kg_boundary(r,GC_WK_POLL);kg_lock(r);s=gc_native_allocation_bind_context_locked(&run->native,kg_context(r));
         if(!s)kg_current_mutator(r)->current=run;kg_unlock(r);if(s)kg_fail("TLAB bind",s);
     }

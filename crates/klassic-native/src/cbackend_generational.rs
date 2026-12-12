@@ -268,6 +268,9 @@ impl Emitter {
             leaf.code
         ));
         self.line(&format!("kg_root_clear({});", leaf.code));
+        self.scalar_value(ty, &bits)
+    }
+    fn scalar_value(&mut self, ty: Ty, bits: &str) -> Value {
         let code = if ty == Ty::Float {
             format!("kg_bits_f32((uint32_t){bits})")
         } else if ty == Ty::Double {
@@ -277,6 +280,60 @@ impl Emitter {
         };
         self.temp(ty, &code)
     }
+    fn enum_inline(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let result = self.result(Ty::Enum);
+        let mut values = Vec::new();
+        for (argument, annotation) in arguments.iter().zip(&variant.fields) {
+            let value = self.expression(argument)?;
+            if value.ty != ty(annotation, span, &self.enums)? {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            let stable = if value.ty.managed() {
+                let root = self.result(value.ty);
+                self.copy(&root, &value);
+                root
+            } else {
+                self.temp(value.ty, &value.code)
+            };
+            values.push(stable);
+        }
+        self.line(&format!(
+            "kg_alloc_into(UINT64_C({}), UINT64_C({}), {});",
+            (values.len() + 1) * 8,
+            variant.layout_id(),
+            result.code
+        ));
+        self.line(&format!(
+            "kg_store_i64({}, UINT64_C(0), UINT64_C({}));",
+            result.code, variant.tag
+        ));
+        for (index, field) in values.into_iter().enumerate() {
+            let offset = (index + 1) * 8;
+            if field.ty.managed() {
+                self.line(&format!(
+                    "kg_store_ref({}, UINT64_C({offset}), {});",
+                    result.code, field.code
+                ));
+                self.line(&format!("kg_root_clear({});", field.code));
+            } else {
+                let bits = match field.ty {
+                    Ty::Float => format!("kg_f32_bits({})", field.code),
+                    Ty::Double => format!("kg_f64_bits({})", field.code),
+                    _ => format!("(uint64_t)({})", field.code),
+                };
+                self.line(&format!(
+                    "kg_store_i64({}, UINT64_C({offset}), {bits});",
+                    result.code
+                ));
+            }
+        }
+        Ok(result)
+    }
     fn enum_construct(
         &mut self,
         variant: crate::generational_enums::Variant,
@@ -285,6 +342,9 @@ impl Emitter {
     ) -> Result<Value, Diagnostic> {
         if arguments.len() != variant.fields.len() {
             return Err(unsupported(span, "an enum constructor arity mismatch"));
+        }
+        if self.enums.inline_payloads() {
+            return self.enum_inline(variant, arguments, span);
         }
         let record = self.root();
         self.line(&format!("kg_root_clear({});", record.code));
@@ -631,6 +691,12 @@ impl Emitter {
                     let base = self.expression(&arguments[0])?;
                     if base.ty != Ty::Enum {
                         return Err(unsupported(*span, "a constructor pattern on a non-enum"));
+                    }
+                    if self.enums.inline_payloads() && !field_type.managed() {
+                        return Ok(self.scalar_value(
+                            field_type,
+                            &format!("kg_load_i64({}, UINT64_C({}))", base.code, index * 8),
+                        ));
                     }
                     return Ok(self.read_field(&base, index, field_type));
                 }
@@ -1103,7 +1169,10 @@ pub(super) fn emit(
         .uncommit_delay_ns
         .map(|ns| format!("    kg_configure_uncommit_delay(UINT64_C({ns}));\n"))
         .unwrap_or_default();
-    out.push_str(&format!("int main(int argc, char **argv) {{\n    kg_args_install(argc, argv);\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    let layouts = enums.layouts().into_iter().map(|(id, words, references)| {
+        format!("    kg_define_word_layout(UINT64_C({id}), UINT64_C({words}), UINT64_C({references}));\n")
+    }).collect::<String>();
+    out.push_str(&format!("int main(int argc, char **argv) {{\n    kg_args_install(argc, argv);\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{layouts}{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
     let mut entries = String::new();
     for f in e
         .functions

@@ -189,9 +189,9 @@ void kg_enter_native(KgRuntime *runtime);
 void kg_leave_native(KgRuntime *runtime);
 void kg_close_tlab_locked(KgRuntime *runtime);
 RootRequest kg_root_request_locked(KgRuntime *runtime,const RootCell *root);
-KgRun *kg_reserve_run(KgRuntime *runtime,uint64_t pages,uint64_t generation);
+KgRun *kg_reserve_run(KgRuntime *runtime,uint64_t pages,uint64_t first_bytes,uint64_t generation);
 void kg_release_run_control(KgRuntime *runtime,KgRun *run);
-KgRun *kg_try_reserve_run_native(KgRuntime *runtime,uint64_t pages,uint64_t generation,
+KgRun *kg_try_reserve_run_native(KgRuntime *runtime,uint64_t pages,uint64_t first_bytes,uint64_t generation,
     const MutatorContext *actor,uint64_t *status);
 void kg_release_run_control_native(KgRuntime *runtime,KgRun *run,const MutatorContext *actor);
 /* Stable retirement storage must be outside the mapping it disposes. */

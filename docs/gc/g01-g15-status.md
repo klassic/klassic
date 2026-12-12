@@ -301,9 +301,12 @@ of kept entries, and the full-collection discard each fail a named test.
 The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
 builds with both C and LLVM. On Linux x86-64, each backend was run with
 1, 2, and 8 worker arguments using one executable per backend and heap
-setting. All six 64 MiB runs exhausted relocation destination space in
-the first Young cycle. All six 192 MiB runs reached the canonical
-runtime's metadata limit before completing a cycle. A diagnostic
+setting. All six 64 MiB runs exhausted the relocation metadata budget in
+the first Young cycle (`GC_POOL_METADATA_LIMIT`). All six 192 MiB runs
+reached the canonical runtime's metadata limit before completing a cycle.
+The compact enum representation and first-object sizing reduce object
+and metadata counts, but the 192 MiB runs still exhaust the mark-time
+metadata budget. A diagnostic
 single-mutator 192 MiB run reached Young marking with 60,293,120 heap
 bytes committed, 268,431,360 of 268,435,456 metadata bytes committed,
 and 5,120 of 5,120 metadata leases active. Matching executable output,

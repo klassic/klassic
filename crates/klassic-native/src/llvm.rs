@@ -483,6 +483,15 @@ impl Emitter {
                 if base.ty != LType::Enum {
                     return Err(unsupported(span, "a constructor pattern on a non-enum"));
                 }
+                if self.gen_enums.inline_payloads() && !ty.is_heap() {
+                    let bits = self.fresh();
+                    self.emit(&format!(
+                        "{bits} = call i64 @kg_load_i64(ptr {}, i64 {})",
+                        base.operand,
+                        index * 8
+                    ));
+                    return self.gen_scalar_from_bits(bits, ty, span);
+                }
                 return self.gen_read_field(&base, index, ty, span);
             }
             if let Some(variant) = self.gen_enums.variants.get(name).cloned() {
@@ -1413,6 +1422,11 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
             ));
         }
         code.push_str("  call void @kg_init()\n");
+        for (id, words, references) in emitter.gen_enums.layouts() {
+            code.push_str(&format!(
+                "  call void @kg_define_word_layout(i64 {id}, i64 {words}, i64 {references})\n"
+            ));
+        }
     }
     code.push_str(&emitter.gen_prologue);
     code.push_str(&emitter.body);
