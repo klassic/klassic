@@ -123,6 +123,7 @@ void kg_lease_dispose_native(KgRuntime *,const MutatorContext *);
 enum { KG_PIN_SELECTED=0,KG_PIN_SKIP=1,KG_PIN_FULL=2,KG_PIN_INVALID=3 };
 uint64_t kg_pin_select_locked(KgRuntime *,KgRun *);
 bool kg_pin_page_active_locked(KgRuntime *,KgRun *);
+uint64_t kg_pin_source_token_locked(KgRuntime *,KgRun *);
 uint64_t kg_pin_source_seal_locked(KgRuntime *,KgRun *,uint64_t);
 bool kg_pin_source_selected_locked(KgRuntime *,KgRun *);
 bool kg_pin_source_retire_locked(KgRuntime *,KgRun *);

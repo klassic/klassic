@@ -618,7 +618,12 @@ static bool kgd_retire_run(KgDriver *d){
         if(!d->retirement.self){kg_lock(r);
             d->retirement_root_revision=kg_root_revision_locked(r);
             s=gc_native_allocation_retire_check_begin_locked(source,&d->retirement);
-            if(s==GC_NSI_MORE&&d->old_frozen)s=gc_native_queue_incoming_prefer_fifo_locked(&d->retirement.queues);
+            if(s==GC_NSI_MORE){
+                d->retirement.registry_token=kg_pin_source_token_locked(r,run);
+                d->retirement.queue_by_lease=gc_native_retire_queue_leases_locked(&d->retirement);
+                if(!d->retirement.queue_by_lease&&d->old_frozen)
+                    s=gc_native_queue_incoming_prefer_fifo_locked(&d->retirement.queues);
+            }
             kg_unlock(r);
             kgd_check("source incoming admission",s,GC_NSI_MORE);return false;}
         kg_lock(r);
