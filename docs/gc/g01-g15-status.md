@@ -295,6 +295,28 @@ of kept entries, and the full-collection discard each fail a named test.
 4. G10/G11/G12: share page capacity across generations, add relocation and
    allocation pacing controls, then run the section 11 matrix and audit.
 
+## Linux direct executable acceptance
+
+A Linux x86-64 run of the normal direct build acceptance test at the
+default 192 MiB heap verified the same expected output and shared tree
+checksum with one, two, and eight mutators. It recorded the following
+counts.
+
+| Mutators | Young/full collections | Old-only collections | Young flips during Old marking | Unmarked copies |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 91 | 1 | 55 | 0 |
+| 2 | 92 | 1 | 54 | 0 |
+| 8 | 91 | 1 | 61 | 0 |
+
+The allocating-child OOM test passed at its default and 32 MiB heap
+settings, and nine direct runtime weak-handle harness tests passed.
+The separate 80-million-iteration managed CPU workload checked matching
+output and no GC work. It measured 1.070, 0.546, and 0.201 seconds of
+wall time and 1.083, 1.053, and 1.278 seconds of user CPU time for one,
+two, and eight mutators, respectively. This establishes parallel
+execution on the test host. The performance figures are from WSL2
+and do not qualify dedicated-host pause latency.
+
 ## Canonical executable acceptance
 
 The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
@@ -436,7 +458,15 @@ one- and two-worker runs with matching output, both generations
 reclaimed, overlapping Young relocation recorded, and zero active bytes
 on shutdown. The final eight-worker C trial completed 16 cycles without
 a relocation admission failure, but timed out at 320 seconds before
-printing.
+printing. The corresponding eight-worker LLVM trial completed 17 cycles
+and also timed out before output.
+
+The driver now combines the poll-side phase check and helper acquisition
+under one lock. A raw string chunk adopts the handshake and validates
+its saved root in the first access lock interval. Scalar and allocation
+operations still assist the driver, and an access that retries does so
+as well. This avoids redundant driver work on each successful chunk
+while preserving polling and guarded access.
 
 ```sh
 klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
