@@ -177,7 +177,10 @@ with `--gc-verify` for an executable's collector summary, and add
    Windows x86-64 also exposes internal attach/detach leaves for
    GC runtime calls. A native CreateThread probe allocates, observes
    relocation through a RootCell, and verifies that detach clears the
-   Klassic TLS slot.
+   Klassic TLS slot. On arm64 Mach-O the caller saves its native x28,
+   uses the returned mutator record as x28 for runtime calls, detaches,
+   then restores x28 before returning to native code. The macOS pthread
+   probe exercises root relocation and retirement on the native runner.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2

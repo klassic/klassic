@@ -908,3 +908,112 @@ impl PortableAsm for FlagAsm<'_> {
         self.0.cycle_counter_rate();
     }
 }
+
+#[cfg(test)]
+#[test]
+fn native_pthread_attaches_relocates_a_root_and_detaches() {
+    use super::gc_macos;
+    use production::test_support::{emit_collection, harness_labels};
+
+    let mut emitter = Emitter {
+        box_mutable_captures: true,
+        ..Emitter::default()
+    };
+    emitter.prepare_generational();
+    emitter.emit_generational_startup();
+    let runtime = emitter.gc_gen.as_ref().unwrap();
+    let threads = runtime.mutators.unwrap();
+    let labels = harness_labels(&runtime.labels);
+    let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+        unreachable!()
+    };
+    let a = &mut emitter.asm;
+    let child = a.new_label();
+    let failed = a.new_label();
+    a.sub_sp_imm(32);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 0);
+    a.branch(child, BranchKind::Address(Reg::X2));
+    a.mov_imm64(Reg::X3, 0);
+    gc_macos::call_int(a, ImportSymbol::PthreadCreate);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.branch(threads.block, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    gc_macos::call_int(a, ImportSymbol::PthreadJoin);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.branch(threads.unblock, BranchKind::Link);
+    a.branch(threads.join, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 16);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.emit_exit(0);
+
+    a.bind(child);
+    a.push_frame_record();
+    a.push(Reg::X28);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 64 << 10);
+    a.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.branch(threads.attach, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.mov_reg(Reg::X28, Reg::X0);
+    a.mov_imm64(Reg::X5, 16); // allocation bytes (V7)
+    a.mov_imm64(Reg::X4, 1); // record kind (V6)
+    a.branch(labels.alloc, BranchKind::Link);
+    a.mov_imm64(Reg::X1, 1234);
+    a.str_imm(Reg::X1, Reg::X0, 0);
+    // Keep the original address as an opaque value for the move check.
+    a.push(Reg::X0);
+    a.push(Reg::X0);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.branch(labels.root_adopt, BranchKind::Link);
+    a.branch(threads.hooks.enter_gate, BranchKind::Link);
+    a.load_data_address(Reg::X3, runtime);
+    a.ldr_imm(Reg::X3, Reg::X3, 0);
+    emit_collection(&mut FlagAsm(a), &labels);
+    a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Eq));
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.cmp_imm(Reg::X0, 1234);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.branch(threads.detach, BranchKind::Link);
+    a.add_sp_imm(32);
+    a.pop(Reg::X28);
+    a.pop_frame_record();
+    a.mov_imm64(Reg::X0, 0);
+    a.ret();
+    a.bind(failed);
+    a.emit_exit(1);
+
+    emitter.emit_generational_runtime();
+    emitter.asm.finish();
+    let a = emitter.asm;
+    let image = crate::macho::write_executable(
+        a.code,
+        a.rodata,
+        &a.fixups,
+        "klassic-pthread-attach",
+        a.bss_len as u64,
+        &a.imports,
+    );
+    assert_eq!(&image[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("klassic-pthread-attach-{}", std::process::id()));
+        std::fs::write(&path, image).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = crate::gc_atomic_tests::run_with_deadline(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
