@@ -153,6 +153,7 @@ pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::Tex
     let ready = super::sparse_old::READY;
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, unopenable);
+    if_pinned(a, g, R::V8, R::V7, unopenable);
     // A saturated row cannot index the page's inbound slots; such a page
     // waits for a full collection instead of rewinding the Old scan, and
     // until then it can only be the exit log's entry.
@@ -313,6 +314,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     let include = a.create_text_label();
     let keep = a.create_text_label();
     let record = a.create_text_label();
+    let exclude = a.create_text_label();
     let fit = a.create_text_label();
     let drop = a.create_text_label();
     let fits = a.create_text_label();
@@ -328,12 +330,14 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, fit);
     load_entry(a, R::V8, R::V9, PAGES);
-    // A row that saturated since the walk excludes its page.
+    // A pin or row saturation acquired since the walk excludes its page.
+    if_pinned(a, g, R::V8, R::V6, exclude);
     a.mov_reg_reg(R::V6, R::V8);
     old_inbound::row_address(a, g, R::V6);
     a.atomic_load_acquire(R::V0, R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, keep);
+    a.bind_text_label(exclude);
     a.mov_imm64(R::V8, 0);
     a.jmp_label(record);
     a.bind_text_label(keep);
@@ -382,6 +386,29 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     store_rt_imm(a, SET_COUNT, 0);
     a.jmp_label(empty);
     a.bind_text_label(opened);
+}
+
+/// Old heap offset in `reg` -> address of its page's pin count.
+pub(super) fn pin_count_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
+    a.sub_reg_imm32(reg, g.young_end as i32);
+    a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(reg, 3);
+    a.add_reg_reg(reg, R::V3);
+    a.add_reg_imm32(reg, g.layout.old_pin_counts as i32);
+}
+
+fn if_pinned<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    page: R,
+    scratch: R,
+    pinned: E::TextLabel,
+) {
+    a.mov_reg_reg(scratch, page);
+    pin_count_address(a, g, scratch);
+    a.atomic_load_acquire(R::V0, scratch);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, pinned);
 }
 
 /// In the closing rendezvous, after the filler for page V8 is written:

@@ -417,6 +417,16 @@ pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
     super::store_rt_imm(a, super::RT_MARK_TRIGGER_PAGES, u64::MAX);
 }
 
+/// Simulate a pin count on the Old page holding the payload in V0.
+pub(crate) fn emit_old_pin_count<E: PortableAsm>(a: &mut E, count: u64) {
+    let g = &HeapGeometry::default();
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    super::reloc_set::pin_count_address(a, g, R::V0);
+    a.mov_imm64(R::V1, count);
+    a.atomic_store_release(R::V0, R::V1);
+}
+
 /// Probe the pre-stall bound with eight historical child slots and four
 /// pages of Old headroom. V0 reports whether a Young flip is possible.
 pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: u64) {

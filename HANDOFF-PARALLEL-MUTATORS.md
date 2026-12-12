@@ -147,6 +147,11 @@ with `--gc-verify` for an executable's collector summary, and add
    The Linux harness also drops the creator's root, relocates the
    referent, and checks that a second mutator can load the moved
    object and release the sole handle.
+   The sparse Old relocation selector now consults per-page pin counts
+   both during candidate discovery and when opening the set. The
+   harness seeds a pin at each point and verifies that the protected
+   page stays put while its two neighbors move. Scoped acquisition
+   and release, and pin handling during semispace flips, remain open.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2

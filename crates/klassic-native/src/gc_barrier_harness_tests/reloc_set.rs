@@ -3,7 +3,9 @@
 use super::{H, Src};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
-use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_scan_budget};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_old_pin_count, emit_scan_budget,
+};
 use crate::portable_asm::{PortableAsm, Reg as R};
 
 const PAGE: u64 = HEAP_PAGE_BYTES;
@@ -27,7 +29,7 @@ fn collect(h: &mut H) {
 /// Old holder keeps the sources through one inbound slot per page. One
 /// sparse phase must move all three, heal the slots through the pages'
 /// rows, and then offer the cleared pages, in order, to page-sized RawBytes.
-fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
     let mut h = H::begin(g);
     // An integral two-page block aligns the sources' pages.
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
@@ -56,10 +58,18 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.load_barriered(Src::Root(HOLDER), i)
         });
     }
+    if pin_timing == 1 {
+        h.load_barriered(Src::Root(HOLDER), 0);
+        emit_old_pin_count(h.g, 1);
+    }
     h.mark_start();
     h.drain_marks();
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
+    if pin_timing == 2 {
+        h.load_barriered(Src::Root(HOLDER), 0);
+        emit_old_pin_count(h.g, 1);
+    }
     // The next flip opens the set together with a Young relocation.
     emit_collection(h.g, &h.l);
     h.report_counter("limit_open", Counter::SparseLimit);
@@ -79,6 +89,11 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.load_barriered(Src::Root(HOLDER), i);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
+    }
+    if pin_timing != 0 {
+        h.load_barriered(Src::Root(HOLDER), 0);
+        emit_old_pin_count(h.g, 0);
+        return;
     }
     // Each cleared page takes one page-sized RawBytes, oldest first.
     for i in 0..SOURCES {
@@ -107,6 +122,19 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
         });
     }
     h.report_counter("full", Counter::FullCollections);
+}
+
+#[test]
+fn sparse_relocation_excludes_old_pages_pinned_before_walk_or_open() {
+    for pin_timing in [1, 2] {
+        let output = super::run(probe, pin_timing, false);
+        let text = output.text();
+        assert_eq!(output.get("before0"), output.get("after0"), "{text}");
+        assert_eq!(output.get("value0"), SCALAR as i64, "{text}");
+        assert_ne!(output.get("before1"), output.get("after1"), "{text}");
+        assert_ne!(output.get("before2"), output.get("after2"), "{text}");
+        assert_eq!(output.get("moved_max"), 2, "{text}");
+    }
 }
 
 #[test]
