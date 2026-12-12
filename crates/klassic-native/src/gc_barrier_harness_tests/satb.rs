@@ -524,6 +524,36 @@ fn old_reuse_discards_a_newly_prepared_extent_again() {
 }
 
 #[test]
+fn weak_load_publishes_a_root_before_young_relocation_during_old_mark() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_B);
+        h.value(Src::Raw(A));
+        h.g.call_label(h.l.weak_new);
+        h.keep(B);
+        h.value(Src::Null);
+        h.keep(C);
+        h.root(C);
+        h.mark_start();
+        h.report("loaded", |h| h.weak_load_into(B, C));
+        h.report("source", |h| h.value(Src::Raw(A)));
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("overlaps", Counter::MarkYoungOverlaps);
+        h.report("destination", |h| h.value(Src::Root(C)));
+        h.report("payload", |h| h.load(Src::Root(C), 0));
+        h.report_counter("unmarked", Counter::Unmarked);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("loaded"), 1);
+    assert!(output.get("overlaps") > 0);
+    assert_ne!(output.get("source"), output.get("destination"));
+    assert_eq!(output.get("payload"), MAGIC_B as i64);
+    assert_eq!(output.get("unmarked"), 0);
+}
+
+#[test]
 fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
     const DEAD_HANDLE: u32 = 4;
     const LIVE_HANDLE: u32 = 5;
@@ -549,8 +579,7 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
             h.g.call_label(h.l.weak_alive);
         });
         h.report("dead_get", |h| {
-            h.value(Src::Raw(DEAD_HANDLE));
-            h.g.call_label(h.l.weak_get);
+            h.weak_value(DEAD_HANDLE);
         });
         h.report("live_alive", |h| {
             h.value(Src::Raw(LIVE_HANDLE));
@@ -567,8 +596,7 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
         });
         emit_collection(h.g, &h.l);
         h.report("live_get_during_relocation", |h| {
-            h.value(Src::Raw(LIVE_HANDLE));
-            h.g.call_label(h.l.weak_get);
+            h.weak_value(LIVE_HANDLE);
         });
         h.report("live_alive_after_heal", |h| {
             h.value(Src::Raw(LIVE_HANDLE));
@@ -1006,8 +1034,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         });
         h.report("dead_edge", |h| h.load(Src::Raw(DEAD_HOLDER), 0));
         h.report("weak_after", |h| {
-            h.value(Src::Raw(WEAK));
-            h.g.call_label(h.l.weak_get);
+            h.weak_value(WEAK);
         });
         h.report("child_value", |h| {
             h.load_address(Src::Root(SOURCE), 0);
@@ -1423,8 +1450,7 @@ fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
         h.store(Src::Root(A), 1000, Src::Null, true);
         h.settle();
         h.report("weak_after_relocation", |h| {
-            h.value(Src::Raw(B_AGAIN));
-            h.g.call_label(h.l.weak_get);
+            h.weak_value(B_AGAIN);
         });
     }
     let output = run(probe, 0, false);
@@ -1489,8 +1515,7 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
         h.report_counter("young_phase_after_publication", Counter::PhaseOpen);
         h.drain_marks();
         h.report("young_target_after_relocation", |h| {
-            h.value(Src::Raw(B_AGAIN));
-            h.g.call_label(h.l.weak_get);
+            h.weak_value(B_AGAIN);
         });
     }
     let output = run(probe, 0, false);

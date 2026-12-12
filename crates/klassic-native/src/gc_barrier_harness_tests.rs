@@ -105,6 +105,22 @@ impl<'a> H<'a> {
         self.g.store_rbp_slot(slot_offset(slot), R::V0);
     }
 
+    pub(super) fn weak_load_into(&mut self, handle: u32, out: u32) {
+        self.value(Src::Raw(handle));
+        self.g.load_rbp_slot(R::V1, slot_offset(out));
+        self.g.call_label(self.l.weak_load_into);
+    }
+
+    pub(super) fn weak_value(&mut self, handle: u32) {
+        const OUT: u32 = 42;
+        self.value(Src::Null);
+        self.keep(OUT);
+        self.root(OUT);
+        self.weak_load_into(handle, OUT);
+        self.value(Src::Root(OUT));
+        self.pop_root();
+    }
+
     /// Raw store of a scalar into a field of a freshly allocated object.
     pub(super) fn set_scalar(&mut self, obj: Src, index: u32, scalar: u64) {
         self.value(obj);

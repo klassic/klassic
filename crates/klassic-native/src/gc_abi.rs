@@ -22,6 +22,7 @@
 //! | `weak_follow_step_locked` / C `weak_table_follow_locked` | No (common weak/heap lock, outside guards) | One forwarding edge transfers slot metadata; failed source release retains separate cleanup token |
 //! | `weak_incoming_step_locked` BEGIN/NEXT | No (common weak/heap lock, outside guards) | One-slot incoming audit; findings cannot be skipped; DONE covers slots, not cleanup leases |
 //! | weak_load_into_locked | No (retry outside locks) | Registered output root + root journal; weak slot retains metadata |
+//! | Direct `weak_load_into` | No | Publishes into the caller's empty registered RootCell before reporting success |
 //! | `gc_try_tlab_allocate` | No | Private initializing reference; adopt before polling |
 //! | `gc_try_tlab_allocate_into` | No | Pre-reserved output root plus publication journal |
 //! | `gc_guarded_initialization_publish` | No | Release readiness; retain guard, lease and producer obligations |

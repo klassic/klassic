@@ -77,10 +77,17 @@ cargo test -p klassic-native --lib gc_barrier_harness_tests
 - The default-build OOM test runs one executable per heap size with 1,
   2, and 8 mutators. At each count it checks worker registration before
   allocation starts, the process exit code, and the Old-space OOM diagnostic.
+- Direct weak loads publish into a registered empty RootCell. The emitted
+  runtime harness verifies that this root alone retains and relocates a
+  Young referent while the Old mark stays active.
 - [Same Apple Silicon runner comparison](https://github.com/klassic/klassic/actions/runs/47997025667)
   compares `02ccf3a` with `56ecc27`. The stopped p99.9 was 42.6 us
   before and 44.7 us after; wall times were about 11 seconds per trial.
   The shared runner measurements do not qualify dedicated-host performance.
+- The December 13 hosted load passed on Linux, Windows, and Apple Silicon.
+  Each trial recorded 2,866 to 2,975 Young collections and zero unmarked
+  copies. Stopped p99.9 was 20.7 us on Linux, 31.2 us on Windows, and 56.6 us
+  on Apple Silicon. [Hosted reports](https://github.com/klassic/klassic/actions/runs/49003254923)
 
 Dispatch `.github/workflows/ci.yml` with `gc_performance=true` for the
 three-platform workload. Supply a full `gc_baseline` SHA for the interleaved

@@ -274,11 +274,12 @@ pub(crate) struct Labels<T> {
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
     /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
-    /// ones: the table is full). `weak_get`: V0 = handle -> V0 = payload
-    /// address or null. `weak_alive`: V0 = handle -> V0 = 0 or 1. Each
-    /// preserves every other register.
+    /// ones: the table is full). `weak_load_into`: V0 = handle,
+    /// V1 = registered empty RootCell -> V0 = success.
+    /// `weak_alive`: V0 = handle -> V0 = 0 or 1.
+    /// Each preserves every other register.
     pub weak_new: T,
-    pub weak_get: T,
+    pub weak_load_into: T,
     pub weak_alive: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
@@ -419,7 +420,7 @@ impl<T: Copy> Labels<T> {
             flush_satb_locked: create(),
             deep_equal: backend.deep_equal,
             weak_new: create(),
-            weak_get: create(),
+            weak_load_into: create(),
             weak_alive: create(),
             forward_cell_entry: create(),
             literals: backend.literals,

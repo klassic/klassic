@@ -14,7 +14,7 @@
 //! resume between bounded slices while the mark bits and forwarding state
 //! are still available.
 //!
-//! `weak_get` hands the referent out as a strong reference, so it is a
+//! `weak_load_into` publishes the referent in a registered empty RootCell, so it is a
 //! load barrier and a marking barrier at once: through `root_load` an
 //! object of the space being evacuated is relocated first (the entry is
 //! healed like a RootCell), and while a mark cycle is open the referent is
@@ -382,12 +382,12 @@ pub(super) fn emit_weak<E: PortableAsm>(
     pop_all(a, &saved);
     a.ret();
 
-    // weak_get: V0 = handle -> V0 = the referent's payload address, or
-    // null. The caller now holds a strong reference.
+    // weak_load_into: V0 = handle, V1 = registered empty RootCell.
+    // V0 reports success after the cell owns the strong reference.
     let saved = [R::V1, R::V2, R::V3];
     let dead = a.create_text_label();
-    let done = a.create_text_label();
-    a.bind_text_label(l.weak_get);
+    let publish = a.create_text_label();
+    a.bind_text_label(l.weak_load_into);
     push_all(a, &saved);
     load_runtime(a, runtime);
     lookup(a, dead);
@@ -402,7 +402,7 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
         a.or_reg_reg(R::V2, R::V1);
         a.test_reg_reg(R::V2, R::V2);
-        a.jcc_label(C::Equal, done);
+        a.jcc_label(C::Equal, publish);
         push_all(a, &others);
         heap_offset(a, g, R::V0, R::V2, marked);
         a.call_label(w.lock);
@@ -411,10 +411,13 @@ pub(super) fn emit_weak<E: PortableAsm>(
         a.bind_text_label(marked);
         pop_all(a, &others);
     }
-    a.jmp_label(done);
+    a.bind_text_label(publish);
+    pop_all(a, &saved);
+    a.atomic_store_release(R::V1, R::V0);
+    a.mov_imm64(R::V0, 1);
+    a.ret();
     a.bind_text_label(dead);
     a.mov_imm64(R::V0, 0);
-    a.bind_text_label(done);
     pop_all(a, &saved);
     a.ret();
 }
