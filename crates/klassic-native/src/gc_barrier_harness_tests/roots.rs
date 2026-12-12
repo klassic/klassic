@@ -93,6 +93,108 @@ fn a_strong_handle_keeps_its_referent_across_relocation() {
 }
 
 #[test]
+fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    const HANDLE: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let threads = runtime.threads.unwrap();
+        let (new, load, release) = (
+            runtime.labels.strong_new,
+            runtime.labels.strong_load_into,
+            runtime.labels.strong_release,
+        );
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Raw(A));
+        h.g.call_label(new);
+        h.keep(HANDLE);
+        h.pop_root();
+
+        let stage = h.g.asm.data_label_with_i64s(&[0]);
+        let captures = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.extend([stage.0, captures.0]);
+        let child = h.g.create_text_label();
+        let parent_wait = h.g.create_text_label();
+        let child_wait = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.asm.lea_text_addr(Reg::Rdi, child);
+        h.g.mov_imm64(R::V6, 2048);
+        h.g.mov_data_addr(R::V2, captures);
+        h.g.call_label(threads.spawn);
+        h.g.bind_text_label(parent_wait);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, parent_wait);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 2);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.call_label(threads.join);
+        h.report("child_stage", |h| {
+            h.g.mov_data_addr(R::V1, stage);
+            h.g.atomic_load_acquire(R::V0, R::V1);
+        });
+        h.report("stale_release", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(release);
+        });
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.mov_reg_reg(R::V4, R::V5);
+        h.g.sub_reg_imm32(R::V4, 2048);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(child_wait);
+        h.g.emit_mutator_poll();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 2);
+        h.g.jcc_label(Cc::NotEqual, child_wait);
+
+        h.value(Src::Null);
+        h.keep(B);
+        h.root(B);
+        h.value(Src::Raw(B));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(HANDLE));
+        h.g.call_label(load);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(A_RAW));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Root(B));
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.load(Src::Root(B), 1);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(HANDLE));
+        h.g.call_label(release);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 3);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.jmp_label(threads.exit);
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("child_stage"), 3);
+    assert_eq!(output.get("stale_release"), 0);
+}
+
+#[test]
 fn native_wait_completion_can_close_relocation_without_allocating() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 

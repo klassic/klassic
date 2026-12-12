@@ -144,6 +144,9 @@ with `--gc-verify` for an executable's collector summary, and add
    and release with SATB publication. The shared table is scanned by
    the same budgeted cursors as mutator roots. It grows within reserved
    storage for 4096 entries and rejects stale handle generations.
+   The Linux harness also drops the creator's root, relocates the
+   referent, and checks that a second mutator can load the moved
+   object and release the sole handle.
    The last validated Young cut reports `young_cut_age_0_bytes`,
    `young_cut_age_1_bytes`, and `young_cut_age_2_bytes`. These are the
    footprints discovered by the trace, grouped by source age. Age 2
