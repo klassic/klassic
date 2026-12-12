@@ -15,6 +15,33 @@ on:
         default: ''
 
 jobs:
+  gc-c-sanitizer:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ['address,undefined', 'thread']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run C GC suites under the sanitizer
+        env:
+          KLASSIC_CLANG: clang-18
+        run: bash runtime/gc/run_tests.sh '${{ matrix.sanitizer }}'
+
+  gc-deterministic-model:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check generational schedules
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p klassic-native --lib gc_model::generational | tee "$RUNNER_TEMP/gc-model.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-model.log"
+
   gc-performance:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
     strategy:
