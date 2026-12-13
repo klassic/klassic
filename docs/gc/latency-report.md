@@ -77,6 +77,12 @@ Linux recorded 10,349, 10,201, and 10,004 stops with 1, 2, and 8
 mutators. Their stopped p99.9 values were 18.568, 17.937, and 18.849 us,
 respectively. All three cells passed trace and output validation with
 zero allocation stalls and zero Young flips during Old marking.
+The macOS arm64 job also passed trace and output validation. With 1, 2,
+and 8 mutators it recorded 10,464, 10,250, and 10,285 stops, and stopped
+p99.9 was 24.792, 48.208, and 69.708 us. There were 171, 418, and zero
+Young flips during Old marking. The 2- and 8-mutator safepoint p99.9
+values were 1,603.500 and 1,678.750 us, and their largest per-mutator
+park p99.9 values were 16,184.000 and 2,685.583 us.
 
 An independent [macOS diagnostic run](https://github.com/klassic/klassic/actions/runs/49043729716)
 used finish-attempt counters and preceded the exit-path fix. It passed
