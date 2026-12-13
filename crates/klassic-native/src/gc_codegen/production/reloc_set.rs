@@ -388,15 +388,6 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.bind_text_label(opened);
 }
 
-/// Old heap offset in `reg` -> address of its page's pin count.
-pub(super) fn pin_count_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    a.sub_reg_imm32(reg, g.young_end as i32);
-    a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
-    a.shl_reg_imm8(reg, 3);
-    a.add_reg_reg(reg, R::V3);
-    a.add_reg_imm32(reg, g.layout.old_pin_counts as i32);
-}
-
 /// Jump when the page containing the Old offset is pinned. Clobbers
 /// V0 and `scratch`.
 pub(super) fn if_pinned<E: PortableAsm>(
@@ -407,7 +398,7 @@ pub(super) fn if_pinned<E: PortableAsm>(
     pinned: E::TextLabel,
 ) {
     a.mov_reg_reg(scratch, page);
-    pin_count_address(a, g, scratch);
+    super::pins::count_address(a, g, scratch);
     a.atomic_load_acquire(R::V0, scratch);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, pinned);

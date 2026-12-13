@@ -145,25 +145,19 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     super::scan::page_generation(a, &l.geo, R::V2, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, young);
-    a.sub_reg_imm32(R::V6, l.geo.young_end as i32);
-    a.sub_reg_imm32(R::V7, l.geo.young_end as i32);
-    super::lea_rt(a, R::V9, l.geo.layout.old_pin_counts as usize);
     super::lea_rt(a, R::V10, SCOPES);
     if delta > 0 {
         copy::bump(a, ACQUIRED, R::V0);
     }
     a.jmp_label(page);
     a.bind_text_label(young);
-    super::lea_rt(a, R::V9, l.geo.layout.young_pin_counts as usize);
     super::lea_rt(a, R::V10, YOUNG_SCOPES);
     if delta > 0 {
         copy::bump(a, YOUNG_ACQUIRED, R::V0);
     }
     a.bind_text_label(page);
     a.mov_reg_reg(R::V1, R::V6);
-    a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
-    a.shl_reg_imm8(R::V1, 3);
-    a.add_reg_reg(R::V1, R::V9);
+    count_address(a, &l.geo, R::V1);
     a.load_ptr_disp32(R::V0, R::V1, 0);
     a.add_reg_imm32(R::V0, delta);
     a.atomic_store_release(R::V1, R::V0);
@@ -173,4 +167,13 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     a.load_ptr_disp32(R::V0, R::V10, 0);
     a.add_reg_imm32(R::V0, delta);
     a.atomic_store_release(R::V10, R::V0);
+}
+
+/// Address the pin count for the heap page containing `reg`.
+pub(super) fn count_address<E: PortableAsm>(a: &mut E, g: &super::HeapGeometry, reg: R) {
+    a.sub_reg_imm32(reg, HEAP_PAGE_BYTES as i32);
+    a.shr_reg_imm8(reg, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(reg, 3);
+    a.add_reg_reg(reg, R::V3);
+    a.add_reg_imm32(reg, g.layout.pin_counts as i32);
 }

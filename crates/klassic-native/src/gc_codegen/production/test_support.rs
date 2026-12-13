@@ -478,7 +478,7 @@ pub(crate) fn emit_old_pin_count<E: PortableAsm>(a: &mut E, count: u64) {
     let g = &HeapGeometry::default();
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    super::reloc_set::pin_count_address(a, g, R::V0);
+    super::pins::count_address(a, g, R::V0);
     a.mov_imm64(R::V1, count);
     a.atomic_store_release(R::V0, R::V1);
 }
