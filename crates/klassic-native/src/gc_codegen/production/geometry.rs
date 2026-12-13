@@ -113,6 +113,8 @@ pub(crate) struct HeapGeometry {
 pub(super) struct Layout {
     pub(super) pages: u64,
     pub(super) page_generations: u64,
+    /// Per heap page, the Young allocation epoch last bound to it.
+    pub(super) young_page_epochs: u64,
     pub(super) starts: u64,
     pub(super) tables: u64,
     pub(super) cells: u64,
@@ -322,6 +324,7 @@ impl Layout {
     const EMPTY: Self = Self {
         pages: 0,
         page_generations: 0,
+        young_page_epochs: 0,
         starts: 0,
         tables: 0,
         cells: 0,
@@ -419,7 +422,8 @@ fn layout(g: &HeapGeometry) -> Layout {
     // The root load barrier's table is always mapped; the pause samples
     // after it only with `--gc-pause-samples` (`startup.rs`).
     let page_generations = round_up(spill, 8);
-    let root_bad = round_up(page_generations + (g.pages + g.old_pages) * 8, 4096);
+    let young_page_epochs = page_generations + heap_pages * 8;
+    let root_bad = round_up(young_page_epochs + heap_pages * 8, 4096);
     let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let cycle_events = round_up(
@@ -430,6 +434,7 @@ fn layout(g: &HeapGeometry) -> Layout {
     Layout {
         pages,
         page_generations,
+        young_page_epochs,
         starts,
         tables,
         cells,
@@ -497,7 +502,7 @@ mod tests {
         assert_eq!(
             g.layout.root_bad,
             round_up(
-                g.layout.page_generations + (g.pages + g.old_pages) * 8,
+                g.layout.young_page_epochs + (g.pages + g.old_pages) * 8,
                 4096
             )
         );

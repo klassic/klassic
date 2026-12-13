@@ -16,9 +16,8 @@ use super::identity;
 use super::threads::{self, Word};
 use super::{
     Labels, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED,
-    RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED,
-    RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
+    RT_OLD_TOP, RT_PROMOTED, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
+    RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
 };
 use crate::gc_abi::{
     AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
@@ -237,22 +236,11 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(not_ref);
     a.ret();
     a.bind_text_label(heap);
-    // Only objects in this collection's from-space ranges move: Young
-    // from-space and, in a full collection, the Old from-half.
-    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
-        a.mov_reg_reg(R::V2, R::V1);
-        a.push_reg(R::V1);
-        a.load_ptr_disp32(R::V1, R::V3, d(lo));
-        a.sub_reg_reg(R::V2, R::V1);
-        a.load_ptr_disp32(R::V1, R::V3, d(hi));
-        a.push_reg(R::V0);
-        a.load_ptr_disp32(R::V0, R::V3, d(lo));
-        a.sub_reg_reg(R::V1, R::V0);
-        a.pop_reg(R::V0);
-        a.cmp_reg_reg(R::V2, R::V1);
-        a.pop_reg(R::V1);
-        a.jcc_label(C::Below, moving);
-    }
+    let old = a.create_text_label();
+    super::scan::young_from_member(a, &l.geo, R::V1, R::V2, R::V7, old);
+    a.jmp_label(moving);
+    a.bind_text_label(old);
+    super::scan::branch_if_full_old_source(a, R::V1, R::V2, moving);
     // A sparse move: only the pages of the relocation set move, and only
     // the objects the selecting mark saved as sources.
     a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));

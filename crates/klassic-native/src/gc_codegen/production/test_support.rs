@@ -462,6 +462,21 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
     a.call_label(l.collect);
 }
 
+/// V0 is an address inside the heap. Return 1 if its page is a Young source.
+pub(crate) fn emit_young_source_membership<E: PortableAsm>(a: &mut E) {
+    let g = HeapGeometry::default();
+    let outside = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    super::scan::young_from_member(a, &g, R::V0, R::V1, R::V2, outside);
+    a.mov_imm64(R::V0, 1);
+    a.jmp_label(done);
+    a.bind_text_label(outside);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
+}
+
 pub(crate) fn emit_tenuring_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
     emit_collection(a, l);

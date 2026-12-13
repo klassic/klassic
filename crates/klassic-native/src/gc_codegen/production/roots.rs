@@ -9,8 +9,7 @@
 use super::{
     HANDLE_CELL, HeapGeometry, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
     RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN,
-    RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE,
-    RT_SPACE_END, RT_VERIFIED, d,
+    RT_ROOT_CELL, RT_ROOT_SCAN, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
@@ -220,15 +219,11 @@ pub(super) fn emit_roots<E: PortableAsm>(
     // V1 = heap offset of the referent (anything else is not a reference).
     a.mov_reg_reg(R::V7, R::V0);
     heap_offset(a, g, R::V7, R::V1, settled);
-    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
-        a.mov_reg_reg(R::V2, R::V1);
-        a.load_ptr_disp32(R::V6, R::V3, d(lo));
-        a.sub_reg_reg(R::V2, R::V6);
-        a.load_ptr_disp32(R::V7, R::V3, d(hi));
-        a.sub_reg_reg(R::V7, R::V6);
-        a.cmp_reg_reg(R::V2, R::V7);
-        a.jcc_label(C::Below, hit);
-    }
+    let old = a.create_text_label();
+    super::scan::young_from_member(a, g, R::V1, R::V2, R::V7, old);
+    a.jmp_label(hit);
+    a.bind_text_label(old);
+    super::scan::branch_if_full_old_source(a, R::V1, R::V2, hit);
     // ... or a page of an open sparse relocation set.
     super::reloc_set::member(a, g, R::V1, R::V2, settled);
     a.bind_text_label(hit);

@@ -32,7 +32,7 @@ use super::threads::{
 use super::{
     Labels, RT_HEAP_BASE, RT_PHASE_OPEN, RT_REMSET_BASE, RT_REMSET_DROPPED, RT_REMSET_EPOCH,
     RT_REMSET_FLIPPED, RT_REMSET_FLIPS, RT_REMSET_KEPT, RT_REMSET_LEN, RT_REMSET_PREV_LEN,
-    RT_RS_INDEX, RT_RS_SLOT, RT_RY_HI, Runtime,
+    RT_RS_INDEX, RT_RS_SLOT, RT_YOUNG_FROM_EPOCH, Runtime,
     copy::bump,
     d,
     fields::{forward_field, young_field_offset},
@@ -406,13 +406,7 @@ fn scan_entry<E: PortableAsm>(
     young_field_offset(a, g, R::V0, R::V1, R::V6, next);
     // Only a from-space referent predates the pause; anything else was
     // stored since (a copy or a new object) and is simply kept.
-    a.mov_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_RY_LO));
-    a.sub_reg_reg(R::V0, R::V2);
-    a.load_ptr_disp32(R::V6, R::V3, d(super::RT_RY_HI));
-    a.sub_reg_reg(R::V6, R::V2);
-    a.cmp_reg_reg(R::V0, R::V6);
-    a.jcc_label(C::AboveOrEqual, keep);
+    super::scan::young_from_member(a, g, R::V1, R::V2, R::V6, keep);
     if l.worker.is_some() {
         // After a valid Young cut (`young_lane.rs`), an unmarked from-space
         // referent was unreachable at the flip, and so is every Old holder
@@ -501,7 +495,7 @@ pub(super) fn claim_helper<E: PortableAsm>(a: &mut E) {
 
 /// If there is work, V0 contains the exclusive upper bound.
 fn check_work<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
-    for flag in [RT_PHASE_OPEN, RT_RY_HI] {
+    for flag in [RT_PHASE_OPEN, RT_YOUNG_FROM_EPOCH] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);

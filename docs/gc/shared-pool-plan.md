@@ -26,6 +26,9 @@ Retirement clears mark words on evacuated Young and sparse Old pages.
 Epoch wrap finds affected pages from their recorded mark domain.
 Old relocation snapshots index live starts by heap offset, independently
 of the candidate table. A phase can select up to 32 sparse pages.
+Young forwarding, weak processing, and remembered-slot repair identify
+source pages by their allocation epoch. The inline root filter still
+uses the fixed geometry to decide whether to call the exact barrier.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

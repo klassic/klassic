@@ -26,8 +26,7 @@
 //! serialize lookup, publication and explicit release. GC sweeps run
 //! with every mutator stopped.
 use super::{
-    HeapGeometry, Labels, RT_HEAP_BASE, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_WEAK,
-    RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
+    HeapGeometry, Labels, RT_HEAP_BASE, RT_WEAK, RT_WEAK_CLEARED, RT_WEAK_FREE, RT_WEAK_LEN,
     copy::{DESCRIPTOR, bump, forward_target, unless_forwarded},
     d,
     fields::heap_offset,
@@ -228,15 +227,11 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Opt
         admit(a, g, R::V11, dead);
         a.mov_reg_reg(R::V6, R::V0);
         heap_offset(a, g, R::V0, R::V2, next);
-        for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
-            a.mov_reg_reg(R::V7, R::V2);
-            a.load_ptr_disp32(R::V8, R::V3, d(lo));
-            a.sub_reg_reg(R::V7, R::V8);
-            a.load_ptr_disp32(R::V9, R::V3, d(hi));
-            a.sub_reg_reg(R::V9, R::V8);
-            a.cmp_reg_reg(R::V7, R::V9);
-            a.jcc_label(C::Below, moving);
-        }
+        let old = a.create_text_label();
+        super::scan::young_from_member(a, g, R::V2, R::V7, R::V8, old);
+        a.jmp_label(moving);
+        a.bind_text_label(old);
+        super::scan::branch_if_full_old_source(a, R::V2, R::V7, moving);
         // A page of the sparse relocation set (the set is still open).
         super::reloc_set::member(a, g, R::V2, R::V7, next);
         a.jmp_label(moving);

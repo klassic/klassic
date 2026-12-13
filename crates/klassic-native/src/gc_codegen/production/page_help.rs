@@ -41,7 +41,7 @@
 //! inbound edges (`old_inbound.rs`), which only the primary does.
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
-    RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI, RT_SPACE_BASE, RT_SPACE_END,
+    RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_FROM_EPOCH,
     RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
 };
 use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
@@ -94,7 +94,7 @@ pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
 /// Jump to `idle` unless a Young flip's phase is open, plain or full.
 fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
-    for flag in [RT_PHASE_OPEN, RT_RY_HI] {
+    for flag in [RT_PHASE_OPEN, RT_YOUNG_FROM_EPOCH] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);

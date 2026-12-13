@@ -6,8 +6,9 @@ use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_epoch, emit_reassigned_mark_page_wrap,
+    emit_young_source_membership,
 };
-use crate::portable_asm::PortableAsm;
+use crate::portable_asm::{PortableAsm, Reg as R};
 use std::mem::size_of;
 
 const PAGE: u64 = HEAP_PAGE_BYTES;
@@ -28,6 +29,44 @@ fn mark_epoch_wrap_clears_pages_by_domain_membership() {
     }
     let output = observe(run_configured(probe, 0, false, true, false));
     assert_eq!(output.get("wrapped"), 1, "{}", output.text());
+}
+
+#[test]
+fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, 0);
+        h.value(Src::Raw(0));
+        h.keep(1);
+        h.root(0);
+        emit_collection(h.g, &h.l);
+        h.report("source", |h| {
+            h.value(Src::Raw(1));
+            emit_young_source_membership(h.g);
+        });
+        h.report("unbound", |h| {
+            h.value(Src::Raw(1));
+            h.g.add_reg_imm32(R::V0, PAGE as i32);
+            emit_young_source_membership(h.g);
+        });
+        h.report("destination", |h| {
+            h.value(Src::Root(0));
+            emit_young_source_membership(h.g);
+        });
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("retired", |h| {
+            h.value(Src::Raw(1));
+            emit_young_source_membership(h.g);
+        });
+    }
+
+    let output = observe(run_configured(probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("source"), 1, "{text}");
+    assert_eq!(output.get("unbound"), 0, "{text}");
+    assert_eq!(output.get("destination"), 0, "{text}");
+    assert_eq!(output.get("retired"), 0, "{text}");
 }
 
 /// The sparse-page layout of

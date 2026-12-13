@@ -298,10 +298,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, 17);
     a.store_ptr_disp32(R::V3, d(super::RT_RY_LO), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    a.add_reg_imm32(R::V0, imm(g.half + 1));
-    a.shl_reg_imm8(R::V0, 17);
-    a.store_ptr_disp32(R::V3, d(super::RT_RY_HI), R::V0);
     a.mov_imm64(R::V0, 0);
     a.mov_imm64(R::V1, 0);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL));
@@ -331,6 +327,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(RT_COLLECTIONS), R::V0);
+    a.store_ptr_disp32(R::V3, d(super::RT_YOUNG_FROM_EPOCH), R::V0);
     a.pop_reg(R::V0);
     a.store_ptr_disp32(R::V3, descriptor, R::V0);
     a.pop_reg(R::V0);
@@ -777,7 +774,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for field in [
         super::RT_PHASE_OPEN,
         super::RT_RY_LO,
-        super::RT_RY_HI,
+        super::RT_YOUNG_FROM_EPOCH,
         super::RT_RO_LO,
         super::RT_RO_HI,
     ] {

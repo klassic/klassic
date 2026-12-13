@@ -66,6 +66,47 @@ pub(super) fn page_mark_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offs
     a.shr_reg_imm8(dst, 1);
 }
 
+/// Branch when the validated heap offset is outside the active Young
+/// source set. The page bind publishes its epoch before its first object.
+pub(super) fn young_from_member<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    off: R,
+    page: R,
+    epoch: R,
+    outside: E::TextLabel,
+) {
+    a.load_ptr_disp32(epoch, R::V3, d(super::RT_YOUNG_FROM_EPOCH));
+    a.test_reg_reg(epoch, epoch);
+    a.jcc_label(C::Equal, outside);
+    a.mov_reg_reg(page, off);
+    a.shr_reg_imm8(page, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(page, 1);
+    a.shl_reg_imm8(page, 3);
+    a.add_reg_reg(page, R::V3);
+    a.add_reg_imm32(page, g.layout.young_page_epochs as i32);
+    a.atomic_load_acquire(page, page);
+    a.cmp_reg_reg(page, epoch);
+    a.jcc_label(C::NotEqual, outside);
+}
+
+/// Branch when the offset belongs to the Old half evacuated by Full.
+pub(super) fn branch_if_full_old_source<E: PortableAsm>(
+    a: &mut E,
+    off: R,
+    scratch: R,
+    moving: E::TextLabel,
+) {
+    let outside = a.create_text_label();
+    a.load_ptr_disp32(scratch, R::V3, d(super::RT_RO_LO));
+    a.cmp_reg_reg(off, scratch);
+    a.jcc_label(C::Below, outside);
+    a.load_ptr_disp32(scratch, R::V3, d(super::RT_RO_HI));
+    a.cmp_reg_reg(off, scratch);
+    a.jcc_label(C::Below, moving);
+    a.bind_text_label(outside);
+}
+
 /// Convert a page index into the address base for the scan table.
 pub(super) fn top_slot<E: PortableAsm>(a: &mut E, index: R) {
     a.shl_reg_imm8(index, 3);
