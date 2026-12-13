@@ -164,7 +164,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
     reloc_set::open(a, g, done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(LIMIT), R::V0);
-    super::old_inbound::open(a);
+    super::old_inbound::open(a, g);
     a.bind_text_label(done);
 }
 

@@ -141,27 +141,33 @@ pub(super) fn each_set_page<E: PortableAsm>(a: &mut E, mut body: impl FnMut(&mut
 }
 
 /// In the page walk, V8 = a sparse page with V1 marked bytes, V0 = 1 if
-/// its storage can be retired. Recyclable pages with an unsaturated
-/// inbound row fill the table
-/// (`READY = 1`). Until one is found the table keeps the single sparsest
-/// other page for the exit log (`READY = 0`, never opened). Clobbers V0,
-/// V7, V9.
+/// its storage can be retired. Prefer recyclable pages with indexed
+/// inbound rows (READY=1) over those that need a walk (READY=2).
+/// With neither, keep one page for the exit log (READY=0).
+/// Clobbers V0, V7 and V9.
 pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     let recyclable = a.create_text_label();
     let unopenable = a.create_text_label();
     let keep = a.create_text_label();
+    let insert_page = a.create_text_label();
     let ready = super::sparse_old::READY;
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, unopenable);
     if_pinned(a, g, R::V8, R::V7, unopenable);
-    // A saturated row cannot index the page's inbound slots; such a page
-    // waits for a full collection instead of rewinding the Old scan, and
-    // until then it can only be the exit log's entry.
     a.mov_reg_reg(R::V7, R::V8);
     old_inbound::row_address(a, g, R::V7);
     a.atomic_load_acquire(R::V0, R::V7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, recyclable);
+    a.load_ptr_disp32(R::V0, R::V3, d(ready));
+    a.cmp_reg_imm8(R::V0, 1);
+    a.jcc_label(C::Equal, next);
+    a.cmp_reg_imm8(R::V0, 2);
+    a.jcc_label(C::Equal, insert_page);
+    store_rt_imm(a, COUNT, 0);
+    store_rt_imm(a, ready, 2);
+    a.jmp_label(insert_page);
+
     a.bind_text_label(unopenable);
     a.load_ptr_disp32(R::V0, R::V3, d(ready));
     a.test_reg_reg(R::V0, R::V0);
@@ -178,17 +184,17 @@ pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::Tex
     store_rt_imm(a, COUNT, 1);
     a.jmp_label(next);
     a.bind_text_label(recyclable);
-    // The first recyclable page replaces the diagnostic entry.
+    // The first indexed page replaces any fallback candidates.
     a.load_ptr_disp32(R::V0, R::V3, d(ready));
-    a.test_reg_reg(R::V0, R::V0);
-    let insert_page = a.create_text_label();
-    a.jcc_label(C::NotEqual, insert_page);
+    a.cmp_reg_imm8(R::V0, 1);
+    a.jcc_label(C::Equal, insert_page);
     store_rt_imm(a, COUNT, 0);
+    store_rt_imm(a, ready, 1);
     a.bind_text_label(insert_page);
     insert(a, next);
 }
 
-/// Offer the recyclable page V8 with V1 live bytes and an unsaturated row.
+/// Offer the recyclable page V8 with V1 live bytes.
 /// Insert it after every entry with no more live bytes, dropping the
 /// last entry of a full table. Clobbers V0, V7, V9.
 fn insert<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
@@ -225,7 +231,6 @@ fn insert<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(COUNT), R::V0);
     a.bind_text_label(full);
-    store_rt_imm(a, super::sparse_old::READY, 1);
 }
 
 /// The walk is complete: keep the lowest-live prefix within `budget` and
@@ -330,13 +335,9 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, fit);
     load_entry(a, R::V8, R::V9, PAGES);
-    // A pin or row saturation acquired since the walk excludes its page.
+    // A pin acquired since the walk excludes its page.
     if_pinned(a, g, R::V8, R::V6, exclude);
-    a.mov_reg_reg(R::V6, R::V8);
-    old_inbound::row_address(a, g, R::V6);
-    a.atomic_load_acquire(R::V0, R::V6);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, keep);
+    a.jmp_label(keep);
     a.bind_text_label(exclude);
     a.mov_imm64(R::V8, 0);
     a.jmp_label(record);

@@ -2,9 +2,9 @@
 //!
 //! Record writes and heals conservatively. Entries may outlive a field
 //! value, so consumers recheck the slot and the holder page's incarnation.
-//! A page whose row is saturated is never selected for a sparse move
-//! (`reloc_set.rs`), so every relocation scans only the rows of its own
-//! pages: the cursor runs over `index * ENTRIES + entry` of the open set.
+//! A sparse move normally scans only the rows of the selected pages:
+//! the cursor runs over `index * ENTRIES + entry` of the open set. When
+//! a selected row is saturated, the phase walks its existing Old holders.
 //! Full collection clears the retired half's rows, and sparse retirement
 //! clears each source row and advances its holder incarnation.
 use super::{
@@ -31,6 +31,8 @@ const ROW: usize = offset_of!(Runtime, old_inbound_row);
 const CURSOR: usize = offset_of!(Runtime, old_inbound_cursor);
 const END: usize = offset_of!(Runtime, old_inbound_end);
 const SLOT: usize = offset_of!(Runtime, old_inbound_slot);
+/// Nonzero when existing Old holders must be walked, even after the walk ends.
+pub(super) const WALK: usize = offset_of!(Runtime, old_inbound_walk);
 pub(super) const INFLIGHT: usize = offset_of!(Runtime, old_helper_inflight);
 
 /// Map a heap offset to its inbound row address, skipping the guard page.
@@ -147,15 +149,28 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// In the opening rendezvous: scan the frozen rows of every set entry
-/// (none is saturated, `reloc_set::open`).
-pub(super) fn open<E: PortableAsm>(a: &mut E) {
+/// In the opening rendezvous, choose how to find existing inbound edges.
+pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let walk = a.create_text_label();
+    let done = a.create_text_label();
+    reloc_set::each_set_page(a, |a| {
+        a.mov_reg_reg(R::V7, R::V8);
+        row_address(a, g, R::V7);
+        a.atomic_load_acquire(R::V0, R::V7);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, walk);
+    });
     store_rt_imm(a, ROW, 1);
     store_rt_imm(a, CURSOR, 0);
     a.load_ptr_disp32(R::V0, R::V3, d(reloc_set::SET_COUNT));
     a.shl_reg_imm8(R::V0, ENTRIES_SHIFT);
     a.store_ptr_disp32(R::V3, d(END), R::V0);
     bump(a, INDEXED, R::V0);
+    a.jmp_label(done);
+    a.bind_text_label(walk);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+    a.store_ptr_disp32(R::V3, d(WALK), R::V0);
+    a.bind_text_label(done);
 }
 
 /// With mutators stopped, invalidate every recorded slot in the retired
@@ -184,6 +199,7 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// The rows of the closed set are retired.
 pub(super) fn close<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, ROW, 0);
+    store_rt_imm(a, WALK, 0);
 }
 
 /// Process the frozen row in quanta. A page incarnation mismatch can

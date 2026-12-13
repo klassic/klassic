@@ -17,6 +17,8 @@ frontier is short on space, including with physical payload discard.
 If closed Young pages alone exceed the remaining promotion capacity,
 the collector can evacuate a prepared Old set before flipping Young.
 Remembered-set stamp wrap uses the ordinary set rotation in both phases.
+Sparse relocation can also move a page whose inbound row is saturated
+by walking existing Old holders in bounded scan quanta.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

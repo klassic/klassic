@@ -243,6 +243,7 @@ pub(super) struct Runtime {
     pub(super) old_inbound_cursor: u64,
     pub(super) old_inbound_end: u64,
     pub(super) old_inbound_slot: u64,
+    pub(super) old_inbound_walk: u64,
     pub(super) old_helper_inflight: u64,
     pub(super) copy_helper_source: u64,
     pub(super) copy_helper_target: u64,

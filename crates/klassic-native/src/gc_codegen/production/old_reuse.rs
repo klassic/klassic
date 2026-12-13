@@ -353,6 +353,10 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
+    // Keep pre-existing headers stable while the sparse phase walks them.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::old_inbound::WALK));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, miss);
     a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, miss);

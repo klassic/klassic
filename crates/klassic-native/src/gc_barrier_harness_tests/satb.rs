@@ -1319,9 +1319,8 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         collect(&mut h);
         collect(&mut h);
         h.store(Src::Root(HOLDER), 1, Src::Root(SOURCE), true);
-        if mode == 2 {
-            // A saturated inbound row keeps its page out of every
-            // relocation set: nothing moves.
+        if mode == 2 || mode == 6 {
+            // Force the relocation to walk the Old holders.
             for field in 2..160 {
                 h.store(Src::Root(HOLDER), field, Src::Root(SOURCE), true);
             }
@@ -1391,6 +1390,8 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 emit_old_copy_lease_probe(h.g, &h.l)
             });
             h.report_counter("phase_with_old_lease", Counter::PhaseOpen);
+        } else if mode == 6 {
+            h.g.call_label(h.l.collect_old);
         } else {
             emit_collection(h.g, &h.l);
         }
@@ -1414,6 +1415,15 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.report("late_edge", |h| {
             h.field_is(Src::Root(HOLDER), 160, Src::Root(SOURCE))
         });
+        if mode == 2 || mode == 6 {
+            for index in [0, 159] {
+                h.report(&format!("raw_edge_{index}"), |h| {
+                    h.load(Src::Root(HOLDER), index);
+                    h.g.shr_reg_imm8(R::V0, 16);
+                });
+            }
+            h.report_counter("old_only_count", Counter::OldOnlyCollections);
+        }
         h.report("young_edge", |h| {
             h.field_is(Src::Root(YOUNG_HOLDER), 0, Src::Root(SOURCE))
         });
@@ -1498,27 +1508,21 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         }
     }
 
-    for mode in 0..6 {
+    for mode in 0..7 {
         for discard in [false, true] {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
-            // A saturated page is still reported, as the walk's
-            // unopenable entry.
             assert!(output.get("candidate") > 0, "{}", output.text());
-            if mode == 2 {
-                assert_eq!(output.get("before"), output.get("after"));
-            } else {
-                assert_ne!(
-                    output.get("before"),
-                    output.get("after"),
-                    "{}",
-                    output.text()
+            assert_ne!(
+                output.get("before"),
+                output.get("after"),
+                "{}",
+                output.text()
+            );
+            if mode < 5 {
+                assert_eq!(
+                    output.get("replacement"),
+                    output.get("old_holder") + (4 * PAGE) as i64
                 );
-                if mode < 5 {
-                    assert_eq!(
-                        output.get("replacement"),
-                        output.get("old_holder") + (4 * PAGE) as i64
-                    );
-                }
             }
             assert_eq!(
                 output.get("after"),
@@ -1538,13 +1542,18 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             assert_eq!(output.get("old_edge"), 1);
             assert_eq!(output.get("late_edge"), 1);
             assert_eq!(output.get("young_edge"), 1);
-            if mode != 2 {
+            let fallback = mode == 2 || mode == 6;
+            if !fallback || discard {
                 // The move repaired the dead holder's slot.
                 assert_eq!(output.get("dead_edge"), 0);
             }
             assert_eq!(output.get("child_value"), 83);
             assert_eq!(output.get("full"), 0);
-            let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
+            if fallback {
+                assert_eq!(output.get("raw_edge_0"), output.get("raw_edge_159"));
+                assert_eq!(output.get("old_only_count"), i64::from(mode == 6));
+            }
+            let (cycles, slots) = if fallback { (0, 0) } else { (1, 3) };
             assert_eq!(output.get("indexed"), cycles, "{}", output.text());
             assert_eq!(output.get("indexed_slots"), slots, "{}", output.text());
             if mode == 3 || mode == 5 {
