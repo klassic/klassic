@@ -36,13 +36,14 @@ fn collect(h: &mut H) {
 /// still fits its promotion reservation, and the three copies end past the
 /// capacity, inside the reserve. A later large allocation that needs bump
 /// room finds Old past its capacity and forces one full collection.
-fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
+fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     let geometry = HeapGeometry::default();
+    let separated = mode >= 2;
     let mut h = H::begin(g);
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
     h.root(HOLDER);
     for i in 0..SOURCES {
-        if i == 1 && allocate_at_pressure == 2 {
+        if i == 1 && separated {
             h.alloc(1, PAGE - HEADER, SEPARATOR);
             h.root(SEPARATOR);
         }
@@ -57,7 +58,6 @@ fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
     for i in 0..SOURCES {
         h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
     }
-    let separated = allocate_at_pressure == 2;
     if separated {
         h.store(Src::Root(HOLDER), SOURCES, Src::Root(SEPARATOR), true);
     }
@@ -74,13 +74,15 @@ fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
     h.report_counter("phases_before", Counter::ReservePhases);
-    if allocate_at_pressure != 0 {
-        h.alloc(1, PAGE, LATE);
+    if mode != 0 {
+        let payload = if mode == 3 { 2 * PAGE - HEADER } else { PAGE };
+        h.alloc(1, payload, LATE);
         h.root(LATE);
         h.report("cleared_payload", |h| h.load(Src::Root(LATE), 0));
         h.set_scalar(Src::Root(LATE), 0, SCALAR);
         h.report("late_payload", |h| h.load(Src::Root(LATE), 0));
         h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+        h.report_counter("free_extents", Counter::OldSparseFree);
         h.report_counter("full_after_large", Counter::FullCollections);
         return;
     }
@@ -130,12 +132,17 @@ fn old_allocation_can_reuse_a_sparse_relocation_run_without_a_full_flip() {
 #[test]
 fn old_allocation_skips_a_sparse_run_that_is_too_small() {
     for discard in [false, true] {
-        let output = super::observe(super::run_configured(probe, 2, false, true, discard));
-        let text = output.text();
-        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
-        assert_eq!(output.get("full_after_large"), 0, "{text}");
-        assert_eq!(output.get("cleared_payload"), 0, "{text}");
-        assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
+        // A split leaves both runs in the pool. Consuming the exact fit
+        // removes only the later run.
+        for (mode, remaining) in [(2, 2), (3, 1)] {
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            let text = output.text();
+            assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+            assert_eq!(output.get("full_after_large"), 0, "{text}");
+            assert_eq!(output.get("free_extents"), remaining, "{text}");
+            assert_eq!(output.get("cleared_payload"), 0, "{text}");
+            assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
+        }
     }
 }
 
