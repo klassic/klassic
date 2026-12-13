@@ -953,7 +953,22 @@ static void kgd_step(KgDriver *d){
     }
     if(d->state==4||d->state==5){
         kg_lock(r);
-        if(d->state==4)d->selection_cutoff=n->roots.phase>>16;
+        if(d->state==4){
+            d->selection_cutoff=n->roots.phase>>16;
+#ifdef KG_DRIVER_DEBUG
+            if(n->handshake.acknowledged==n->handshake.expected){
+                MarkPhaseControl *phase=&n->cycle[gen].marking;
+                MarkEndRequest end={phase->handshake,phase->audit,phase->rendezvous,phase->remembered};
+                uint64_t ready=gc_mark_end_check_locked(&n->roots,&end,0);
+                if(ready!=GC_ME_READY){
+                    static _Thread_local uint64_t retries;
+                    retries++;
+                    if(!(retries&(retries-1)))fprintf(stderr,"mark end retry predicate=%llu attempts=%llu\n",
+                        (unsigned long long)ready,(unsigned long long)retries);
+                }
+            }
+#endif
+        }
         s=kg_weak_mark_locked(r,gen,d->state==4?GC_MP_DECIDE:GC_MP_RELEASE);
         if(s==GC_MP_WAIT){kg_unlock(r);return;}
         if(d->state==4){kgd_check("mark end decision",s,GC_MP_ADVANCED);d->state=5;}
