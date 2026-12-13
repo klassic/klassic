@@ -2032,6 +2032,52 @@ fn nested_module_functions_inherit_definition_source_and_restore_the_caller() {
 }
 
 #[test]
+fn free_function_stdlib_hint_is_not_misleading() {
+    // When a stdlib `def name(` is a TOP-LEVEL free function (not an extension
+    // method), the diagnostic must NOT say "import the module to use receiver.name()"
+    // because that import does not add a method.  It should instead say the name
+    // is a plain function and direct the user to the free-function call form.
+    //
+    // Regression: before this fix the message said "std.list defines a `filter`,
+    // so check the receiver's type and that `import std.list` is there" even after
+    // the module was already imported, which led the user in circles.
+    for (source, name, is_plain_fn) in [
+        // `filter` in std.list is a free function; the method alias is `filterBy`.
+        (
+            "val xs = [1, 2, 3]\nxs.filter((x) => x > 1)",
+            "filter",
+            true,
+        ),
+        // `capitalize` in std.string is a free function; the method alias is `capitalized`.
+        (
+            r#"val s = "hello"
+s.capitalize()"#,
+            "capitalize",
+            true,
+        ),
+    ] {
+        let err = evaluate_text("<expr>", source)
+            .expect_err("method call on a free-function name should be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&format!("no method or field `{name}`")),
+            "expected 'no method or field' in: {msg}"
+        );
+        if is_plain_fn {
+            assert!(
+                msg.contains("plain function"),
+                "expected 'plain function' hint for free-fn `{name}` but got: {msg}"
+            );
+            // Must NOT falsely promise that importing the module will add the method.
+            assert!(
+                !msg.contains("so check the receiver's type and that `import"),
+                "must not suggest 'import' as the fix for a free function; got: {msg}"
+            );
+        }
+    }
+}
+
+#[test]
 fn weak_handles_are_not_part_of_the_language() {
     // Weak handles are a runtime-internal collector API, not a builtin.
     std::thread::Builder::new()

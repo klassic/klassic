@@ -2239,16 +2239,29 @@ impl TypeChecker {
                     other => Err(type_error(
                         *span,
                         match stdlib_module_defining(field) {
-                            // The evaluator loads every stdlib module, so a
-                            // program that runs can still fail to compile with
-                            // the same source: the native path only sees the
-                            // modules it was told to import. Saying where the
-                            // name lives covers that and the plain typo.
-                            Some(module) => format!(
+                            // Extension method: `import module` makes
+                            // `receiver.name(…)` valid.  The evaluator loads
+                            // every stdlib module automatically, so a program
+                            // that runs in eval mode can still fail when the
+                            // native path only sees explicit imports.
+                            Some((module, true)) => format!(
                                 "no method or field `{}` on {} -- `{module}` defines a `{}`, \
                                  so check the receiver's type and that `import {module}` is there",
                                 field,
                                 display_type(&other),
+                                field
+                            ),
+                            // Free function only: importing adds `name(…)` but
+                            // NOT `receiver.name(…)`.  Steer the user toward the
+                            // right call form so they are not misled.
+                            Some((module, false)) => format!(
+                                "no method or field `{}` on {} -- `{module}` defines `{}` as a \
+                                 plain function; after `import {module}` call it as \
+                                 `{}(receiver, args)` rather than `receiver.{}(args)`",
+                                field,
+                                display_type(&other),
+                                field,
+                                field,
                                 field
                             ),
                             None => {
@@ -6131,13 +6144,41 @@ impl TypeVarNamer {
 }
 
 /// Which embedded stdlib module defines a `def` with this name, if any.
-/// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
+/// Returns `(module_path, is_extension_method)`.  `is_extension_method` is
+/// `true` when at least one definition of `name` in that module sits inside an
+/// extension block (brace depth > 0), meaning `import module` will add
+/// `receiver.name(…)` as a valid call site.  `false` means every occurrence is
+/// a top-level free function, so importing makes `name(receiver, args)` work
+/// but NOT `receiver.name(args)`.
+///
+/// The first module in STDLIB_MODULES that contains the name wins, matching the
+/// original heuristic so that the most-likely module for a given receiver type
+/// is reported.
+fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
     let needle = format!("def {name}(");
-    klassic_runtime::STDLIB_MODULES
-        .iter()
-        .find(|module| module.source.contains(&needle))
-        .map(|module| module.path)
+    for module in klassic_runtime::STDLIB_MODULES.iter() {
+        if !module.source.contains(&needle) {
+            continue;
+        }
+        // Check whether any occurrence of `def name(` is inside an extension
+        // block by counting unmatched `{` before the match position.
+        let src = module.source;
+        let mut pos = 0;
+        let mut has_ext = false;
+        while let Some(rel) = src[pos..].find(&needle) {
+            let abs = pos + rel;
+            let before = &src[..abs];
+            let depth = before.bytes().filter(|&b| b == b'{').count() as i64
+                - before.bytes().filter(|&b| b == b'}').count() as i64;
+            if depth > 0 {
+                has_ext = true;
+                break;
+            }
+            pos = abs + needle.len();
+        }
+        return Some((module.path, has_ext));
+    }
+    None
 }
 
 fn display_type(ty: &Type) -> String {
