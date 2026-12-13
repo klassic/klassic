@@ -409,6 +409,13 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr_disp32(R::V7, R::V9, cursor);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
+    let no_epoch = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V7, g.layout.young_page_epochs as i32);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, no_epoch);
+    super::root_window::edit_young_page(a, g, R::V8, R::V0, false);
+    a.bind_text_label(no_epoch);
+    a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V7, g.layout.young_page_epochs as i32, R::V0);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, owner)), R::V0);
     a.store_ptr_disp32(R::V3, d(RT_RC_PART), R::V0);
@@ -621,9 +628,9 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     a.add_reg_reg(R::V2, R::V3);
     a.mov_reg_reg(R::V7, R::V2);
     a.add_reg_imm32(R::V7, g.layout.young_page_epochs as i32);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_COLLECTIONS));
-    a.add_reg_imm32(R::V0, 1);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
     a.atomic_store_release(R::V7, R::V0);
+    super::root_window::edit_young_page(a, g, R::V6, R::V0, true);
     a.load_ptr_disp32(R::V1, R::V2, d(g.layout.young_dirty));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, clean);

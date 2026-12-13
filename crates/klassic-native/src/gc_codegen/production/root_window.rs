@@ -1,10 +1,10 @@
-//! The inline root load barrier selects a prebuilt map for the active
-//! Young/Old from-space combination. The sparse set adds at most two
-//! 64 KiB granules per aligned heap page (three if the heap is unaligned).
+//! The inline root load barrier selects a map for the active Young epoch
+//! and Old from-half. Young pages add their granules when bound and clear
+//! them after evacuation. A sparse Old move overlays its selected pages.
 //! Granule indices are address bits 16..31. Aliases outside the heap only
 //! take the slow path, which checks exact bounds before moving anything.
-use super::{HeapGeometry, RT_HEAP_BASE, RT_RO_LO, RT_RY_LO, Runtime, d, lea_rt};
-use crate::gc_abi::HEAP_PAGE_BYTES;
+use super::{HeapGeometry, RT_HEAP_BASE, RT_RO_LO, RT_YOUNG_FROM_EPOCH, Runtime, d, lea_rt};
+use crate::gc_abi::{AllocationPage, HEAP_PAGE_BYTES};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -17,7 +17,7 @@ pub(super) const TABLE_BYTES: u64 = MAPS * ENTRIES + 8;
 const ACTIVE: usize = offset_of!(Runtime, root_bad_active);
 
 pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    for old in 0..3 {
+    for old in 1..3 {
         for young in 0..3 {
             lea_rt(
                 a,
@@ -25,17 +25,10 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
                 (g.layout.root_bad + (old * 3 + young) * ENTRIES) as usize,
             );
             a.store_ptr_disp32(R::V3, d(ACTIVE), R::V6);
-            for (half, base, bytes) in [
-                (young, HEAP_PAGE_BYTES, g.young_semi_bytes),
-                (old, g.young_end, g.old_half),
-            ] {
-                if half != 0 {
-                    let lo = base + (half - 1) * bytes;
-                    a.mov_imm64(R::V0, lo);
-                    a.mov_imm64(R::V1, lo + bytes);
-                    edit_range(a, Edit::Set(1));
-                }
-            }
+            let lo = g.young_end + (old - 1) * g.old_half;
+            a.mov_imm64(R::V0, lo);
+            a.mov_imm64(R::V1, lo + g.old_half);
+            edit_range(a, Edit::Set(1));
         }
     }
     reset(a, g);
@@ -47,12 +40,12 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let publish = a.create_text_label();
     let second_old = a.create_text_label();
     a.mov_imm64(R::V2, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RY_LO));
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_FROM_EPOCH));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, old);
-    a.mov_imm64(R::V2, 1);
-    a.cmp_reg_imm32(R::V0, HEAP_PAGE_BYTES as i32);
-    a.jcc_label(C::Equal, old);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.sub_reg_imm8(R::V2, 1);
+    a.and_reg_imm32(R::V2, 1);
     a.add_reg_imm32(R::V2, 1);
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RO_LO));
@@ -70,6 +63,80 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_reg(R::V6, R::V2);
     a.store_ptr_disp32(R::V3, d(ACTIVE), R::V6);
     edit_sparse(a, Edit::Set(2));
+}
+
+/// Update the three possible Old overlays for a Young page's epoch.
+/// Bind runs concurrently with other binders, including ones whose
+/// granules share a word. Retirement runs after this epoch's active map
+/// has been closed, before a later allocation can reuse that map.
+/// Clobbers V0 and V1, preserves every other register.
+pub(super) fn edit_young_page<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    page: R,
+    epoch: R,
+    bound: bool,
+) {
+    let each = a.create_text_label();
+    let saved = [R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    a.mov_reg_reg(R::V10, epoch);
+    a.sub_reg_imm8(R::V10, 1);
+    a.and_reg_imm32(R::V10, 1);
+    a.add_reg_imm32(R::V10, 1);
+    a.shl_reg_imm8(R::V10, GRANULE_SHIFT);
+    a.add_reg_reg(R::V10, R::V3);
+    a.add_reg_imm32(R::V10, g.layout.root_bad as i32);
+
+    a.load_ptr_disp32(R::V8, page, d(offset_of!(AllocationPage, start)));
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V8, R::V0);
+    a.mov_reg_reg(R::V9, R::V8);
+    a.add_reg_imm32(R::V9, HEAP_PAGE_BYTES as i32 - 1);
+    a.shr_reg_imm8(R::V8, GRANULE_SHIFT);
+    a.shr_reg_imm8(R::V9, GRANULE_SHIFT);
+
+    a.bind_text_label(each);
+    // Each byte dedicates bit 2 to Young, bit 1 to sparse Old, and bit 0
+    // to the prebuilt Full Old range.
+    a.mov_reg_reg(R::V1, R::V8);
+    a.and_reg_imm32(R::V1, 7);
+    a.shl_reg_imm8(R::V1, 3);
+    a.mov_imm64(R::V2, 4);
+    a.shl_reg_count(R::V2);
+    if !bound {
+        a.mov_imm64(R::V0, u64::MAX);
+        a.xor_reg_reg(R::V2, R::V0);
+    }
+    a.mov_reg_reg(R::V6, R::V8);
+    a.and_reg_imm32(R::V6, (ENTRIES - 8) as i32);
+    a.add_reg_reg(R::V6, R::V10);
+    for old in 0..3 {
+        let retry = a.create_text_label();
+        a.atomic_load_acquire(R::V0, R::V6);
+        a.bind_text_label(retry);
+        a.mov_reg_reg(R::V7, R::V0);
+        a.mov_reg_reg(R::V11, R::V0);
+        if bound {
+            a.or_reg_reg(R::V11, R::V2);
+        } else {
+            a.and_reg_reg(R::V11, R::V2);
+        }
+        a.atomic_compare_exchange(R::V6, R::V11);
+        a.cmp_reg_reg(R::V0, R::V7);
+        a.jcc_label(C::NotEqual, retry);
+        if old != 2 {
+            a.add_reg_imm32(R::V6, (3 * ENTRIES) as i32);
+        }
+    }
+    a.add_reg_imm32(R::V8, 1);
+    a.cmp_reg_reg(R::V9, R::V8);
+    a.jcc_label(C::AboveOrEqual, each);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
 }
 
 /// Clear the sparse overlay while the set still names its source pages.

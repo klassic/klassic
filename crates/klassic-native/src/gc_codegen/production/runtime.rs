@@ -105,10 +105,9 @@ pub(super) struct Runtime {
     pub(super) budget: u64,
     /// Keeps the words around it off this cache line (`isolate`).
     pub(super) pad_after_budget: [u64; 8],
-    /// Young from-half base for the prebuilt root-barrier filter.
-    pub(super) ry_lo: u64,
     /// The Young allocation epoch being evacuated, or zero.
     pub(super) young_from_epoch: u64,
+    pub(super) young_allocation_epoch: u64,
     pub(super) ro_lo: u64,
     pub(super) ro_hi: u64,
     /// Active root load barrier map (`root_window.rs`).

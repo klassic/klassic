@@ -144,6 +144,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
         );
     }
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
+    store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
     super::root_window::startup(a, g);
     super::uncommit::startup(a, l);
