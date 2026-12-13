@@ -185,7 +185,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // A dead Old run can take the promotions the frontier cannot: open
     // its window now, so the phase is certain to have it. A page of its
     // room is left for a copy that does not fit its tail.
-    if l.worker.is_some() && l.discard_payload.is_none() {
+    if l.worker.is_some() {
         a.push_reg(R::V1);
         a.push_reg(R::V2);
         super::old_window::room(a, l);

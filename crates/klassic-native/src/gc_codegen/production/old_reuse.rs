@@ -356,7 +356,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, miss);
-    super::sparse_old::take(a, found);
+    super::sparse_old::take(a, l, found);
     a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
     a.mov_reg_reg(R::V9, R::V8);
@@ -505,7 +505,12 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
 /// Clear the discard stamps of the pages the caller will write.
 /// Clobbers V0, V1, V7 and V9.
-fn forget_discarded_pages<E: PortableAsm>(a: &mut E, g: &HeapGeometry, start: R, bytes: R) {
+pub(super) fn forget_discarded_pages<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    start: R,
+    bytes: R,
+) {
     let page = a.create_text_label();
     a.mov_reg_reg(R::V7, start);
     a.sub_reg_imm32(R::V7, HEAP_PAGE_BYTES as i32);

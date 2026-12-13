@@ -621,7 +621,7 @@ fn promote_copy<E: PortableAsm>(
     // Every copier fills the phase's window next (`old_window.rs`), so a
     // Young flip decided on the window's room keeps its promotions in it.
     if concurrent {
-        super::old_window::alloc(a, reserved);
+        super::old_window::alloc(a, l, reserved);
     }
     // A GC worker fills its own Old buffer; a mutator reserves each copy.
     let lab = match c.kind {

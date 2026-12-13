@@ -201,6 +201,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
         a.bind_text_label(extended);
     }
     if let Some(discard) = l.discard_payload {
+        super::old_window::covers_page(a, next);
         a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
         a.cmp_reg_reg(R::V8, R::V0);
         a.jcc_label(C::Below, next);

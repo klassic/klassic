@@ -175,7 +175,7 @@ fn load_extent<E: PortableAsm>(a: &mut E) {
 /// V0 = available promotion room in the window, or 0. Keep a page of
 /// headroom for a copy that does not fit the tail. Clobbers V1, V2, V6-V9.
 pub(super) fn room<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    if l.worker.is_none() || l.discard_payload.is_some() {
+    if l.worker.is_none() {
         a.mov_imm64(R::V0, 0);
         return;
     }
@@ -210,7 +210,7 @@ pub(super) fn room_from_pool<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// window that is open already stays. Clobbers V0, V1, V2, V6, V7, V8 and
 /// V9.
 pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_checked: bool) {
-    if l.worker.is_none() || l.discard_payload.is_some() {
+    if l.worker.is_none() || (l.discard_payload.is_some() && !full_checked) {
         return;
     }
     let g = &l.geo;
@@ -274,7 +274,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_che
 /// preserved): reserve it in the window and continue at `reserved` with
 /// the header offset in V6. A remainder is left only if a filler fits.
 /// Clobbers V0, V7, V8 and V9.
-pub(super) fn alloc<E: PortableAsm>(a: &mut E, reserved: E::TextLabel) {
+pub(super) fn alloc<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, reserved: E::TextLabel) {
     let retry = a.create_text_label();
     let take = a.create_text_label();
     let miss = a.create_text_label();
@@ -301,6 +301,11 @@ pub(super) fn alloc<E: PortableAsm>(a: &mut E, reserved: E::TextLabel) {
     a.atomic_compare_exchange(R::V8, R::V7);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, retry);
+    if l.discard_payload.is_some() {
+        a.push_reg(R::V1);
+        old_reuse::forget_discarded_pages(a, &l.geo, R::V6, R::V2);
+        a.pop_reg(R::V1);
+    }
     a.add_shared_word(R::V3, d(PROMOTED), R::V2, R::V0);
     a.jmp_label(reserved);
     a.bind_text_label(miss);
@@ -323,7 +328,7 @@ pub(super) fn covers_page<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
 /// At the finish, every copy of the phase placed and scanned. Clobbers
 /// the caller-saved registers.
 pub(super) fn close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    if l.worker.is_none() || l.discard_payload.is_some() {
+    if l.worker.is_none() {
         return;
     }
     let g = &l.geo;
@@ -336,6 +341,9 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.cmp_reg_reg(R::V6, R::V7);
     a.jcc_label(C::Equal, clear);
     super::old_runs::filler(a, g);
+    if l.discard_payload.is_some() {
+        super::starts::protect_old_header(a, g);
+    }
     // A rest wider than a page is a prepared extent again: its payload
     // was zeroed with the window and no copy wrote it.
     a.load_ptr_disp32(R::V6, R::V3, d(TOP));

@@ -391,7 +391,7 @@ pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
 /// below the Cheney cursor is listed by its copier (`old_holes.rs`). Leave
 /// an iterable filler at its front.
 /// V2 = requested footprint, V6 = header on success.
-pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
+pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E::TextLabel) {
     let scan = a.create_text_label();
     let next = a.create_text_label();
     let miss = a.create_text_label();
@@ -426,6 +426,9 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.bind_text_label(exact);
     remove_at(a);
     a.bind_text_label(reused);
+    if l.discard_payload.is_some() {
+        super::old_reuse::forget_discarded_pages(a, &l.geo, R::V6, R::V2);
+    }
     reclaim::reset_old_candidate(a, true);
     copy::bump(a, REUSES, R::V0);
     a.jmp_label(found);

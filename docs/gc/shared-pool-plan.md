@@ -13,7 +13,7 @@ can be evacuated before a Full flip.
 Adjacent retired pages form larger free extents outside the pause,
 including pages retired in different sparse relocation phases.
 The Young promotion bound can reserve those runs when the Old bump
-frontier is short on space.
+frontier is short on space, including with physical payload discard.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

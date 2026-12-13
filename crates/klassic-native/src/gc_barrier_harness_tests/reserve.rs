@@ -163,13 +163,15 @@ fn old_allocation_skips_a_sparse_run_that_is_too_small() {
 
 #[test]
 fn young_promotion_reserves_a_run_evacuated_by_old_relocation() {
-    let output = super::observe(super::run_configured(probe, 4, false, true, false));
-    let text = output.text();
-    assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
-    assert_eq!(output.get("full_after_promotion"), 0, "{text}");
-    assert!(output.get("window_averted") > 0, "{text}");
-    assert!(output.get("window_promoted") > 0, "{text}");
-    assert_eq!(output.get("promoted_value"), SCALAR as i64, "{text}");
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 4, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("full_after_promotion"), 0, "{text}");
+        assert!(output.get("window_averted") > 0, "{text}");
+        assert!(output.get("window_promoted") > 0, "{text}");
+        assert_eq!(output.get("promoted_value"), SCALAR as i64, "{text}");
+    }
 }
 
 #[test]
