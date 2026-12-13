@@ -1,6 +1,7 @@
 //! M-G startup: map the runtime block and heap, prepare pages, descriptors
 //! and root storage.
 use super::*;
+use crate::gc_abi::Generation;
 
 pub(super) fn emit_startup<E: PortableAsm>(
     a: &mut E,
@@ -95,6 +96,18 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::Below, fill);
     store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
+    // Young entries already contain zero. Old pages have no AllocationPage
+    // descriptors in the direct collector, so use a heap-wide side table.
+    lea_rt(a, R::V8, (g.layout.page_generations + g.pages * 8) as usize);
+    a.mov_imm64(R::V9, g.old_pages);
+    a.mov_imm64(R::V0, Generation::Old as u64);
+    let old_generation = a.create_text_label();
+    a.bind_text_label(old_generation);
+    a.store_ptr_disp32(R::V8, 0, R::V0);
+    a.add_reg_imm32(R::V8, 8);
+    a.sub_reg_imm8(R::V9, 1);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::NotEqual, old_generation);
     // Mark-record arena covering every possible object.
     store_rt_addr(
         a,

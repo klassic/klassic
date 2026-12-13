@@ -116,6 +116,7 @@ pub(crate) struct HeapGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) pages: u64,
+    pub(super) page_generations: u64,
     pub(super) starts: u64,
     pub(super) tables: u64,
     pub(super) cells: u64,
@@ -321,6 +322,7 @@ const fn prev_power_of_two(value: u64) -> u64 {
 impl Layout {
     const EMPTY: Self = Self {
         pages: 0,
+        page_generations: 0,
         starts: 0,
         tables: 0,
         cells: 0,
@@ -416,7 +418,8 @@ fn layout(g: &HeapGeometry) -> Layout {
     );
     // The root load barrier's table is always mapped; the pause samples
     // after it only with `--gc-pause-samples` (`startup.rs`).
-    let root_bad = round_up(spill, 4096);
+    let page_generations = round_up(spill, 8);
+    let root_bad = round_up(page_generations + (g.pages + g.old_pages) * 8, 4096);
     let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let cycle_events = round_up(
@@ -426,6 +429,7 @@ fn layout(g: &HeapGeometry) -> Layout {
     let total = cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES;
     Layout {
         pages,
+        page_generations,
         starts,
         tables,
         cells,

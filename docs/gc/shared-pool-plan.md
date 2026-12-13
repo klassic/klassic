@@ -1,6 +1,9 @@
 # Plan: a shared page pool for Young and Old (G10, G12)
 
-Status: proposed, 2026-12-09. Nothing here is implemented.
+Status: step 1 started. The direct collector initializes a heap-wide
+page-generation table from its fixed geometry. Weak-reference admission
+uses the table to select the relevant marking cut. The remaining
+generation predicates and shared allocation are pending.
 
 ## Why
 

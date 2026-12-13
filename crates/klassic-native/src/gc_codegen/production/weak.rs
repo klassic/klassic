@@ -157,8 +157,9 @@ fn admit_young<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dead: E::TextLabel) 
     push_all(a, &scratch);
     a.mov_reg_reg(R::V1, R::V0);
     heap_offset(a, g, R::V1, R::V8, keep);
-    a.cmp_reg_imm32(R::V8, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, keep);
+    super::scan::page_generation(a, g, R::V8, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, keep);
     super::mark::test_mark(a, g, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.bind_text_label(keep);
@@ -192,8 +193,9 @@ fn admit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, entry: R, dead: E::TextLab
     a.jcc_label(C::Equal, live);
     heap_offset(a, g, R::V0, R::V8, unmarked);
     // The Old cut says nothing about a Young referent (`admit_young`).
-    a.cmp_reg_imm32(R::V8, g.young_end as i32);
-    a.jcc_label(C::Below, live);
+    super::scan::page_generation(a, g, R::V8, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, live);
     super::mark::test_mark(a, g, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
     a.load_ptr_disp32(R::V8, R::V9, GENERATION);
