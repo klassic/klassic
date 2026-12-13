@@ -847,7 +847,7 @@ println(length(keep) + total)
 #[test]
 fn admission_control_reports_direct_old_allocation_without_a_young_flip() {
     // Cross the Old mark watermark while keeping total allocation below one
-    // Old half. Exhaustion tests cover the fallback when reclamation falls behind.
+    // Old half. Let the worker finish marking between Old allocations.
     let program = r#"
 def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
 val seed = dbl(head(CommandLine#args()), 20)
@@ -856,6 +856,7 @@ mutable bytes = 0
 while (count < 24) {
     bytes += length(seed + seed)
     count += 1
+    sleep(2)
 }
 println(bytes)
 "#;

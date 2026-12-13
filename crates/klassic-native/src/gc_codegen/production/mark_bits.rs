@@ -5,8 +5,8 @@
 //! Epoch changes hold the collector lock and either stop mutators or
 //! retire a snapshot that no reader or writer can still use.
 use super::{
-    HEAP_PAGE_BYTES, HeapGeometry, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID, RT_OLD_BASE,
-    RT_SPACE_BASE, Runtime, STARTS_WORDS, d, lea_rt, store_rt_imm,
+    HeapGeometry, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID, RT_OLD_BASE, RT_SPACE_BASE,
+    Runtime, STARTS_WORDS, d, lea_rt, store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -132,17 +132,7 @@ fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {
 
 /// The shifted tag for an offset in the heap.
 fn tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
-    let old = a.create_text_label();
-    let lookup = a.create_text_label();
-    a.mov_reg_reg(dst, off);
-    a.cmp_reg_imm32(dst, d(g.young_end as usize));
-    a.jcc_label(C::AboveOrEqual, old);
-    a.sub_reg_imm32(dst, d(HEAP_PAGE_BYTES as usize));
-    a.shr_reg_imm8(dst, g.young_semi_bytes.trailing_zeros() as u8);
-    a.jmp_label(lookup);
-    a.bind_text_label(old);
-    old_space_index(a, g, dst);
-    a.bind_text_label(lookup);
+    super::scan::page_mark_domain(a, g, off, dst);
     epoch_address(a, dst);
     a.load_ptr_disp32(dst, dst, 0);
     a.shl_reg_imm8(dst, 32);

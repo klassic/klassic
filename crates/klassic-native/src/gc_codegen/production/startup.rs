@@ -96,18 +96,25 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::Below, fill);
     store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
-    // Young entries already contain zero. Old pages have no AllocationPage
-    // descriptors in the direct collector, so use a heap-wide side table.
-    lea_rt(a, R::V8, (g.layout.page_generations + g.pages * 8) as usize);
-    a.mov_imm64(R::V9, g.old_pages);
-    a.mov_imm64(R::V0, Generation::Old as u64);
-    let old_generation = a.create_text_label();
-    a.bind_text_label(old_generation);
-    a.store_ptr_disp32(R::V8, 0, R::V0);
-    a.add_reg_imm32(R::V8, 8);
-    a.sub_reg_imm8(R::V9, 1);
-    a.test_reg_reg(R::V9, R::V9);
-    a.jcc_label(C::NotEqual, old_generation);
+    // The zero-initialized first Young half uses generation and domain
+    // zero. The other regions store the generation in bit zero and the
+    // bitmap epoch domain in the remaining bits.
+    lea_rt(a, R::V8, (g.layout.page_generations + g.half * 8) as usize);
+    for (domain, count, generation) in [
+        (1, g.half, Generation::Young),
+        (2, g.old_pages / 2, Generation::Old),
+        (3, g.old_pages / 2, Generation::Old),
+    ] {
+        let next = a.create_text_label();
+        a.mov_imm64(R::V9, count);
+        a.mov_imm64(R::V0, (domain << 1) | generation as u64);
+        a.bind_text_label(next);
+        a.store_ptr_disp32(R::V8, 0, R::V0);
+        a.add_reg_imm32(R::V8, 8);
+        a.sub_reg_imm8(R::V9, 1);
+        a.test_reg_reg(R::V9, R::V9);
+        a.jcc_label(C::NotEqual, next);
+    }
     // Mark-record arena covering every possible object.
     store_rt_addr(
         a,

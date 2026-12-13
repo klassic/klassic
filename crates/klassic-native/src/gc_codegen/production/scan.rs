@@ -43,15 +43,26 @@ pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) 
     a.add_reg_reg(dst, scratch);
 }
 
-/// Load the generation of a validated heap offset. The first table
-/// entry describes the page immediately after the heap's guard page.
-pub(super) fn page_generation<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+/// The first table entry describes the page after the heap's guard page.
+fn page_metadata<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
     a.mov_reg_reg(dst, offset);
     a.shr_reg_imm8(dst, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.sub_reg_imm8(dst, 1);
     a.shl_reg_imm8(dst, 3);
     a.add_reg_reg(dst, R::V3);
     a.load_ptr_disp32(dst, dst, d(g.layout.page_generations as usize));
+}
+
+/// Load the generation of a validated heap offset.
+pub(super) fn page_generation<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+    page_metadata(a, g, offset, dst);
+    a.and_reg_imm32(dst, 1);
+}
+
+/// Load the mark bitmap epoch domain of a validated heap offset.
+pub(super) fn page_mark_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+    page_metadata(a, g, offset, dst);
+    a.shr_reg_imm8(dst, 1);
 }
 
 /// Convert a page index into the address base for the scan table.
