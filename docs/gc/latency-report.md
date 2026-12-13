@@ -99,6 +99,24 @@ python3 docs/gc/repro/pause-bound-sweep.py --klassic target/debug/klassic \
   --output /tmp/klassic-parallel-sweep --cell control --cell mutators-2 --cell mutators-8
 ```
 
+## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
+
+The sweep's one-mutator source was built with `--gc=generational` and
+`--gc=legacy` using the same debug build of the compiler. Both binaries
+used default heap settings and ran without GC logging. Three alternating
+trials per collector checked the same output and completed 500,000
+allocation-loop iterations.
+
+| Collector | Median wall time (s) | Median iterations/s | User CPU range (s) | System CPU range (s) | Peak RSS range (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Generational | 0.87 | 574,713 | 0.91-0.97 | 0.05-0.07 | 100,032 |
+| Legacy | 0.69 | 724,638 | 0.66-0.69 | 0.00 | 7,836-7,920 |
+
+GNU time measures CPU and RSS for the whole executable. These figures
+do not isolate GC CPU. The parallel source waits for workers at a startup
+barrier. On the legacy direct backend, queued thread bodies execute after
+the top-level body, so that source cannot provide a parallel legacy baseline.
+
 ## Direct Linux pause-bound sweep, 2026-12-13 JST
 
 Measured the release compiler at commit `99a0d28b` on the development
