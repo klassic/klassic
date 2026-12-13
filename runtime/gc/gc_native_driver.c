@@ -33,6 +33,7 @@ typedef struct KgDriver {
     KgCollectorThread thread;
     MutatorContext actor;
     uint64_t busy,stop,requested[2],state,generation,serial,next_serial,young_cycles;
+    unsigned root_audit_retries;
     uint64_t log_cycle_id;
     uint64_t background_old,old_root_started,old_serial,selection_cutoff,cleanup_waiters;
     uint64_t old_frozen,old_scan_quanta,old_pin_done,young_old_normal_remaining,young_old_normal_tail,young_old_stage,young_old_index,young_old_node,young_old_tail;
@@ -850,6 +851,16 @@ static void kgd_log_relocation(KgDriver *d, unsigned generation, bool close){
         (unsigned long long)kg_policy_clock(),generation==GC_YOUNG&&d->background_old==3?1u:0u);
 }
 
+static void kgd_retry_root_audit_locked(KgDriver *d,unsigned gen){
+    if(++d->root_audit_retries!=4)return;
+    d->root_audit_retries=0;
+    for(KgMutator *m=d->runtime->mutators;m;m=m->next){
+        MutatorContext *ctx=m->context;
+        if(ctx->root_audit_revision[gen]!=atomic_load_explicit(&ctx->root_revision,memory_order_acquire))
+            atomic_store_explicit(&m->root_audit_assist,true,memory_order_release);
+    }
+}
+
 static void kgd_step(KgDriver *d){
     KgRuntime *r=d->runtime;NativeRuntimeOwner *n=&r->native;uint64_t s;
 #ifdef KG_DRIVER_DEBUG
@@ -984,8 +995,13 @@ static void kgd_step(KgDriver *d){
         s=kg_weak_mark_locked(r,gen,d->state==4?GC_MP_DECIDE:GC_MP_RELEASE);
         if(s==GC_MP_WAIT){kg_unlock(r);return;}
         if(d->state==4){kgd_check("mark end decision",s,GC_MP_ADVANCED);d->state=5;}
-        else if(s==GC_MP_RETRY){d->state=3;d->root_started=d->pin_started=0;d->young_old_stage=0;if(gen==GC_OLD){d->old_young_started=0;d->old_pin_done=0;}}
+        else if(s==GC_MP_RETRY){
+            kgd_retry_root_audit_locked(d,gen);
+            d->state=3;d->root_started=d->pin_started=0;d->young_old_stage=0;
+            if(gen==GC_OLD){d->old_young_started=0;d->old_pin_done=0;}
+        }
         else{kgd_check("mark termination",s,GC_MP_SELECT);
+            d->root_audit_retries=0;
             d->snapshot=d->cursor=(void *)(uintptr_t)n->allocations;d->state=6;}
         kg_unlock(r);return;
     }
@@ -1050,11 +1066,14 @@ static void kgd_step(KgDriver *d){
         kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,GC_NC_BEGIN);kg_unlock(r);
         if(s==GC_NC_WAIT)return;kgd_check("cycle final rendezvous",s,GC_NC_ADVANCED);d->state=15;return;
     }
-    kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,d->state==15?GC_NC_DECIDE:GC_NC_RELEASE);kg_unlock(r);
+    kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,d->state==15?GC_NC_DECIDE:GC_NC_RELEASE);
+    if(s==GC_NC_REAUDIT)kgd_retry_root_audit_locked(d,gen);
+    kg_unlock(r);
     if(s==GC_NC_WAIT)return;
     if(s==GC_NC_REAUDIT){d->root_started=0;d->state=14;return;}
     if(d->state==15){kgd_check("cycle final decision",s,GC_NC_ADVANCED);d->state=16;return;}
     kgd_check("cycle full completion",s,GC_NC_COMPLETE);
+    d->root_audit_retries=0;
     kg_lock(r);kg_weak_cycle_finish_locked(r,gen);kg_unlock(r);
     kgd_log_relocation(d,gen,true);
     d->state=17;
@@ -1082,11 +1101,21 @@ static void kgd_leave(KgDriver *d){
     kg_owned_driver=NULL;kg_lock(r);atomic_store_explicit(&d->actor.state,GC_BLOCKED_NATIVE,memory_order_release);
     d->busy=0;kg_notify(r);kg_unlock(r);
 }
+static void kgd_assist_native(KgDriver *d){
+    KgRuntime *r=d->runtime;
+    kg_enter_native(r);
+    uint64_t start=kg_policy_clock();
+    for(unsigned step=0;step<256&&kg_policy_clock()-start<1000000;step++){
+        if(kgd_acquire(d)){kgd_step(d);kgd_leave(d);}
+        else kg_yield();
+    }
+    kg_leave_native(r);
+}
 void kg_driver_step(KgRuntime *r){
     KgDriver *d=r->driver;if(!d||kg_owned_driver==d)return;
     /* NativeBufferIncoming consumes a real per-owner quiescent handoff. The
      * actual mutator OS thread closes its own TLAB and publishes Native for
-     * one finite audit quantum; a coordinator never changes its state. */
+     * a bounded batch of audit quanta; a coordinator never changes its state. */
     MutatorContext *ctx=kg_current_context(r);
     kg_lock(r);bool native=!d->busy&&ctx&&d->state==12&&!kg_current_initializing(r)&&
         atomic_load_explicit(&ctx->state,memory_order_acquire)==GC_RUNNING&&
@@ -1094,14 +1123,29 @@ void kg_driver_step(KgRuntime *r){
         !atomic_load_explicit(&ctx->private_producers,memory_order_acquire);
     bool acquired=!native&&kgd_acquire_locked(d,false);kg_unlock(r);
     if(native){
-        kg_enter_native(r);
-        while(!kgd_acquire(d)){
-            kg_lock(r);bool terminal=r->driver!=d||d->stop==2;kg_unlock(r);
-            if(terminal){kg_leave_native(r);return;}kg_yield();
-        }
-        kgd_step(d);kgd_leave(d);kg_leave_native(r);return;
+        kgd_assist_native(d);return;
     }
     if(acquired){kgd_step(d);kgd_leave(d);}
+}
+void kg_driver_poll(KgRuntime *r){
+    KgMutator *m=kg_current_mutator(r);
+    if(!m||!atomic_load_explicit(&m->root_audit_assist,memory_order_acquire)){
+        kg_driver_step(r);return;
+    }
+    kg_lock(r);
+    KgDriver *d=r->driver;
+    bool assist=d&&!kg_owned_driver&&!m->initializing&&!m->publications&&
+        atomic_load_explicit(&m->context->state,memory_order_acquire)==GC_RUNNING&&
+        !atomic_load_explicit(&m->context->access_epoch,memory_order_acquire)&&
+        !atomic_load_explicit(&m->context->private_producers,memory_order_acquire);
+    if(assist)atomic_store_explicit(&m->root_audit_assist,false,memory_order_release);
+    kg_unlock(r);
+    if(!assist){kg_driver_step(r);return;}
+
+    /* Give the audit a stable owner even if the application immediately
+     * rewrites its scratch roots after every poll. Other mutators stay
+     * runnable and the usual mark-end checks still certify their roots. */
+    kgd_assist_native(d);
 }
 uint64_t kg_driver_cleanup_enter(KgRuntime *r,KgRun *run){
     KgDriver *d=r->driver;if(!d)return 2;

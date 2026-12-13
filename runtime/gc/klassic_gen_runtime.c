@@ -98,6 +98,7 @@ void kg_init(void){
     if(s)kg_fail("native heap/bootstrap",s);
     r->primary=(KgMutator){.runtime=r,.context=&r->native.context,.participant=&r->native.participant,
         .worker=&r->native.worker,.owner=r->owner,.bootstrap=1,.state=KG_MUTATOR_REGISTERED};
+    atomic_init(&r->primary.root_audit_assist,false);
     kg_mutator=&r->primary;r->mutators=&r->primary;r->mutator_count=1;r->mutator_generation=1;r->root_sync=kg_root_revision_sync_locked;
     kg_lease_initialize(r,&r->native.context,1024,NULL);
     kg_weak_initialize_native(r,&r->native.context);
@@ -202,7 +203,7 @@ void kg_poll(void){
     /* The sole busy-owned driver transports the global journal inventory.
      * Polling peers must not create competing root walks while it proves
      * incoming absence. Explicit flush/retirement paths still drain as needed. */
-    kg_boundary(r,GC_WK_POLL);kg_driver_step(r);
+    kg_boundary(r,GC_WK_POLL);kg_driver_poll(r);
 }
 bool kg_drain_journals(KgRuntime *r){
     RootWalk walk={0};bool drained=true;kg_lock(r);

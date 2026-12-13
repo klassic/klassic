@@ -71,6 +71,7 @@ typedef struct KgMutator {
     KgRootBlock local_initial_roots,*initial_roots,*root_blocks;
     RootCell *store_observed;
     uint64_t state,pins,initializing,bootstrap,root_revision_seen,publications;
+    _Atomic bool root_audit_assist;
 } KgMutator;
 #define KG_LOG_TEXT UINT64_C(2)
 #define KG_LOG_JSON UINT64_C(8)
@@ -152,6 +153,7 @@ enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE
 void kg_driver_start(KgRuntime *runtime);
 void kg_driver_verify(KgRuntime *runtime);
 void kg_driver_step(KgRuntime *runtime);
+void kg_driver_poll(KgRuntime *runtime);
 void kg_driver_pressure(KgRuntime *runtime,uint64_t reason);
 void kg_driver_reference(KgRuntime *runtime,uint64_t reference,uint64_t phase);
 void kg_driver_stop(KgRuntime *runtime);
