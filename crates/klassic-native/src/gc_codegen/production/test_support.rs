@@ -426,6 +426,11 @@ pub(crate) fn emit_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::Te
     a.call_label(l.collect);
 }
 
+pub(crate) fn emit_tenuring_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
+    super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
+    emit_collection(a, l);
+}
+
 /// Drive an open relocation to completion through ordinary allocation assists.
 pub(crate) fn emit_settle<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     let again = a.create_text_label();

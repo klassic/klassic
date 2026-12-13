@@ -15,7 +15,7 @@ use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
-pub(super) const FULL_FOR_YOUNG_RETRY: u64 = 2;
+pub(super) const TENURE_YOUNG: usize = offset_of!(super::Runtime, tenure_young);
 
 /// Bytes of one semispace's mark-record arena.
 pub(super) fn arena_bytes(g: &HeapGeometry) -> u64 {
@@ -156,7 +156,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // page-tail slack need not be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
-    // Old allocation and a failed Young retry can request a Full flip.
+    // An Old allocation can explicitly request a Full flip.
     let forced = a.create_text_label();
     let mut reason = || {
         if l.timing {
@@ -204,11 +204,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.timing {
         let young_retry = a.create_text_label();
         a.bind_text_label(promotion_bound);
+        a.load_ptr_disp32(R::V0, R::V3, d(TENURE_YOUNG));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, young_retry);
         super::copy::bump(a, offset_of!(super::Runtime, full_promotion_bound), R::V0);
         a.jmp_label(forced);
         a.bind_text_label(requested);
-        a.cmp_reg_imm8(R::V2, FULL_FOR_YOUNG_RETRY as i8);
-        a.jcc_label(C::Equal, young_retry);
         super::copy::bump(a, offset_of!(super::Runtime, full_old_allocation), R::V0);
         a.jmp_label(forced);
         a.bind_text_label(young_retry);
@@ -281,6 +282,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(decided);
+    super::store_rt_imm(a, TENURE_YOUNG, 0);
     // Every mutator published its buffered slots before either set changed.
     super::remset::advance_epoch(a);
     super::weak::begin_relocation(a);
@@ -790,7 +792,14 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// is stale or a burst alone exceeds the budget.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
+    let adaptive = a.create_text_label();
     let no_cut = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(TENURE_YOUNG));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, adaptive);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 0);
+    a.jmp_label(done);
+    a.bind_text_label(adaptive);
     a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.valid));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, no_cut);
@@ -820,6 +829,13 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(no_cut);
     let limit = g.old_capacity - g.young_semi_bytes;
     let high = a.create_text_label();
+    let pressure = a.create_text_label();
+    // Do not carry the retry threshold through the hysteresis band.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PROMOTION_AGE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, pressure);
+    super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
+    a.bind_text_label(pressure);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);

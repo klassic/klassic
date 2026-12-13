@@ -5,7 +5,7 @@ use crate::NativeCodeGenerator;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
-    emit_sample_old_pressure, emit_young_prediction,
+    emit_sample_old_pressure, emit_tenuring_collection, emit_young_prediction,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -17,6 +17,50 @@ const Y: u32 = 4;
 const Z: u32 = 5;
 const D: u32 = 6;
 const MAGIC: u64 = 0x5eed;
+
+#[test]
+fn retry_can_tenure_fresh_young_objects_without_moving_old() {
+    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 2 * HEAP_PAGE_BYTES, A);
+        h.root(A);
+        h.report("old_before", |h| h.value(Src::Root(A)));
+        if pressure != 0 {
+            let geometry = crate::gc_codegen::production::HeapGeometry::default();
+            let header = size_of::<crate::gc_abi::ObjectHeader>() as u64;
+            let ballast = geometry.old_capacity() - 2 * HEAP_PAGE_BYTES - 2 * header - 16;
+            h.alloc(1, ballast, B);
+        }
+        h.alloc(2, 16, Y);
+        h.set_scalar(Src::Raw(Y), 1, MAGIC);
+        h.store(Src::Root(A), 0, Src::Raw(Y), true);
+        h.report("young_before", |h| h.field_is_old(Src::Root(A), 0));
+        emit_tenuring_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("old_after", |h| h.value(Src::Root(A)));
+        h.report("promoted", |h| h.field_is_old(Src::Root(A), 0));
+        h.report("value", |h| h.deref_field(Src::Root(A), 0, 1));
+        h.report_counter("full", Counter::FullCollections);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("age_after_retry", Counter::YoungPromotionAge);
+    }
+
+    let output = super::observe(super::run_configured(probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("young_before"), 0, "{text}");
+    assert_eq!(output.get("promoted"), 1, "{text}");
+    assert_eq!(output.get("old_before"), output.get("old_after"), "{text}");
+    assert_eq!(output.get("value"), MAGIC as i64, "{text}");
+    assert_eq!(output.get("full"), 0, "{text}");
+    assert!(output.get("age_after_retry") >= 1, "{text}");
+
+    let output = super::observe(super::run_configured(probe, 1, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("full"), 1, "{text}");
+    assert_eq!(output.get("value"), MAGIC as i64, "{text}");
+}
 
 #[test]
 fn young_flip_starts_before_exhaustion_when_prediction_is_due() {

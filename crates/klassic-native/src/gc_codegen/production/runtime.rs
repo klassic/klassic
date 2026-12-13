@@ -590,9 +590,12 @@ pub(super) struct Runtime {
     pub(super) identity_high: u64,
     pub(super) identity_next: u64,
     pub(super) identity_end: u64,
-    /// The next collection must be a full one (a large allocation did not
-    /// fit Old), and whether that allocation already forced one.
+    /// The next collection must be Full because a large allocation did
+    /// not fit Old.
     pub(super) force_full: u64,
+    /// Retry an exhausted Young allocation with all survivors tenured.
+    pub(super) tenure_young: u64,
+    /// The pending large allocation's collection retry stage.
     pub(super) large_retry: u64,
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.

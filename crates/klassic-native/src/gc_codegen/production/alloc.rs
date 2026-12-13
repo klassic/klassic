@@ -320,10 +320,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, attempt);
-    // Survivors still fill Young: one full collection makes both
-    // generations destinations before the honest out-of-memory error.
-    a.mov_imm64(R::V0, super::collect::FULL_FOR_YOUNG_RETRY);
-    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
+    // Survivors still fill Young. Retry with all survivors promoted when
+    // Old can reserve room for them.
+    super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
     a.call_label(l.collect);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));

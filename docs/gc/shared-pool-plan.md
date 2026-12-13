@@ -19,6 +19,8 @@ the collector can evacuate a prepared Old set before flipping Young.
 Remembered-set stamp wrap uses the ordinary set rotation in both phases.
 Sparse relocation can also move a page whose inbound row is saturated
 by walking existing Old holders in bounded scan quanta.
+An exhausted Young allocation can retry by tenuring its survivors
+without moving Old when the promotion reservation fits.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why
