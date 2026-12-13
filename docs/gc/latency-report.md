@@ -158,6 +158,15 @@ The Windows x86-64 release compiler also passed all three cells.
 | 256 MiB | 17 | 10,383 | 0.300 | 2.300 | 10.200 | 181.100 | 0 | 0 | 76 |
 | 2 GiB | 65 | 10,075 | 0.100 | 6.700 | 13.800 | 52.300 | 0 | 0 | 0 |
 
+The macOS arm64 release compiler passed all three cells. The largest
+recorded stop in the 32 MiB cell was 4.55 ms, with p99.9 below 1 ms.
+
+| Hard limit | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Allocation stalls | Max stall (us) | Young flips during Old marking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 MiB | 11 | 10,608 | 3.125 | 18.083 | 156.625 | 4,549.583 | 26 | 67.708 | 15 |
+| 256 MiB | 9 | 11,988 | 0.042 | 9.083 | 28.458 | 392.750 | 0 | 0 | 507 |
+| 2 GiB | 107 | 10,084 | 1.125 | 9.458 | 29.792 | 57.000 | 0 | 0 | 0 |
+
 ## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
 
 The sweep's one-mutator source was built with `--gc=generational` and
