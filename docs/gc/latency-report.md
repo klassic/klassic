@@ -60,6 +60,9 @@ In the [follow-up run with finish deferral](https://github.com/klassic/klassic/a
 Linux passed all three cells again. With 1, 2, and 8 mutators it
 recorded 10,297, 10,200, and 10,323 stops, with stopped p99.9 of
 19.439, 18.859, and 19.229 us, respectively.
+Windows also passed, with 10,041, 10,247, and 10,318 stops and stopped
+p99.9 of 15.300, 27.700, and 27.700 us. The largest per-mutator park
+p99.9 for 2 and 8 mutators was 4,328.700 and 2,029.800 us.
 
 The macOS follow-up still overflowed in control trial 11. Its summary
 reported 10,146,638 global stops, 343 timed allocator or GC pauses,
