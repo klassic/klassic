@@ -31,8 +31,13 @@ commits are pending integration into `main`.
   using `--gc=generational --gc-log --gc-verify`. In 64 executions per
   revision with up to 12 processes in parallel, both `9edcb3ad` and
   `0d2d3cee` failed once with the same invariant diagnostic before program
-  output. The failure predates the prototype. The exact invariant and
-  cause still need diagnosis.
+  output. The failure predates the prototype. An instrumented copy of
+  the baseline ELF identified two checks in 128 further executions:
+  `roots::verify_reference` rejected a target missing from the exit
+  object's start inventory, and `fields::field_offset` rejected a
+  reference's remap color or reserved bits during a slow field load.
+  These are two observed failure sites. Their relationship and the
+  corrupting operation remain unknown.
 
 Use the [latest branch CI run at handoff][ci-tip] to verify the exact revision.
 [The root-filter revision passed hosted CI][ci-root-filter]. Use the native
