@@ -215,7 +215,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     }
     let no_span = a.create_text_label();
     a.mov_reg_reg(R::V1, off);
-    a.sub_reg_imm32(R::V1, g.young_end as i32 + HEADER);
+    a.sub_reg_imm32(R::V1, super::HEAP_PAGE_BYTES as i32 + HEADER);
     a.mov_reg_reg(R::V9, R::V1);
     a.and_reg_imm32(R::V9, super::HEAP_PAGE_BYTES as i32 - 1);
     a.add_reg_reg(R::V9, R::V8);
@@ -238,7 +238,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(
 /// Map an Old payload offset to its header page's mark accounting word.
 pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, addr: R, off: R) {
     a.mov_reg_reg(addr, off);
-    a.sub_reg_imm32(addr, g.young_end as i32 + HEADER);
+    a.sub_reg_imm32(addr, super::HEAP_PAGE_BYTES as i32 + HEADER);
     a.shr_reg_imm8(addr, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(addr, 3);
     a.add_reg_reg(addr, R::V3);

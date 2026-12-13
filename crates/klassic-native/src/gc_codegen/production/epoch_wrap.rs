@@ -346,16 +346,9 @@ pub(super) fn prepare_mark_tag<E: PortableAsm>(
     a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, busy);
     super::mark_help::if_inflight(a, busy);
-    debug_assert_eq!(
-        g.layout.old_mark_span_ends,
-        g.layout.old_mark_pages + g.old_pages * 8
-    );
     lea_rt(a, R::V1, g.layout.old_mark_pages as usize);
-    lea_rt(
-        a,
-        R::V2,
-        (g.layout.old_mark_pages + 2 * g.old_pages * 8) as usize,
-    );
+    // The discard stamps immediately follow the two contiguous mark arrays.
+    lea_rt(a, R::V2, g.layout.old_discards as usize);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(each);
     a.store_ptr_disp32(R::V1, 0, R::V0);

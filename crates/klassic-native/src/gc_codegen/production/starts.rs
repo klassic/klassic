@@ -75,7 +75,7 @@ pub(super) fn stamp_old_header_pages<E: PortableAsm>(
     stamp: R,
 ) {
     a.mov_reg_reg(R::V6, header);
-    a.sub_reg_imm32(R::V6, g.young_end as i32);
+    a.sub_reg_imm32(R::V6, crate::gc_abi::HEAP_PAGE_BYTES as i32);
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_imm32(R::V7, super::copy::HEADER - 1);
     for page in [R::V6, R::V7] {

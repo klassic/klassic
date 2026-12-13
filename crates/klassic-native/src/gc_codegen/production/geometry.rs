@@ -128,7 +128,9 @@ pub(super) struct Layout {
     pub(super) mbits: u64,
     pub(super) mstack: u64,
     pub(super) ystack: u64,
+    /// Old accounting and reuse metadata, indexed by heap page.
     pub(super) old_mark_pages: u64,
+    /// Tagged exclusive span ends measured from the end of the guard page.
     pub(super) old_mark_span_ends: u64,
     pub(super) old_discards: u64,
     pub(super) old_headers: u64,
@@ -374,13 +376,13 @@ fn layout(g: &HeapGeometry) -> Layout {
     let mbits = round_up(rbits + g.rbits_words * 8, 64);
     let mstack = round_up(mbits + g.mark_words * 8, 64);
     let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
-    let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
-    let old_mark_span_ends = old_mark_pages + g.old_pages * 8;
-    let old_discards = old_mark_span_ends + g.old_pages * 8;
-    let old_headers = old_discards + g.old_pages * 8;
-    let old_large_extents = old_headers + g.old_pages * 8;
     let heap_pages = g.pages + g.old_pages;
-    let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
+    let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
+    let old_mark_span_ends = old_mark_pages + heap_pages * 8;
+    let old_discards = old_mark_span_ends + heap_pages * 8;
+    let old_headers = old_discards + heap_pages * 8;
+    let old_large_extents = old_headers + heap_pages * 8;
+    let old_inbound_rows = round_up(old_large_extents + heap_pages * 16, 64);
     let old_inbound_epochs = old_inbound_rows + heap_pages * old_inbound::ROW_BYTES;
     let reloc_index = old_inbound_epochs + heap_pages * 8;
     let pin_counts = reloc_index + heap_pages * 8;

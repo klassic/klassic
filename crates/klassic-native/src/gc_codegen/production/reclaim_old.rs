@@ -144,7 +144,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     }
 
     a.mov_reg_reg(R::V9, R::V8);
-    a.sub_reg_imm32(R::V9, g.young_end as i32);
+    a.sub_reg_imm32(R::V9, HEAP_PAGE_BYTES as i32);
     a.shr_reg_imm8(R::V9, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V9, 3);
     a.add_reg_reg(R::V9, R::V3);
@@ -169,7 +169,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
-    a.add_reg_imm32(R::V0, g.young_end as i32);
+    a.add_reg_imm32(R::V0, HEAP_PAGE_BYTES as i32);
     a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
     a.jmp_label(next);
 

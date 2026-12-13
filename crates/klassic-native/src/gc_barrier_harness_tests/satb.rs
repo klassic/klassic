@@ -1120,7 +1120,11 @@ fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     let output = run(probe, 0, false);
     let bytes = (PAYLOAD + size_of::<ObjectHeader>() as u64) as i64;
     assert_eq!(output.get("first_mark"), bytes);
-    assert_eq!(output.get("span_end"), bytes);
+    let g = crate::gc_codegen::production::HeapGeometry::default();
+    assert_eq!(
+        output.get("span_end"),
+        (g.young_end - HEAP_PAGE_BYTES) as i64 + bytes
+    );
     assert_eq!(output.get("before_revisit"), 0);
     assert_eq!(output.get("prior_epoch_span"), 0);
     assert_eq!(output.get("second_mark"), bytes);

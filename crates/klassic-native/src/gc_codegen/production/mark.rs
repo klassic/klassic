@@ -68,7 +68,8 @@ pub(super) fn emit_summary<E: PortableAsm>(
     super::load_runtime(a, runtime);
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
-    a.mov_imm64(R::V1, g.old_pages);
+    let heap_pages = g.pages + g.old_pages;
+    a.mov_imm64(R::V1, heap_pages);
     a.load_ptr_disp32(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
@@ -89,7 +90,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_reg(R::V8, R::V0);
     a.add_reg_imm32(R::V9, 1);
-    a.mov_imm64(R::V2, g.old_pages);
+    a.mov_imm64(R::V2, heap_pages);
     a.sub_reg_reg(R::V2, R::V1);
     let one_page = a.create_text_label();
     let end_ready = a.create_text_label();

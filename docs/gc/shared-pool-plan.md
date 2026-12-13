@@ -5,8 +5,9 @@ page-generation table from its fixed geometry. Weak-reference admission,
 SATB routing, marking, relocation scans, and barrier verification use
 the table to classify objects. Bitmap lookup and half reuse select the
 same epoch domain from page metadata. Relocation membership, pins,
-remembered-set movement epochs, and Old inbound rows and holder epochs
-are indexed by heap page across both generations. At Old allocation
+remembered-set movement epochs, Old inbound rows and holder epochs, and
+Old mark summaries and free-extent metadata are indexed by heap page
+across both generations. At Old allocation
 pressure, a prepared sparse set can be evacuated before a Full flip.
 Its adjacent retired pages form larger free extents outside the pause.
 Allocation still uses fixed Young semispaces and Old halves.

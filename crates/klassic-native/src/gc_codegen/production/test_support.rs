@@ -365,7 +365,7 @@ pub(crate) fn emit_old_mark_page_bytes<E: PortableAsm>(a: &mut E) {
     emit_old_mark_page_word(a, g, 0);
 }
 
-/// V0 = Old payload pointer -> exclusive Old-relative end of a live span.
+/// V0 = Old payload pointer -> exclusive end of a live span after the guard page.
 pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
@@ -386,6 +386,7 @@ pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
 pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
+    let page = g.pages as usize + page;
     a.load_ptr_disp32(R::V0, R::V3, d(g.layout.old_headers as usize + page * 8));
 }
 

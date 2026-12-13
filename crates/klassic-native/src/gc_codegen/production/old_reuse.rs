@@ -51,7 +51,7 @@ pub(super) fn directory_entry<E: PortableAsm>(
     entry: R,
 ) {
     a.mov_reg_reg(entry, page_offset);
-    a.sub_reg_imm32(entry, g.young_end as i32);
+    a.sub_reg_imm32(entry, HEAP_PAGE_BYTES as i32);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 4);
     a.add_reg_reg(entry, R::V3);
@@ -508,7 +508,7 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 fn forget_discarded_pages<E: PortableAsm>(a: &mut E, g: &HeapGeometry, start: R, bytes: R) {
     let page = a.create_text_label();
     a.mov_reg_reg(R::V7, start);
-    a.sub_reg_imm32(R::V7, g.young_end as i32);
+    a.sub_reg_imm32(R::V7, HEAP_PAGE_BYTES as i32);
     a.mov_reg_reg(R::V9, R::V7);
     a.add_reg_reg(R::V9, bytes);
     a.sub_reg_imm8(R::V9, 1);
