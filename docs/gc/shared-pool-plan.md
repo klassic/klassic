@@ -4,11 +4,12 @@ Status: step 1 started. The direct collector initializes a heap-wide
 page-generation table from its fixed geometry. Weak-reference admission,
 SATB routing, marking, relocation scans, and barrier verification use
 the table to classify objects. Bitmap lookup and half reuse select the
-same epoch domain from page metadata. Relocation membership is indexed
-by heap page across both generations. At Old allocation pressure, a
-prepared sparse set can be evacuated before a Full flip. Its adjacent
-retired pages form larger free extents outside the pause. Allocation
-still uses fixed Young semispaces and Old halves.
+same epoch domain from page metadata. Relocation membership, pins,
+remembered-set movement epochs, and Old inbound rows and holder epochs
+are indexed by heap page across both generations. At Old allocation
+pressure, a prepared sparse set can be evacuated before a Full flip.
+Its adjacent retired pages form larger free extents outside the pause.
+Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why
 
@@ -36,7 +37,7 @@ page by page (selected sparse pages), never by copying it whole.
 
 ## Target
 
-- One page pool of `hard_max` bytes. Each 2 MiB page is free, Young,
+- One page pool of `hard_max` bytes. Each heap page is free, Young,
   Old, or relocation reserve.
 - Young is a set of pages, not two fixed semispaces. A Young flip evacuates
   the current Young pages into pages taken from the pool. The pages it
@@ -67,8 +68,8 @@ these assumes a fixed address range:
   the half flip.
 - The mark arena (`collect::arena`) and the per-page forward cells, which
   are sized per Young semispace. They become per page.
-- `young_scan_top`, `remset_page_moved`, and the inbound rows are already per
-  page and keep their layout.
+- `remset_page_moved` and inbound rows already cover the heap.
+  `young_scan_top` is per page but currently covers only Young.
 
 ## Steps (each one is a separate change with its own tests)
 

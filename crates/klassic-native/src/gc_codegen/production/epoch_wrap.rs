@@ -92,7 +92,7 @@ pub(super) fn stress<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     lea_rt(
         a,
         R::V2,
-        (g.layout.old_inbound_epochs + g.old_pages * 8) as usize,
+        (g.layout.old_inbound_epochs + (g.pages + g.old_pages) * 8) as usize,
     );
     a.mov_imm64(R::V0, STRESS_INBOUND);
     a.bind_text_label(each);

@@ -33,18 +33,18 @@ const END: usize = offset_of!(Runtime, old_inbound_end);
 const SLOT: usize = offset_of!(Runtime, old_inbound_slot);
 pub(super) const INFLIGHT: usize = offset_of!(Runtime, old_helper_inflight);
 
-/// Map an Old heap offset to its inbound row address.
+/// Map a heap offset to its inbound row address, skipping the guard page.
 pub(super) fn row_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    page_address(a, g, reg, ROW_SHIFT, g.layout.old_inbound_rows);
+    page_address(a, reg, ROW_SHIFT, g.layout.old_inbound_rows);
 }
 
 fn epoch_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    page_address(a, g, reg, 3, g.layout.old_inbound_epochs);
+    page_address(a, reg, 3, g.layout.old_inbound_epochs);
 }
 
-fn page_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R, shift: u8, base: u64) {
-    a.sub_reg_imm32(reg, g.young_end as i32);
+fn page_address<E: PortableAsm>(a: &mut E, reg: R, shift: u8, base: u64) {
     a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(reg, 1);
     a.shl_reg_imm8(reg, shift);
     a.add_reg_reg(reg, R::V3);
     a.add_reg_imm32(reg, base as i32);

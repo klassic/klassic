@@ -133,6 +133,7 @@ pub(super) struct Layout {
     pub(super) old_discards: u64,
     pub(super) old_headers: u64,
     pub(super) old_large_extents: u64,
+    /// Inbound Old edges and holder incarnations indexed by heap page.
     pub(super) old_inbound_rows: u64,
     pub(super) old_inbound_epochs: u64,
     /// Per heap page: its relocation-set entry, or zero outside an open set.
@@ -378,11 +379,12 @@ fn layout(g: &HeapGeometry) -> Layout {
     let old_discards = old_mark_span_ends + g.old_pages * 8;
     let old_headers = old_discards + g.old_pages * 8;
     let old_large_extents = old_headers + g.old_pages * 8;
+    let heap_pages = g.pages + g.old_pages;
     let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
-    let old_inbound_epochs = old_inbound_rows + g.old_pages * old_inbound::ROW_BYTES;
-    let reloc_index = old_inbound_epochs + g.old_pages * 8;
-    let pin_counts = reloc_index + (g.pages + g.old_pages) * 8;
-    let object_starts = round_up(pin_counts + (g.pages + g.old_pages) * 8, 64);
+    let old_inbound_epochs = old_inbound_rows + heap_pages * old_inbound::ROW_BYTES;
+    let reloc_index = old_inbound_epochs + heap_pages * 8;
+    let pin_counts = reloc_index + heap_pages * 8;
+    let object_starts = round_up(pin_counts + heap_pages * 8, 64);
     let verify_starts = object_starts + g.object_start_words * 8;
     // The per-page arrays a larger heap no longer fits in the runtime block
     // follow the bitmaps (zero bytes at the default geometry).
