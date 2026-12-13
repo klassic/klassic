@@ -321,13 +321,23 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.call_label(l.flush_remembered);
     a.call_label(l.flush_satb);
     let finish = a.create_text_label();
+    let retry = a.create_text_label();
     let settled = a.create_text_label();
     a.bind_text_label(finish);
     super::worker::lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, settled);
+    if l.worker.is_some() {
+        // Exit-time logging also settles an open relocation. Its closing
+        // stop cannot finish while a helper or the Old boundary walk
+        // still uses from-space.
+        super::mark_help::if_inflight(a, retry);
+        super::page_help::if_inflight(a, retry);
+        super::old_boundary::step(a, l, super::QUANTUM_OBJECTS, retry);
+    }
     super::worker::finish_with_rendezvous(a, l);
+    a.bind_text_label(retry);
     super::worker::unlock(a, l);
     a.jmp_label(finish);
     a.bind_text_label(settled);
