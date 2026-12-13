@@ -340,34 +340,57 @@ pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
 /// an iterable filler at its front.
 /// V2 = requested footprint, V6 = header on success.
 pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
+    let scan = a.create_text_label();
+    let next = a.create_text_label();
     let miss = a.create_text_label();
     let exact = a.create_text_label();
+    let compact = a.create_text_label();
+    let consumed = a.create_text_label();
     let reused = a.create_text_label();
     a.load_ptr_disp32(R::V6, R::V3, d(FREE));
-    a.test_reg_reg(R::V6, R::V6);
+    a.load_ptr_disp32(R::V9, R::V3, d(EXTENT_COUNT));
+    a.shl_reg_imm8(R::V9, 3);
+    a.add_reg_reg(R::V9, R::V3);
+    // Scan the live suffix of the extent table in address order.
+    a.shl_reg_imm8(R::V6, 3);
+    a.mov_reg_reg(R::V8, R::V9);
+    a.sub_reg_reg(R::V8, R::V6);
+    a.bind_text_label(scan);
+    a.cmp_reg_reg(R::V8, R::V9);
     a.jcc_label(C::Equal, miss);
-    // First remaining extent.
-    a.load_ptr_disp32(R::V7, R::V3, d(EXTENT_COUNT));
-    a.sub_reg_reg(R::V7, R::V6);
-    a.shl_reg_imm8(R::V7, 3);
-    a.add_reg_reg(R::V7, R::V3);
-    a.load_ptr_disp32(R::V6, R::V7, d(EXTENTS));
+    a.load_ptr_disp32(R::V6, R::V8, d(EXTENTS));
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
     a.load_ptr_disp32(R::V0, R::V7, BYTES);
     a.add_reg_imm32(R::V0, HEADER);
     a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::Below, miss);
+    a.jcc_label(C::Below, next);
     a.jcc_label(C::Equal, exact);
     a.sub_reg_reg(R::V0, R::V2);
     a.cmp_reg_imm32(R::V0, HEADER + 16);
-    a.jcc_label(C::Below, miss);
+    a.jcc_label(C::Below, next);
     a.add_reg_reg(R::V6, R::V0);
     a.sub_reg_imm8(R::V0, HEADER as i8);
     a.store_ptr_disp32(R::V7, BYTES, R::V0);
     a.jmp_label(reused);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, 8);
+    a.jmp_label(scan);
+
     a.bind_text_label(exact);
+    // Move earlier entries one slot right so the live suffix stays ordered.
     a.load_ptr_disp32(R::V0, R::V3, d(FREE));
+    a.mov_reg_reg(R::V7, R::V0);
+    a.shl_reg_imm8(R::V7, 3);
+    a.sub_reg_reg(R::V9, R::V7);
+    a.bind_text_label(compact);
+    a.cmp_reg_reg(R::V8, R::V9);
+    a.jcc_label(C::Equal, consumed);
+    a.load_ptr_disp32(R::V7, R::V8, d(EXTENTS) - 8);
+    a.store_ptr_disp32(R::V8, d(EXTENTS), R::V7);
+    a.sub_reg_imm8(R::V8, 8);
+    a.jmp_label(compact);
+    a.bind_text_label(consumed);
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(FREE), R::V0);
     a.bind_text_label(reused);

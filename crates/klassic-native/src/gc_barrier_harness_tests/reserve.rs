@@ -23,6 +23,7 @@ const BALLAST: u32 = 5;
 const FIRST_SOURCE: u32 = 6;
 const FIRST_FILLER: u32 = 10;
 const LATE: u32 = 14;
+const SEPARATOR: u32 = 15;
 
 fn collect(h: &mut H) {
     emit_collection(h.g, &h.l);
@@ -41,6 +42,10 @@ fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
     h.root(HOLDER);
     for i in 0..SOURCES {
+        if i == 1 && allocate_at_pressure == 2 {
+            h.alloc(1, PAGE - HEADER, SEPARATOR);
+            h.root(SEPARATOR);
+        }
         h.alloc(2, SOURCE_BYTES, FIRST_SOURCE + i);
         h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
         h.root(FIRST_SOURCE + i);
@@ -52,11 +57,15 @@ fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
     for i in 0..SOURCES {
         h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
     }
-    for _ in 0..2 * SOURCES {
+    let separated = allocate_at_pressure == 2;
+    if separated {
+        h.store(Src::Root(HOLDER), SOURCES, Src::Root(SEPARATOR), true);
+    }
+    for _ in 0..2 * SOURCES + u32::from(separated) {
         h.pop_root();
     }
     // Holder (two pages) and three source pages precede the ballast.
-    let used = (2 + u64::from(SOURCES)) * PAGE;
+    let used = (2 + u64::from(SOURCES) + u64::from(separated)) * PAGE;
     h.alloc(1, geometry.old_capacity() - used - HEADER - SLACK, BALLAST);
     h.root(BALLAST);
     h.report("ballast", |h| h.value(Src::Root(BALLAST)));
@@ -110,6 +119,18 @@ fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
 fn old_allocation_can_reuse_a_sparse_relocation_run_without_a_full_flip() {
     for discard in [false, true] {
         let output = super::observe(super::run_configured(probe, 1, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("full_after_large"), 0, "{text}");
+        assert_eq!(output.get("cleared_payload"), 0, "{text}");
+        assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
+fn old_allocation_skips_a_sparse_run_that_is_too_small() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 2, false, true, discard));
         let text = output.text();
         assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
         assert_eq!(output.get("full_after_large"), 0, "{text}");
