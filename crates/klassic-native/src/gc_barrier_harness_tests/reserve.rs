@@ -38,7 +38,7 @@ fn collect(h: &mut H) {
 /// and reclaim the dropped ballast before it can fit.
 fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     let geometry = HeapGeometry::default();
-    let separated = mode >= 2;
+    let separated = matches!(mode, 2 | 3);
     let mut h = H::begin(g);
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
     h.root(HOLDER);
@@ -74,7 +74,7 @@ fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
     h.report_counter("phases_before", Counter::ReservePhases);
-    if mode != 0 {
+    if (1..=3).contains(&mode) {
         let payload = if mode == 3 { 2 * PAGE - HEADER } else { PAGE };
         h.alloc(1, payload, LATE);
         h.root(LATE);
@@ -101,6 +101,21 @@ fn probe(g: &mut NativeCodeGenerator, mode: u64) {
             h.load_barriered(Src::Root(HOLDER), i);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
+    }
+    if mode == 4 {
+        // Old already extends into the reserve. The next Young flip
+        // needs the evacuated run to meet its promotion bound.
+        h.alloc(2, 16, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        for _ in 0..5 {
+            collect(&mut h);
+        }
+        h.report_counter("window_averted", Counter::OldWindowAverted);
+        h.report_counter("window_promoted", Counter::OldWindowPromoted);
+        h.report_counter("full_after_promotion", Counter::FullCollections);
+        h.report("promoted_value", |h| h.load(Src::Root(LATE), 1));
+        return;
     }
     // Four pages exceed even the merged extent. The pressure trace can
     // reclaim the ballast without moving the live Old objects again.
@@ -144,6 +159,17 @@ fn old_allocation_skips_a_sparse_run_that_is_too_small() {
             assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
         }
     }
+}
+
+#[test]
+fn young_promotion_reserves_a_run_evacuated_by_old_relocation() {
+    let output = super::observe(super::run_configured(probe, 4, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+    assert_eq!(output.get("full_after_promotion"), 0, "{text}");
+    assert!(output.get("window_averted") > 0, "{text}");
+    assert!(output.get("window_promoted") > 0, "{text}");
+    assert_eq!(output.get("promoted_value"), SCALAR as i64, "{text}");
 }
 
 #[test]

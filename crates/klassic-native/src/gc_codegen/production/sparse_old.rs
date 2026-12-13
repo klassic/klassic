@@ -32,7 +32,7 @@ pub(super) const RETIRED: usize = offset_of!(Runtime, old_sparse_retired);
 pub(super) const FREE: usize = offset_of!(Runtime, old_sparse_free);
 pub(super) const LEN: usize = offset_of!(Runtime, old_sparse_len);
 const PAGES: usize = offset_of!(Runtime, old_sparse_pages);
-const EXTENTS: usize = offset_of!(Runtime, old_sparse_extents);
+pub(super) const EXTENTS: usize = offset_of!(Runtime, old_sparse_extents);
 pub(super) const EXTENT_CAPACITY: usize = 2 * super::RELOC_PAGES;
 pub(super) const PAGES_MOVED: usize = offset_of!(Runtime, old_sparse_pages_moved);
 pub(super) const PAGES_MOVED_MAX: usize = offset_of!(Runtime, old_sparse_pages_moved_max);
@@ -396,8 +396,6 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     let next = a.create_text_label();
     let miss = a.create_text_label();
     let exact = a.create_text_label();
-    let compact = a.create_text_label();
-    let consumed = a.create_text_label();
     let reused = a.create_text_label();
     a.load_ptr_disp32(R::V9, R::V3, d(FREE));
     a.shl_reg_imm8(R::V9, 3);
@@ -426,6 +424,29 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.jmp_label(scan);
 
     a.bind_text_label(exact);
+    remove_at(a);
+    a.bind_text_label(reused);
+    reclaim::reset_old_candidate(a, true);
+    copy::bump(a, REUSES, R::V0);
+    a.jmp_label(found);
+    a.bind_text_label(miss);
+}
+
+/// Remove the extent at index V9. Preserves its header offset in V6.
+pub(super) fn remove_extent<E: PortableAsm>(a: &mut E) {
+    a.mov_reg_reg(R::V8, R::V9);
+    a.shl_reg_imm8(R::V8, 3);
+    a.add_reg_reg(R::V8, R::V3);
+    a.load_ptr_disp32(R::V9, R::V3, d(FREE));
+    a.shl_reg_imm8(R::V9, 3);
+    a.add_reg_reg(R::V9, R::V3);
+    remove_at(a);
+}
+
+/// V8 points to the slot, V9 past the end, both relative to EXTENTS.
+fn remove_at<E: PortableAsm>(a: &mut E) {
+    let compact = a.create_text_label();
+    let consumed = a.create_text_label();
     // Shift later entries left, preserving the search order.
     a.load_ptr_disp32(R::V0, R::V3, d(FREE));
     a.sub_reg_imm8(R::V9, 8);
@@ -439,9 +460,4 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.bind_text_label(consumed);
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(FREE), R::V0);
-    a.bind_text_label(reused);
-    reclaim::reset_old_candidate(a, true);
-    copy::bump(a, REUSES, R::V0);
-    a.jmp_label(found);
-    a.bind_text_label(miss);
 }

@@ -4,8 +4,9 @@
 //! The opening pause of a plain Young relocation takes the last extent of
 //! the pool that a dead run (or an earlier window) left and makes its whole
 //! footprint `[TOP, END)` a bump range. A Young flip whose promotions do
-//! not fit above the frontier picks the largest eligible extent in its
-//! collection decision and counts its room (`collect.rs`). Every copier reserves in it by CAS
+//! not fit above the frontier picks the largest eligible extent, including
+//! runs evacuated by sparse relocation, and counts its room (`collect.rs`).
+//! Every copier reserves in it by CAS
 //! before its Old buffer or the frontier, so a phase's promotions fill dead
 //! space below the frontier instead of growing Old; none does while a
 //! reclamation job walks Old pages. The page walk
@@ -22,7 +23,7 @@
 //! (that job, or the next, lists it from the directory).
 use super::{
     HeapGeometry, Labels, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_RC_STAGE, Runtime, copy,
-    d, lea_rt, mark, old_reuse,
+    d, lea_rt, mark, old_reuse, sparse_old,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -38,6 +39,8 @@ pub(super) const RETURNED: usize = offset_of!(Runtime, old_windows_returned);
 /// Young flips that the window's room kept from becoming full collections.
 pub(super) const AVERTED: usize = offset_of!(Runtime, old_window_full_averted);
 const MIN_FOOTPRINT: i32 = copy::HEADER + 16;
+// Indices beyond the ordinary pool name runs left by sparse relocation.
+const SPARSE_INDEX_BASE: i32 = old_reuse::CAPACITY as i32;
 
 fn store_zero<E: PortableAsm>(a: &mut E, offsets: &[usize]) {
     a.mov_imm64(R::V0, 0);
@@ -67,8 +70,6 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V8, R::V3, d(old_reuse::LEN));
-    a.test_reg_reg(R::V8, R::V8);
-    a.jcc_label(C::Equal, done);
     // Only runs and returned windows are eligible. Keep ordinary Young
     // flips on the last eligible run; at the capacity bound, look for the
     // largest one so a short run cannot force a Full flip.
@@ -111,14 +112,56 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
         a.mov_reg_reg(R::V11, R::V0);
         a.jmp_label(scan);
         a.bind_text_label(exhausted);
+        prefer_larger_sparse_run(a);
         a.mov_reg_reg(R::V9, R::V10);
         a.mov_reg_reg(R::V0, R::V11);
         a.pop_reg(R::V11);
         a.pop_reg(R::V10);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, done);
+        let ordinary = a.create_text_label();
+        let found = a.create_text_label();
+        a.cmp_reg_imm32(R::V9, SPARSE_INDEX_BASE);
+        a.jcc_label(C::Below, ordinary);
+        a.mov_reg_reg(R::V1, R::V9);
+        a.sub_reg_imm32(R::V1, SPARSE_INDEX_BASE);
+        a.shl_reg_imm8(R::V1, 3);
+        a.add_reg_reg(R::V1, R::V3);
+        a.load_ptr_disp32(R::V6, R::V1, d(sparse_old::EXTENTS));
+        a.jmp_label(found);
+        a.bind_text_label(ordinary);
         load_extent(a);
+        a.bind_text_label(found);
     }
+}
+
+/// V10/V11 hold the best pool index and payload size seen so far.
+fn prefer_larger_sparse_run<E: PortableAsm>(a: &mut E) {
+    let scan = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V9, R::V3, d(sparse_old::FREE));
+    a.bind_text_label(scan);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, done);
+    a.sub_reg_imm8(R::V9, 1);
+    a.mov_reg_reg(R::V7, R::V9);
+    a.shl_reg_imm8(R::V7, 3);
+    a.add_reg_reg(R::V7, R::V3);
+    a.load_ptr_disp32(R::V6, R::V7, d(sparse_old::EXTENTS));
+    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V6);
+    a.load_ptr_disp32(
+        R::V0,
+        R::V7,
+        d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
+    );
+    a.cmp_reg_reg(R::V11, R::V0);
+    a.jcc_label(C::AboveOrEqual, scan);
+    a.mov_reg_reg(R::V11, R::V0);
+    a.mov_reg_reg(R::V10, R::V9);
+    a.add_reg_imm32(R::V10, SPARSE_INDEX_BASE);
+    a.jmp_label(scan);
+    a.bind_text_label(done);
 }
 
 /// V9 = pool index; load its header offset into V6 using V1.
@@ -178,7 +221,20 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_che
     store_zero(a, &[BASE, TOP, END, SCAN]);
     find(a, g, full_checked, done);
     a.push_reg(R::V6);
-    old_reuse::remove_extent(a);
+    if full_checked {
+        let ordinary = a.create_text_label();
+        let removed = a.create_text_label();
+        a.cmp_reg_imm32(R::V9, SPARSE_INDEX_BASE);
+        a.jcc_label(C::Below, ordinary);
+        a.sub_reg_imm32(R::V9, SPARSE_INDEX_BASE);
+        sparse_old::remove_extent(a);
+        a.jmp_label(removed);
+        a.bind_text_label(ordinary);
+        old_reuse::remove_extent(a);
+        a.bind_text_label(removed);
+    } else {
+        old_reuse::remove_extent(a);
+    }
     a.pop_reg(R::V6);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);

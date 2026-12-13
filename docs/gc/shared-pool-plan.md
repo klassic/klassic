@@ -12,6 +12,8 @@ pressure, an Old trace can prepare reusable extents and a sparse set
 can be evacuated before a Full flip.
 Adjacent retired pages form larger free extents outside the pause,
 including pages retired in different sparse relocation phases.
+The Young promotion bound can reserve those runs when the Old bump
+frontier is short on space.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why
