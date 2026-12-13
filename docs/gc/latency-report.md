@@ -167,6 +167,30 @@ recorded stop in the 32 MiB cell was 4.55 ms, with p99.9 below 1 ms.
 | 256 MiB | 9 | 11,988 | 0.042 | 9.083 | 28.458 | 392.750 | 0 | 0 | 507 |
 | 2 GiB | 107 | 10,084 | 1.125 | 9.458 | 29.792 | 57.000 | 0 | 0 | 0 |
 
+## Hosted live-tree and stack sweep, 2026-12-13 JST
+
+The [three-platform sweep](https://github.com/klassic/klassic/actions/runs/49046023377)
+kept the 192 MiB hard limit, 16 MiB soft limit and one mutator. The
+control retained 511 tree nodes through 100 recursive frames. The live
+cell retained 262,143 nodes, and the stack cell used 5,000 frames.
+Every cell passed the output and trace checks.
+
+| Runner | Cell | Stops | Stopped p99.9 (us) | Stopped max (us) |
+| --- | --- | ---: | ---: | ---: |
+| Linux x86-64 | Control | 10,296 | 16.357 | 27.377 |
+| Linux x86-64 | Live tree | 11,147 | 7.313 | 16.958 |
+| Linux x86-64 | Deep stack | 10,023 | 17.130 | 34.651 |
+| Windows x86-64 | Control | 10,166 | 16.700 | 23.000 |
+| Windows x86-64 | Live tree | 12,620 | 6.100 | 31.000 |
+| Windows x86-64 | Deep stack | 12,167 | 8.900 | 28.500 |
+| macOS arm64 | Control | 10,192 | 22.583 | 111.292 |
+| macOS arm64 | Live tree | 55,550 | 3.125 | 436.666 |
+| macOS arm64 | Deep stack | 10,791 | 17.125 | 31,411.459 |
+
+The macOS deep-stack maximum exceeded 31 ms despite a p99.9 of
+17.125 us. Hosted runs do not establish the cause of the outlier or
+prove that maximum stop time is independent of stack depth.
+
 ## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
 
 The sweep's one-mutator source was built with `--gc=generational` and

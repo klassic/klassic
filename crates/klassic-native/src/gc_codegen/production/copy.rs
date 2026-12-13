@@ -310,8 +310,9 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, promote);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, promote);
     a.jmp_label(copy_young);
     a.bind_text_label(young_only);
     let age = a.create_text_label();
@@ -321,8 +322,9 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, promote);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, promote);
     a.bind_text_label(age);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
@@ -432,8 +434,9 @@ fn unmarked_check<E: PortableAsm>(a: &mut E, g: &HeapGeometry, counter: usize) {
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, d(g.young_end as usize));
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, young);
     a.load_ptr_disp32(R::V1, R::V3, d(super::lane::OLD.valid));
     a.jmp_label(gated);
     a.bind_text_label(young);
