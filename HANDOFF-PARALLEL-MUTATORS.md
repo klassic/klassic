@@ -38,12 +38,20 @@ commits are pending integration into `main`.
   reference's remap color or reserved bits during a slow field load.
   These are two observed failure sites. Their relationship and the
   corrupting operation remain unknown.
+  Register captures from 144 further executions confirmed two failures
+  at the exit verifier. The holder header and target payload offsets
+  were `0x05acdb00 -> 0x052da420` and `0x051605a0 -> 0x04738b30`.
+  All four offsets are in the first Old half. Check same-half extent
+  reuse and whether the verifier walked dead holders left resident.
 
-Use the [latest branch CI run at handoff][ci-tip] to verify the exact revision.
+The [prototype CI run][ci-prototype] passed Linux, Windows, and macOS.
+Canonical acceptance and performance jobs were skipped. The [base branch
+CI run][ci-tip] identifies the exact pre-prototype revision.
 [The root-filter revision passed hosted CI][ci-root-filter]. Use the native
 acceptance and barrier commands below when changing page ownership.
 Keep the default-target and performance gates in the capability contract.
 
+[ci-prototype]: https://github.com/klassic/klassic/actions/runs/49089655818
 [ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
 [ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
 
