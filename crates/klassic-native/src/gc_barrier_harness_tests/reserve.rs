@@ -74,6 +74,18 @@ fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
     h.report_counter("phases_before", Counter::ReservePhases);
+    if mode == 5 {
+        h.alloc(2, 2 * SLACK, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        h.g.call_label(h.l.close_tlab);
+        collect(&mut h);
+        h.report_counter("old_only", Counter::OldOnlyCollections);
+        h.report_counter("window_averted", Counter::OldWindowAverted);
+        h.report_counter("full_after_promotion", Counter::FullCollections);
+        h.report("young_value", |h| h.load(Src::Root(LATE), 1));
+        return;
+    }
     if (1..=3).contains(&mode) {
         let payload = if mode == 3 { 2 * PAGE - HEADER } else { PAGE };
         h.alloc(1, payload, LATE);
@@ -171,6 +183,18 @@ fn young_promotion_reserves_a_run_evacuated_by_old_relocation() {
         assert!(output.get("window_averted") > 0, "{text}");
         assert!(output.get("window_promoted") > 0, "{text}");
         assert_eq!(output.get("promoted_value"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
+fn young_promotion_exhaustion_can_evacuate_old_first() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 5, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("old_only"), 1, "{text}");
+        assert_eq!(output.get("window_averted"), 1, "{text}");
+        assert_eq!(output.get("full_after_promotion"), 0, "{text}");
+        assert_eq!(output.get("young_value"), SCALAR as i64, "{text}");
     }
 }
 

@@ -69,6 +69,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     };
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
+    if !stress && l.worker.is_some() {
+        evacuate_old_for_promotion(a, l, retry);
+    }
     super::pins::wait_before_flip(a, l, retry);
     if l.mutators.is_some() && l.worker.is_some() {
         a.load_ptr_disp32(R::V0, R::V3, d(super::pins::YOUNG_SCOPES));
@@ -478,6 +481,54 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.call_label(l.trim_old_tail);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, retry);
+    a.bind_text_label(done);
+}
+
+/// A finished Old mark may have selected pages whose cleared space can
+/// satisfy the next Young promotion reservation. If even the closed
+/// Young pages exhaust bump room, try that Old move before flipping Young.
+fn evacuate_old_for_promotion<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    retry: E::TextLabel,
+) {
+    let g = &l.geo;
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    for flag in [super::RT_FORCE_FULL, super::RT_MARK_ACTIVE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V2, R::V0);
+    for field in [
+        super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
+        super::RT_YOUNG_WORKER_CLOSED_BYTES,
+        super::copy::HELPER_CLOSED_BYTES,
+        super::copy::SCANNER_CLOSED_BYTES,
+    ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.add_reg_reg(R::V2, R::V0);
+    }
+    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.jcc_label(C::Below, done);
+    // A window already in the pool can avoid the extra relocation.
+    a.push_reg(R::V2);
+    super::old_window::room(a, l);
+    a.pop_reg(R::V2);
+    a.sub_reg_reg(R::V2, R::V0);
+    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.jcc_label(C::Below, done);
+    a.call_label(l.collect_old);
+    for flag in [super::RT_PHASE_OPEN, super::RT_RC_STAGE] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, retry);
+    }
     a.bind_text_label(done);
 }
 

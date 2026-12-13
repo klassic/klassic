@@ -222,6 +222,7 @@ pub(crate) fn emit_finish_with_mark_lease<E: PortableAsm>(
 /// The labels a harness program calls.
 pub(crate) struct HarnessLabels<T> {
     pub alloc: T,
+    pub close_tlab: T,
     pub field_store: T,
     pub field_load: T,
     pub flush_remembered: T,
@@ -259,6 +260,7 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
     let w = l.worker.as_ref().expect("the harness needs a worker build");
     HarnessLabels {
         alloc: l.alloc,
+        close_tlab: l.close_tlab,
         field_store: l.field_store,
         field_load: l.field_load,
         flush_remembered: l.flush_remembered,

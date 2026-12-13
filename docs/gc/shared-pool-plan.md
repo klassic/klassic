@@ -14,6 +14,8 @@ Adjacent retired pages form larger free extents outside the pause,
 including pages retired in different sparse relocation phases.
 The Young promotion bound can reserve those runs when the Old bump
 frontier is short on space, including with physical payload discard.
+If closed Young pages alone exceed the remaining promotion capacity,
+the collector can evacuate a prepared Old set before flipping Young.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why
