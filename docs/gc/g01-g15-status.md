@@ -332,6 +332,16 @@ checked the same output and shared tree checksum. The uploaded
 | macOS arm64 | 2 | 92 | 5 | 1 | 29 | 0 |
 | macOS arm64 | 8 | 92 | 5 | 1 | 55 | 0 |
 
+The [Windows and macOS CPU scaling jobs](https://github.com/klassic/klassic/actions/runs/49043954304)
+checked identical output with 320 million total iterations per trial and
+zero collections. User CPU time exceeded wall time with both 2 and 8
+mutators, demonstrating overlapping execution on each hosted runner.
+
+| Runner | 1 mutator wall/user (s) | 2 mutators wall/user (s) | 8 mutators wall/user (s) |
+| --- | ---: | ---: | ---: |
+| Windows x86-64 | 3.373 / 3.469 | 1.898 / 3.688 | 1.594 / 6.031 |
+| macOS arm64 | 16.967 / 16.937 | 8.002 / 15.885 | 3.224 / 15.712 |
+
 The same host passed 128 of 129 integration tests. The assist timing
 test exceeded its overrun allowance under parallel test load, with
 102 overruns in 4,887 assists. Run on its own, it passed with a
