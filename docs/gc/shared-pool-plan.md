@@ -29,6 +29,9 @@ of the candidate table. A phase can select up to 32 sparse pages.
 Young forwarding, weak processing, and remembered-slot repair identify
 source pages by their allocation epoch. The inline root filter builds
 its Young coverage from bound pages and selects it by epoch at the flip.
+Young allocation and scan cursors resolve through a table of physical
+page descriptors. Reclamation and scan frontiers use physical page
+metadata, including when slots are arranged out of address order.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

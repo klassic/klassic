@@ -5,8 +5,9 @@ use super::{H, Src, observe, run_configured, run_epoch_stressed};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_mark_epoch, emit_reassigned_mark_page_wrap,
-    emit_root_filter_byte, emit_young_source_membership,
+    Counter, emit_collection, emit_mark_epoch, emit_permute_young_slots,
+    emit_reassigned_mark_page_wrap, emit_root_filter_byte, emit_scan_budget,
+    emit_young_source_membership,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 use std::mem::size_of;
@@ -101,6 +102,55 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
     assert_eq!(output.get("closed_filter"), 0, "{text}");
     assert_eq!(output.get("reused_filter"), 0, "{text}");
     assert_eq!(output.get("reused_source"), 0, "{text}");
+}
+
+#[test]
+fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        emit_permute_young_slots(h.g);
+        h.alloc(1, PAGE - HEADER, 0);
+        h.set_scalar(Src::Raw(0), 0, MAGIC);
+        h.root(0);
+        h.alloc(2, 16, 1);
+        h.set_scalar(Src::Raw(1), 1, MAGIC + 2);
+        h.store(Src::Raw(1), 0, Src::Root(0), true);
+        h.root(1);
+        h.report("first", |h| h.value(Src::Root(0)));
+        h.report("second", |h| h.value(Src::Root(1)));
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        collect(&mut h);
+        h.alloc(1, PAGE - HEADER, 2);
+        h.report("rebound", |h| h.value(Src::Raw(2)));
+        h.report("cleared", |h| h.load(Src::Raw(2), 0));
+        h.report("first_value", |h| h.deref_field(Src::Root(1), 0, 0));
+        h.report("second_value", |h| h.load(Src::Root(1), 1));
+        h.report_counter("unmarked", Counter::Unmarked);
+    }
+
+    for discard in [false, true] {
+        let output = observe(run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        assert_eq!(
+            output.get("first") - output.get("second"),
+            (4 * PAGE) as i64,
+            "{text}"
+        );
+        assert!(
+            [output.get("first"), output.get("second")].contains(&output.get("rebound")),
+            "{text}"
+        );
+        assert_eq!(output.get("cleared"), 0, "{text}");
+        assert_eq!(output.get("first_value"), MAGIC as i64, "{text}");
+        assert_eq!(output.get("second_value"), (MAGIC + 2) as i64, "{text}");
+        assert_eq!(output.get("unmarked"), 0, "{text}");
+    }
 }
 
 /// The sparse-page layout of

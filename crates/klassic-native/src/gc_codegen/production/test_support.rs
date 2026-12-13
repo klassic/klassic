@@ -477,6 +477,20 @@ pub(crate) fn emit_young_source_membership<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
+/// Rearrange the first mutator slot and the first destination worker slot
+/// before either half binds pages.
+pub(crate) fn emit_permute_young_slots<E: PortableAsm>(a: &mut E) {
+    let g = HeapGeometry::default();
+    for (left, right) in [(0, 5), (g.pages - 1, g.pages - 6)] {
+        let left = (g.layout.young_slots + left * 8) as i32;
+        let right = (g.layout.young_slots + right * 8) as i32;
+        a.load_ptr_disp32(R::V0, R::V3, left);
+        a.load_ptr_disp32(R::V1, R::V3, right);
+        a.store_ptr_disp32(R::V3, left, R::V1);
+        a.store_ptr_disp32(R::V3, right, R::V0);
+    }
+}
+
 /// V0 is a raw address. Return the inline root filter byte for it.
 pub(crate) fn emit_root_filter_byte<E: PortableAsm>(a: &mut E) {
     a.shr_reg_imm8(R::V0, 16);

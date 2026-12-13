@@ -54,6 +54,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.mov_imm64(R::V9, 0);
     let fill = a.create_text_label();
     a.bind_text_label(fill);
+    a.mov_reg_reg(R::V0, R::V9);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.store_ptr_disp32(R::V0, g.layout.young_slots as i32, R::V8);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, heap_base)), R::V1);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, start)), R::V6);
     a.store_ptr_disp32(
@@ -95,7 +99,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.add_reg_imm32(R::V9, 1);
     a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::Below, fill);
-    store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
+    store_rt_addr(a, RT_YOUNG_SLOTS, g.layout.young_slots as usize);
     store_rt_addr(
         a,
         offset_of!(Runtime, page_metadata),

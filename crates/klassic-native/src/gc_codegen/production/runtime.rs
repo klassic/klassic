@@ -19,7 +19,7 @@ pub(super) struct Runtime {
     pub(super) hugetlb_bytes: u64,
     pub(super) discarded_payload_bytes: u64,
     pub(super) discarded_dead_old_bytes: u64,
-    pub(super) pages: u64,
+    pub(super) young_slots: u64,
     pub(super) next_page: u64,
     pub(super) segment: u64,
     pub(super) journal: u64,

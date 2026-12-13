@@ -375,9 +375,6 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.mov_imm64(R::V10, 0); // objects
     a.mov_imm64(R::V11, 0); // published
     let walk = a.create_text_label();
-    let locate = a.create_text_label();
-    a.bind_text_label(locate);
-    super::scan::page_ptr(a, R::V8, R::V9, R::V0);
     a.bind_text_label(pages);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
@@ -389,12 +386,12 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, walk);
     a.mov_reg_reg(R::V9, R::V0);
-    a.jmp_label(locate);
+    a.jmp_label(pages);
     a.bind_text_label(walk);
+    super::scan::page_ptr(a, R::V8, R::V9, R::V0);
     a.load_ptr_disp32(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
     a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.call_label(verify_range);
-    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(pages);
     a.bind_text_label(done);

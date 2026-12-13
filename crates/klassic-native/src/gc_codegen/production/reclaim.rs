@@ -406,9 +406,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     );
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V7, d(offset_of!(ForwardTable, used)), R::V0);
-    a.load_ptr_disp32(R::V7, R::V9, cursor);
-    a.shl_reg_imm8(R::V7, 3);
-    a.add_reg_reg(R::V7, R::V3);
+    super::scan::physical_page_word(a, R::V8, R::V7);
     let no_epoch = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V7, g.layout.young_page_epochs as i32);
     a.test_reg_reg(R::V0, R::V0);
@@ -451,7 +449,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         load_payload(a);
         a.jmp_label(have);
     } else {
-        defer_payload(a, g, cursor);
+        defer_payload(a, g);
         a.jmp_label(part_done);
     }
     a.bind_text_label(starts);
@@ -595,18 +593,16 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.ret();
 }
 
-/// V8 = page, V9 + `cursor` = its index. Leave its used payload to the
-/// next bind: `young_dirty[index] = max(young_dirty[index], used bytes)`.
+/// V8 = page. Leave its used payload to the next bind of the same
+/// physical page: retain the largest extent that still needs clearing.
 /// A page keeps a larger extent from an earlier job only if it was never
 /// bound since, which the maximum covers. Clobbers V0, V1, V2.
-fn defer_payload<E: PortableAsm>(a: &mut E, g: &HeapGeometry, cursor: i32) {
+fn defer_payload<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let kept = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.load_ptr_disp32(R::V0, R::V8, d(offset_of!(AllocationPage, start)));
     a.sub_reg_reg(R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V9, cursor);
-    a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
+    super::scan::physical_page_word(a, R::V8, R::V0);
     a.load_ptr_disp32(R::V2, R::V0, d(g.layout.young_dirty));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, kept);
@@ -614,7 +610,7 @@ fn defer_payload<E: PortableAsm>(a: &mut E, g: &HeapGeometry, cursor: i32) {
     a.bind_text_label(kept);
 }
 
-/// clean_young_page: V3 = runtime, V0 = Young page index, V6 = its page,
+/// clean_young_page: V3 = runtime, V6 = the physical page descriptor,
 /// which the caller has just claimed and is about to bind (so no other
 /// thread touches its payload). Zero what the last reclamation left
 /// (`defer_payload`). Clobbers V0, V1, V2, V7.
@@ -623,9 +619,7 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     let clean = a.create_text_label();
     let account = a.create_text_label();
     a.bind_text_label(l.clean_young_page);
-    a.mov_reg_reg(R::V2, R::V0);
-    a.shl_reg_imm8(R::V2, 3);
-    a.add_reg_reg(R::V2, R::V3);
+    super::scan::physical_page_word(a, R::V6, R::V2);
     a.mov_reg_reg(R::V7, R::V2);
     a.add_reg_imm32(R::V7, g.layout.young_page_epochs as i32);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));

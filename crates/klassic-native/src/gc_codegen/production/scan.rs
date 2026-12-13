@@ -15,8 +15,8 @@
 //! a reserved slot's descriptor and the result of any forwarding claim.
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
-    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
-    RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
+    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PROGRESS,
+    RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH, RT_YOUNG_SLOTS,
     copy::{DESCRIPTOR, HEADER, load_copy_low},
     d,
     fields::{field_offset, forward_field, young_field_offset},
@@ -33,15 +33,13 @@ const RESUME_HOLE: u8 = 4;
 const RESUME_WINDOW: u8 = 5;
 const RESUME_OLD_INBOUND: u8 = 6;
 
-/// `dst = pages + index * 112`.
+/// Resolve a Young allocation slot to its physical page descriptor.
 pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
     a.mov_reg_reg(dst, index);
-    a.shl_reg_imm8(dst, 7);
-    a.mov_reg_reg(scratch, index);
-    a.shl_reg_imm8(scratch, 4);
-    a.sub_reg_reg(dst, scratch);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_PAGES));
+    a.shl_reg_imm8(dst, 3);
+    a.load_ptr_disp32(scratch, R::V3, d(RT_YOUNG_SLOTS));
     a.add_reg_reg(dst, scratch);
+    a.load_ptr_disp32(dst, dst, 0);
 }
 
 /// The first table entry describes the page after the heap's guard page.
@@ -107,10 +105,13 @@ pub(super) fn branch_if_full_old_source<E: PortableAsm>(
     a.bind_text_label(outside);
 }
 
-/// Convert a page index into the address base for the scan table.
-pub(super) fn top_slot<E: PortableAsm>(a: &mut E, index: R) {
-    a.shl_reg_imm8(index, 3);
-    a.add_reg_reg(index, R::V3);
+/// Runtime-relative base for per-physical-page words. May overwrite page.
+pub(super) fn physical_page_word<E: PortableAsm>(a: &mut E, page: R, dst: R) {
+    a.load_ptr_disp32(dst, page, d(offset_of!(AllocationPage, start)));
+    a.shr_reg_imm8(dst, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(dst, 1);
+    a.shl_reg_imm8(dst, 3);
+    a.add_reg_reg(dst, R::V3);
 }
 
 /// Revisit the earlier bound pages too. A TLAB may have appended to any of
@@ -132,7 +133,7 @@ pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let new_page = a.create_text_label();
     let known = a.create_text_label();
     page_ptr(a, R::V8, R::V0, R::V1);
-    top_slot(a, R::V0);
+    physical_page_word(a, R::V8, R::V0);
     a.load_ptr_disp32(R::V1, R::V0, d(g.layout.young_scan_top));
     a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);
@@ -151,7 +152,8 @@ pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 
 fn store_frontier<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, cursor: usize) {
     a.load_ptr_disp32(R::V0, R::V3, d(page));
-    top_slot(a, R::V0);
+    page_ptr(a, R::V0, R::V0, R::V1);
+    physical_page_word(a, R::V0, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
     a.load_ptr_disp32(R::V2, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);

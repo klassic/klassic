@@ -112,6 +112,8 @@ pub(crate) struct HeapGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) pages: u64,
+    /// Young allocation slots point to the physical page descriptors.
+    pub(super) young_slots: u64,
     pub(super) page_generations: u64,
     /// Per heap page, the Young allocation epoch last bound to it.
     pub(super) young_page_epochs: u64,
@@ -323,6 +325,7 @@ const fn prev_power_of_two(value: u64) -> u64 {
 impl Layout {
     const EMPTY: Self = Self {
         pages: 0,
+        young_slots: 0,
         page_generations: 0,
         young_page_epochs: 0,
         starts: 0,
@@ -362,7 +365,8 @@ impl Layout {
 
 fn layout(g: &HeapGeometry) -> Layout {
     let pages = round_up(size_of::<Runtime>() as u64, 4096);
-    let starts = pages + g.pages * size_of::<AllocationPage>() as u64;
+    let young_slots = pages + g.pages * size_of::<AllocationPage>() as u64;
+    let starts = young_slots + g.pages * 8;
     let tables = starts + g.pages * STARTS_WORDS * 8;
     let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
     let marks = cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64;
@@ -433,6 +437,7 @@ fn layout(g: &HeapGeometry) -> Layout {
     let total = cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES;
     Layout {
         pages,
+        young_slots,
         page_generations,
         young_page_epochs,
         starts,

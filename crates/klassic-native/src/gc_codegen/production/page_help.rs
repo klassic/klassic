@@ -246,7 +246,8 @@ fn emit_claimer<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(s.cursor), R::V1);
     a.store_ptr_disp32(R::V3, d(s.end), R::V2);
     a.mov_reg_reg(R::V0, R::V9);
-    super::scan::top_slot(a, R::V0);
+    super::scan::page_ptr(a, R::V0, R::V0, R::V1);
+    super::scan::physical_page_word(a, R::V0, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);
     a.store_ptr_disp32(R::V0, d(g.layout.young_scan_top), R::V1);

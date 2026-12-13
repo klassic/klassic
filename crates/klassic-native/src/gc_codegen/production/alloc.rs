@@ -330,14 +330,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, l.oom);
     a.jmp_label(attempt);
     a.bind_text_label(have_page);
-    // page = pages + index * 112 (= index*128 - index*16).
-    a.mov_reg_reg(R::V6, R::V0);
-    a.shl_reg_imm8(R::V6, 7);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shl_reg_imm8(R::V1, 4);
-    a.sub_reg_reg(R::V6, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAGES));
-    a.add_reg_reg(R::V6, R::V1);
+    super::scan::page_ptr(a, R::V6, R::V0, R::V1);
     // The claim made the page ours: zero the payload its last reclamation
     // left (`reclaim::emit_clean_young_page`) before any object lands.
     a.push_reg(R::V0);
