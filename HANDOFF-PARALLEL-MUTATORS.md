@@ -25,8 +25,14 @@ commits are pending integration into `main`.
   referents by allocation epoch. Delayed uncommit still uses fixed banks.
   All 125 Linux barrier tests passed. In the 129-test GC integration
   suite, `dead_old_runs_take_promotions_that_would_have_forced_full_collections`
-  hit a runtime invariant once under parallel load and then passed on its
-  own. Reproduce against both revisions before integrating the prototype.
+  hit a runtime invariant once under parallel load. The prototype passed
+  all 129 tests on a rerun with 12 test threads. Separately, build
+  `tests/gc_generational/old_run_promotions.kl.in` with normal `klassic build`
+  using `--gc=generational --gc-log --gc-verify`. In 64 executions per
+  revision with up to 12 processes in parallel, both `9edcb3ad` and
+  `0d2d3cee` failed once with the same invariant diagnostic before program
+  output. The failure predates the prototype. The exact invariant and
+  cause still need diagnosis.
 
 Use the [latest branch CI run at handoff][ci-tip] to verify the exact revision.
 [The root-filter revision passed hosted CI][ci-root-filter]. Use the native
