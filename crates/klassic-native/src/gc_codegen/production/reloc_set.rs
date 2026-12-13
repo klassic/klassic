@@ -1,33 +1,17 @@
 //! Multi-page Old relocation set (completion plan step 3.3).
 //!
-//! The Old page walk after a validated mark (`reclaim_old.rs`) keeps up to
-//! `RELOC_PAGES` recyclable pages in a candidate table ordered by live
-//! bytes, the lowest first; equal pages keep address order. A page joins
-//! only if its own inbound row (`old_inbound.rs`) is not saturated; a
-//! saturated page is treated like any other unrecyclable one. When
-//! the walk ends the table keeps the lowest prefix that fits a byte budget
-//! derived from the Old half, and each entry's mark bitmap page is saved
-//! into its own slice of `old_candidate_starts`. A walk that finds no
-//! recyclable page keeps its sparsest other page as the only, unopenable
-//! entry for the exit log.
+//! The Old page walk keeps up to `RELOC_PAGES` recyclable candidates,
+//! ordered by live bytes, preferring pages with indexed inbound rows.
+//! When the walk ends, its lowest-live prefix must fit a budget derived
+//! from the Old half. Saved live starts use a heap-wide bitmap independent
+//! of the candidate order. If no page is recyclable, the walk records its
+//! sparsest diagnostic entry without making it eligible for relocation.
 //!
-//! The opening rendezvous (`sparse_old::open`) copies the table into the
-//! relocation set (`old_reloc_pages`, by candidate index). It excludes a
-//! page whose row saturated since the walk, then the highest-live pages
-//! until every live byte of the set fits the Old half beside what Old
-//! already holds (and the Young survivors of a combined flip), so each
-//! evacuation copy fits. Then it records each page's entry
-//! `(index << HEAP_PAGE_SHIFT) | 1` in the heap-wide table
-//! `layout.reloc_index`. That table is the only membership test while
-//! the set is open: an address is moving iff its page's entry is non-zero.
-//! The entries are written only in the opening and closing rendezvous, with
-//! every mutator parked and the worker holding no lease, and are zero
-//! whenever no sparse move is open, so they need no further ordering.
-//!
-//! A set offset `index * PAGE + offset in page` addresses the saved starts
-//! of all entries as one bitmap (`sparse_old::require_source`), and maps
-//! back to the heap through `old_reloc_pages` (`remset_remap.rs`). Every
-//! loop here is bounded by `RELOC_PAGES` entries; none walks the heap.
+//! The opening rendezvous excludes pinned pages and drops the highest-live
+//! pages until copies and retired extents fit. It records membership in
+//! `layout.reloc_members`; saturated rows use a bounded holder scan.
+//! Membership is written while mutators are parked and is cleared at
+//! retirement once no copier still needs the set.
 use super::{
     HeapGeometry, RELOC_PAGES, Runtime, STARTS_WORDS, d, mark_bits, old_inbound,
     reclaim::MAX_CANDIDATE_BYTES, store_rt_imm,
@@ -40,12 +24,9 @@ use std::mem::offset_of;
 pub(super) const PAGES: usize = offset_of!(Runtime, old_candidate_pages);
 pub(super) const LIVE: usize = offset_of!(Runtime, old_candidate_live);
 pub(super) const COUNT: usize = offset_of!(Runtime, old_candidate_count);
-pub(super) const STARTS: usize = offset_of!(Runtime, old_candidate_starts);
 /// The open set by candidate index; zero marks an excluded entry.
 pub(super) const SET: usize = offset_of!(Runtime, old_reloc_pages);
 pub(super) const SET_COUNT: usize = offset_of!(Runtime, old_reloc_count);
-const STARTS_SHIFT: u8 = (STARTS_WORDS * 8).trailing_zeros() as u8;
-const _: () = assert!(STARTS_WORDS * 8 == 1 << STARTS_SHIFT);
 
 /// The live bytes one relocation set may hold: a thirty-second of an Old
 /// half, and never less than one candidate page's limit.
@@ -75,10 +56,10 @@ fn index_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
     a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(reg, 3);
     a.add_reg_reg(reg, R::V3);
-    a.add_reg_imm32(reg, g.layout.reloc_index as i32);
+    a.add_reg_imm32(reg, g.layout.reloc_members as i32);
 }
 
-/// Fall through with `entry` = the set entry of the page holding heap
+/// Fall through with `entry` nonzero for the page holding heap
 /// offset `off` (preserved), or branch to `outside` when that page is not
 /// moving. Clobbers only `entry`.
 pub(super) fn member<E: PortableAsm>(
@@ -95,28 +76,9 @@ pub(super) fn member<E: PortableAsm>(
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 3);
     a.add_reg_reg(entry, R::V3);
-    a.load_ptr_disp32(entry, entry, g.layout.reloc_index as i32);
+    a.load_ptr_disp32(entry, entry, g.layout.reloc_members as i32);
     a.test_reg_reg(entry, entry);
     a.jcc_label(C::Equal, outside);
-}
-
-/// Heap offset in V1 -> its set offset in V6, or branch to `outside`.
-/// Preserves every other register except V7.
-pub(super) fn source_offset<E: PortableAsm>(a: &mut E, g: &HeapGeometry, outside: E::TextLabel) {
-    member(a, g, R::V1, R::V7, outside);
-    a.mov_reg_reg(R::V6, R::V1);
-    a.and_reg_imm32(R::V6, (HEAP_PAGE_BYTES - 1) as i32);
-    a.add_reg_reg(R::V6, R::V7);
-    a.sub_reg_imm8(R::V6, 1);
-}
-
-/// Set offset in `rel` -> heap offset, in place. Clobbers `scratch`.
-pub(super) fn heap_offset<E: PortableAsm>(a: &mut E, rel: R, scratch: R) {
-    a.mov_reg_reg(scratch, rel);
-    a.shr_reg_imm8(scratch, HEAP_PAGE_SHIFT);
-    load_entry(a, scratch, scratch, SET);
-    a.and_reg_imm32(rel, (HEAP_PAGE_BYTES - 1) as i32);
-    a.add_reg_reg(rel, scratch);
 }
 
 /// Emit `body` for each page of the open set with V8 = the page's heap
@@ -262,10 +224,10 @@ pub(super) fn save<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     load_entry(a, R::V0, R::V10, PAGES);
-    a.mov_reg_reg(R::V8, R::V10);
-    a.shl_reg_imm8(R::V8, STARTS_SHIFT);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.shr_reg_imm8(R::V8, 7);
     a.add_reg_reg(R::V8, R::V3);
-    a.add_reg_imm32(R::V8, d(STARTS));
+    a.add_reg_imm32(R::V8, g.layout.reloc_starts as i32);
     mark_bits::snapshot_old_page(a, g);
     a.add_reg_imm32(R::V10, 1);
     a.jmp_label(each);
@@ -287,11 +249,9 @@ pub(super) fn verify<E: PortableAsm>(a: &mut E, g: &HeapGeometry, fail: E::TextL
     load_entry(a, R::V7, R::V10, PAGES);
     a.shr_reg_imm8(R::V7, 7);
     a.add_reg_reg(R::V7, R::V3);
+    a.mov_reg_reg(R::V8, R::V7);
     a.add_reg_imm32(R::V7, g.layout.verify_starts as i32);
-    a.mov_reg_reg(R::V8, R::V10);
-    a.shl_reg_imm8(R::V8, STARTS_SHIFT);
-    a.add_reg_reg(R::V8, R::V3);
-    a.add_reg_imm32(R::V8, d(STARTS));
+    a.add_reg_imm32(R::V8, g.layout.reloc_starts as i32);
     a.mov_imm64(R::V2, STARTS_WORDS);
     a.mov_imm64(R::V9, 0);
     a.bind_text_label(check);
@@ -378,9 +338,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.test_reg_reg(R::V11, R::V11);
     a.jcc_label(C::Equal, none);
     each_set_page(a, |a| {
-        a.mov_reg_reg(R::V0, R::V9);
-        a.shl_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
-        a.add_reg_imm32(R::V0, 1);
+        a.mov_imm64(R::V0, 1);
         a.mov_reg_reg(R::V7, R::V8);
         index_address(a, g, R::V7);
         a.store_ptr_disp32(R::V7, 0, R::V0);

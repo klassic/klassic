@@ -205,3 +205,55 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
         assert_eq!(output.get("full"), 0, "{text}");
     }
 }
+
+#[test]
+fn thirty_two_old_pages_can_move_in_one_phase() {
+    const PAGES: u32 = 32;
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+        h.root(HOLDER);
+        for i in 0..PAGES {
+            h.alloc(2, 16, FIRST_SOURCE);
+            h.set_scalar(Src::Raw(FIRST_SOURCE), 1, SCALAR + 2 * u64::from(i));
+            h.store(Src::Root(HOLDER), 2 * i, Src::Raw(FIRST_SOURCE), true);
+            h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER);
+            h.store(Src::Root(HOLDER), 2 * i + 1, Src::Raw(FIRST_FILLER), true);
+        }
+        collect(&mut h);
+        collect(&mut h);
+        for i in 0..PAGES {
+            h.store(Src::Root(HOLDER), 2 * i + 1, Src::Null, true);
+        }
+        h.alloc(2, PAGE, BOUNDARY);
+        h.root(BOUNDARY);
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        collect(&mut h);
+        h.report_counter("moved", Counter::OldSparsePagesMovedMax);
+        h.report_counter("full", Counter::FullCollections);
+        h.report_counter("unmarked", Counter::Unmarked);
+        for i in 0..PAGES {
+            h.report(&format!("value{i}"), |h| {
+                h.load_barriered(Src::Root(HOLDER), 2 * i);
+                h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            });
+        }
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved"), i64::from(PAGES), "{text}");
+        assert_eq!(output.get("unmarked"), 0, "{text}");
+        assert_eq!(output.get("full"), 0, "{text}");
+        for i in 0..PAGES {
+            assert_eq!(
+                output.get(&format!("value{i}")),
+                (SCALAR + 2 * u64::from(i)) as i64
+            );
+        }
+    }
+}

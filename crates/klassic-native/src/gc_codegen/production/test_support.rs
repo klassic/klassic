@@ -728,6 +728,7 @@ pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
 
 /// V0 = raw payload address, returns 1 if selected from the Old page.
 pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
+    let g = HeapGeometry::default();
     let absent = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -736,13 +737,8 @@ pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32);
     a.jcc_label(C::AboveOrEqual, absent);
-    super::starts::location(
-        a,
-        super::reclaim::OLD_CANDIDATE_STARTS as u64,
-        R::V0,
-        R::V6,
-        R::V2,
-    );
+    a.add_reg_reg(R::V0, R::V1);
+    super::starts::location(a, g.layout.reloc_starts, R::V0, R::V6, R::V2);
     a.load_ptr_disp32(R::V0, R::V6, 0);
     a.test_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Equal, absent);
@@ -754,11 +750,14 @@ pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
 }
 
 pub(crate) fn emit_corrupt_old_candidate_start<E: PortableAsm>(a: &mut E) {
-    let starts = d(super::reclaim::OLD_CANDIDATE_STARTS);
-    a.load_ptr_disp32(R::V0, R::V3, starts);
+    let g = HeapGeometry::default();
+    a.load_ptr_disp32(R::V6, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
+    a.shr_reg_imm8(R::V6, 7);
+    a.add_reg_reg(R::V6, R::V3);
+    a.load_ptr_disp32(R::V0, R::V6, g.layout.reloc_starts as i32);
     a.mov_imm64(R::V1, 1); // Page boundary, before its first possible payload.
     a.or_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, starts, R::V0);
+    a.store_ptr_disp32(R::V6, g.layout.reloc_starts as i32, R::V0);
 }
 
 /// Inject the page count observed when a mark completed.

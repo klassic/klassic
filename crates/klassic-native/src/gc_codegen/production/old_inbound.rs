@@ -260,7 +260,7 @@ fn load_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.jcc_label(C::AboveOrEqual, next);
     let holder = a.create_text_label();
     // The selected pages' live holders are scanned at their destinations.
-    sparse_old::source_offset(a, g, holder);
+    reloc_set::member(a, g, R::V1, R::V7, holder);
     a.jmp_label(next);
     a.bind_text_label(holder);
     a.mov_reg_reg(R::V7, R::V1);
@@ -300,7 +300,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(END), R::V0);
     load_entry(a, g, next);
-    sparse_old::source_offset(a, g, next);
+    reloc_set::member(a, g, R::V1, R::V7, next);
     a.push_reg(R::V2);
     a.push_reg(R::V0);
     lea_rt(a, R::V2, INFLIGHT);
@@ -308,7 +308,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.atomic_store_release(R::V2, R::V7);
     a.call_label(w.unlock);
 
-    sparse_old::require_source(a, dead);
+    sparse_old::require_source(a, g, dead);
     fields::forward_field(a, w.old_help_forward);
     a.jmp_label(heal);
     a.bind_text_label(dead);
@@ -386,9 +386,9 @@ pub(super) fn repair<E: PortableAsm>(
 ) {
     let dead = a.create_text_label();
     let heal = a.create_text_label();
-    sparse_old::source_offset(a, &l.geo, next);
+    reloc_set::member(a, &l.geo, R::V1, R::V7, next);
     a.store_ptr_disp32(R::V3, d(SLOT), R::V2);
-    sparse_old::require_source(a, dead);
+    sparse_old::require_source(a, &l.geo, dead);
     fields::forward_field(a, fwd);
     a.jmp_label(heal);
     a.bind_text_label(dead);

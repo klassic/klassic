@@ -194,17 +194,11 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(done);
 }
 
-/// Convert a heap offset in V1 to its relocation-set offset in V6.
-/// Branch if the address lies outside every selected page. Clobbers V7.
-pub(super) fn source_offset<E: PortableAsm>(a: &mut E, g: &HeapGeometry, outside: E::TextLabel) {
-    reloc_set::source_offset(a, g, outside);
-}
-
-/// Test the saved mark bit of the set offset in V6.
+/// Test the saved mark bit of the heap offset in V1.
 /// Preserves V0 and V1, clobbers V2, V7 and the shift count temporarily.
-pub(super) fn require_source<E: PortableAsm>(a: &mut E, absent: E::TextLabel) {
+pub(super) fn require_source<E: PortableAsm>(a: &mut E, g: &HeapGeometry, absent: E::TextLabel) {
     a.push_reg(R::V1);
-    starts::location(a, reclaim::OLD_CANDIDATE_STARTS as u64, R::V6, R::V7, R::V2);
+    starts::location(a, g.layout.reloc_starts, R::V1, R::V7, R::V2);
     a.load_ptr_disp32(R::V7, R::V7, 0);
     a.test_reg_reg(R::V7, R::V2);
     a.pop_reg(R::V1);

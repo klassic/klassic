@@ -61,7 +61,6 @@ pub(super) const OLD_PAGE_CANDIDATES: usize = offset_of!(super::Runtime, old_pag
 pub(super) const OLD_PAGE_WALKS: usize = offset_of!(super::Runtime, old_page_walks);
 pub(super) const OLD_DEAD_PAGES: usize = offset_of!(super::Runtime, old_dead_pages);
 pub(super) const OLD_CANDIDATE_BLOCKED: usize = offset_of!(super::Runtime, old_candidate_blocked);
-pub(super) const OLD_CANDIDATE_STARTS: usize = super::reloc_set::STARTS;
 pub(super) const MAX_CANDIDATE_BYTES: i32 = (HEAP_PAGE_BYTES / 4) as i32;
 
 pub(super) fn pair(index: usize) -> (i32, i32) {

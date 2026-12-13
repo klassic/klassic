@@ -214,7 +214,6 @@ pub(super) struct Runtime {
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.
-    pub(super) old_candidate_starts: [u64; STARTS_WORDS as usize * RELOC_PAGES],
     /// The open relocation set by candidate index (0: excluded), written
     /// only in the opening and closing rendezvous.
     pub(super) old_reloc_pages: [u64; RELOC_PAGES],

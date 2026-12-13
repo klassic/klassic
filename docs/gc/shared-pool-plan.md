@@ -24,6 +24,8 @@ An exhausted Young allocation can retry by tenuring its survivors
 without moving Old when the promotion reservation fits.
 Retirement clears mark words on evacuated Young and sparse Old pages.
 Epoch wrap finds affected pages from their recorded mark domain.
+Old relocation snapshots index live starts by heap offset, independently
+of the candidate table. A phase can select up to 32 sparse pages.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

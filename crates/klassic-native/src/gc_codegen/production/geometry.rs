@@ -135,10 +135,12 @@ pub(super) struct Layout {
     /// Inbound Old edges and holder incarnations indexed by heap page.
     pub(super) old_inbound_rows: u64,
     pub(super) old_inbound_epochs: u64,
-    /// Per heap page: its relocation-set entry, or zero outside an open set.
-    pub(super) reloc_index: u64,
+    /// Per heap page: nonzero while it belongs to the open relocation set.
+    pub(super) reloc_members: u64,
     pub(super) pin_counts: u64,
     pub(super) object_starts: u64,
+    /// Published live starts saved for Old relocation, indexed by heap offset.
+    pub(super) reloc_starts: u64,
     pub(super) verify_starts: u64,
     /// Per heap page Young relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
@@ -339,9 +341,10 @@ impl Layout {
         old_large_extents: 0,
         old_inbound_rows: 0,
         old_inbound_epochs: 0,
-        reloc_index: 0,
+        reloc_members: 0,
         pin_counts: 0,
         object_starts: 0,
+        reloc_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
         young_dirty: 0,
@@ -381,10 +384,11 @@ fn layout(g: &HeapGeometry) -> Layout {
     let old_large_extents = old_headers + heap_pages * 8;
     let old_inbound_rows = round_up(old_large_extents + heap_pages * 16, 64);
     let old_inbound_epochs = old_inbound_rows + heap_pages * old_inbound::ROW_BYTES;
-    let reloc_index = old_inbound_epochs + heap_pages * 8;
-    let pin_counts = reloc_index + heap_pages * 8;
+    let reloc_members = old_inbound_epochs + heap_pages * 8;
+    let pin_counts = reloc_members + heap_pages * 8;
     let object_starts = round_up(pin_counts + heap_pages * 8, 64);
-    let verify_starts = object_starts + g.object_start_words * 8;
+    let reloc_starts = object_starts + g.object_start_words * 8;
+    let verify_starts = reloc_starts + g.object_start_words * 8;
     // The per-page arrays a larger heap no longer fits in the runtime block
     // follow the bitmaps (zero bytes at the default geometry).
     let mut spill = verify_starts + g.object_start_words * 8;
@@ -445,9 +449,10 @@ fn layout(g: &HeapGeometry) -> Layout {
         old_large_extents,
         old_inbound_rows,
         old_inbound_epochs,
-        reloc_index,
+        reloc_members,
         pin_counts,
         object_starts,
+        reloc_starts,
         verify_starts,
         young_scan_top,
         young_dirty,

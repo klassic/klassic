@@ -8,7 +8,7 @@
 //! copy". Now the entry is remapped where it is consumed:
 //!
 //! 1. The holder is the live object (a set bit of the slot page's own
-//!    slice of the saved mark bitmaps, `reclaim::OLD_CANDIDATE_STARTS`)
+//!    slice of the saved mark bitmap, `Layout::reloc_starts`)
 //!    with the highest payload offset at or below the slot, found by a
 //!    bounded backward walk over that slice (at most one word per 1 KiB
 //!    of the page, then at most 63 shifts; it never crosses into another
@@ -31,21 +31,22 @@
 //! Each scanner keeps the slot and the offset in its own scratch words, and
 //! the helper's claim holds the phase open until it releases its lease.
 use super::{
-    RT_HEAP_BASE, Runtime, STARTS_WORDS, copy::PAYLOAD, d, fields::forward_field, lea_rt,
-    reclaim::OLD_CANDIDATE_STARTS, reloc_set,
+    HeapGeometry, RT_HEAP_BASE, Runtime, STARTS_WORDS, copy::PAYLOAD, d, fields::forward_field,
+    lea_rt,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
 pub(super) const REMAPPED: usize = offset_of!(Runtime, remset_remapped);
 
-/// V6 = the slot's relocation-set offset (`sparse_old::source_offset`).
+/// V1 = the slot's heap offset on a selected relocation page.
 /// `slot` holds the absolute slot address and `scratch` is a private
 /// word of the same scanner. On success the remapped slot address is in
 /// `slot` and control continues at `remapped`; a slot outside every live
 /// holder continues at `dropped`. Clobbers every caller-saved register.
 pub(super) fn remap<E: PortableAsm>(
     a: &mut E,
+    g: &HeapGeometry,
     fwd: E::TextLabel,
     slot: usize,
     scratch: usize,
@@ -58,6 +59,7 @@ pub(super) fn remap<E: PortableAsm>(
     let located = a.create_text_label();
     // V8 = bitmap word index, V1 = left shift that puts the slot's own
     // 16-byte unit at bit 63 (bits for higher units fall out).
+    a.mov_reg_reg(R::V6, R::V1);
     a.mov_reg_reg(R::V8, R::V6);
     a.shr_reg_imm8(R::V8, 10);
     a.mov_reg_reg(R::V0, R::V6);
@@ -69,7 +71,7 @@ pub(super) fn remap<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V8);
     a.shl_reg_imm8(R::V2, 3);
     a.add_reg_reg(R::V2, R::V3);
-    a.load_ptr_disp32(R::V2, R::V2, d(OLD_CANDIDATE_STARTS));
+    a.load_ptr_disp32(R::V2, R::V2, g.layout.reloc_starts as i32);
     a.shl_reg_count(R::V2);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, found);
@@ -90,7 +92,7 @@ pub(super) fn remap<E: PortableAsm>(
     a.add_reg_imm32(R::V1, 1);
     a.jmp_label(top);
     a.bind_text_label(located);
-    // V0 = the holder's payload set offset: (word * 64 + 63 - shifts) *
+    // V0 = the holder's heap payload offset: (word * 64 + 63 - shifts) *
     // 16.
     a.mov_reg_reg(R::V0, R::V8);
     a.shl_reg_imm8(R::V0, 6);
@@ -100,7 +102,6 @@ pub(super) fn remap<E: PortableAsm>(
     // V7 = the slot's offset in the holder; it must lie in the payload.
     a.mov_reg_reg(R::V7, R::V6);
     a.sub_reg_reg(R::V7, R::V0);
-    reloc_set::heap_offset(a, R::V0, R::V2);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
     // A forwarding claim rewrites the descriptor word, never the size.

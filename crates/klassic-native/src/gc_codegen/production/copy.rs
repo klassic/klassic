@@ -258,8 +258,8 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, not_ref);
-    super::sparse_old::source_offset(a, &l.geo, not_ref);
-    super::sparse_old::require_source(a, l.fail);
+    super::reloc_set::member(a, &l.geo, R::V1, R::V7, not_ref);
+    super::sparse_old::require_source(a, &l.geo, l.fail);
     a.bind_text_label(moving);
 }
 
