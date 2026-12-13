@@ -2775,6 +2775,9 @@ fn builds_native_executable_for_recursive_integer_functions() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_binaries_do_not_embed_gc_tables() {
+    // Leave room for the emitted collector and its page-aligned segments.
+    // Embedding even one default remembered-set array would add 8 MiB.
+    const MAX_TRIVIAL_BINARY_BYTES: u64 = 224 * 1024;
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -2804,7 +2807,7 @@ fn native_binaries_do_not_embed_gc_tables() {
     assert!(run_output.status.success());
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "hello\n");
     assert!(
-        size < 200_000,
+        size < MAX_TRIVIAL_BINARY_BYTES,
         "trivial binary should not embed GC tables, got {size} bytes"
     );
 }
