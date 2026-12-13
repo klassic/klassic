@@ -34,8 +34,8 @@ fn collect(h: &mut H) {
 /// Three sparse Old pages as in `reloc_set.rs`, then a live ballast fills
 /// Old to `SLACK` bytes below its capacity. The flip that opens the set
 /// still fits its promotion reservation, and the three copies end past the
-/// capacity, inside the reserve. A later large allocation that needs bump
-/// room finds Old past its capacity and forces one full collection.
+/// capacity, inside the reserve. A later large allocation needs to trace
+/// and reclaim the dropped ballast before it can fit.
 fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     let geometry = HeapGeometry::default();
     let separated = mode >= 2;
@@ -102,8 +102,8 @@ fn probe(g: &mut NativeCodeGenerator, mode: u64) {
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
     }
-    // Four pages exceed even the merged extent. The bump frontier is
-    // past the capacity, so the allocation forces a full collection.
+    // Four pages exceed even the merged extent. The pressure trace can
+    // reclaim the ballast without moving the live Old objects again.
     h.pop_root();
     h.alloc(1, 4 * PAGE, LATE);
     h.root(LATE);
@@ -165,7 +165,7 @@ fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
         assert!(used <= g.reserve_bytes() as i64, "{text}");
         assert_eq!(output.get("full_after_move"), 0, "{text}");
         assert_eq!(output.get("unmarked"), 0, "{text}");
-        assert_eq!(output.get("full_after_large"), 1, "{text}");
+        assert_eq!(output.get("full_after_large"), 0, "{text}");
         for i in 0..SOURCES {
             let expected = SCALAR as i64 + 2 * i64::from(i);
             assert_eq!(output.get(&format!("value{i}")), expected, "{text}");

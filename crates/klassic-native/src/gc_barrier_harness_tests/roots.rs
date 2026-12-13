@@ -845,14 +845,24 @@ fn barriers_reject_interiors_and_retired_payloads() {
 }
 
 #[test]
-fn a_large_allocation_retries_after_the_full_relocation_closes() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn a_large_allocation_traces_old_before_falling_back_to_full_relocation() {
+    fn probe(g: &mut NativeCodeGenerator, fragmented: u64) {
         let mut h = H::begin(g);
-        h.alloc(1, 24 << 20, 0);
+        let live = if fragmented != 0 { 12 } else { 24 };
+        h.alloc(1, live << 20, 0);
         h.set_scalar(Src::Raw(0), 0, MAGIC_A);
         h.root(0);
         h.report("before", |h| h.value(Src::Root(0)));
-        h.alloc(1, 28 << 20, 1);
+        if fragmented != 0 {
+            h.alloc(1, 14 << 20, 1);
+            h.alloc(1, 14 << 20, 1);
+            h.root(1);
+            h.alloc(1, 14 << 20, 1);
+            h.alloc(1, 1 << 20, 1);
+            h.root(1);
+        } else {
+            h.alloc(1, 28 << 20, 1);
+        }
         h.alloc(1, 24 << 20, 2);
         h.report_counter("full", Counter::FullCollections);
         h.report_counter("phase_open", Counter::PhaseOpen);
@@ -860,11 +870,13 @@ fn a_large_allocation_retries_after_the_full_relocation_closes() {
         h.report("kept_payload", |h| h.load(Src::Root(0), 0));
     }
 
-    let output = run(probe, 0, false);
-    assert_eq!(output.get("full"), 1);
-    assert_eq!(output.get("phase_open"), 0);
-    assert_ne!(output.get("before"), output.get("after"));
-    assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+    for fragmented in 0..=1 {
+        let output = run(probe, fragmented, false);
+        assert_eq!(output.get("full"), fragmented as i64);
+        assert_eq!(output.get("phase_open"), 0);
+        assert_eq!(output.get("before") != output.get("after"), fragmented != 0);
+        assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+    }
 }
 
 #[test]

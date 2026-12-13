@@ -26,6 +26,22 @@ pub(super) enum Cause {
     StressFlip,
 }
 
+fn unless_old_pressure<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    cause: Cause,
+    target: E::TextLabel,
+) {
+    let trace = a.create_text_label();
+    if cause == Cause::LargeAllocation {
+        super::threads::LARGE_RETRY.load(a, R::V0);
+        a.cmp_reg_imm8(R::V0, super::alloc::LARGE_TRACE_RETRY);
+        a.jcc_label(C::Equal, trace);
+    }
+    unless_full(a, g, target);
+    a.bind_text_label(trace);
+}
+
 /// Jump to `target` when this allocation can carry a mark into a Young flip.
 /// Call after any pending phase has finished adding promotions to Old.
 pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
@@ -134,7 +150,7 @@ pub(super) fn unless_pending<E: PortableAsm>(
             a.bind_text_label(young);
             super::old_assist::unless_due(a, target);
         } else {
-            unless_full(a, g, target);
+            unless_old_pressure(a, g, cause, target);
         }
     } else {
         a.jmp_label(target);
@@ -248,7 +264,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             super::old_assist::refund(a);
             a.jmp_label(next);
         } else {
-            unless_full(a, g, finished);
+            unless_old_pressure(a, g, cause, finished);
             trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
             a.jmp_label(next);
         }

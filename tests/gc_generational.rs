@@ -1501,10 +1501,6 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             "{mutators} mutators: {stats:?}"
         );
         assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
-        assert!(
-            stats["full_collections"] > 0,
-            "{mutators} mutators: {stats:?}"
-        );
         assert_eq!(
             stats["full_collections"],
             stats["full_old_allocation"]
