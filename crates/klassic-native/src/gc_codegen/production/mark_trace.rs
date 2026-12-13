@@ -28,8 +28,9 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, la
     // Keep the published replacement live for Old reclamation.
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::Below, done);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
@@ -44,8 +45,9 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, la
         // snapshot and SATB covers it.
         a.mov_reg_reg(R::V1, R::V0);
         a.shr_reg_imm8(R::V1, 16);
-        a.cmp_reg_imm32(R::V1, g.young_end as i32);
-        a.jcc_label(C::AboveOrEqual, destination);
+        super::scan::page_generation(a, g, R::V1, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::NotEqual, destination);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);

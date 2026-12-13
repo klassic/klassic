@@ -1,9 +1,9 @@
 # Plan: a shared page pool for Young and Old (G10, G12)
 
 Status: step 1 started. The direct collector initializes a heap-wide
-page-generation table from its fixed geometry. Weak-reference admission
-and SATB routing use the table to select the marking generation. The remaining
-generation predicates and shared allocation are pending.
+page-generation table from its fixed geometry. Weak-reference admission,
+SATB routing, and the marking lanes use the table to classify objects.
+The remaining generation predicates and shared allocation are pending.
 
 ## Why
 

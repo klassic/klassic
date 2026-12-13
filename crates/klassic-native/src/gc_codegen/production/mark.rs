@@ -159,8 +159,9 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let old = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, old);
     a.load_ptr_disp32(R::V2, R::V3, d(lane::YOUNG.active));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, mark);
@@ -577,14 +578,16 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     if lane.ignores_young {
         // The Old lane reaches Old objects behind Young through its
         // boundary walk (`old_boundary.rs`), not by tracing Young.
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::Below, known);
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, known);
     }
     if lane.ignores_old {
         // The Young lane leaves Old objects to the Old lane: an Old->Young
         // edge reaches it through the remembered set instead.
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::AboveOrEqual, known);
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, known);
     }
     set_mark(a, g, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
@@ -599,13 +602,20 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     a.add_reg_reg(R::V0, R::V7);
     a.cmp_reg_imm32(R::V0, lane.stack_entries(g) as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::Below, young);
-    push_object(a, g, lane, R::V7, lane.old_stack_len);
-    a.ret();
-    a.bind_text_label(young);
-    push_object(a, g, lane, R::V6, lane.young_stack_len);
+    if lane.ignores_young {
+        push_object(a, g, lane, R::V7, lane.old_stack_len);
+    } else if lane.ignores_old {
+        push_object(a, g, lane, R::V6, lane.young_stack_len);
+    } else {
+        let young = a.create_text_label();
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, young);
+        push_object(a, g, lane, R::V7, lane.old_stack_len);
+        a.ret();
+        a.bind_text_label(young);
+        push_object(a, g, lane, R::V6, lane.young_stack_len);
+    }
     a.ret();
     a.bind_text_label(known);
     a.mov_imm64(R::V0, 0);
