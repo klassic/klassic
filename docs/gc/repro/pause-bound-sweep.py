@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import perf_counter
 
 MIB = 1024 * 1024
 # (hard max in MiB, retained tree depth, stack depth, mutators).
@@ -98,10 +99,14 @@ def run_cell(args, cell):
     expected = f"{mutators * (30 * rounds + 2 * stack)}\n{1 << live}\n".encode("ascii")
     samples = 0
     logs = []
+    allocation_stalls = max_stall_ns = mark_young_overlaps = 0
+    wall_seconds = 0.0
     for trial in range(args.max_runs):
         log = directory / f"run-{trial + 1:03}.jsonl"
+        start = perf_counter()
         with log.open("wb") as stderr:
             run = subprocess.run([binary], stdout=subprocess.PIPE, stderr=stderr, timeout=120)
+        wall_seconds += perf_counter() - start
         if run.returncode or run.stdout != expected:
             raise RuntimeError(f"{name}: native output or exit mismatch, see {log}")
         with log.open(encoding="utf-8") as stream:
@@ -115,6 +120,9 @@ def run_cell(args, cell):
             )
         if summary["unmarked_copied"] or not summary["global_stops"]:
             raise RuntimeError(f"{name}: invalid collection counters, see {log}")
+        allocation_stalls += summary["stalls"]
+        max_stall_ns = max(max_stall_ns, summary["max_stall_ns"])
+        mark_young_overlaps += summary["mark_young_overlaps"]
         logs.append(log)
         samples += max(0, summary["global_stops"] - args.warmup_samples)
         if samples >= args.min_samples:
@@ -139,6 +147,8 @@ def run_cell(args, cell):
     report.update(
         heap_mib=heap, tree_depth=live, stack_depth=stack,
         mutators=mutators, rounds=rounds * mutators, trials=len(logs),
+        allocation_stalls=allocation_stalls, max_stall_ns=max_stall_ns,
+        mark_young_overlaps=mark_young_overlaps, wall_seconds=wall_seconds,
     )
     (directory / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="ascii")
     print(name, json.dumps(report), flush=True)
