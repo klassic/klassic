@@ -339,8 +339,9 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.bind_text_label(settled);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, old);
     a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.sub_reg_imm8(R::V1, 1); // guard page
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
@@ -542,15 +543,19 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
+    a.cmp_reg_imm32(R::V0, YOUNG_LOW);
     a.jcc_label(C::Below, done);
     a.mov_imm64(R::V1, g.heap_bytes);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
+    super::scan::page_generation(a, g, R::V0, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     field_offset(a, g, R::V6, R::V0, done);
     let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V0, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, young);
     a.mov_reg_reg(R::V1, R::V0);
     a.mov_reg_reg(R::V2, R::V7);
     a.call_label(l.record_old_edge);

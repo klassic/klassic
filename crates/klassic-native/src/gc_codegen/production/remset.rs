@@ -425,8 +425,9 @@ fn scan_entry<E: PortableAsm>(
     let lost = a.create_text_label();
     super::worker::heal_saved(a, l, scan.observed, lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, keep);
+    super::scan::page_generation(a, g, R::V1, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, keep);
     a.call_label(l.record_old_edge);
     a.jmp_label(next);
     a.bind_text_label(keep);
