@@ -599,7 +599,7 @@ pub(super) struct Runtime {
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).
-    pub(super) young_scan_top: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
+    pub(super) young_scan_top: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     pub(super) young_scan_epoch: u64,
     /// Per Old page (from `YOUNG_END`), the first remembered epoch after a
     /// sparse Old move took the page's holders elsewhere
@@ -610,7 +610,7 @@ pub(super) struct Runtime {
     /// reclamation job left unzeroed; the next bind zeroes them
     /// (`reclaim::emit_clean_young_page`). Spilled like `young_scan_top`
     /// (`Layout::young_dirty`).
-    pub(super) young_dirty: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
+    pub(super) young_dirty: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     /// Payload bytes zeroed when a Young page was bound (`--gc-log`).
     pub(super) young_bind_zeroed_bytes: u64,
     pub(super) marks: MarkArena,

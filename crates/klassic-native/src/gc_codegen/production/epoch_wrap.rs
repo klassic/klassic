@@ -141,7 +141,11 @@ pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E:
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, unlock);
     lea_rt(a, R::V1, g.layout.young_scan_top);
-    lea_rt(a, R::V2, g.layout.young_scan_top + g.pages as usize * 8);
+    lea_rt(
+        a,
+        R::V2,
+        g.layout.young_scan_top + (g.pages + g.old_pages) as usize * 8,
+    );
     a.bind_text_label(each);
     // Under the collector lock with no scanner: a plain store.
     a.store_ptr_disp32(R::V1, 0, R::V0);

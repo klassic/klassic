@@ -69,8 +69,8 @@ these assumes a fixed address range:
   the half flip.
 - The mark arena (`collect::arena`) and the per-page forward cells, which
   are sized per Young semispace. They become per page.
-- `remset_page_moved` and inbound rows already cover the heap.
-  `young_scan_top` is per page but currently covers only Young.
+- `young_scan_top`, `young_dirty`, `remset_page_moved`, and inbound rows
+  already cover the heap.
 
 ## Steps (each one is a separate change with its own tests)
 

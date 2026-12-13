@@ -41,11 +41,8 @@ pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
 pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
 const MAX_YOUNG_SEMI: u64 = 128 << 20;
 const OLD_GRANULE: u64 = 2 << 20;
-/// Young pages whose relocation scan tops fit `Runtime::young_scan_top`,
-/// and heap pages whose epochs fit `Runtime::remset_page_moved` (the
-/// default geometry). A larger heap places those arrays in the metadata
-/// mapping instead (`Layout::spill`).
-pub(super) const RUNTIME_YOUNG_PAGES: u64 = 512;
+/// Largest heap-page array kept in the runtime block. A larger heap
+/// places those arrays in the metadata mapping instead (`Layout::spill`).
 pub(super) const RUNTIME_HEAP_PAGES: u64 = 1536;
 /// The remembered sets hold at least this many entries each, and one per
 /// 128 bytes of Old beyond that (the default heap's ratio).
@@ -143,10 +140,10 @@ pub(super) struct Layout {
     pub(super) pin_counts: u64,
     pub(super) object_starts: u64,
     pub(super) verify_starts: u64,
-    /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
+    /// Per heap page Young relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
     pub(super) young_scan_top: usize,
-    /// Per Young page unzeroed payload bytes (`Runtime::young_dirty` or a
+    /// Per heap page unzeroed Young payload bytes (`Runtime::young_dirty` or a
     /// spilled array), from the runtime block.
     pub(super) young_dirty: usize,
     /// Per heap page remembered epochs (`Runtime::remset_page_moved` or a
@@ -401,17 +398,17 @@ fn layout(g: &HeapGeometry) -> Layout {
         }
     };
     let young_scan_top = place(
-        g.pages,
-        RUNTIME_YOUNG_PAGES,
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, young_scan_top),
     );
     let young_dirty = place(
-        g.pages,
-        RUNTIME_YOUNG_PAGES,
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, young_dirty),
     );
     let remset_page_moved = place(
-        g.pages + g.old_pages,
+        heap_pages,
         RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
