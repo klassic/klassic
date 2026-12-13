@@ -69,8 +69,11 @@ recording one of those timed pauses. Commit `1583c340` moves pending Old
 boundary work out of its closing rendezvous and waits for in-flight
 helper work before stopping. The Linux machine-code harness at
 `2f8cc4e2` exercises that exit path with a pending Old boundary walk.
-The [cross-platform follow-up](https://github.com/klassic/klassic/actions/runs/49043847836)
-is needed to check whether the overflow recurs.
+In the [cross-platform follow-up](https://github.com/klassic/klassic/actions/runs/49043847836),
+Linux recorded 10,349, 10,201, and 10,004 stops with 1, 2, and 8
+mutators. Their stopped p99.9 values were 18.568, 17.937, and 18.849 us,
+respectively. All three cells passed trace and output validation with
+zero allocation stalls and zero Young flips during Old marking.
 
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
