@@ -83,6 +83,11 @@ p99.9 was 24.792, 48.208, and 69.708 us. There were 171, 418, and zero
 Young flips during Old marking. The 2- and 8-mutator safepoint p99.9
 values were 1,603.500 and 1,678.750 us, and their largest per-mutator
 park p99.9 values were 16,184.000 and 2,685.583 us.
+Windows x86-64 likewise passed all three cells. It recorded 10,558,
+10,254, and 10,340 stops at 1, 2, and 8 mutators, with stopped p99.9
+of 10.500, 16.600, and 21.800 us. The 2- and 8-mutator safepoint
+p99.9 values were 42.800 and 36.800 us, and their largest per-mutator
+park p99.9 values were 495.000 and 2,357.600 us.
 
 An independent [macOS diagnostic run](https://github.com/klassic/klassic/actions/runs/49043729716)
 used finish-attempt counters and preceded the exit-path fix. It passed

@@ -963,8 +963,20 @@ static void kgd_step(KgDriver *d){
                 if(ready!=GC_ME_READY){
                     static _Thread_local uint64_t retries;
                     retries++;
-                    if(!(retries&(retries-1)))fprintf(stderr,"mark end retry predicate=%llu attempts=%llu\n",
-                        (unsigned long long)ready,(unsigned long long)retries);
+                    if(!(retries&(retries-1))){
+                        RootAudit audit=*(RootAudit *)(uintptr_t)phase->audit;
+                        fprintf(stderr,"mark end retry predicate=%llu attempts=%llu audit_scope=%llu registry_scope=%llu\n",
+                            (unsigned long long)ready,(unsigned long long)retries,
+                            (unsigned long long)audit.last_scope,(unsigned long long)n->roots.last_scope);
+                        for(KgMutator *m=r->mutators;m;m=m->next){
+                            MutatorContext *ctx=m->context;
+                            fprintf(stderr,"mark end owner=%llu audit=%llu/%llu revision=%llu/%llu\n",
+                                (unsigned long long)ctx->thread_id,
+                                (unsigned long long)ctx->root_audit_serial[gen],(unsigned long long)audit.serial,
+                                (unsigned long long)ctx->root_audit_revision[gen],
+                                (unsigned long long)atomic_load_explicit(&ctx->root_revision,memory_order_acquire));
+                        }
+                    }
                 }
             }
 #endif
