@@ -5,8 +5,8 @@
 //! Epoch changes hold the collector lock and either stop mutators or
 //! retire a snapshot that no reader or writer can still use.
 use super::{
-    HeapGeometry, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID, RT_OLD_BASE, RT_SPACE_BASE,
-    Runtime, STARTS_WORDS, d, lea_rt, store_rt_imm,
+    HEAP_PAGE_BYTES, HeapGeometry, RT_MARK_ACTIVE, RT_MARK_CYCLES, RT_MARK_VALID, RT_OLD_BASE,
+    RT_SPACE_BASE, Runtime, STARTS_WORDS, d, lea_rt, store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -63,15 +63,14 @@ pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// both mappings fixed until the flip.
 pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     let g = &l.geo;
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
+    current_young_domain(a, g);
     a.mov_imm64(R::V0, 1);
     a.xor_reg_reg(R::V2, R::V0);
     epoch_address(a, R::V2);
     super::epoch_wrap::prepare_bitmap_reuse(a, l);
 
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
-    old_space_index(a, g, R::V2);
+    super::scan::page_mark_domain(a, g, R::V2, R::V2);
     a.mov_imm64(R::V0, 1);
     a.xor_reg_reg(R::V2, R::V0);
     epoch_address(a, R::V2);
@@ -80,8 +79,7 @@ pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextL
 
 pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     let g = &l.geo;
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
+    current_young_domain(a, g);
     epoch_address(a, R::V2);
     advance_prepared(a, l);
 }
@@ -89,7 +87,7 @@ pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::T
 pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     let g = &l.geo;
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
-    old_space_index(a, g, R::V2);
+    super::scan::page_mark_domain(a, g, R::V2, R::V2);
     epoch_address(a, R::V2);
     advance_prepared(a, l);
 }
@@ -104,24 +102,13 @@ fn advance_prepared<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V2, 0, R::V0);
 }
 
-/// dst = an Old heap offset -> its space index, 2 or 3. An Old half that
-/// is not a power of two (`HeapGeometry`) compares instead of shifting.
-fn old_space_index<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R) {
-    a.sub_reg_imm32(dst, d(g.young_end as usize));
-    if g.old_half.is_power_of_two() {
-        a.shr_reg_imm8(dst, g.old_half.trailing_zeros() as u8);
-        a.add_reg_imm32(dst, 2);
-        return;
-    }
-    let low = a.create_text_label();
-    let done = a.create_text_label();
-    a.cmp_reg_imm32(dst, d(g.old_half as usize));
-    a.jcc_label(C::Below, low);
-    a.mov_imm64(dst, 3);
-    a.jmp_label(done);
-    a.bind_text_label(low);
-    a.mov_imm64(dst, 2);
-    a.bind_text_label(done);
+/// V2 = the current Young half's epoch domain. The runtime's Young base
+/// is a page index, so convert it to a heap offset past the guard page.
+fn current_young_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
+    a.shl_reg_imm8(R::V2, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.add_reg_imm32(R::V2, d(HEAP_PAGE_BYTES as usize));
+    super::scan::page_mark_domain(a, g, R::V2, R::V2);
 }
 
 fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {

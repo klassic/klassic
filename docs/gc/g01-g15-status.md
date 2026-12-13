@@ -342,6 +342,11 @@ mutators, demonstrating overlapping execution on each hosted runner.
 | Windows x86-64 | 3.373 / 3.469 | 1.898 / 3.688 | 1.594 / 6.031 |
 | macOS arm64 | 16.967 / 16.937 | 8.002 / 15.885 | 3.224 / 15.712 |
 
+With the portable fixture holder promoted through Young collections, the
+[Windows and macOS acceptance artifacts](https://github.com/klassic/klassic/actions/runs/49046969103)
+each recorded three sparse Old pages moved in a single phase and six
+moved objects, with no Full collection or unmarked copy.
+
 The same host passed 128 of 129 integration tests. The assist timing
 test exceeded its overrun allowance under parallel test load, with
 102 overruns in 4,887 assists. Run on its own, it passed with a
