@@ -1248,9 +1248,12 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
 fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
@@ -1325,6 +1328,14 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     assert!(gc["old_sparse_moved_objects"] >= 6, "{gc:?}");
     assert!(gc["old_sparse_indexed_slots"] > 0, "{gc:?}");
     assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+    if let Some(dir) = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from) {
+        fs::create_dir_all(&dir).expect("create GC acceptance artifact directory");
+        fs::write(
+            dir.join("sparse-old-multi-page-move.jsonl"),
+            stderr.as_bytes(),
+        )
+        .expect("write multi-page Old relocation summary");
+    }
 }
 
 #[cfg(any(
