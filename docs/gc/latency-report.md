@@ -119,6 +119,23 @@ python3 docs/gc/repro/pause-bound-sweep.py --klassic target/debug/klassic \
   --output /tmp/klassic-parallel-sweep --cell control --cell mutators-2 --cell mutators-8
 ```
 
+## WSL2 heap limits after the exit rendezvous fix, 2026-12-13 JST
+
+The one-mutator sweep on WSL2 used the debug compiler with the exit
+rendezvous fix. Each trial ran 500,000 iterations with a 16 MiB soft
+limit, a retained 511-node tree, and 100 recursive frames. Outputs and
+traces passed validation in all three cells.
+
+| Hard limit | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Allocation stalls | Max stall (us) | Young flips during Old marking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 MiB | 14 | 10,261 | 1.230 | 6.400 | 14.140 | 39.060 | 33 | 4.540 | 37 |
+| 256 MiB | 29 | 10,261 | 0.780 | 4.260 | 17.350 | 49.139 | 0 | 0 | 0 |
+| 2 GiB | 134 | 10,013 | 1.010 | 5.540 | 16.409 | 98.219 | 0 | 0 | 0 |
+
+Raw traces are in `~/.cache/klassic-section11-heap.jKnLyB` on the
+development host. The same hard limits are selected in the
+[hosted heap sweep](https://github.com/klassic/klassic/actions/runs/49044477907).
+
 ## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
 
 The sweep's one-mutator source was built with `--gc=generational` and
