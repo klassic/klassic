@@ -17,6 +17,10 @@ on:
         description: With gc_performance, measure 32 MiB, 256 MiB, and 2 GiB heaps
         type: boolean
         default: false
+      gc_canonical_acceptance:
+        description: With gc_performance, run the Linux C and LLVM mutator matrix
+        type: boolean
+        default: false
 
 jobs:
   gc-c-sanitizer:
@@ -47,7 +51,7 @@ jobs:
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-model.log"
 
   gc-performance:
-    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == '' && !inputs.gc_canonical_acceptance
     strategy:
       fail-fast: false
       matrix:
@@ -102,6 +106,31 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.json
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.kl
+
+  gc-canonical-acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_canonical_acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compiler and runtime
+        run: cargo build --release --workspace
+      - name: Verify the C and LLVM mutator matrix
+        env:
+          KLASSIC_GEN_CC: clang-18
+        run: >-
+          python3 docs/gc/repro/canonical-mutator-acceptance.py
+          "${{ runner.temp }}/klassic-canonical-acceptance"
+          --klassic target/release/klassic
+      - name: Upload canonical GC logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-canonical-acceptance-linux-x64
+          path: |
+            ${{ runner.temp }}/klassic-canonical-acceptance/*.stdout
+            ${{ runner.temp }}/klassic-canonical-acceptance/*.stderr
 
   gc-performance-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
