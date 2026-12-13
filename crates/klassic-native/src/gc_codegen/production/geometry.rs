@@ -4,9 +4,8 @@
 //! the Young and Old semispaces, the page table, the per-page metadata, the
 //! heap-wide bitmaps, the remembered sets and the metadata layout -- is
 //! computed here once, at build time, from `--gc-hard-max`, and carried to
-//! the emitters in `Labels::geo`. The values are emitted as immediates, so a
-//! build at the default hard max (192 MiB) is byte-for-byte the build the
-//! former constants produced.
+//! the emitters in `Labels::geo`. The default hard max (192 MiB) keeps
+//! the former Young and Old semispace sizes.
 //!
 //! Supported range and rounding (`HeapGeometry::new`):
 //! - the hard max is between `MIN_HARD_MAX` (32 MiB) and `MAX_HARD_MAX`
@@ -491,8 +490,15 @@ mod tests {
             offset_of!(Runtime, remset_page_moved)
         );
         assert_eq!(
+            g.layout.page_generations,
+            round_up(g.layout.verify_starts + g.object_start_words * 8, 8)
+        );
+        assert_eq!(
             g.layout.root_bad,
-            round_up(g.layout.verify_starts + g.object_start_words * 8, 4096)
+            round_up(
+                g.layout.page_generations + (g.pages + g.old_pages) * 8,
+                4096
+            )
         );
         assert_eq!(
             g.layout.pause_samples,

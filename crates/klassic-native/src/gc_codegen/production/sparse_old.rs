@@ -186,8 +186,9 @@ pub(super) fn record_copy<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
-    a.jcc_label(C::Below, done);
+    super::scan::page_generation(a, g, R::V0, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     // This counter is shared by copiers on different stripes even when
     // the program has only one mutator.
     let retry = a.create_text_label();

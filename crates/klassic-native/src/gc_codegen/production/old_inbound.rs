@@ -64,7 +64,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         let restore = a.create_text_label();
         let probe = a.create_text_label();
         let saturate = a.create_text_label();
-        a.cmp_reg_imm32(R::V1, g.young_end as i32);
+        a.cmp_reg_imm32(R::V1, super::fields::YOUNG_LOW);
         a.jcc_label(C::Below, done);
         a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
         a.jcc_label(C::AboveOrEqual, done);
@@ -72,6 +72,9 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         for reg in saved {
             a.push_reg(reg);
         }
+        super::scan::page_generation(a, g, R::V1, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, restore);
         a.mov_reg_reg(R::V6, R::V2);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
         a.sub_reg_reg(R::V6, R::V0);
