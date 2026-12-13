@@ -4,7 +4,9 @@
 use super::{H, Src, observe, run_configured, run_epoch_stressed};
 use crate::NativeCodeGenerator;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
-use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_mark_epoch};
+use crate::gc_codegen::production::test_support::{
+    Counter, emit_collection, emit_mark_epoch, emit_reassigned_mark_page_wrap,
+};
 use crate::portable_asm::PortableAsm;
 use std::mem::size_of;
 
@@ -16,6 +18,16 @@ fn collect(h: &mut H) {
     emit_collection(h.g, &h.l);
     h.settle();
     h.g.call_label(h.l.reclaim_all);
+}
+
+#[test]
+fn mark_epoch_wrap_clears_pages_by_domain_membership() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.report("wrapped", |h| emit_reassigned_mark_page_wrap(h.g));
+    }
+    let output = observe(run_configured(probe, 0, false, true, false));
+    assert_eq!(output.get("wrapped"), 1, "{}", output.text());
 }
 
 /// The sparse-page layout of

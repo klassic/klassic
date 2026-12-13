@@ -47,8 +47,8 @@
 //! `--gc-epoch-stress` starts every one of these just below its wrap point
 //! so that ordinary programs cross each wrap within a few collections.
 use super::{
-    HEAP_PAGE_BYTES, HeapGeometry, RT_REMSET_EPOCH, RT_YOUNG_SCAN_EPOCH, Runtime, copy::bump, d,
-    lea_rt, store_rt_imm,
+    HeapGeometry, RT_REMSET_EPOCH, RT_YOUNG_SCAN_EPOCH, Runtime, copy::bump, d, lea_rt, mark_bits,
+    store_rt_imm,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -57,10 +57,6 @@ pub(super) const WRAPS: usize = offset_of!(Runtime, epoch_wraps);
 pub(super) const MARK_TAG: usize = offset_of!(Runtime, mark_tag);
 const MARK_EPOCHS: usize = offset_of!(Runtime, mark_epochs);
 const U32_MAX: u64 = u32::MAX as u64;
-/// Bitmap words per Young semispace and per Old half (`mark_bits.rs`:
-/// one word per 512 heap bytes).
-const BITMAP_SHIFT: u8 = 9;
-
 /// Start values under `--gc-epoch-stress`. Each wraps within three
 /// advances (the inbound incarnation at its page's first retirement).
 pub(super) const STRESS_REMSET_EPOCH: u64 = (1 << 32) - 3;
@@ -235,57 +231,54 @@ pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(done);
 }
 
-/// Zero the bitmap words of the space whose epoch is at V2. Clobbers V0,
-/// V1; preserves the rest.
+/// Clear the pages assigned to the epoch at V2. Their positions need
+/// not be contiguous. Preserves all registers except V0 and V1.
 fn clear_space_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    let old = a.create_text_label();
-    let words = a.create_text_label();
-    let each = a.create_text_label();
-    a.push_reg(R::V6);
-    a.push_reg(R::V7);
-    // V6 = space index: 0 and 1 are Young semispaces, 2 and 3 Old halves.
+    let page = a.create_text_label();
+    let word = a.create_text_label();
+    let skip = a.create_text_label();
+    let next = a.create_text_label();
+    for reg in [R::V6, R::V7, R::V8, R::V9] {
+        a.push_reg(reg);
+    }
     a.mov_reg_reg(R::V6, R::V2);
     a.sub_reg_reg(R::V6, R::V3);
     a.sub_reg_imm32(R::V6, d(MARK_EPOCHS));
     a.shr_reg_imm8(R::V6, 3);
-    a.mov_reg_reg(R::V7, R::V6);
-    a.cmp_reg_imm32(R::V6, 2);
-    a.jcc_label(C::AboveOrEqual, old);
-    let young_words = g.young_semi_bytes >> BITMAP_SHIFT;
-    let old_words = g.old_half >> BITMAP_SHIFT;
-    debug_assert!(young_words.is_power_of_two());
-    a.shl_reg_imm8(R::V7, young_words.trailing_zeros() as u8);
-    a.add_reg_imm32(R::V7, (HEAP_PAGE_BYTES >> BITMAP_SHIFT) as i32);
-    a.mov_imm64(R::V1, young_words);
-    a.jmp_label(words);
-    a.bind_text_label(old);
-    a.sub_reg_imm32(R::V7, 2);
-    // V7 = 0 or 1: the Old half's first word.
-    if old_words.is_power_of_two() {
-        a.shl_reg_imm8(R::V7, old_words.trailing_zeros() as u8);
-    } else {
-        let first = a.create_text_label();
-        a.test_reg_reg(R::V7, R::V7);
-        a.jcc_label(C::Equal, first);
-        a.mov_imm64(R::V7, old_words);
-        a.bind_text_label(first);
-    }
-    a.add_reg_imm32(R::V7, (g.young_end >> BITMAP_SHIFT) as i32);
-    a.mov_imm64(R::V1, old_words);
-    a.bind_text_label(words);
-    a.shl_reg_imm8(R::V7, 3);
-    a.add_reg_reg(R::V7, R::V3);
-    a.add_reg_imm32(R::V7, d(g.layout.mbits as usize));
+    lea_rt(a, R::V8, g.layout.page_generations as usize);
+    lea_rt(
+        a,
+        R::V9,
+        (g.layout.page_generations + (g.pages + g.old_pages) * 8) as usize,
+    );
+    // The bitmap includes a guard page that has no page-table entry.
+    lea_rt(
+        a,
+        R::V7,
+        (g.layout.mbits + mark_bits::WORDS_PER_PAGE * 8) as usize,
+    );
+    a.bind_text_label(page);
+    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.shr_reg_imm8(R::V0, 1);
+    a.cmp_reg_reg(R::V0, R::V6);
+    a.jcc_label(C::NotEqual, skip);
+    a.mov_imm64(R::V1, mark_bits::WORDS_PER_PAGE);
     a.mov_imm64(R::V0, 0);
-    a.bind_text_label(each);
-    // A concurrent `mark_bits::set` CASes against whatever it read.
+    a.bind_text_label(word);
     a.atomic_store_release(R::V7, R::V0);
     a.add_reg_imm32(R::V7, 8);
     a.sub_reg_imm8(R::V1, 1);
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::NotEqual, each);
-    a.pop_reg(R::V7);
-    a.pop_reg(R::V6);
+    a.jcc_label(C::NotEqual, word);
+    a.jmp_label(next);
+    a.bind_text_label(skip);
+    a.add_reg_imm32(R::V7, (mark_bits::WORDS_PER_PAGE * 8) as i32);
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, 8);
+    a.cmp_reg_reg(R::V8, R::V9);
+    a.jcc_label(C::Below, page);
+    for reg in [R::V9, R::V8, R::V7, R::V6] {
+        a.pop_reg(reg);
+    }
 }
 
 /// At the tag wrap, clear both Old liveness tables before asking

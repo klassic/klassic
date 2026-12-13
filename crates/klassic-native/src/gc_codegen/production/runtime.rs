@@ -344,8 +344,8 @@ pub(super) struct Runtime {
     pub(super) rc_payload_inflight: u64,
     pub(super) reclaim_worker_alive: u64,
     pub(super) reclaim_worker_pages: u64,
-    /// Eleven (cursor, limit) pairs for the primary's reclamation work.
-    pub(super) rc: [u64; 22],
+    /// Cursor and limit for each stage of the primary's reclamation work.
+    pub(super) rc: [u64; super::reclaim::STAGES as usize * 2],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.

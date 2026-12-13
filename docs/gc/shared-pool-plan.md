@@ -22,6 +22,8 @@ Sparse relocation can also move a page whose inbound row is saturated
 by walking existing Old holders in bounded scan quanta.
 An exhausted Young allocation can retry by tenuring its survivors
 without moving Old when the promotion reservation fits.
+Retirement clears mark words on evacuated Young and sparse Old pages.
+Epoch wrap finds affected pages from their recorded mark domain.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

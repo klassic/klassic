@@ -209,6 +209,42 @@ pub(crate) fn emit_mark_epoch<E: PortableAsm>(a: &mut E, space: usize) {
     a.load_ptr_disp32(R::V0, R::V3, d(offset));
 }
 
+/// Return 1 if wrapping Old's epoch clears its reassigned page and its
+/// ordinary Old page, while leaving the neighboring Young page alone.
+pub(crate) fn emit_reassigned_mark_page_wrap<E: PortableAsm>(a: &mut E) {
+    let g = HeapGeometry::default();
+    let metadata = g.layout.page_generations as usize;
+    let epoch = std::mem::offset_of!(super::Runtime, mark_epochs) + 2 * 8;
+    let word = |offset| (g.layout.mbits + ((offset >> super::mark_bits::WORD_SHIFT) * 8)) as usize;
+    let moved = word(super::HEAP_PAGE_BYTES);
+    let neighbor = word(2 * super::HEAP_PAGE_BYTES);
+    let old = word(g.young_end);
+    super::store_rt_imm(a, metadata, 2 << 1);
+    for offset in [moved, neighbor, old] {
+        super::store_rt_imm(a, offset, (1 << 32) | 1);
+    }
+    super::store_rt_imm(a, epoch, u32::MAX as u64);
+    super::lea_rt(a, R::V2, epoch);
+    super::epoch_wrap::advance_mark_epoch(a, &g);
+    let restore = a.create_text_label();
+    a.mov_imm64(R::V2, 0);
+    for offset in [moved, old] {
+        a.load_ptr_disp32(R::V0, R::V3, d(offset));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, restore);
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(neighbor));
+    a.mov_imm64(R::V1, (1 << 32) | 1);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, restore);
+    a.mov_imm64(R::V2, 1);
+    a.bind_text_label(restore);
+    for offset in [metadata, moved, neighbor, old] {
+        super::store_rt_imm(a, offset, 0);
+    }
+    a.mov_reg_reg(R::V0, R::V2);
+}
+
 /// Try to retire Young space before the mark helper has published its batch.
 pub(crate) fn emit_finish_with_mark_lease<E: PortableAsm>(
     a: &mut E,

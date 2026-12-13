@@ -42,7 +42,7 @@ use std::mem::offset_of;
 pub(super) const WORKER_CHUNK: u64 = 8192;
 /// Fewest qwords a mutator-side step zeroes (512 B).
 pub(super) const MIN_PACE: u64 = 64;
-pub(super) const STAGES: i32 = 11;
+pub(super) const STAGES: i32 = 12;
 pub(super) const FIRST_ZERO_STAGE: i8 = 3;
 pub(super) const YOUNG_RANGES: usize = 2;
 pub(super) const PAYLOAD_CURSORS: usize = offset_of!(super::Runtime, rc_payload_cursors);
@@ -244,6 +244,7 @@ fn open_sparse_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     for index in 7..10 {
         a.store_ptr_disp32(R::V3, pair(index).1, R::V0);
     }
+    a.store_ptr_disp32(R::V3, pair(11).1, R::V0);
     super::sparse_old::retired_page(a, R::V2, R::V0, done);
     for (index, table, shift, words) in [
         (7, g.layout.object_starts, 7, STARTS_WORDS),
@@ -263,6 +264,10 @@ fn open_sparse_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr_disp32(R::V3, pair(9).0, R::V0);
     a.mov_imm64(R::V0, super::MAX_PAYLOAD / 8);
     a.store_ptr_disp32(R::V3, pair(9).1, R::V0);
+    super::mark_bits::word_address(a, g, R::V2, R::V0);
+    a.store_ptr_disp32(R::V3, pair(11).0, R::V0);
+    a.mov_imm64(R::V0, super::mark_bits::WORDS_PER_PAGE);
+    a.store_ptr_disp32(R::V3, pair(11).1, R::V0);
     a.bind_text_label(done);
 }
 
@@ -328,6 +333,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let starts = a.create_text_label();
     let cells = a.create_text_label();
     let published_starts = a.create_text_label();
+    let marks = a.create_text_label();
     let have = a.create_text_label();
     let part_done = a.create_text_label();
     let work = a.create_text_label();
@@ -366,9 +372,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_imm8(R::V0, FIRST_ZERO_STAGE);
     a.jcc_label(C::AboveOrEqual, zero_stage);
 
-    // A page range: the page at the cursor is zeroed part by part (payload,
-    // start bits, forward cells, published starts), then made READY under a
-    // new incarnation.
+    // A page range: clear the payload, start bits, forward cells,
+    // published starts and marks before publishing the new incarnation.
     a.load_ptr_disp32(R::V0, R::V9, cursor);
     a.load_ptr_disp32(R::V1, R::V9, limit);
     a.cmp_reg_reg(R::V0, R::V1);
@@ -383,6 +388,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.jcc_label(C::Equal, cells);
     a.cmp_reg_imm8(R::V0, 3);
     a.jcc_label(C::Equal, published_starts);
+    a.cmp_reg_imm8(R::V0, 4);
+    a.jcc_label(C::Equal, marks);
     if l.worker.is_some() {
         // All metadata can be cleared during a payload lease. Retirement
         // must observe the release of that lease before publishing READY.
@@ -465,6 +472,11 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
     a.add_reg_imm32(R::V7, d(g.layout.object_starts as usize));
+    a.jmp_label(have);
+    a.bind_text_label(marks);
+    a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, start)));
+    super::mark_bits::word_address(a, g, R::V7, R::V7);
+    a.mov_imm64(R::V1, super::mark_bits::WORDS_PER_PAGE);
     a.bind_text_label(have);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_DONE));
     a.sub_reg_reg(R::V1, R::V0);
@@ -521,7 +533,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.add_reg_imm32(R::V0, 1);
     a.cmp_reg_imm32(R::V0, STAGES);
     a.jcc_label(C::LessEqual, set_stage);
-    // Each retired sparse page runs the per-page stages 8-11 (pairs 7-10)
+    // Each retired sparse page runs the per-page stages 8-12 (pairs 7-11)
     // in turn. The pages become free together, for `sparse_old::take`.
     let no_retired = a.create_text_label();
     let last_retired = a.create_text_label();

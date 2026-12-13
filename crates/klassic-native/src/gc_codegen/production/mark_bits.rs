@@ -14,6 +14,7 @@ use std::mem::offset_of;
 const EPOCHS: usize = offset_of!(Runtime, mark_epochs);
 const RETIRED_CYCLE: i32 = offset_of!(Runtime, retired_mark_cycle) as i32;
 pub(super) const WORD_SHIFT: u8 = 9; // 32 marks at 16-byte granularity.
+pub(super) const WORDS_PER_PAGE: u64 = HEAP_PAGE_BYTES >> WORD_SHIFT;
 
 pub(super) fn initialize<E: PortableAsm>(a: &mut E) {
     for space in 0..4 {
@@ -125,7 +126,7 @@ fn tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     a.shl_reg_imm8(dst, 32);
 }
 
-fn word_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
+pub(super) fn word_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     a.mov_reg_reg(dst, off);
     a.shr_reg_imm8(dst, WORD_SHIFT);
     a.shl_reg_imm8(dst, 3);
