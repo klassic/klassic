@@ -30,7 +30,7 @@ def square(n: Int): Int = n * n
 | `Long` | `42L`, `1_000_000_000L` |
 | `Float` | `3.14F`, `1.0e9F` |
 | `Double` | `3.14`, `1.0e9` |
-| `Bool` | `true`, `false` |
+| `Boolean` | `true`, `false` |
 | `String` | `"hello"`, `"interpolated #{x}"` |
 | `Null` | `null` (singleton) |
 | `Unit` | `()` (the only inhabitant) |
