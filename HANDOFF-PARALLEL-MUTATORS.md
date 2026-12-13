@@ -1,5 +1,37 @@
 # Claude Code handoff: Generational ZGC (2026-12-08 JST)
 
+## 2026-12-13 continuation
+
+The December 8 handoff below describes the merged baseline. The subsequent
+collector work is on `origin/gc/generational-pause-latency` at `9edcb3ad`.
+Fetch that branch and use its tip for further collector work. The December 13
+commits are pending integration into `main`.
+
+- Young allocation, scanning, and reclamation now resolve logical slots to
+  physical page descriptors. Source membership uses the physical page epoch,
+  and the root filter covers pages as they bind. Young mark domains follow
+  the logical bank at bind time.
+- Old relocation can evacuate up to 32 sparse pages, and promotion can use
+  reclaimed Old extents. The allocator still has fixed Young and Old
+  regions, and Full GC still copies between Old halves.
+- The next step toward a shared page pool is to select Young relocation
+  destinations from free physical descriptors. Keep bound source pages
+  unavailable until relocation, scanning, and reclamation have finished.
+  Check that the logical source walks stay within bound slots and that
+  recommit and uncommit track the selected physical pages. There is an
+  unverified planner prototype in the local stash named
+  `WIP Young destination planning before updating main`.
+
+Use the [latest branch CI run at handoff][ci-tip] to verify the exact revision.
+[The root-filter revision passed hosted CI][ci-root-filter]. Use the native
+acceptance and barrier commands below when changing page ownership.
+Keep the default-target and performance gates in the capability contract.
+
+[ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
+[ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
+
+## 2026-12-08 merged baseline
+
 Start from `main` after the merge of `gc/generational-pause-latency`.
 The runtime described here is commit `56ecc2796cd4870c544f13f6671fd421ed87b88b`.
 Read [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md), the
