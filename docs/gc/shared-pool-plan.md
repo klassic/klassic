@@ -5,8 +5,10 @@ page-generation table from its fixed geometry. Weak-reference admission,
 SATB routing, marking, relocation scans, and barrier verification use
 the table to classify objects. Bitmap lookup and half reuse select the
 same epoch domain from page metadata. Relocation membership is indexed
-by heap page across both generations. Allocation and relocation still
-use fixed Young semispaces and Old halves.
+by heap page across both generations. At Old allocation pressure, a
+prepared sparse set can be evacuated before a Full flip. Its adjacent
+retired pages form larger free extents outside the pause. Allocation
+still uses fixed Young semispaces and Old halves.
 
 ## Why
 

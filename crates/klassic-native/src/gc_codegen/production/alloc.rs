@@ -489,7 +489,8 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     mark::latch_old_pressure(a, l);
     decode(a, R::V0, R::V1);
     a.ret();
-    // Old is full: force one full collection, then the object must fit.
+    // Old is full. First try a prepared page relocation, then fall back
+    // to one full collection if the retry still cannot find an extent.
     a.bind_text_label(collect);
     // Finish reclamation before forcing a flip. A prepared extent may
     // satisfy the request itself or extend the bump room at the tail.
@@ -500,11 +501,24 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, attempt);
     super::threads::LARGE_RETRY.load(a, R::V0);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.old_full);
-    a.mov_imm64(R::V0, 1);
+    a.cmp_reg_imm8(R::V0, 2);
+    a.jcc_label(C::Equal, l.old_full);
+    if l.worker.is_some() {
+        let full = a.create_text_label();
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, full);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, full);
+        a.mov_imm64(R::V0, 1);
+        super::threads::LARGE_RETRY.store(a, R::V0);
+        a.call_label(l.collect_old);
+        a.jmp_label(attempt);
+        a.bind_text_label(full);
+    }
+    a.mov_imm64(R::V0, 2);
     super::threads::LARGE_RETRY.store(a, R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_FORCE_FULL), R::V0);
+    super::store_rt_imm(a, RT_FORCE_FULL, 1);
     a.call_label(l.collect);
     a.jmp_label(attempt);
 }

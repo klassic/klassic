@@ -107,7 +107,8 @@ fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
         emit_old_pin_count(h.g, 0);
         return;
     }
-    // Each cleared page takes one page-sized RawBytes, oldest first.
+    // The merged extent takes one page-sized RawBytes at a time from
+    // its high end.
     for i in 0..SOURCES {
         h.alloc(1, PAGE - HEADER, FIRST_REPLACEMENT + i);
         h.root(FIRST_REPLACEMENT + i);
@@ -188,7 +189,7 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
             );
             assert_eq!(
                 output.get(&format!("replacement{i}")),
-                page(i) + HEADER as i64,
+                page(SOURCES - 1 - i) + HEADER as i64,
                 "{text}"
             );
         }
@@ -198,7 +199,7 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
         // One phase indexed the three pages' rows: one slot each.
         assert_eq!(output.get("indexed"), 1, "{text}");
         assert_eq!(output.get("indexed_slots"), i64::from(SOURCES), "{text}");
-        assert_eq!(output.get("free"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("free"), 1, "{text}");
         assert_eq!(output.get("free_after"), 0, "{text}");
         assert_eq!(output.get("unmarked"), 0, "{text}");
         assert_eq!(output.get("full"), 0, "{text}");

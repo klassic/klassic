@@ -35,7 +35,7 @@ fn collect(h: &mut H) {
 /// still fits its promotion reservation, and the three copies end past the
 /// capacity, inside the reserve. A later large allocation that needs bump
 /// room finds Old past its capacity and forces one full collection.
-fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn probe(g: &mut NativeCodeGenerator, allocate_at_pressure: u64) {
     let geometry = HeapGeometry::default();
     let mut h = H::begin(g);
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
@@ -65,6 +65,16 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
     h.report_counter("phases_before", Counter::ReservePhases);
+    if allocate_at_pressure != 0 {
+        h.alloc(1, PAGE, LATE);
+        h.root(LATE);
+        h.report("cleared_payload", |h| h.load(Src::Root(LATE), 0));
+        h.set_scalar(Src::Root(LATE), 0, SCALAR);
+        h.report("late_payload", |h| h.load(Src::Root(LATE), 0));
+        h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+        h.report_counter("full_after_large", Counter::FullCollections);
+        return;
+    }
     // The next flip opens the set together with a Young relocation.
     emit_collection(h.g, &h.l);
     h.report_counter("limit_open", Counter::SparseLimit);
@@ -81,10 +91,10 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
     }
-    // Two pages of RawBytes fit no single cleared page: the bump frontier
-    // is past the capacity, so the allocation forces a full collection.
+    // Four pages exceed even the merged extent. The bump frontier is
+    // past the capacity, so the allocation forces a full collection.
     h.pop_root();
-    h.alloc(1, 2 * PAGE, LATE);
+    h.alloc(1, 4 * PAGE, LATE);
     h.root(LATE);
     h.settle();
     h.report_counter("full_after_large", Counter::FullCollections);
@@ -93,6 +103,18 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.load_barriered(Src::Root(HOLDER), i);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
+    }
+}
+
+#[test]
+fn old_allocation_can_reuse_a_sparse_relocation_run_without_a_full_flip() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 1, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("full_after_large"), 0, "{text}");
+        assert_eq!(output.get("cleared_payload"), 0, "{text}");
+        assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
     }
 }
 

@@ -537,8 +537,7 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.mov_imm64(R::V0, 8);
     a.jmp_label(set_stage);
     a.bind_text_label(last_retired);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LEN));
-    a.store_ptr_disp32(R::V3, d(super::sparse_old::FREE), R::V1);
+    super::sparse_old::publish_free_extents(a);
     a.bind_text_label(no_retired);
     // The job is over: what the phase evacuated is ready for reuse.
     super::pace::retire_close(a, l);

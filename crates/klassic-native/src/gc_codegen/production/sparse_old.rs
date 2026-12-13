@@ -4,13 +4,13 @@
 //! also visits inbound Old slots, and uses the normal concurrent copier
 //! for selected Old sources. The relocation set holds up to `RELOC_PAGES`
 //! pages (`reloc_set.rs`). Its closing rendezvous replaces each evacuated
-//! page with one filler. Background reclamation prepares them in turn for
-//! promotion, and they are reused in selection order.
+//! page with one filler. Background reclamation clears the pages and
+//! joins adjacent fillers before allocation can reuse them.
 //!
 //! The retired and free pages share one list (`old_sparse_pages`, `LEN`
 //! entries). `RETIRED` counts the pages reclamation has yet to clear, from
-//! index `LEN - RETIRED`; `FREE` counts the pages still offered for reuse,
-//! from index `LEN - FREE`. At most one of the two is non-zero. Both change
+//! index `LEN - RETIRED`. `FREE` counts the remaining coalesced extents in
+//! a separate list. The page list stays intact for `listed_page`. Both change
 //! in the closing rendezvous, under the reclamation job's collector lock,
 //! or under the exclusion `old_reuse::take_extent` already holds.
 use super::{
@@ -33,6 +33,8 @@ pub(super) const RETIRED: usize = offset_of!(Runtime, old_sparse_retired);
 pub(super) const FREE: usize = offset_of!(Runtime, old_sparse_free);
 pub(super) const LEN: usize = offset_of!(Runtime, old_sparse_len);
 const PAGES: usize = offset_of!(Runtime, old_sparse_pages);
+const EXTENTS: usize = offset_of!(Runtime, old_sparse_extents);
+const EXTENT_COUNT: usize = offset_of!(Runtime, old_sparse_extent_count);
 pub(super) const PAGES_MOVED: usize = offset_of!(Runtime, old_sparse_pages_moved);
 pub(super) const PAGES_MOVED_MAX: usize = offset_of!(Runtime, old_sparse_pages_moved_max);
 pub(super) const CYCLES: usize = offset_of!(Runtime, old_sparse_cycles);
@@ -264,6 +266,75 @@ pub(super) fn retired_page<E: PortableAsm>(a: &mut E, dst: R, scratch: R, none: 
     a.load_ptr_disp32(dst, dst, d(PAGES));
 }
 
+/// All source pages are cleared. Visit them in address order, merging
+/// adjacent fillers and emitting one free extent per run. The bounded
+/// selection scan preserves the original list used to exclude these
+/// pages from the ordinary Old reuse walk.
+pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
+    let next_page = a.create_text_label();
+    let scan = a.create_text_label();
+    let advance = a.create_text_label();
+    let selected = a.create_text_label();
+    let new_extent = a.create_text_label();
+    let remember = a.create_text_label();
+    let done = a.create_text_label();
+    lea_rt(a, R::V10, PAGES);
+    a.load_ptr_disp32(R::V11, R::V3, d(LEN));
+    a.shl_reg_imm8(R::V11, 3);
+    a.add_reg_reg(R::V11, R::V10);
+    a.mov_imm64(R::V6, 0); // Previous page.
+    store_rt_imm(a, EXTENT_COUNT, 0);
+    a.bind_text_label(next_page);
+    a.mov_imm64(R::V7, u64::MAX);
+    a.mov_reg_reg(R::V9, R::V10);
+    a.bind_text_label(scan);
+    a.cmp_reg_reg(R::V9, R::V11);
+    a.jcc_label(C::Equal, selected);
+    a.load_ptr_disp32(R::V0, R::V9, 0);
+    a.cmp_reg_reg(R::V6, R::V0);
+    a.jcc_label(C::AboveOrEqual, advance);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::AboveOrEqual, advance);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.bind_text_label(advance);
+    a.add_reg_imm32(R::V9, 8);
+    a.jmp_label(scan);
+    a.bind_text_label(selected);
+    a.cmp_reg_imm8(R::V7, -1);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V0, R::V7);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, new_extent);
+    a.add_reg_imm32(R::V6, PAGE);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::NotEqual, new_extent);
+    a.load_ptr_disp32(R::V1, R::V2, BYTES);
+    a.add_reg_imm32(R::V1, PAGE);
+    a.store_ptr_disp32(R::V2, BYTES, R::V1);
+    // The absorbed header is now part of the cleared payload.
+    a.mov_imm64(R::V1, 0);
+    for offset in (0..size_of::<ObjectHeader>()).step_by(8) {
+        a.store_ptr_disp32(R::V0, d(offset), R::V1);
+    }
+    a.jmp_label(remember);
+    a.bind_text_label(new_extent);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(EXTENT_COUNT));
+    a.mov_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.store_ptr_disp32(R::V0, d(EXTENTS), R::V7);
+    a.add_reg_imm32(R::V1, 1);
+    a.store_ptr_disp32(R::V3, d(EXTENT_COUNT), R::V1);
+    a.bind_text_label(remember);
+    a.mov_reg_reg(R::V6, R::V7);
+    a.jmp_label(next_page);
+    a.bind_text_label(done);
+    a.load_ptr_disp32(R::V1, R::V3, d(EXTENT_COUNT));
+    a.store_ptr_disp32(R::V3, d(FREE), R::V1);
+}
+
 /// A prepared page is offered to any object kind. A pointer object copied
 /// below the Cheney cursor is listed by its copier (`old_holes.rs`). Leave
 /// an iterable filler at its front.
@@ -275,12 +346,12 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, found: E::TextLabel) {
     a.load_ptr_disp32(R::V6, R::V3, d(FREE));
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, miss);
-    // The oldest free page: index LEN - FREE.
-    a.load_ptr_disp32(R::V7, R::V3, d(LEN));
+    // First remaining extent.
+    a.load_ptr_disp32(R::V7, R::V3, d(EXTENT_COUNT));
     a.sub_reg_reg(R::V7, R::V6);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.load_ptr_disp32(R::V6, R::V7, d(PAGES));
+    a.load_ptr_disp32(R::V6, R::V7, d(EXTENTS));
     a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
     a.load_ptr_disp32(R::V0, R::V7, BYTES);
