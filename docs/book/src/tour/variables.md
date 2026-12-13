@@ -28,6 +28,8 @@ def square(n: Int): Int = n * n
 |---|---|
 | `Int` | `0`, `42`, `-7`, `0xff` |
 | `Long` | `42L`, `1_000_000_000L` |
+| `Byte` | `0BY`, `127BY`, `-1BY` |
+| `Short` | `0S`, `1000S`, `-32768S` |
 | `Float` | `3.14F`, `1.0e9F` |
 | `Double` | `3.14`, `1.0e9` |
 | `Bool` | `true`, `false` |
@@ -39,6 +41,8 @@ def square(n: Int): Int = n * n
 
 ```kl
 val big = 1000L             // L → Long
+val small = 42BY            // BY → Byte
+val mid = 1000S             // S → Short
 val pi = 3.14F              // F → Float, no suffix → Double
 val mask = 0xFF             // hex (radix 16)
 val avo = 6.022e23          // scientific notation → Double
