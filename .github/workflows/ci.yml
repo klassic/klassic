@@ -17,6 +17,10 @@ on:
         description: With gc_performance, measure 32 MiB, 256 MiB, and 2 GiB heaps
         type: boolean
         default: false
+      gc_live_stack_sweep:
+        description: With gc_performance, measure live tree size and stack depth
+        type: boolean
+        default: false
       gc_canonical_acceptance:
         description: With gc_performance, run the Linux C and LLVM mutator matrix
         type: boolean
@@ -77,7 +81,7 @@ jobs:
           ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
           ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
       - name: Measure native collector with one, two, and eight mutators
-        if: ${{ !inputs.gc_heap_sweep }}
+        if: ${{ !inputs.gc_heap_sweep && !inputs.gc_live_stack_sweep }}
         run: >-
           ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
           --klassic ${{ matrix.compiler }}
@@ -90,6 +94,13 @@ jobs:
           --klassic ${{ matrix.compiler }}
           --output "${{ runner.temp }}/klassic-gc-performance/heap-sweep"
           --cell heap-32m --cell heap-256m --cell heap-2g
+      - name: Measure native collector with a larger live tree or deeper stack
+        if: ${{ inputs.gc_live_stack_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/live-stack-sweep"
+          --cell control --cell live-large --cell stack-5000
       - name: Upload GC performance traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,6 +117,9 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.json
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.kl
 
   gc-canonical-acceptance:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_canonical_acceptance
