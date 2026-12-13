@@ -140,6 +140,15 @@ traces passed validation in all three cells.
 Raw traces are in `~/.cache/klassic-section11-heap.jKnLyB` on the
 development host. The same hard limits are selected in the
 [hosted heap sweep](https://github.com/klassic/klassic/actions/runs/49044477907).
+Its Linux x86-64 release compiler passed all three cells with these
+results. The 256 MiB and 2 GiB cells recorded no allocation stalls or
+Young flips during Old marking.
+
+| Hard limit | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Allocation stalls | Max stall (us) | Young flips during Old marking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 MiB | 12 | 10,259 | 1.159 | 6.826 | 12.912 | 22.315 | 136 | 2.228 | 20 |
+| 256 MiB | 28 | 10,034 | 1.094 | 2.457 | 15.754 | 21.303 | 0 | 0 | 0 |
+| 2 GiB | 117 | 10,051 | 1.076 | 3.008 | 11.597 | 14.073 | 0 | 0 | 0 |
 
 ## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
 
