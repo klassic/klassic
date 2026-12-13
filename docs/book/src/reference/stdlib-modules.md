@@ -79,17 +79,17 @@ so they coexist with the existing top-level `length` / `trim` /
 ... builtins:
 
 ```klassic
-println("hello".upper())                  // "HELLO"
-println("  hi  ".trimmed())               // "hi"
-println("a,b,c".lines())                  // ["a,b,c"]
-println("hi there".words())               // ["hi", "there"]
+println("hello".upper())                  // HELLO
+println("  hi  ".trimmed())               // hi
+println("a,b,c".lines())                  // [a,b,c]
+println("hi there".words())               // [hi, there]
 println("klassic".containsText("la"))     // true
 println("klassic".startsWithText("kl"))   // true
 println("klassic".lengthChars())          // 7
-println("hello".reverseChars())           // "olleh"
-println("hello".takeChars(3))             // "hel"
-println("hello".dropChars(2))             // "llo"
-println("hello".sliceFromTo(1, 4))        // "ell"
+println("hello".reverseChars())           // olleh
+println("hello".takeChars(3))             // hel
+println("hello".dropChars(2))             // llo
+println("hello".sliceFromTo(1, 4))        // ell
 ```
 
 ## std.math
@@ -242,9 +242,9 @@ val bad  = err("nope")
 
 println(good.isOk())                   // true
 println(bad.isErr())                   // true
-println(good.unwrapOr("fallback"))     // "payload"
-println(bad.unwrapOr("fallback"))      // "fallback"
-println(good.map((x) => x + "!").unwrapOr("")) // "payload!"
+println(good.unwrapOr("fallback"))     // payload
+println(bad.unwrapOr("fallback"))      // fallback
+println(good.map((x) => x + "!").unwrapOr("")) // payload!
 ```
 
 `unwrapOr` also answers to `getOrElse(r, fallback)` (an alias), and the
