@@ -2204,6 +2204,8 @@ fn overwriting_null_scalars_or_outside_a_cycle_marks_nothing() {
 /// until the walk is complete. In mode 3 the mutator first moves O into a
 /// new root and drops Y, so Y dies at the flip: only the from-space walk
 /// of Y still offers O.
+/// Mode 4 settles through the exit verification path instead of allocating
+/// to advance the boundary walk.
 #[test]
 fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
     use crate::portable_asm::Reg as R;
@@ -2249,7 +2251,13 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
             h.report_counter("walk_pending_after_flip", Counter::OldBoundaryPending);
             h.report_counter("phase_open_after_flip", Counter::PhaseOpen);
             h.report_counter("mark_active_after_flip", Counter::MarkActive);
-            h.settle();
+            if mode == 4 {
+                let verify = h.g.gc_gen.as_ref().unwrap().labels.verify;
+                h.g.call_label(verify);
+                h.report_counter("phase_open_after_verify", Counter::PhaseOpen);
+            } else {
+                h.settle();
+            }
             h.report_counter("walk_pending_after_settle", Counter::OldBoundaryPending);
             // From-space is reclaimed once the phase has closed.
             h.g.call_label(h.l.reclaim_all);
@@ -2281,7 +2289,7 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
         }
         h.report_counter("unmarked_copied", Counter::Unmarked);
     }
-    for mode in [0, 1, 2, 3] {
+    for mode in [0, 1, 2, 3, 4] {
         let output = run(probe, mode, false);
         let text = output.text();
         assert_eq!(output.get("holder_young"), 0, "{text}");
@@ -2296,6 +2304,9 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
             assert_eq!(output.get("phase_open_after_flip"), 1, "{text}");
             assert_eq!(output.get("mark_active_after_flip"), 1, "{text}");
             assert_eq!(output.get("walk_pending_after_settle"), 0, "{text}");
+        }
+        if mode == 4 {
+            assert_eq!(output.get("phase_open_after_verify"), 0, "{text}");
         }
         assert_eq!(output.get("walk_pending_after_drain"), 0, "{text}");
         assert!(output.get("walked_objects") >= 1, "{text}");
