@@ -61,6 +61,17 @@ Linux passed all three cells again. With 1, 2, and 8 mutators it
 recorded 10,297, 10,200, and 10,323 stops, with stopped p99.9 of
 19.439, 18.859, and 19.229 us, respectively.
 
+The macOS follow-up still overflowed in control trial 11. Its summary
+reported 10,146,638 global stops, 343 timed allocator or GC pauses,
+69 Young collections, and zero allocation stalls. The trace dropped
+9,622,350 stops. The exit-time verifier can issue a global stop without
+recording one of those timed pauses. Commit `1583c340` moves pending Old
+boundary work out of its closing rendezvous and waits for in-flight
+helper work before stopping. The Linux machine-code harness at
+`2f8cc4e2` exercises that exit path with a pending Old boundary walk.
+The [cross-platform follow-up](https://github.com/klassic/klassic/actions/runs/49043847836)
+is needed to check whether the overflow recurs.
+
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
 The WSL2 development host used a debug build of the compiler at
