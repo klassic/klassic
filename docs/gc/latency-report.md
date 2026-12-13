@@ -78,6 +78,14 @@ mutators. Their stopped p99.9 values were 18.568, 17.937, and 18.849 us,
 respectively. All three cells passed trace and output validation with
 zero allocation stalls and zero Young flips during Old marking.
 
+An independent [macOS diagnostic run](https://github.com/klassic/klassic/actions/runs/49043729716)
+used finish-attempt counters and preceded the exit-path fix. It passed
+all three cells, with 10,007, 10,212, and 10,334 stops and stopped p99.9
+of 8.750, 38.625, and 31.792 us at 1, 2, and 8 mutators. Safepoint
+p99.9 was 1,252.125 and 1,056.292 us at 2 and 8 mutators, respectively.
+The largest per-mutator park p99.9 was 21,479.167 and 26,298.584 us.
+The earlier overflow did not reproduce in this diagnostic run.
+
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
 The WSL2 development host used a debug build of the compiler at
