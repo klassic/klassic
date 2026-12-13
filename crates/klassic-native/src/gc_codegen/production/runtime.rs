@@ -75,6 +75,7 @@ pub(super) struct Runtime {
     pub(super) full_collections: u64,
     pub(super) full_old_allocation: u64,
     pub(super) full_young_retry: u64,
+    /// Legacy log field. Epoch wrap no longer requests a Full collection.
     pub(super) full_remset_wrap: u64,
     pub(super) full_promotion_bound: u64,
     pub(super) phase_open: u64,

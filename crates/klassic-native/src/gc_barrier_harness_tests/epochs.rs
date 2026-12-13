@@ -37,9 +37,8 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
 
     fn probe(g: &mut NativeCodeGenerator, stressed: u64) {
         let mut h = H::begin(g);
-        if stressed != 0 {
-            // Cross the remembered-set wrap (a forced full collection)
-            // before the layout below depends on Young-only flips.
+        if stressed == 1 {
+            // Advance the other stressed epochs before this layout.
             h.gc_more(4);
             h.settle();
             h.g.call_label(h.l.reclaim_all);
@@ -62,7 +61,12 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         h.keep(BEFORE);
         h.mark_start();
         h.drain_marks();
-        collect(&mut h);
+        if stressed == 2 {
+            h.g.call_label(h.l.mark_finish);
+            h.g.call_label(h.l.reclaim_all);
+        } else {
+            collect(&mut h);
+        }
         h.report_counter("candidate", Counter::OldCandidatePage);
         h.report("source_old", |h| h.is_old(Src::Root(SOURCE)));
         h.alloc(2, 16, CHILD);
@@ -70,7 +74,16 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         h.store(Src::Root(SOURCE), 0, Src::Raw(CHILD), true);
         h.report_counter("remapped_before", Counter::RemsetRemapped);
         h.report_counter("sparse_cycles_before", Counter::Collections);
-        collect(&mut h);
+        h.report_counter("remset_before", Counter::RemsetEpoch);
+        if stressed == 2 {
+            h.g.call_label(h.l.collect_old);
+            h.settle();
+            h.g.call_label(h.l.reclaim_all);
+        } else {
+            collect(&mut h);
+        }
+        h.report_counter("remset_after", Counter::RemsetEpoch);
+        h.report_counter("old_only", Counter::OldOnlyCollections);
         h.report_counter("remapped", Counter::RemsetRemapped);
         h.report("before", |h| h.value(Src::Raw(BEFORE)));
         h.report("after", |h| h.value(Src::Root(SOURCE)));
@@ -86,11 +99,11 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         h.report_counter("wraps", Counter::EpochWraps);
     }
 
-    for stressed in [0, 1] {
+    for stressed in [0, 1, 2] {
         let output = if stressed == 0 {
             observe(run_configured(probe, 0, false, true, false))
         } else {
-            observe(run_epoch_stressed(probe, 1, false, true))
+            observe(run_epoch_stressed(probe, stressed, false, true))
         };
         let text = output.text();
         assert!(output.get("candidate") > 0, "{text}");
@@ -103,13 +116,18 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
         assert_eq!(output.get("child"), MAGIC as i64, "{text}");
         assert_eq!(output.get("child_later"), MAGIC as i64, "{text}");
         assert_eq!(output.get("unmarked_copied"), 0, "{text}");
+        assert_eq!(output.get("full"), 0, "{text}");
         if stressed == 0 {
-            assert_eq!(output.get("full"), 0, "{text}");
             assert_eq!(output.get("wraps"), 0, "{text}");
         } else {
             // The moved page's holder incarnation started at 2^32 - 1, so
             // its retirement wrapped it as well.
             assert!(output.get("wraps") > output.get("wraps_start"), "{text}");
+        }
+        if stressed == 2 {
+            assert_eq!(output.get("remset_before"), u32::MAX as i64, "{text}");
+            assert_eq!(output.get("remset_after"), 1 << 32, "{text}");
+            assert_eq!(output.get("old_only"), 1, "{text}");
         }
     }
 }
@@ -117,9 +135,8 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
 /// Under `--gc-epoch-stress` every epoch starts just below its wrap. An
 /// Old record keeps a Young record only through a remembered slot while
 /// Old marks, Young marks and collections carry each epoch across its wrap:
-/// the remembered set's wrap is a forced full collection, the mark epochs
-/// and the liveness tag restart after clearing their tables, and the
-/// relocation scan's frontiers are cleared.
+/// the remembered set rotates normally, the mark epochs and the liveness
+/// tag restart after clearing their tables, and the scan frontiers clear.
 #[test]
 fn colors_and_epochs_survive_wrap_harness() {
     const X: u32 = 0;
@@ -179,7 +196,7 @@ fn colors_and_epochs_survive_wrap_harness() {
     assert_eq!(output.get("unmarked_copied"), 0, "{text}");
     // Every counter crossed its wrap and restarted low.
     assert!(output.get("remset_end") > 1 << 32, "{text}");
-    assert!(output.get("full") >= 1, "{text}");
+    assert_eq!(output.get("full"), 0, "{text}");
     assert!(output.get("tag_end") < 16, "{text}");
     assert!(output.get("scan_end") < 16 << 32, "{text}");
     for space in 0..4 {

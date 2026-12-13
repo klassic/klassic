@@ -60,10 +60,6 @@ fn estimate_young_flip<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, full);
-    let not_wrapping = a.create_text_label();
-    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
-    a.jmp_label(full);
-    a.bind_text_label(not_wrapping);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);

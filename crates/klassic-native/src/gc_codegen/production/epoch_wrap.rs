@@ -8,21 +8,13 @@
 //!
 //! - **Remembered-set epoch** (`remset_epoch`). The word is 64 bits, but a
 //!   set entry keeps only its low 32 bits next to the slot offset
-//!   (`remset::ENTRY_OFFSET_BITS`). Only the current and the previous set
-//!   ever hold entries, and `checked_entry` compares stamps modulo 2^32,
-//!   so the stamps are unambiguous anyway; the guard makes that
-//!   independent of the argument: the Young collection whose flip would
-//!   take the low 32 bits from 2^32 - 1 to 0 is forced to be a full
-//!   collection (`collect.rs`), which empties both sets before any entry
-//!   carries a post-wrap stamp, and an Old-only relocation is not opened
-//!   at that epoch (it flips the sets too). The full collection is the
-//!   existing path, so the forced stop is the ordinary full-collection
-//!   pause, once per 2^32 flips. Everything else that reads the epoch
-//!   uses all 64 bits and never wraps in practice: mutator batch stamps
-//!   (`TH_REMEMBERED_EPOCH`), `remset_full_moved_epoch` and
-//!   `remset_page_moved` (`remset_lease.rs` compares them with an
-//!   unsigned below), and the certified-bit parity `epoch & 1`, which
-//!   keeps alternating across the 32-bit boundary because 2^32 is even.
+//!   (`remset::ENTRY_OFFSET_BITS`). Only the current and previous sets
+//!   can hold entries with outstanding work. Their low stamps remain
+//!   distinct across the wrap and the recorded lengths, not the stamp,
+//!   determine which entries exist. Both Young and Old-only relocation
+//!   rotate the sets normally across the wrap. Mutator batches and page
+//!   movement leases keep the full 64-bit epoch, and the certified bit
+//!   parity still alternates because 2^32 is even.
 //! - **Per-space mark epochs** (`mark_epochs`, `mark_bits.rs`). A bitmap
 //!   word carries the 32-bit epoch it was written in. At the wrap the
 //!   space's bitmap words are zeroed (tag 0, never current) and then the
@@ -101,28 +93,6 @@ pub(super) fn stress<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);
     a.pop_reg(R::V2);
-}
-
-/// In a Young collection's pause, before the full/young decision (V3 =
-/// runtime; clobbers V0, V2, preserves V1): jump to `full` and count a
-/// wrap when this flip would take the stamp's low 32 bits to zero.
-pub(super) fn remset_full_due<E: PortableAsm>(a: &mut E, full: E::TextLabel) {
-    let not_due = a.create_text_label();
-    remset_at_wrap(a, not_due);
-    bump(a, WRAPS, R::V0);
-    a.jmp_label(full);
-    a.bind_text_label(not_due);
-}
-
-/// Jump to `not_due` unless the remembered epoch's low 32 bits are
-/// 2^32 - 1. Clobbers V0 and V2.
-pub(super) fn remset_at_wrap<E: PortableAsm>(a: &mut E, not_due: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
-    a.shl_reg_imm8(R::V0, 32);
-    a.shr_reg_imm8(R::V0, 32);
-    a.mov_imm64(R::V2, U32_MAX);
-    a.cmp_reg_reg(R::V0, R::V2);
-    a.jcc_label(C::NotEqual, not_due);
 }
 
 /// Rebase the frontier epoch before a relocation rendezvous. The caller

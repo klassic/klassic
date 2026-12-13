@@ -166,7 +166,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         }
     };
     let requested = reason();
-    let remset_wrap = reason();
     let promotion_bound = reason();
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FORCE_FULL));
@@ -174,9 +173,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, requested);
-    // The flip that wraps the remembered stamps' low 32 bits empties both
-    // sets instead (`epoch_wrap.rs`).
-    super::epoch_wrap::remset_full_due(a, remset_wrap);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
@@ -209,9 +205,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         let young_retry = a.create_text_label();
         a.bind_text_label(promotion_bound);
         super::copy::bump(a, offset_of!(super::Runtime, full_promotion_bound), R::V0);
-        a.jmp_label(forced);
-        a.bind_text_label(remset_wrap);
-        super::copy::bump(a, offset_of!(super::Runtime, full_remset_wrap), R::V0);
         a.jmp_label(forced);
         a.bind_text_label(requested);
         a.cmp_reg_imm8(R::V2, FULL_FOR_YOUNG_RETRY as i8);
@@ -289,7 +282,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_FULL), R::V0);
     a.bind_text_label(decided);
     // Every mutator published its buffered slots before either set changed.
-    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::remset::advance_epoch(a);
     super::weak::begin_relocation(a);
     super::fields::publish_field_color(a, g);
     // From-space ranges: exactly the objects this collection moves.
@@ -374,12 +367,6 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
-    // This relocation flips the remembered sets too: leave the flip that
-    // wraps their stamps to the forced full collection.
-    let not_wrapping = a.create_text_label();
-    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
-    a.jmp_label(done);
-    a.bind_text_label(not_wrapping);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_SCAN), R::V0);
     super::sparse_old::open(a, l, false);
@@ -410,7 +397,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Old holders can move even though all their Young referents stay.
     // Re-register kept slots and discover moved holders' new slot addresses.
     super::remset::emit_flip(a, g);
-    super::copy::bump(a, super::RT_REMSET_EPOCH, R::V0);
+    super::remset::advance_epoch(a);
     super::remset_lease::note_old_moves(a, g, false);
     // The remap color stays; the epoch and the Young lane changed, and the
     // sparse move makes every remap color bad for loads (`masks.rs`).
@@ -472,10 +459,6 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    let not_wrapping = a.create_text_label();
-    super::epoch_wrap::remset_at_wrap(a, not_wrapping);
-    a.jmp_label(done);
-    a.bind_text_label(not_wrapping);
     a.bind_text_label(retry);
     super::stall::unless_full(a, g, done);
     a.call_label(l.trim_old_tail);

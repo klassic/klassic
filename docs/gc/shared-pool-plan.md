@@ -16,6 +16,7 @@ The Young promotion bound can reserve those runs when the Old bump
 frontier is short on space, including with physical payload discard.
 If closed Young pages alone exceed the remaining promotion capacity,
 the collector can evacuate a prepared Old set before flipping Young.
+Remembered-set stamp wrap uses the ordinary set rotation in both phases.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

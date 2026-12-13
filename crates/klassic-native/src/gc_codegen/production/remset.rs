@@ -296,6 +296,19 @@ pub(super) fn checked_entry<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>,
     decode_entry(a);
 }
 
+/// Advance the full epoch used by leases. A set entry's stamp may be
+/// zero: entry counts bound both sets and only adjacent epochs are live.
+pub(super) fn advance_epoch<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    bump(a, RT_REMSET_EPOCH, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
+    a.shl_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, done);
+    bump(a, super::epoch_wrap::WRAPS, R::V0);
+    a.bind_text_label(done);
+}
+
 /// In `collect`, for a Young-only collection (V3 = runtime; clobbers V0,
 /// V1): previous := current, current := empty.
 pub(super) fn emit_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {

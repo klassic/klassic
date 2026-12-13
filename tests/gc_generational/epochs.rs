@@ -40,8 +40,7 @@ fn colors_and_epochs_survive_wrap_under_stress() {
         assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         eprintln!("{mutators} mutators: {stats:?}");
-        // Every flip advanced the epoch from its stressed start, and the
-        // flip that wrapped its low 32 bits was a full collection.
+        // Every relocation advances the epoch from its stressed start.
         assert_eq!(
             stats["remset_epoch"] - STRESS_REMSET_EPOCH,
             stats["collections"] + stats["old_only_collections"],
@@ -51,12 +50,8 @@ fn colors_and_epochs_survive_wrap_under_stress() {
             stats["remset_epoch"] > 1 << 32,
             "{mutators} mutators: {stats:?}"
         );
-        assert!(
-            stats["full_collections"] > 0,
-            "{mutators} mutators: {stats:?}"
-        );
         assert_eq!(
-            stats["full_remset_wrap"], 1,
+            stats["full_remset_wrap"], 0,
             "{mutators} mutators: {stats:?}"
         );
         assert!(stats["epoch_wraps"] > 0, "{mutators} mutators: {stats:?}");
