@@ -87,21 +87,20 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
     expected.extend_from_slice(&o.store_bad.to_le_bytes());
     assert_eq!(asm.text[..expected.len()], expected[..]);
 
-    let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
     let geometry = HeapGeometry::default();
-    let young = geometry.young_payloads();
-    let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
-    assert_eq!(pages, 1..geometry.pages as u32 + 1);
+    let pages = (geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
     for verify in [false, true] {
         let (code, hit, slow_at, check_at) = crate::aarch64::gc_store_fast_test_code(
             o.store_bad as u32,
             o.heap_base as u32,
             o.field_color as u32,
-            pages.clone(),
+            o.page_metadata as u32,
+            pages,
             verify,
         );
         let (loads, stores) = check_arm_hit(&code, hit, slow_at, check_at, verify);
-        // The old word, the mask and the heap base twice; one slot store.
-        assert_eq!((loads, stores), (4, 1), "{verify}");
+        // The old word, the mask, the page table base, and the heap base
+        // twice. The indexed generation load is a separate encoding.
+        assert_eq!((loads, stores), (5, 1), "{verify}");
     }
 }

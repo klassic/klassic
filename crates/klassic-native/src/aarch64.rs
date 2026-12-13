@@ -1250,7 +1250,8 @@ impl Assembler {
     /// done:
     /// ```
     ///
-    /// The Young test is page-granular: it also admits the first
+    /// The Young test reads the page metadata after bounding the index.
+    /// It also admits the first
     /// `HEADER` bytes of the first Young page, which hold an object
     /// header and are never a payload address (`field_store` would treat
     /// such a word as external; `--gc-verify` checks every hit exactly).
@@ -1263,7 +1264,8 @@ impl Assembler {
         store_bad: u32,
         heap_base: u32,
         field_color: u32,
-        young_pages: std::ops::Range<u32>,
+        page_metadata: u32,
+        heap_pages: u32,
         slow: Label,
         check: Option<Label>,
     ) -> std::ops::Range<usize> {
@@ -1273,7 +1275,22 @@ impl Assembler {
         let store = self.new_label();
         let done = self.new_label();
         let null_old = self.new_label();
+        let restore_miss = self.new_label();
         let page_shift = u32::from(crate::gc_abi::HEAP_PAGE_SHIFT);
+        let young = |asm: &mut Self, value: Reg, outside: Label| {
+            asm.ldr_imm(Reg::X17, Reg::X28, heap_base);
+            asm.sub_reg(Reg::X17, value, Reg::X17);
+            asm.lsr_imm(Reg::X17, Reg::X17, page_shift);
+            asm.sub_reg_imm(Reg::X17, Reg::X17, 1);
+            asm.mov_imm64(Reg::X16, u64::from(heap_pages));
+            asm.cmp_reg(Reg::X17, Reg::X16);
+            asm.branch(outside, BranchKind::Conditional(Cond::Hs));
+            asm.ldr_imm(Reg::X16, Reg::X28, page_metadata);
+            asm.lsl_imm(Reg::X17, Reg::X17, 3);
+            asm.ldr_reg_offset(Reg::X17, Reg::X16, Reg::X17);
+            asm.lsl_imm(Reg::X17, Reg::X17, 63);
+            asm.branch(outside, BranchKind::CompareNonZero(Reg::X17));
+        };
         self.ldr_imm(Reg::X16, Reg::X5, 0);
         self.ldr_imm(Reg::X17, Reg::X28, store_bad);
         self.tst_reg(Reg::X16, Reg::X17);
@@ -1281,12 +1298,9 @@ impl Assembler {
         self.branch(null_old, BranchKind::CompareZero(Reg::X16));
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(hit, BranchKind::CompareZero(Reg::X17));
-        self.ldr_imm(Reg::X17, Reg::X28, heap_base);
-        self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
-        self.lsr_imm(Reg::X17, Reg::X17, page_shift);
-        self.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
-        self.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
-        self.branch(miss, BranchKind::Conditional(Cond::Hs));
+        self.push(Reg::X16);
+        young(self, Reg::X4, restore_miss);
+        self.pop(Reg::X16);
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
         self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
         self.bind(hit);
@@ -1314,6 +1328,8 @@ impl Assembler {
         self.str_imm(Reg::X17, Reg::X5, 0);
         self.branch(done, BranchKind::Unconditional);
         let hit_range = start..self.code.len();
+        self.bind(restore_miss);
+        self.pop(Reg::X16);
         self.bind(miss);
         self.push_frame_record();
         self.branch(slow, BranchKind::Link);
@@ -1323,21 +1339,13 @@ impl Assembler {
         // with the record's field color and installed by an exclusive
         // store against null (`production/store_fast.rs`); a lost race
         // takes the slow path. Outside the hit range.
-        let young = |asm: &mut Self, value: Reg| {
-            asm.ldr_imm(Reg::X17, Reg::X28, heap_base);
-            asm.sub_reg(Reg::X17, value, Reg::X17);
-            asm.lsr_imm(Reg::X17, Reg::X17, page_shift);
-            asm.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
-            asm.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
-            asm.branch(miss, BranchKind::Conditional(Cond::Hs));
-        };
         let cas = self.new_label();
         let lost = self.new_label();
         self.bind(null_old);
-        young(self, Reg::X5);
+        young(self, Reg::X5, miss);
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(cas, BranchKind::CompareZero(Reg::X17));
-        young(self, Reg::X4);
+        young(self, Reg::X4, miss);
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
         self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
         self.lsl_imm(Reg::X17, Reg::X17, 16);
@@ -5491,10 +5499,7 @@ impl Emitter {
             return;
         }
         let o = crate::gc_codegen::production::thread_offsets();
-        let young = self.gc_geometry.young_payloads();
-        let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
-        let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
-        debug_assert_eq!(young.end & ((1 << shift) - 1), 0);
+        let heap_pages = (self.gc_geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
         let check = self
             .gen_labels()
             .verify_heap
@@ -5503,7 +5508,8 @@ impl Emitter {
             o.store_bad as u32,
             o.heap_base as u32,
             o.field_color as u32,
-            pages,
+            o.page_metadata as u32,
+            heap_pages,
             slow,
             check,
         );
@@ -15202,7 +15208,8 @@ pub(super) fn gc_store_fast_test_code(
     store_bad: u32,
     heap_base: u32,
     field_color: u32,
-    young_pages: std::ops::Range<u32>,
+    page_metadata: u32,
+    heap_pages: u32,
     verify: bool,
 ) -> (Vec<u8>, std::ops::Range<usize>, usize, usize) {
     let mut asm = Assembler::default();
@@ -15212,7 +15219,8 @@ pub(super) fn gc_store_fast_test_code(
         store_bad,
         heap_base,
         field_color,
-        young_pages,
+        page_metadata,
+        heap_pages,
         slow,
         verify.then_some(check),
     );

@@ -96,6 +96,11 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::Below, fill);
     store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
+    store_rt_addr(
+        a,
+        offset_of!(Runtime, page_metadata),
+        g.layout.page_generations as usize,
+    );
     // The zero-initialized first Young half uses generation and domain
     // zero. The other regions store the generation in bit zero and the
     // bitmap epoch domain in the remaining bits.

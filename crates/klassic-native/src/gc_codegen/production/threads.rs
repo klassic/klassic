@@ -128,12 +128,13 @@ pub(super) const TH_ROOT_WMARK: i32 = TH_HEAP_BASE + 8;
 /// (`masks::publish`), so the inline store fast path can encode a word
 /// for a null slot of a Young holder from the record alone.
 pub(super) const TH_FIELD_COLOR: i32 = TH_ROOT_WMARK + 8;
+const TH_PAGE_METADATA: i32 = TH_FIELD_COLOR + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_FIELD_COLOR + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_PAGE_METADATA + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -318,6 +319,8 @@ pub(crate) struct ThreadOffsets {
     /// The record's heap base copy, and the runtime block's value.
     pub heap_base: i32,
     pub runtime_heap_base: i32,
+    pub page_metadata: i32,
+    pub runtime_page_metadata: i32,
     pub stack: i32,
     pub native_fs: i32,
     pub arm_entry: i32,
@@ -362,6 +365,8 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         runtime_field_color: d(super::RT_FIELD_COLOR),
         heap_base: TH_HEAP_BASE,
         runtime_heap_base: d(super::RT_HEAP_BASE),
+        page_metadata: TH_PAGE_METADATA,
+        runtime_page_metadata: d(offset_of!(super::Runtime, page_metadata)),
         stack: TH_STACK,
         native_fs: TH_NATIVE_FS,
         arm_entry: TH_ARM_ENTRY,
@@ -415,6 +420,8 @@ pub(super) fn init_main<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V1, TH_LIMIT, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_HEAP_BASE));
     a.store_ptr_disp32(R::V1, TH_HEAP_BASE, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, page_metadata)));
+    a.store_ptr_disp32(R::V1, TH_PAGE_METADATA, R::V0);
 }
 
 pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {

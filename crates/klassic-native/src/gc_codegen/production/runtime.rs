@@ -14,6 +14,7 @@ pub(super) struct Runtime {
     pub(super) ctx: MutatorContext,
     pub(super) builtins: [u64; 25],
     pub(super) heap_base: u64,
+    pub(super) page_metadata: u64,
     pub(super) pretouched_bytes: u64,
     pub(super) hugetlb_bytes: u64,
     pub(super) discarded_payload_bytes: u64,

@@ -668,6 +668,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
         (o.store_bad, o.runtime_store_bad),
         (o.field_color, o.runtime_field_color),
         (o.heap_base, o.runtime_heap_base),
+        (o.page_metadata, o.runtime_page_metadata),
     ] {
         load(a, Reg::X0, Reg::X19, current);
         a.str_imm(Reg::X0, Reg::X20, field as u32);

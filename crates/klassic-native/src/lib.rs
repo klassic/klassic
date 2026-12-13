@@ -41381,6 +41381,7 @@ impl NativeCodeGenerator {
                 (o.store_bad, o.runtime_store_bad),
                 (o.field_color, o.runtime_field_color),
                 (o.heap_base, o.runtime_heap_base),
+                (o.page_metadata, o.runtime_page_metadata),
             ] {
                 asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
                 asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
