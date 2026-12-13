@@ -42,11 +42,11 @@ pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
 const MAX_YOUNG_SEMI: u64 = 128 << 20;
 const OLD_GRANULE: u64 = 2 << 20;
 /// Young pages whose relocation scan tops fit `Runtime::young_scan_top`,
-/// and Old pages whose epochs fit `Runtime::remset_page_moved` (the
+/// and heap pages whose epochs fit `Runtime::remset_page_moved` (the
 /// default geometry). A larger heap places those arrays in the metadata
 /// mapping instead (`Layout::spill`).
 pub(super) const RUNTIME_YOUNG_PAGES: u64 = 512;
-pub(super) const RUNTIME_OLD_PAGES: u64 = 1024;
+pub(super) const RUNTIME_HEAP_PAGES: u64 = 1536;
 /// The remembered sets hold at least this many entries each, and one per
 /// 128 bytes of Old beyond that (the default heap's ratio).
 const MIN_REMSET_ENTRIES: u64 = 1 << 20;
@@ -146,7 +146,7 @@ pub(super) struct Layout {
     /// Per Young page unzeroed payload bytes (`Runtime::young_dirty` or a
     /// spilled array), from the runtime block.
     pub(super) young_dirty: usize,
-    /// Per Old page remembered epochs (`Runtime::remset_page_moved` or a
+    /// Per heap page remembered epochs (`Runtime::remset_page_moved` or a
     /// spilled array), from the runtime block.
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
@@ -407,8 +407,8 @@ fn layout(g: &HeapGeometry) -> Layout {
         offset_of!(Runtime, young_dirty),
     );
     let remset_page_moved = place(
-        g.old_pages,
-        RUNTIME_OLD_PAGES,
+        g.pages + g.old_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
     // The root load barrier's table is always mapped; the pause samples
