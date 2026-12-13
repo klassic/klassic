@@ -15,7 +15,8 @@ including pages retired in different sparse relocation phases.
 The Young promotion bound can reserve those runs when the Old bump
 frontier is short on space, including with physical payload discard.
 If closed Young pages alone exceed the remaining promotion capacity,
-the collector can evacuate a prepared Old set before flipping Young.
+the collector can finish an Old trace to reclaim space or evacuate a
+prepared Old set before flipping Young.
 Remembered-set stamp wrap uses the ordinary set rotation in both phases.
 Sparse relocation can also move a page whose inbound row is saturated
 by walking existing Old holders in bounded scan quanta.

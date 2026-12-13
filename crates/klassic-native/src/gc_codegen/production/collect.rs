@@ -16,6 +16,7 @@ use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
 pub(super) const TENURE_YOUNG: usize = offset_of!(super::Runtime, tenure_young);
+const YOUNG_PRESSURE_TRACE: usize = offset_of!(super::Runtime, young_pressure_trace);
 
 /// Bytes of one semispace's mark-record arena.
 pub(super) fn arena_bytes(g: &HeapGeometry) -> u64 {
@@ -58,6 +59,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.push_reg(R::V0);
     a.load_ptr_disp32(R::V0, R::V3, descriptor);
     a.push_reg(R::V0);
+    if !stress && l.worker.is_some() {
+        super::store_rt_imm(a, YOUNG_PRESSURE_TRACE, 0);
+    }
     // Work the previous cycle left is done before the pause, as a stall.
     let retry = a.create_text_label();
     a.bind_text_label(retry);
@@ -69,8 +73,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     };
     super::stall::emit(a, l, stall);
     trim_for_promotion_reserve(a, l);
-    if !stress && l.worker.is_some() {
-        evacuate_old_for_promotion(a, l, retry);
+    if !stress {
+        prepare_old_for_promotion(a, l, retry);
     }
     super::pins::wait_before_flip(a, l, retry);
     if l.mutators.is_some() && l.worker.is_some() {
@@ -469,24 +473,24 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.bind_text_label(done);
 }
 
-/// A finished Old mark may have selected pages whose cleared space can
-/// satisfy the next Young promotion reservation. If even the closed
-/// Young pages exhaust bump room, try that Old move before flipping Young.
-fn evacuate_old_for_promotion<E: PortableAsm>(
+/// If even the closed Young pages exhaust promotion room, finish an Old
+/// trace or evacuate its prepared set before flipping Young.
+fn prepare_old_for_promotion<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     retry: E::TextLabel,
 ) {
     let g = &l.geo;
+    let Some(w) = &l.worker else {
+        return;
+    };
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+    let trace = a.create_text_label();
+    let finish = a.create_text_label();
+    let active = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
-    for flag in [super::RT_FORCE_FULL, super::RT_MARK_ACTIVE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, done);
-    }
+    a.jcc_label(C::NotEqual, done);
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V2, R::V0);
@@ -508,12 +512,42 @@ fn evacuate_old_for_promotion<E: PortableAsm>(
     a.sub_reg_reg(R::V2, R::V0);
     a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
     a.jcc_label(C::Below, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, trace);
     a.call_label(l.collect_old);
     for flag in [super::RT_PHASE_OPEN, super::RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, retry);
     }
+    a.jmp_label(done);
+
+    a.bind_text_label(trace);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+    a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
+    a.jcc_label(C::Equal, finish);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_ACTIVE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, active);
+    for flag in [YOUNG_PRESSURE_TRACE, super::RT_MARK_VALID] {
+        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, done);
+    }
+    super::store_rt_imm(a, YOUNG_PRESSURE_TRACE, 1);
+    super::store_rt_imm(a, super::mark::OLD_START_PENDING, 1);
+    a.call_label(w.mark_start);
+    a.jmp_label(retry);
+
+    a.bind_text_label(active);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, retry);
+    a.bind_text_label(finish);
+    super::store_rt_imm(a, YOUNG_PRESSURE_TRACE, 1);
+    a.call_label(w.mark_finish);
+    a.jmp_label(retry);
     a.bind_text_label(done);
 }
 

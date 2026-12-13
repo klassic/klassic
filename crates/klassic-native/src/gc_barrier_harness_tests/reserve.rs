@@ -199,6 +199,33 @@ fn young_promotion_exhaustion_can_evacuate_old_first() {
 }
 
 #[test]
+fn young_promotion_exhaustion_can_trace_and_reclaim_old_first() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        let geometry = HeapGeometry::default();
+        h.alloc(1, geometry.old_capacity() - HEADER - SLACK, BALLAST);
+        h.alloc(2, 2 * SLACK, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        h.g.call_label(h.l.close_tlab);
+        h.report_counter("marks_before", Counter::MarkCycles);
+        collect(&mut h);
+        h.report_counter("marks_after", Counter::MarkCycles);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("value", |h| h.load(Src::Root(LATE), 1));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("marks_before"), 0, "{text}");
+        assert_eq!(output.get("marks_after"), 1, "{text}");
+        assert_eq!(output.get("full"), 0, "{text}");
+        assert_eq!(output.get("value"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
 fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
     let g = HeapGeometry::default();
     for discard in [false, true] {

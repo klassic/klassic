@@ -30,6 +30,7 @@ fn retry_can_tenure_fresh_young_objects_without_moving_old() {
             let header = size_of::<crate::gc_abi::ObjectHeader>() as u64;
             let ballast = geometry.old_capacity() - 2 * HEAP_PAGE_BYTES - 2 * header - 16;
             h.alloc(1, ballast, B);
+            h.root(B);
         }
         h.alloc(2, 16, Y);
         h.set_scalar(Src::Raw(Y), 1, MAGIC);

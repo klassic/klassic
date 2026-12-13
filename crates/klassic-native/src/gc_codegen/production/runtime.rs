@@ -595,6 +595,8 @@ pub(super) struct Runtime {
     pub(super) force_full: u64,
     /// Retry an exhausted Young allocation with all survivors tenured.
     pub(super) tenure_young: u64,
+    /// Whether the current Young collection has tried an Old trace for space.
+    pub(super) young_pressure_trace: u64,
     /// The pending large allocation's collection retry stage.
     pub(super) large_retry: u64,
     /// The thread records, after every scalar a pause reads so that they
