@@ -1437,7 +1437,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             });
         }
 
-        if mode != 5 {
+        if mode < 5 {
             h.alloc(1, PAGE - HEADER, REPLACEMENT);
             h.root(REPLACEMENT);
             collect(&mut h);
@@ -1483,6 +1483,12 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             }
             h.report_counter("second_indexed", Counter::OldSparseIndexedCycles);
             h.report_counter("second_indexed_slots", Counter::OldSparseIndexedSlots);
+            if mode == 5 {
+                h.alloc(1, PAGE, REPLACEMENT);
+                h.root(REPLACEMENT);
+                h.report("merged_allocation", |h| h.value(Src::Root(REPLACEMENT)));
+                h.report("absorbed_header", |h| h.load(Src::Root(REPLACEMENT), 0));
+            }
             emit_full_collection(h.g, &h.l);
             h.settle();
             h.g.call_label(h.l.reclaim_all);
@@ -1507,7 +1513,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                     "{}",
                     output.text()
                 );
-                if mode != 5 {
+                if mode < 5 {
                     assert_eq!(
                         output.get("replacement"),
                         output.get("old_holder") + (4 * PAGE) as i64
@@ -1547,8 +1553,22 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 if mode == 3 {
                     assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
                 } else {
+                    let before = output.get("before");
+                    assert_eq!(
+                        output.get("second_before"),
+                        before + PAGE as i64,
+                        "{}",
+                        output.text()
+                    );
                     assert_eq!(output.get("free_before_second"), 1, "{}", output.text());
-                    assert_eq!(output.get("free_after_second"), 2, "{}", output.text());
+                    assert_eq!(output.get("free_after_second"), 1, "{}", output.text());
+                    assert_eq!(
+                        output.get("merged_allocation"),
+                        before + (PAGE - HEADER) as i64,
+                        "{}",
+                        output.text()
+                    );
+                    assert_eq!(output.get("absorbed_header"), 0, "{}", output.text());
                 }
                 assert_eq!(output.get("second_indexed"), 2);
                 assert_eq!(output.get("second_indexed_slots"), 4);

@@ -297,70 +297,94 @@ pub(super) fn retired_page<E: PortableAsm>(a: &mut E, dst: R, scratch: R, none: 
     a.load_ptr_disp32(dst, dst, d(PAGES));
 }
 
-/// All source pages are cleared. Visit them in address order, merging
-/// adjacent fillers and emitting one free extent per run. The bounded
-/// selection scan preserves the page list while appending the new extents
-/// to the free pool. The pause reserved enough slots for every source page.
+/// Append the cleared source pages, then sort and join all adjacent
+/// extents. The relocation pause reserved a slot for every source page.
 pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
-    let next_page = a.create_text_label();
+    let append = a.create_text_label();
+    let sort = a.create_text_label();
+    let insert = a.create_text_label();
+    let place = a.create_text_label();
+    let merge = a.create_text_label();
     let scan = a.create_text_label();
-    let advance = a.create_text_label();
-    let selected = a.create_text_label();
-    let new_extent = a.create_text_label();
-    let remember = a.create_text_label();
+    let separate = a.create_text_label();
     let done = a.create_text_label();
-    lea_rt(a, R::V10, PAGES);
-    a.load_ptr_disp32(R::V11, R::V3, d(LEN));
+
+    // V6 is the table base; V11 is the exclusive end of the live entries.
+    lea_rt(a, R::V6, EXTENTS);
+    a.load_ptr_disp32(R::V11, R::V3, d(FREE));
     a.shl_reg_imm8(R::V11, 3);
-    a.add_reg_reg(R::V11, R::V10);
-    a.mov_imm64(R::V6, 0); // Previous page.
-    a.bind_text_label(next_page);
-    a.mov_imm64(R::V7, u64::MAX);
-    a.mov_reg_reg(R::V9, R::V10);
+    a.add_reg_reg(R::V11, R::V6);
+    a.mov_reg_reg(R::V10, R::V11); // First new entry.
+    lea_rt(a, R::V8, PAGES);
+    a.load_ptr_disp32(R::V9, R::V3, d(LEN));
+    a.bind_text_label(append);
+    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.store_ptr_disp32(R::V11, 0, R::V0);
+    a.add_reg_imm32(R::V8, 8);
+    a.add_reg_imm32(R::V11, 8);
+    a.sub_reg_imm8(R::V9, 1);
+    a.jcc_label(C::NotEqual, append);
+
+    // The old prefix was already sorted. Insert only the new entries.
+    a.bind_text_label(sort);
+    a.cmp_reg_reg(R::V10, R::V11);
+    a.jcc_label(C::Equal, merge);
+    a.load_ptr_disp32(R::V7, R::V10, 0);
+    a.mov_reg_reg(R::V8, R::V10);
+    a.bind_text_label(insert);
+    a.cmp_reg_reg(R::V8, R::V6);
+    a.jcc_label(C::Equal, place);
+    a.load_ptr_disp32(R::V0, R::V8, -8);
+    a.cmp_reg_reg(R::V7, R::V0);
+    a.jcc_label(C::AboveOrEqual, place);
+    a.store_ptr_disp32(R::V8, 0, R::V0);
+    a.sub_reg_imm8(R::V8, 8);
+    a.jmp_label(insert);
+    a.bind_text_label(place);
+    a.store_ptr_disp32(R::V8, 0, R::V7);
+    a.add_reg_imm32(R::V10, 8);
+    a.jmp_label(sort);
+
+    // V8 is the current output slot, V10 the next input.
+    a.bind_text_label(merge);
+    a.load_ptr_disp32(R::V9, R::V3, d(RT_HEAP_BASE));
+    a.mov_reg_reg(R::V8, R::V6);
+    a.mov_reg_reg(R::V10, R::V6);
+    a.load_ptr_disp32(R::V7, R::V8, 0);
+    a.add_reg_reg(R::V7, R::V9);
     a.bind_text_label(scan);
-    a.cmp_reg_reg(R::V9, R::V11);
-    a.jcc_label(C::Equal, selected);
-    a.load_ptr_disp32(R::V0, R::V9, 0);
-    a.cmp_reg_reg(R::V6, R::V0);
-    a.jcc_label(C::AboveOrEqual, advance);
-    a.cmp_reg_reg(R::V0, R::V7);
-    a.jcc_label(C::AboveOrEqual, advance);
-    a.mov_reg_reg(R::V7, R::V0);
-    a.bind_text_label(advance);
-    a.add_reg_imm32(R::V9, 8);
-    a.jmp_label(scan);
-    a.bind_text_label(selected);
-    a.cmp_reg_imm8(R::V7, -1);
+    a.add_reg_imm32(R::V10, 8);
+    a.cmp_reg_reg(R::V10, R::V11);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(R::V0, R::V7);
-    a.test_reg_reg(R::V6, R::V6);
-    a.jcc_label(C::Equal, new_extent);
-    a.add_reg_imm32(R::V6, PAGE);
-    a.cmp_reg_reg(R::V6, R::V7);
-    a.jcc_label(C::NotEqual, new_extent);
-    a.load_ptr_disp32(R::V1, R::V2, BYTES);
-    a.add_reg_imm32(R::V1, PAGE);
-    a.store_ptr_disp32(R::V2, BYTES, R::V1);
+    a.load_ptr_disp32(R::V2, R::V10, 0);
+    a.mov_reg_reg(R::V0, R::V2);
+    a.add_reg_reg(R::V0, R::V9);
+    a.load_ptr_disp32(R::V1, R::V7, BYTES);
+    a.add_reg_imm32(R::V1, HEADER);
+    a.add_reg_reg(R::V1, R::V7);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::NotEqual, separate);
+    a.load_ptr_disp32(R::V1, R::V0, BYTES);
+    a.add_reg_imm32(R::V1, HEADER);
+    a.load_ptr_disp32(R::V2, R::V7, BYTES);
+    a.add_reg_reg(R::V1, R::V2);
+    a.store_ptr_disp32(R::V7, BYTES, R::V1);
     // The absorbed header is now part of the cleared payload.
     a.mov_imm64(R::V1, 0);
     for offset in (0..size_of::<ObjectHeader>()).step_by(8) {
         a.store_ptr_disp32(R::V0, d(offset), R::V1);
     }
-    a.jmp_label(remember);
-    a.bind_text_label(new_extent);
-    a.mov_reg_reg(R::V2, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(FREE));
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
-    a.store_ptr_disp32(R::V0, d(EXTENTS), R::V7);
-    a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(FREE), R::V1);
-    a.bind_text_label(remember);
-    a.mov_reg_reg(R::V6, R::V7);
-    a.jmp_label(next_page);
+    a.jmp_label(scan);
+    a.bind_text_label(separate);
+    a.add_reg_imm32(R::V8, 8);
+    a.store_ptr_disp32(R::V8, 0, R::V2);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.jmp_label(scan);
     a.bind_text_label(done);
+    a.sub_reg_reg(R::V8, R::V6);
+    a.shr_reg_imm8(R::V8, 3);
+    a.add_reg_imm32(R::V8, 1);
+    a.store_ptr_disp32(R::V3, d(FREE), R::V8);
 }
 
 /// A prepared page is offered to any object kind. A pointer object copied
