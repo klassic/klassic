@@ -150,6 +150,14 @@ Young flips during Old marking.
 | 256 MiB | 28 | 10,034 | 1.094 | 2.457 | 15.754 | 21.303 | 0 | 0 | 0 |
 | 2 GiB | 117 | 10,051 | 1.076 | 3.008 | 11.597 | 14.073 | 0 | 0 | 0 |
 
+The Windows x86-64 release compiler also passed all three cells.
+
+| Hard limit | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Allocation stalls | Max stall (us) | Young flips during Old marking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 MiB | 5 | 10,676 | 0.200 | 1.100 | 7.300 | 27.000 | 4 | 3.600 | 4 |
+| 256 MiB | 17 | 10,383 | 0.300 | 2.300 | 10.200 | 181.100 | 0 | 0 | 76 |
+| 2 GiB | 65 | 10,075 | 0.100 | 6.700 | 13.800 | 52.300 | 0 | 0 | 0 |
+
 ## WSL2 legacy baseline for the mutator sweep, 2026-12-13 JST
 
 The sweep's one-mutator source was built with `--gc=generational` and
