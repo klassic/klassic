@@ -10,13 +10,15 @@ they work as shown below.
 
 These take and return `Double` (except `round`, which returns an
 `Int`). They complement the native-friendly integer helpers
-(`Math#powInt`, `Math#sqrtInt`, `Math#gcd`).
+(`Math#powInt`, `Math#sqrtInt`, `Math#gcd`). Note: `sqrt(x)` is
+**not** evaluator-only — it compiles to a native `sqrtsd` instruction
+and works in `klassic build` output alongside `floor`, `ceil`, `abs`,
+and `double`.
 
 | Builtin | Example | Result |
 |---|---|---|
 | `round(x)` | `round(3.7)` | `4` (Int) |
 | `pow(b, e)` | `pow(2.0, 10.0)` | `1024.0` |
-| `sqrt(x)` | `sqrt(2.0)` | `1.4142135623730951` |
 | `sin(x)` / `cos(x)` / `tan(x)` | `sin(0.0)` | `0.0` |
 | `asin(x)` / `acos(x)` / `atan(x)` | `atan(1.0)` | `0.7853981633974483` |
 | `atan2(y, x)` | `atan2(1.0, 1.0)` | `0.7853981633974483` |
