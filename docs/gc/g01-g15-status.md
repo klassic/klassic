@@ -373,6 +373,12 @@ The shared-capture stress test passes in both C and LLVM with this
 change. Its previous failure repeatedly invalidated a child mutator's
 root audit while the parent waited for allocation-triggered GC.
 
+After that fix, the [Linux hosted matrix](https://github.com/klassic/klassic/actions/runs/49045737132)
+and a local WSL2 repetition each passed all six C and LLVM cells.
+Every cell completed 18 Young and six Old collections, including six
+Young collections during Old marking, with matching output and an
+empty heap at shutdown.
+
 ```sh
 python3 docs/gc/repro/canonical-mutator-acceptance.py /tmp/klassic-canonical-results
 ```

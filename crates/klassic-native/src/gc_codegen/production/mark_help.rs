@@ -330,8 +330,9 @@ fn emit_slot<E: PortableAsm>(
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, count_fields);
     a.load_ptr_disp32(R::V1, R::V3, d(slot.object));
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, count_fields);
+    super::scan::page_generation(a, g, R::V1, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, count_fields);
     a.add_shared_word(R::V3, d(OLD_FIELDS_DURING_YOUNG), R::V0, R::V1);
     a.bind_text_label(count_fields);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));

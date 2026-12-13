@@ -224,8 +224,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     a.load_ptr_disp32(R::V0, R::V7, HEADER);
     field_offset(a, g, R::V0, R::V2, next_field);
     // Only Old referents are boundary roots of the Old lane.
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::Below, next_field);
+    super::scan::page_generation(a, g, R::V2, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, next_field);
     a.call_label(w.mark_ref);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(FIELD));

@@ -591,10 +591,12 @@ fn verify_reference<E: PortableAsm>(
     super::fields::field_offset(a, g, R::V0, R::V2, l.fail);
     if !remembered {
         let check = a.create_text_label();
-        a.cmp_reg_imm32(R::V6, g.young_end as i32);
-        a.jcc_label(C::Below, check);
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::Below, done);
+        super::scan::page_generation(a, g, R::V6, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, check);
+        super::scan::page_generation(a, g, R::V2, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, done);
         a.bind_text_label(check);
     }
     verify_start_bit(a, g, R::V2, R::V0, R::V10);

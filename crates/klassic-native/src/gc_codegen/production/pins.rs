@@ -142,8 +142,9 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     copy::footprint(a, R::V7, R::V1);
     a.add_reg_reg(R::V7, R::V6);
     a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));
-    a.cmp_reg_imm32(R::V2, l.geo.young_end as i32);
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, &l.geo, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, young);
     a.sub_reg_imm32(R::V6, l.geo.young_end as i32);
     a.sub_reg_imm32(R::V7, l.geo.young_end as i32);
     super::lea_rt(a, R::V9, l.geo.layout.old_pin_counts as usize);
