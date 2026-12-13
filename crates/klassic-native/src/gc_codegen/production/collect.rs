@@ -583,6 +583,13 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 1);
     a.bind_text_label(finish_checks);
     a.push_reg(R::V0);
+    if l.timing {
+        super::copy::bump(
+            a,
+            std::mem::offset_of!(super::Runtime, relocation_finish_attempts),
+            R::V0,
+        );
+    }
     // A single mutator also experiences this pause. With a worker,
     // unfinished closure work can resume concurrently on any build.
     let bounded = l.mutators.is_some() || l.worker.is_some();

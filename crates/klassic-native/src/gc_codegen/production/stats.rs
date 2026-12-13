@@ -218,6 +218,14 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pauses", RT_PAUSE_COUNT),
         ("global_stops", offset_of!(Runtime, global_stops)),
         (
+            "relocation_finish_attempts",
+            offset_of!(Runtime, relocation_finish_attempts),
+        ),
+        (
+            "old_mark_finish_attempts",
+            offset_of!(Runtime, old_mark_finish_attempts),
+        ),
+        (
             "shadow_roots_visited",
             offset_of!(Runtime, shadow_roots_visited),
         ),

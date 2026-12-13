@@ -637,6 +637,13 @@ fn emit_mark_finish<E: PortableAsm>(
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     super::worker::lock(a, l);
+    if l.timing {
+        bump(
+            a,
+            std::mem::offset_of!(super::Runtime, old_mark_finish_attempts),
+            R::V0,
+        );
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, sweep);

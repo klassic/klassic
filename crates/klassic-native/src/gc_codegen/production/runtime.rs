@@ -86,6 +86,8 @@ pub(super) struct Runtime {
     pub(super) safepoint_started_ns: u64,
     pub(super) stopped_started_ns: u64,
     pub(super) global_stops: u64,
+    pub(super) relocation_finish_attempts: u64,
+    pub(super) old_mark_finish_attempts: u64,
     pub(super) shadow_roots_visited: u64,
     pub(super) safepoint_total_ns: u64,
     pub(super) safepoint_max_ns: u64,
