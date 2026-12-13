@@ -168,10 +168,11 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     bit: R,
 ) {
     let done = a.create_text_label();
-    a.cmp_reg_imm32(off, g.young_end as i32 + HEADER);
-    a.jcc_label(C::Below, done);
     a.test_reg_reg(R::V0, bit);
     a.jcc_label(C::NotEqual, done);
+    super::scan::page_generation(a, g, off, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     a.push_reg(R::V0);
     a.push_reg(bit);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
