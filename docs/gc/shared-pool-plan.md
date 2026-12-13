@@ -2,7 +2,7 @@
 
 Status: step 1 started. The direct collector initializes a heap-wide
 page-generation table from its fixed geometry. Weak-reference admission
-uses the table to select the relevant marking cut. The remaining
+and SATB routing use the table to select the marking generation. The remaining
 generation predicates and shared allocation are pending.
 
 ## Why
