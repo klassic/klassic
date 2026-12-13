@@ -1259,29 +1259,22 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
 fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     use std::fmt::Write;
 
-    // As in the single-page test, a record allocated directly in Old holds
-    // the small strings, now one on each of three sparse pages (and the
-    // seeds of the second and third page).
+    // A promoted record holds the small strings on the three sparse
+    // pages and the seeds of the second and third page.
     const LINKS: [&str; 5] = ["keep", "more", "last", "seed_more", "seed_last"];
-    let extra_fields = 16_385;
     let mut holder = String::from("enum OldHolder { case Wide(");
     holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
-    for field in 0..extra_fields {
-        write!(holder, ", f{field}: Int").unwrap();
-    }
     holder.push_str(") }\ndef hold(");
     holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
     holder.push_str("): OldHolder = Wide(");
     holder.push_str(&LINKS.join(", "));
-    holder.push_str(&", 1".repeat(extra_fields));
     holder.push_str(")\n");
     for (index, link) in LINKS.iter().enumerate() {
         let pattern = LINKS.map(|other| if other == *link { other } else { "_" });
         writeln!(
             holder,
-            "def kept{index}(holder: OldHolder): String = holder match {{ case Wide({}{}) => {link} }}",
-            pattern.join(", "),
-            ", _".repeat(extra_fields)
+            "def kept{index}(holder: OldHolder): String = holder match {{ case Wide({}) => {link} }}",
+            pattern.join(", ")
         )
         .unwrap();
     }

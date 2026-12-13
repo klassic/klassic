@@ -26,8 +26,11 @@ def age(seed: String): OldHolder = {
   val last = unwrap(Text("last"))
   val fillerLast = unwrap(Text("@FILLER_LAST@"))
   println(churn(seedLast, 12000))
+  val holder = hold(keep, more, last, seedMore, seedLast)
+  // Age the holder while all three filler objects are still reachable.
+  assert(churn(seed, 12000) == 196608000)
   println(length(filler) + length(fillerMore) + length(fillerLast))
-  hold(keep, more, last, seedMore, seedLast)
+  holder
 }
 val seed = unwrap(Text("@SEED@"))
 val holder = age(seed)
