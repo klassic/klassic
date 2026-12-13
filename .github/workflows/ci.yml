@@ -13,6 +13,10 @@ on:
         description: With gc_performance, compare this commit SHA on the same macOS runner
         type: string
         default: ''
+      gc_heap_sweep:
+        description: With gc_performance, measure 32 MiB, 256 MiB, and 2 GiB heaps
+        type: boolean
+        default: false
 
 jobs:
   gc-c-sanitizer:
@@ -58,7 +62,7 @@ jobs:
             python: python3
             compiler: target/release/klassic
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,11 +73,19 @@ jobs:
           ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
           ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
       - name: Measure native collector with one, two, and eight mutators
+        if: ${{ !inputs.gc_heap_sweep }}
         run: >-
           ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
           --klassic ${{ matrix.compiler }}
           --output "${{ runner.temp }}/klassic-gc-performance/mutator-sweep"
           --cell control --cell mutators-2 --cell mutators-8
+      - name: Measure native collector at three heap limits
+        if: ${{ inputs.gc_heap_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/heap-sweep"
+          --cell heap-32m --cell heap-256m --cell heap-2g
       - name: Upload GC performance traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,6 +99,9 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.json
             ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.kl
 
   gc-performance-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
