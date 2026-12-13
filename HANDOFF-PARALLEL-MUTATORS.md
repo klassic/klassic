@@ -18,9 +18,15 @@ commits are pending integration into `main`.
   destinations from free physical descriptors. Keep bound source pages
   unavailable until relocation, scanning, and reclamation have finished.
   Check that the logical source walks stay within bound slots and that
-  recommit and uncommit track the selected physical pages. There is an
-  unverified planner prototype in the local stash named
-  `WIP Young destination planning before updating main`.
+  recommit and uncommit track the selected physical pages.
+- The prototype is available as `0d2d3cee` on
+  `origin/codex/gc-young-page-pool`. It maps free Young physical pages into
+  the destination bank before the pause and checks live Young field
+  referents by allocation epoch. Delayed uncommit still uses fixed banks.
+  All 125 Linux barrier tests passed. In the 129-test GC integration
+  suite, `dead_old_runs_take_promotions_that_would_have_forced_full_collections`
+  hit a runtime invariant once under parallel load and then passed on its
+  own. Reproduce against both revisions before integrating the prototype.
 
 Use the [latest branch CI run at handoff][ci-tip] to verify the exact revision.
 [The root-filter revision passed hosted CI][ci-root-filter]. Use the native
