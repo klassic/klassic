@@ -42,10 +42,24 @@ during Old marking.
 | 2 | 30 | 10,201 | 0.692 | 9.381 | 16.864 | 31.348 | 10.745 | 44.039 |
 | 8 | 29 | 10,026 | 0.808 | 3.356 | 16.806 | 26.500 | 11.474 | 95.478 |
 
+Windows x86-64 also passed the output and trace checks in every cell.
+The one-mutator cell recorded 21 Young flips during Old marking across
+its trials. The other two cells recorded zero.
+
+| Mutators | Trials | Stops | Stopped p50 (us) | p99 (us) | p99.9 (us) | Max (us) | Safepoint p99.9 (us) | Largest mutator park p99.9 (us) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 16 | 10,781 | 0.300 | 3.000 | 17.600 | 48.000 | 0 | n/a |
+| 2 | 30 | 10,325 | 0.900 | 5.400 | 26.700 | 39.800 | 34.600 | 6,784.100 |
+| 8 | 29 | 10,003 | 1.100 | 5.400 | 27.200 | 45.600 | 30.900 | 5,301.900 |
+
 The macOS arm64 sweep failed validation on control trial 28. It
 reported 2,008,248 global stops for 67 Young collections and dropped
 1,483,960 stop samples. The saved trace cannot establish a percentile
 for that trial. The cause of the excess stops remains to be determined.
+In the [follow-up run with finish deferral](https://github.com/klassic/klassic/actions/runs/49043057515),
+Linux passed all three cells again. With 1, 2, and 8 mutators it
+recorded 10,297, 10,200, and 10,323 stops, with stopped p99.9 of
+19.439, 18.859, and 19.229 us, respectively.
 
 ## Direct Linux mutator-count sweep, 2026-12-13 JST
 
