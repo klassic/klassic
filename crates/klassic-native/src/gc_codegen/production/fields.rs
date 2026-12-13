@@ -141,11 +141,13 @@ pub(super) fn young_field_offset<E: PortableAsm>(
     g: &HeapGeometry,
     value: R,
     out: R,
+    scratch: R,
     outside: E::TextLabel,
 ) {
     field_offset(a, g, value, out, outside);
-    a.cmp_reg_imm32(out, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, outside);
+    super::scan::page_generation(a, g, out, scratch);
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::NotEqual, outside);
 }
 
 /// Encode a typed pointer for a heap slot. The caller owns the slot.

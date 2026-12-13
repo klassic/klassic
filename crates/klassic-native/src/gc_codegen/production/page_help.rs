@@ -333,8 +333,9 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
     // Old referents move only in a full collection.
     let forward = a.create_text_label();
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, forward);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, forward);
     if_plain_flip(a, next_field);
     a.bind_text_label(forward);
     super::fields::forward_field(a, fwd);
@@ -455,8 +456,9 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.store_ptr_disp32(R::V3, d(s.old), R::V0);
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, young);
     // An Old referent moves in a full collection and stays in a plain
     // Young flip; the copier leaves one outside the Old from-half alone.
     let stays = a.create_text_label();
@@ -474,8 +476,9 @@ fn scan_old_range<E: PortableAsm>(
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
     super::worker::heal_saved(a, l, s.old, lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old_target);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.jmp_label(next_field);
     a.bind_text_label(old_target);
@@ -487,7 +490,7 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    super::fields::young_field_offset(a, g, R::V0, R::V1, next_field);
+    super::fields::young_field_offset(a, g, R::V0, R::V1, R::V6, next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));

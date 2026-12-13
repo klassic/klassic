@@ -136,13 +136,13 @@ pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Below, dropped);
     // 2. Re-read: only a slot that still holds a Young word matters.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, g, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, R::V2, dropped);
     // 3. Heal a from-space referent or a stale remap color.
     a.mov_reg_reg(R::V10, R::V7);
     a.call_label(l.field_load);
     // 4. Read again, register at the current epoch, then certify.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, g, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, R::V2, dropped);
     a.mov_reg_reg(R::V11, R::V0);
     remember(a, l, R::V7, R::V1, R::V2);
     bump(a, RERECORDED, R::V0);

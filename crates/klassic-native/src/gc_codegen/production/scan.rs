@@ -434,9 +434,10 @@ fn scan_old_object<E: PortableAsm>(
     field_address(a, R::V2, R::V7, s.cursor);
     super::worker::heal(a, l, lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     let old_target = a.create_text_label();
-    a.jcc_label(C::AboveOrEqual, old_target);
+    page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.jmp_label(next_field);
     a.bind_text_label(old_target);
@@ -449,7 +450,7 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, s.cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_field_offset(a, g, R::V0, R::V1, next_field);
+    young_field_offset(a, g, R::V0, R::V1, R::V6, next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -512,8 +513,9 @@ fn scan_young_object<E: PortableAsm>(
     a.jcc_label(C::Equal, young_flip);
     super::old_inbound::repair(a, l, fwd, next_field);
     a.bind_text_label(young_flip);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, forward);
+    page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, forward);
     // Old referents move in a full collection or a sparse move.
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
     a.test_reg_reg(R::V1, R::V1);

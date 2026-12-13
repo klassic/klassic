@@ -390,7 +390,7 @@ fn scan_entry<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));
     a.atomic_load_acquire(R::V0, R::V2);
     a.store_ptr_disp32(R::V3, d(scan.observed), R::V0);
-    young_field_offset(a, g, R::V0, R::V1, next);
+    young_field_offset(a, g, R::V0, R::V1, R::V6, next);
     // Only a from-space referent predates the pause; anything else was
     // stored since (a copy or a new object) and is simply kept.
     a.mov_reg_reg(R::V0, R::V1);
@@ -441,7 +441,7 @@ fn scan_entry<E: PortableAsm>(
     a.bind_text_label(lost);
     a.load_ptr_disp32(R::V2, R::V3, d(scan.slot));
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_field_offset(a, g, R::V0, R::V1, next);
+    young_field_offset(a, g, R::V0, R::V1, R::V6, next);
     a.jmp_label(keep);
 }
 
