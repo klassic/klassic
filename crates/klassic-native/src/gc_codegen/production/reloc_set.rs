@@ -348,12 +348,16 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     store_entry(a, R::V9, SET, R::V8, R::V7);
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(include);
-    // Every copy must fit the Old half: drop the highest-live pages until
-    // the set's live bytes fit beside the committed ones. V9 = count.
+    // Every copy must fit the Old half and every retired page needs an
+    // extent slot. Drop the highest-live pages until both fit. V9 = count.
     a.bind_text_label(fit);
     a.mov_reg_reg(R::V0, R::V2);
     a.add_reg_reg(R::V0, R::V10);
     a.cmp_reg_imm32(R::V0, g.old_half as i32);
+    a.jcc_label(C::Above, drop);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::FREE));
+    a.add_reg_reg(R::V0, R::V11);
+    a.cmp_reg_imm32(R::V0, super::sparse_old::EXTENT_CAPACITY as i32);
     a.jcc_label(C::Above, drop);
     a.jmp_label(fits);
     a.bind_text_label(drop);

@@ -11,6 +11,7 @@ across both generations. At Old allocation
 pressure, an Old trace can prepare reusable extents and a sparse set
 can be evacuated before a Full flip.
 Its adjacent retired pages form larger free extents outside the pause.
+The extent pool retains unused runs across sparse relocation phases.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

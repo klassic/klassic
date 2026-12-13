@@ -1328,7 +1328,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         }
         h.store(Src::Raw(DEAD_HOLDER), 0, Src::Root(FILLER), true);
         h.pop_root();
-        if mode == 3 {
+        if mode == 3 || mode == 5 {
             // SECOND's page stays dense until its filler dies after the
             // first move, so only the second cycle moves it.
             h.alloc(2, 16, SECOND);
@@ -1437,31 +1437,36 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             });
         }
 
-        h.alloc(1, PAGE - HEADER, REPLACEMENT);
-        h.root(REPLACEMENT);
-        collect(&mut h);
-        emit_collection(h.g, &h.l);
-        h.g.call_label(h.l.lock);
-        emit_scan_budget(h.g, u64::MAX);
-        h.g.call_label(h.l.worker_cheney);
-        h.g.call_label(h.l.unlock);
-        h.settle();
-        h.report("replacement", |h| h.value(Src::Root(REPLACEMENT)));
+        if mode != 5 {
+            h.alloc(1, PAGE - HEADER, REPLACEMENT);
+            h.root(REPLACEMENT);
+            collect(&mut h);
+            emit_collection(h.g, &h.l);
+            h.g.call_label(h.l.lock);
+            emit_scan_budget(h.g, u64::MAX);
+            h.g.call_label(h.l.worker_cheney);
+            h.g.call_label(h.l.unlock);
+            h.settle();
+            h.report("replacement", |h| h.value(Src::Root(REPLACEMENT)));
+        }
         h.report_counter("indexed", Counter::OldSparseIndexedCycles);
         h.report_counter("indexed_slots", Counter::OldSparseIndexedSlots);
         h.report_counter("full", Counter::FullCollections);
-        if mode == 3 {
+        if mode == 3 || mode == 5 {
             h.report("second_before", |h| h.value(Src::Root(SECOND)));
-            h.value(Src::Root(SECOND));
-            super::emit_field_bits(h.g);
-            h.g.mov_reg_reg(R::V0, R::V6);
-            h.keep(RAW_WORD);
-            h.value(Src::Raw(BEFORE));
-            h.g.mov_reg_reg(R::V7, R::V0);
-            h.value(Src::Raw(RAW_WORD));
-            // This address used to be SOURCE.field[1]. It now belongs
-            // to a RawBytes object and happens to contain pointer bits.
-            h.g.store_ptr_disp32(R::V7, 8, R::V0);
+            h.report_counter("free_before_second", Counter::OldSparseFree);
+            if mode == 3 {
+                h.value(Src::Root(SECOND));
+                super::emit_field_bits(h.g);
+                h.g.mov_reg_reg(R::V0, R::V6);
+                h.keep(RAW_WORD);
+                h.value(Src::Raw(BEFORE));
+                h.g.mov_reg_reg(R::V7, R::V0);
+                h.value(Src::Raw(RAW_WORD));
+                // This address used to be SOURCE.field[1]. It now belongs
+                // to a RawBytes object and happens to contain pointer bits.
+                h.g.store_ptr_disp32(R::V7, 8, R::V0);
+            }
             h.store(Src::Root(SECOND), 0, Src::Null, true);
             h.mark_start();
             h.drain_marks();
@@ -1471,8 +1476,11 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             h.report("second_edge", |h| {
                 h.field_is(Src::Root(SOURCE), 1, Src::Root(SECOND))
             });
-            h.report("raw_expected", |h| h.value(Src::Raw(RAW_WORD)));
-            h.report("raw_actual", |h| h.load(Src::Raw(BEFORE), 1));
+            h.report_counter("free_after_second", Counter::OldSparseFree);
+            if mode == 3 {
+                h.report("raw_expected", |h| h.value(Src::Raw(RAW_WORD)));
+                h.report("raw_actual", |h| h.load(Src::Raw(BEFORE), 1));
+            }
             h.report_counter("second_indexed", Counter::OldSparseIndexedCycles);
             h.report_counter("second_indexed_slots", Counter::OldSparseIndexedSlots);
             emit_full_collection(h.g, &h.l);
@@ -1484,7 +1492,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         }
     }
 
-    for mode in 0..5 {
+    for mode in 0..6 {
         for discard in [false, true] {
             let output = super::observe(super::run_configured(probe, mode, false, true, discard));
             // A saturated page is still reported, as the walk's
@@ -1499,10 +1507,12 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                     "{}",
                     output.text()
                 );
-                assert_eq!(
-                    output.get("replacement"),
-                    output.get("old_holder") + (4 * PAGE) as i64
-                );
+                if mode != 5 {
+                    assert_eq!(
+                        output.get("replacement"),
+                        output.get("old_holder") + (4 * PAGE) as i64
+                    );
+                }
             }
             assert_eq!(
                 output.get("after"),
@@ -1531,10 +1541,15 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             let (cycles, slots) = if mode == 2 { (0, 0) } else { (1, 3) };
             assert_eq!(output.get("indexed"), cycles, "{}", output.text());
             assert_eq!(output.get("indexed_slots"), slots, "{}", output.text());
-            if mode == 3 {
+            if mode == 3 || mode == 5 {
                 assert_ne!(output.get("second_before"), output.get("second_after"));
                 assert_eq!(output.get("second_edge"), 1);
-                assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
+                if mode == 3 {
+                    assert_eq!(output.get("raw_actual"), output.get("raw_expected"));
+                } else {
+                    assert_eq!(output.get("free_before_second"), 1, "{}", output.text());
+                    assert_eq!(output.get("free_after_second"), 2, "{}", output.text());
+                }
                 assert_eq!(output.get("second_indexed"), 2);
                 assert_eq!(output.get("second_indexed_slots"), 4);
                 assert_eq!(output.get("full_edge"), 1);
