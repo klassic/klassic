@@ -43394,9 +43394,10 @@ impl NativeCodeGenerator {
             record,
             store_bad: o.store_bad,
             heap_base: o.heap_base,
+            page_metadata: o.page_metadata,
             field_color: o.field_color,
             threads: o.threads,
-            young: self.gc_geometry.young_payloads(),
+            heap_end: self.gc_geometry.heap_bytes as i32,
             field_store: self.gc_store_pointer,
             check: runtime
                 .labels
@@ -46460,11 +46461,11 @@ struct StoreFast {
     /// runtime block offset of record 0.
     store_bad: i32,
     heap_base: i32,
+    page_metadata: i32,
     /// Record offset of `TH_FIELD_COLOR` (the null-slot path).
     field_color: i32,
     threads: i32,
-    /// Heap offsets of Young payloads (`HeapGeometry::young_payloads`).
-    young: std::ops::Range<i32>,
+    heap_end: i32,
     field_store: TextLabel,
     /// `--gc-verify`: `field_store_check`, called on every hit.
     check: Option<TextLabel>,
@@ -46990,18 +46991,17 @@ impl Assembler {
     /// path). On Linux the hit path is
     ///
     /// ```text
-    ///   push rax ; push rcx
+    ///   push rax ; push rcx ; push rdx
     ///   mov  rax, [rdi]
     ///   test rax, fs:[TH_STORE_BAD]
     ///   jnz  miss
     ///   test rax, rax
-    ///   jz   miss                 ; null carries no certification
+    ///   jz   null_old
     ///   mov  rcx, rsi
     ///   test rcx, rcx
     ///   jz   hit                  ; null value
     ///   sub  rcx, fs:[TH_HEAP_BASE]
-    ///   cmp  rcx, YOUNG_LOW ; jb miss
-    ///   cmp  rcx, YOUNG_END ; jae miss
+    ///   check rcx is in the heap and its page is Young, or branch to miss
     /// hit:
     ///   test rcx, rcx
     ///   jz   store
@@ -47010,10 +47010,10 @@ impl Assembler {
     ///   or   rcx, rax
     /// store:
     ///   mov  [rdi], rcx
-    ///   pop  rcx ; pop rax
+    ///   pop  rdx ; pop rcx ; pop rax
     ///   jmp  done
     /// miss:
-    ///   pop  rcx ; pop rax
+    ///   pop  rdx ; pop rcx ; pop rax
     ///   call field_store
     /// done:
     /// ```
@@ -47029,17 +47029,56 @@ impl Assembler {
         let store = self.create_text_label();
         let done = self.create_text_label();
         let null_old = self.create_text_label();
-        let (store_bad, heap_base, field_color) = match fast.record {
+        let (store_bad, heap_base, field_color, page_metadata) = match fast.record {
             LoadRecord::Runtime(_) => (
                 fast.threads + fast.store_bad,
                 fast.threads + fast.heap_base,
                 fast.threads + fast.field_color,
+                fast.threads + fast.page_metadata,
             ),
-            _ => (fast.store_bad, fast.heap_base, fast.field_color),
+            _ => (
+                fast.store_bad,
+                fast.heap_base,
+                fast.field_color,
+                fast.page_metadata,
+            ),
         };
         let in_register = !matches!(fast.record, LoadRecord::Fs);
+        let young = |asm: &mut Self, value: Reg| {
+            let subtract_heap_base = |asm: &mut Self| {
+                if in_register {
+                    asm.alu_reg_mem_disp32(0x2b, Reg::Rcx, RECORD, heap_base);
+                } else {
+                    asm.fs_u64(0x2b, Reg::Rcx, heap_base);
+                }
+            };
+            asm.mov_reg_reg(Reg::Rcx, value);
+            subtract_heap_base(asm);
+            asm.cmp_reg_imm32(
+                Reg::Rcx,
+                gc_abi::HEAP_PAGE_BYTES as i32 + size_of::<gc_abi::ObjectHeader>() as i32,
+            );
+            asm.jcc_label(Condition::Below, miss);
+            asm.cmp_reg_imm32(Reg::Rcx, fast.heap_end);
+            asm.jcc_label(Condition::AboveOrEqual, miss);
+            asm.shr_reg_imm8(Reg::Rcx, gc_abi::HEAP_PAGE_SHIFT);
+            asm.sub_reg_imm8(Reg::Rcx, 1);
+            asm.shl_reg_imm8(Reg::Rcx, 3);
+            if in_register {
+                asm.load_ptr_disp32(Reg::Rdx, RECORD, page_metadata);
+            } else {
+                asm.fs_u64(0x8b, Reg::Rdx, page_metadata);
+            }
+            asm.add_reg_reg(Reg::Rdx, Reg::Rcx);
+            asm.load_ptr_disp32(Reg::Rcx, Reg::Rdx, 0);
+            asm.and_reg_imm32(Reg::Rcx, 1);
+            asm.jcc_label(Condition::NotEqual, miss);
+            asm.mov_reg_reg(Reg::Rcx, value);
+            subtract_heap_base(asm);
+        };
         self.push_reg(Reg::Rax);
         self.push_reg(Reg::Rcx);
+        self.push_reg(Reg::Rdx);
         match fast.record {
             LoadRecord::Fs => {}
             LoadRecord::WindowsTeb(index) => {
@@ -47066,15 +47105,7 @@ impl Assembler {
         self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
         self.test_reg_reg(Reg::Rcx, Reg::Rcx);
         self.jcc_label(Condition::Equal, hit);
-        if in_register {
-            self.alu_reg_mem_disp32(0x2b, Reg::Rcx, RECORD, heap_base);
-        } else {
-            self.fs_u64(0x2b, Reg::Rcx, heap_base);
-        }
-        self.cmp_reg_imm32(Reg::Rcx, fast.young.start);
-        self.jcc_label(Condition::Below, miss);
-        self.cmp_reg_imm32(Reg::Rcx, fast.young.end);
-        self.jcc_label(Condition::AboveOrEqual, miss);
+        young(self, Reg::Rsi);
         self.bind_text_label(hit);
         if let Some(check) = fast.check {
             // field_store_check: V0 = the old word, V6 = the value, V7 =
@@ -47093,6 +47124,7 @@ impl Assembler {
         if in_register {
             self.pop_reg(RECORD);
         }
+        self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
         self.jmp_label(done);
@@ -47101,6 +47133,7 @@ impl Assembler {
         if in_register {
             self.pop_reg(RECORD);
         }
+        self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
         self.call_label(fast.field_store);
@@ -47112,24 +47145,12 @@ impl Assembler {
         // race (another writer filled the slot) takes the slow path.
         // Outside the hit range: the CAS is a locked access.
         let cas = self.create_text_label();
-        let young = |asm: &mut Self, target: Reg| {
-            if in_register {
-                asm.alu_reg_mem_disp32(0x2b, target, RECORD, heap_base);
-            } else {
-                asm.fs_u64(0x2b, target, heap_base);
-            }
-            asm.cmp_reg_imm32(target, fast.young.start);
-            asm.jcc_label(Condition::Below, miss);
-            asm.cmp_reg_imm32(target, fast.young.end);
-            asm.jcc_label(Condition::AboveOrEqual, miss);
-        };
         self.bind_text_label(null_old);
-        self.mov_reg_reg(Reg::Rcx, Reg::Rdi);
-        young(self, Reg::Rcx);
+        young(self, Reg::Rdi);
         self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
         self.test_reg_reg(Reg::Rcx, Reg::Rcx);
         self.jcc_label(Condition::Equal, cas);
-        young(self, Reg::Rcx);
+        young(self, Reg::Rsi);
         self.shl_reg_imm8(Reg::Rcx, 16);
         if in_register {
             self.alu_reg_mem_disp32(0x0b, Reg::Rcx, RECORD, field_color);
@@ -47142,6 +47163,7 @@ impl Assembler {
         if in_register {
             self.pop_reg(RECORD);
         }
+        self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
         self.bind_text_label(done);

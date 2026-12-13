@@ -11,7 +11,7 @@
 //!   old & TH_STORE_BAD != 0                      -> call field_store
 //!   old == 0 (see "Null slots" below)            -> CAS null -> encoded value, or call field_store
 //!   value == 0                                   -> [slot] = 0
-//!   value - TH_HEAP_BASE in YOUNG_PAYLOADS       -> [slot] = (value - TH_HEAP_BASE) << 16
+//!   value is on a Young heap page                -> [slot] = (value - TH_HEAP_BASE) << 16
 //!                                                      | (old & 0xffff)
 //!   otherwise (an Old or external value)         -> call field_store
 //! ```

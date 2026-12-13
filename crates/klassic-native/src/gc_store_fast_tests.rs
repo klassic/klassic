@@ -18,9 +18,10 @@ fn check_x86(record: LoadRecord, verify: bool) {
         record,
         store_bad: o.store_bad,
         heap_base: o.heap_base,
+        page_metadata: o.page_metadata,
         field_color: o.field_color,
         threads: o.threads,
-        young: HeapGeometry::default().young_payloads(),
+        heap_end: HeapGeometry::default().heap_bytes as i32,
         field_store,
         check: verify.then_some(check),
     };
@@ -75,14 +76,15 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         record: LoadRecord::Fs,
         store_bad: o.store_bad,
         heap_base: o.heap_base,
+        page_metadata: o.page_metadata,
         field_color: o.field_color,
         threads: o.threads,
-        young: HeapGeometry::default().young_payloads(),
+        heap_end: HeapGeometry::default().heap_bytes as i32,
         field_store,
         check: None,
     });
-    // push rax; push rcx; mov rax, [rdi + 0]; test rax, fs:[TH_STORE_BAD]
-    let mut expected = vec![0x50, 0x51, 0x48, 0x8b, 0x87, 0, 0, 0, 0];
+    // Save scratch registers, read the old word, then test its mask.
+    let mut expected = vec![0x50, 0x51, 0x52, 0x48, 0x8b, 0x87, 0, 0, 0, 0];
     expected.extend_from_slice(&[0x64, 0x48, 0x85, 0x04, 0x25]);
     expected.extend_from_slice(&o.store_bad.to_le_bytes());
     assert_eq!(asm.text[..expected.len()], expected[..]);
