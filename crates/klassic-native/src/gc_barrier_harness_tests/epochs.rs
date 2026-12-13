@@ -105,6 +105,27 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
 }
 
 #[test]
+fn young_flip_can_bind_a_free_page_in_the_previous_physical_half() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, 16, 0);
+        h.report("source", |h| h.value(Src::Raw(0)));
+        emit_collection(h.g, &h.l);
+        h.alloc(1, 16, 1);
+        h.report("destination", |h| h.value(Src::Raw(1)));
+        h.settle();
+    }
+
+    let output = observe(run_configured(probe, 0, false, true, false));
+    assert_eq!(
+        output.get("destination") - output.get("source"),
+        PAGE as i64,
+        "{}",
+        output.text()
+    );
+}
+
+#[test]
 fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
     fn probe(g: &mut NativeCodeGenerator, cross_halves: u64) {
         let mut h = H::begin(g);
@@ -129,7 +150,6 @@ fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
         h.g.call_label(h.l.reclaim_all);
         collect(&mut h);
         h.alloc(1, PAGE - HEADER, 2);
-        h.report("rebound", |h| h.value(Src::Raw(2)));
         h.report("cleared", |h| h.load(Src::Raw(2), 0));
         h.report("first_value", |h| h.deref_field(Src::Root(1), 0, 0));
         h.report("second_value", |h| h.load(Src::Root(1), 1));
@@ -144,10 +164,6 @@ fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
             assert_eq!(
                 output.get("first") - output.get("second"),
                 (distance * PAGE) as i64,
-                "{text}"
-            );
-            assert!(
-                [output.get("first"), output.get("second")].contains(&output.get("rebound")),
                 "{text}"
             );
             assert_eq!(output.get("cleared"), 0, "{text}");

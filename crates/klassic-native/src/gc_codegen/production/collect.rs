@@ -11,7 +11,7 @@ use super::{
     RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE,
     RT_SPACE_END, d, imm, lea_rt, root_step,
 };
-use crate::gc_abi::{AllocationRequest, MarkArena, MarkRecord};
+use crate::gc_abi::{AllocationPage, AllocationRequest, MarkArena, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -85,6 +85,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::epoch_wrap::prepare_scan_epoch(a, l);
     super::uncommit::prepare_flip(a, l);
     super::mark_bits::prepare_flip(a, l);
+    if l.uncommit.is_none() {
+        plan_young_destination(a, l);
+    }
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     a.call_label(l.flush_remembered);
@@ -342,6 +345,41 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
     emit_old_only(a, l);
+}
+
+/// Fill the inactive logical slots with free physical Young pages.
+/// The registry gate and the drained relocation exclude new bindings.
+/// Current bound slots stay valid until their pages are reclaimed.
+fn plan_young_destination<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
+    let scan = a.create_text_label();
+    let advance = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_imm64(R::V0, g.half);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.shl_reg_imm8(R::V0, 3);
+    a.load_ptr_disp32(R::V6, R::V3, d(super::RT_YOUNG_SLOTS));
+    a.add_reg_reg(R::V6, R::V0);
+    lea_rt(a, R::V7, g.layout.young_page_epochs as usize);
+    lea_rt(a, R::V8, g.layout.pages as usize);
+    a.mov_imm64(R::V9, g.pages);
+    a.mov_imm64(R::V2, g.half);
+    a.bind_text_label(scan);
+    a.load_ptr_disp32(R::V0, R::V7, 0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, advance);
+    a.store_ptr_disp32(R::V6, 0, R::V8);
+    a.add_reg_imm32(R::V6, 8);
+    a.sub_reg_imm8(R::V2, 1);
+    a.jcc_label(C::Equal, done);
+    a.bind_text_label(advance);
+    a.add_reg_imm32(R::V7, 8);
+    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
+    a.sub_reg_imm8(R::V9, 1);
+    a.jcc_label(C::NotEqual, scan);
+    a.jmp_label(l.fail);
+    a.bind_text_label(done);
 }
 
 /// Open a selected Old page without changing Young's spaces or TLABs.

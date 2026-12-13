@@ -344,12 +344,17 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     super::scan::page_generation(a, g, R::V1, R::V2);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, old);
+    // A stale color may still name a live Young object. Check the page's
+    // bind epoch because logical allocation slots can move across halves.
     a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.sub_reg_imm8(R::V1, 1); // guard page
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.half as i32);
-    a.jcc_label(C::AboveOrEqual, l.fail);
+    a.shl_reg_imm8(R::V1, 3);
+    a.add_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, g.layout.young_page_epochs as i32);
+    a.atomic_load_acquire(R::V1, R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::NotEqual, l.fail);
     a.jmp_label(recolor);
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
