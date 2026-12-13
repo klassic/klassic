@@ -354,6 +354,15 @@ two, and eight mutators, and retain the output and GC logs. It checks
 matching output, Young and Old collections, an overlapping Young cycle
 with live roots, and an empty heap at shutdown.
 
+The C runtime handles repeated audit invalidation by asking mutators
+whose root revisions changed to assist at their next safe poll. An
+assisting mutator publishes Native while it executes a bounded batch of
+GC work. This gives the mark-end and retirement audits a chance to
+finish against a stable root inventory without weakening their checks.
+The shared-capture stress test passes in both C and LLVM with this
+change. Its previous failure repeatedly invalidated a child mutator's
+root audit while the parent waited for allocation-triggered GC.
+
 ```sh
 python3 docs/gc/repro/canonical-mutator-acceptance.py /tmp/klassic-canonical-results
 ```
