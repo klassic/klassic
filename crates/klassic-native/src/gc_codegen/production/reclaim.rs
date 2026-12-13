@@ -619,6 +619,11 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     let clean = a.create_text_label();
     let account = a.create_text_label();
     a.bind_text_label(l.clean_young_page);
+    super::scan::physical_page_word(a, R::V6, R::V2);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, g.half.trailing_zeros() as u8);
+    a.shl_reg_imm8(R::V1, 1);
+    a.store_ptr_disp32(R::V2, g.layout.page_generations as i32, R::V1);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, (STARTS_WORDS * 8).trailing_zeros() as u8);
     a.add_reg_reg(R::V1, R::V3);
@@ -635,7 +640,6 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     a.add_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, g.layout.tables as i32);
     a.store_ptr_disp32(R::V6, d(offset_of!(AllocationPage, forward_table)), R::V1);
-    super::scan::physical_page_word(a, R::V6, R::V2);
     a.mov_reg_reg(R::V7, R::V2);
     a.add_reg_imm32(R::V7, g.layout.young_page_epochs as i32);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));

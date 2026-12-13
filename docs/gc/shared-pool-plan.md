@@ -34,6 +34,8 @@ page descriptors. Reclamation and scan frontiers use physical page
 metadata, including when slots are arranged out of address order.
 Physical descriptors cover the entire heap. Young start and forwarding
 storage is attached from the allocation slot when a page binds.
+Binding also assigns the slot's Young mark domain. The native harness
+exercises assignments across the two physical Young halves.
 Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why

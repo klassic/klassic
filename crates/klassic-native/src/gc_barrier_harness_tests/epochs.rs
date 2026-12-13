@@ -106,9 +106,9 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
 
 #[test]
 fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut NativeCodeGenerator, cross_halves: u64) {
         let mut h = H::begin(g);
-        emit_permute_young_slots(h.g);
+        emit_permute_young_slots(h.g, cross_halves != 0);
         h.alloc(1, PAGE - HEADER, 0);
         h.set_scalar(Src::Raw(0), 0, MAGIC);
         h.root(0);
@@ -118,6 +118,8 @@ fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
         h.root(1);
         h.report("first", |h| h.value(Src::Root(0)));
         h.report("second", |h| h.value(Src::Root(1)));
+        h.young_mark_start();
+        h.drain_young();
         emit_collection(h.g, &h.l);
         h.g.call_label(h.l.lock);
         emit_scan_budget(h.g, u64::MAX);
@@ -134,22 +136,25 @@ fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
         h.report_counter("unmarked", Counter::Unmarked);
     }
 
-    for discard in [false, true] {
-        let output = observe(run_configured(probe, 0, false, true, discard));
-        let text = output.text();
-        assert_eq!(
-            output.get("first") - output.get("second"),
-            (4 * PAGE) as i64,
-            "{text}"
-        );
-        assert!(
-            [output.get("first"), output.get("second")].contains(&output.get("rebound")),
-            "{text}"
-        );
-        assert_eq!(output.get("cleared"), 0, "{text}");
-        assert_eq!(output.get("first_value"), MAGIC as i64, "{text}");
-        assert_eq!(output.get("second_value"), (MAGIC + 2) as i64, "{text}");
-        assert_eq!(output.get("unmarked"), 0, "{text}");
+    let pages = crate::gc_codegen::production::HeapGeometry::default().pages;
+    for (cross_halves, distance) in [(0, 4), (1, pages - 7)] {
+        for discard in [false, true] {
+            let output = observe(run_configured(probe, cross_halves, false, true, discard));
+            let text = output.text();
+            assert_eq!(
+                output.get("first") - output.get("second"),
+                (distance * PAGE) as i64,
+                "{text}"
+            );
+            assert!(
+                [output.get("first"), output.get("second")].contains(&output.get("rebound")),
+                "{text}"
+            );
+            assert_eq!(output.get("cleared"), 0, "{text}");
+            assert_eq!(output.get("first_value"), MAGIC as i64, "{text}");
+            assert_eq!(output.get("second_value"), (MAGIC + 2) as i64, "{text}");
+            assert_eq!(output.get("unmarked"), 0, "{text}");
+        }
     }
 }
 

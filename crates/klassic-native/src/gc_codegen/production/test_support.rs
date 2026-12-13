@@ -479,9 +479,15 @@ pub(crate) fn emit_young_source_membership<E: PortableAsm>(a: &mut E) {
 
 /// Rearrange the first mutator slot and the first destination worker slot
 /// before either half binds pages.
-pub(crate) fn emit_permute_young_slots<E: PortableAsm>(a: &mut E) {
+pub(crate) fn emit_permute_young_slots<E: PortableAsm>(a: &mut E, cross_halves: bool) {
     let g = HeapGeometry::default();
-    for (left, right) in [(0, 5), (g.pages - 1, g.pages - 6)] {
+    let last = g.pages - 1;
+    let pairs = if cross_halves {
+        [(0, last - 5), (last, 5)]
+    } else {
+        [(0, 5), (last, last - 5)]
+    };
+    for (left, right) in pairs {
         let left = (g.layout.young_slots + left * 8) as i32;
         let right = (g.layout.young_slots + right * 8) as i32;
         a.load_ptr_disp32(R::V0, R::V3, left);

@@ -103,13 +103,10 @@ fn advance_prepared<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) 
     a.store_ptr_disp32(R::V2, 0, R::V0);
 }
 
-/// V2 = the current Young half's epoch domain. The runtime's Young base
-/// is a page index, so convert it to a heap offset past the guard page.
+/// V2 = the current logical Young half's epoch domain.
 fn current_young_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.shl_reg_imm8(R::V2, crate::gc_abi::HEAP_PAGE_SHIFT);
-    a.add_reg_imm32(R::V2, d(HEAP_PAGE_BYTES as usize));
-    super::scan::page_mark_domain(a, g, R::V2, R::V2);
+    a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
 }
 
 fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {
