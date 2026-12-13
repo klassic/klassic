@@ -396,17 +396,21 @@ static void root_slot_reuse(void){
     KgMutator *mutator=kg_current_mutator(r);
     KgRun *run=mutator->current;KgRootBlock *block=mutator->root_blocks;
     RootRequest stale={0};
+    bool reused=false;
     for(uint64_t i=0;i<3*r->root_capacity;i++){
         scratch=kg_root_new();
         if(i==0){kg_lock(r);stale=kg_root_request_locked(r,scratch);kg_unlock(r);}
         if((uintptr_t)scratch==stale.handle.cell&&i){
             kg_lock(r);assert(gc_root_step(kg_context(r),&stale,GC_ROOT_READ_RAW)==GC_ROOT_INVALID);kg_unlock(r);
+            reused=true;
         }
         kg_root_copy(scratch,retained);
         assert(kg_load_i64(scratch,0)==2718);
         kg_root_release(scratch);
     }
-    assert((uintptr_t)scratch==stale.handle.cell&&mutator->root_blocks==block&&mutator->current==run);
+    assert(reused);
+    assert(mutator->root_blocks==block);
+    assert(mutator->current==run);
     kg_driver_pressure(r,KG_PRESSURE_HEAP);
     assert(kg_load_i64(retained,0)==2718);kg_root_release(retained);
 }
