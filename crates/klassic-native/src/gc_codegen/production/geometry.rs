@@ -364,8 +364,9 @@ impl Layout {
 }
 
 fn layout(g: &HeapGeometry) -> Layout {
+    let heap_pages = g.pages + g.old_pages;
     let pages = round_up(size_of::<Runtime>() as u64, 4096);
-    let young_slots = pages + g.pages * size_of::<AllocationPage>() as u64;
+    let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
     let starts = young_slots + g.pages * 8;
     let tables = starts + g.pages * STARTS_WORDS * 8;
     let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
@@ -383,7 +384,6 @@ fn layout(g: &HeapGeometry) -> Layout {
     let mbits = round_up(rbits + g.rbits_words * 8, 64);
     let mstack = round_up(mbits + g.mark_words * 8, 64);
     let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
-    let heap_pages = g.pages + g.old_pages;
     let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
     let old_mark_span_ends = old_mark_pages + heap_pages * 8;
     let old_discards = old_mark_span_ends + heap_pages * 8;
