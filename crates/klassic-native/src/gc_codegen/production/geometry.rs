@@ -135,9 +135,8 @@ pub(super) struct Layout {
     pub(super) old_large_extents: u64,
     pub(super) old_inbound_rows: u64,
     pub(super) old_inbound_epochs: u64,
-    /// Per Old page: its relocation-set entry while a sparse move is open
-    /// (`reloc_set.rs`), zero otherwise.
-    pub(super) old_reloc_index: u64,
+    /// Per heap page: its relocation-set entry, or zero outside an open set.
+    pub(super) reloc_index: u64,
     pub(super) old_pin_counts: u64,
     pub(super) young_pin_counts: u64,
     pub(super) object_starts: u64,
@@ -341,7 +340,7 @@ impl Layout {
         old_large_extents: 0,
         old_inbound_rows: 0,
         old_inbound_epochs: 0,
-        old_reloc_index: 0,
+        reloc_index: 0,
         old_pin_counts: 0,
         young_pin_counts: 0,
         object_starts: 0,
@@ -383,8 +382,8 @@ fn layout(g: &HeapGeometry) -> Layout {
     let old_large_extents = old_headers + g.old_pages * 8;
     let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
     let old_inbound_epochs = old_inbound_rows + g.old_pages * old_inbound::ROW_BYTES;
-    let old_reloc_index = old_inbound_epochs + g.old_pages * 8;
-    let old_pin_counts = old_reloc_index + g.old_pages * 8;
+    let reloc_index = old_inbound_epochs + g.old_pages * 8;
+    let old_pin_counts = reloc_index + (g.pages + g.old_pages) * 8;
     let young_pin_counts = old_pin_counts + g.old_pages * 8;
     let object_starts = round_up(young_pin_counts + (g.pages + 1) * 8, 64);
     let verify_starts = object_starts + g.object_start_words * 8;
@@ -448,7 +447,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         old_large_extents,
         old_inbound_rows,
         old_inbound_epochs,
-        old_reloc_index,
+        reloc_index,
         old_pin_counts,
         young_pin_counts,
         object_starts,

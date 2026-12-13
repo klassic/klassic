@@ -17,8 +17,8 @@
 //! until every live byte of the set fits the Old half beside what Old
 //! already holds (and the Young survivors of a combined flip), so each
 //! evacuation copy fits. Then it records each page's entry
-//! `(index << HEAP_PAGE_SHIFT) | 1` in the per-Old-page table
-//! `layout.old_reloc_index`. That table is the only membership test while
+//! `(index << HEAP_PAGE_SHIFT) | 1` in the heap-wide table
+//! `layout.reloc_index`. That table is the only membership test while
 //! the set is open: an address is moving iff its page's entry is non-zero.
 //! The entries are written only in the opening and closing rendezvous, with
 //! every mutator parked and the worker holding no lease, and are zero
@@ -69,13 +69,13 @@ fn store_entry<E: PortableAsm>(a: &mut E, index: R, table: usize, value: R, scra
     a.store_ptr_disp32(scratch, d(table), value);
 }
 
-/// Old heap offset in `reg` -> the address of its page's set entry.
+/// Heap offset in `reg` -> the address of its page's set entry.
 fn index_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    a.sub_reg_imm32(reg, g.young_end as i32);
+    a.sub_reg_imm32(reg, HEAP_PAGE_BYTES as i32);
     a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(reg, 3);
     a.add_reg_reg(reg, R::V3);
-    a.add_reg_imm32(reg, g.layout.old_reloc_index as i32);
+    a.add_reg_imm32(reg, g.layout.reloc_index as i32);
 }
 
 /// Fall through with `entry` = the set entry of the page holding heap
@@ -89,13 +89,13 @@ pub(super) fn member<E: PortableAsm>(
     outside: E::TextLabel,
 ) {
     a.mov_reg_reg(entry, off);
-    a.sub_reg_imm32(entry, g.young_end as i32);
-    a.cmp_reg_imm32(entry, g.old_bytes as i32);
+    a.sub_reg_imm32(entry, HEAP_PAGE_BYTES as i32);
+    a.cmp_reg_imm32(entry, (g.heap_bytes - HEAP_PAGE_BYTES) as i32);
     a.jcc_label(C::AboveOrEqual, outside);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 3);
     a.add_reg_reg(entry, R::V3);
-    a.load_ptr_disp32(entry, entry, g.layout.old_reloc_index as i32);
+    a.load_ptr_disp32(entry, entry, g.layout.reloc_index as i32);
     a.test_reg_reg(entry, entry);
     a.jcc_label(C::Equal, outside);
 }
