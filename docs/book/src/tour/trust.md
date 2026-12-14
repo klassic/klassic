@@ -4,7 +4,7 @@ Klassic ships a lightweight surface for proof-style declarations.
 You can mark some lemmas as `axiom`s (assumed) and prove others as
 `theorem`s built on top.
 
-```kl
+```klassic
 axiom sortedBase(xs: List<Int>): { true }
 
 theorem sortedAgain(xs: List<Int>): { true } =
@@ -33,7 +33,7 @@ production" while still allowing scaffolding during development.
 
 Mark a declaration as trusted with the `trust` keyword:
 
-```kl
+```klassic
 trust theorem foo(): { true } = assert(true)
 ```
 

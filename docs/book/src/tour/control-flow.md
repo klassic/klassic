@@ -4,14 +4,14 @@
 
 `if` is an expression — every branch must return the same type.
 
-```kl
+```klassic
 val n = 7
 val parity = if (n > 0) "positive" else "non-positive"
 ```
 
 Without an `else`, the value is `Unit`:
 
-```kl
+```klassic
 val debug = true
 if (debug) println("hello")
 ```
@@ -22,7 +22,7 @@ if (debug) println("hello")
 
 ## `while` loops
 
-```kl
+```klassic
 mutable i = 0
 while (i < 10) {
   println(i)
@@ -34,7 +34,7 @@ while (i < 10) {
 
 ## `foreach`
 
-```kl
+```klassic
 foreach (x in [1, 2, 3]) {
   println(x)
 }
@@ -52,7 +52,7 @@ small loops have zero per-iteration overhead.
 Curly braces make a block. The last expression in the block becomes
 the value of the block.
 
-```kl
+```klassic
 def compute() = 87
 
 val score = {
@@ -70,7 +70,7 @@ they are used.
 Klassic has an algebraic `match` expression for pattern dispatch over
 [enums](../reference/enums.md):
 
-```kl
+```klassic
 enum Color { case Red; case Green }
 val c = Red
 println(c match { case Red => "r"; case Green => "g" })   // r
