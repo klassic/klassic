@@ -6,7 +6,7 @@ the surrounding code uses.
 
 ## Lists
 
-```kl
+```klassic
 val list1 = [1, 2, 3]
 val list2 = [
   1
@@ -30,7 +30,7 @@ val list3 = [1 2 3]    // space-separated also works
 | `foldLeft(xs)(initial)(f)` | Curried left fold. |
 | `join(xs, sep)` | Concatenate string elements. |
 
-```kl
+```klassic
 val numbers = [1, 2, 3, 4, 5]
 val doubled = numbers.map(_ * 2)
 println(doubled)             // [2, 4, 6, 8, 10]
@@ -48,7 +48,7 @@ twin. `sort` / `.sorted()` order a list of numbers ascending; `zip` /
 records; `mkString` / `.mkStringWith(sep)` render with `toString` and
 a separator.
 
-```kl
+```klassic
 import std.list.{sort, zip, groupBy, mkString}
 import std.math.{mod}
 
@@ -74,7 +74,7 @@ list into fixed-size sublists; `slice(from, to)` is the half-open
 `[from, to)` window; `scanLeft(init, f)` is a fold that keeps every
 intermediate accumulator.
 
-```kl
+```klassic
 import std.list.{flatten, takeWhile, chunk, slice, scanLeft}
 
 println(flatten([[1, 2], [3], [4, 5]]))          // [1, 2, 3, 4, 5]
@@ -88,7 +88,7 @@ println(scanLeft([1, 2, 3], 0, (a, b) => a + b)) // [0, 1, 3, 6]
 greatest / smallest key, and `zipWithIndex` pairs each element with
 its zero-based index into a list of `{item, index}` records:
 
-```kl
+```klassic
 import std.list.{zipWithIndex, maxBy}
 
 println(maxBy([3, 1, 4, 1, 5], (x) => x))        // 5
@@ -103,7 +103,7 @@ function, while `.takeWhileBy(p)`, `.dropWhileBy(p)`, `.chunked(n)`,
 `.withIndex()` mirror the free functions. `.scanned(init)` is curried,
 so the folding function comes second:
 
-```kl
+```klassic
 println([1, 2, 3, 4, 5].chunked(2))              // [[1, 2], [3, 4], [5]]
 println([10, 20, 30, 40].sliced(1, 3))           // [20, 30]
 println([1, 2, 3].scanned(0)((a, b) => a + b))   // [0, 1, 3, 6]
@@ -111,7 +111,7 @@ println([1, 2, 3].scanned(0)((a, b) => a + b))   // [0, 1, 3, 6]
 
 ## Maps
 
-```kl
+```klassic
 val ages = %["alice": 30, "bob": 27, "carol": 42]
 
 println(ages.getOrElse("alice", 0))      // 30
@@ -146,7 +146,7 @@ Maps are immutable: `put` and `remove` return a fresh map rather than
 mutating the receiver. `mapValues` rewrites every value, and `merge`
 overlays another map (the right-hand entries win on a key clash).
 
-```kl
+```klassic
 val prices = %["apple": 100, "pear": 150]
 val withKiwi = prices.put("kiwi", 80)
 println(withKiwi.getOrElse("kiwi", 0))            // 80
@@ -165,7 +165,7 @@ keeps only the entries whose value satisfies `p`.
 
 ## Sets
 
-```kl
+```klassic
 val tags = %("rust", "klassic", "compiler", "rust")
 println(tags.size())              // 3 — duplicates collapse
 println(tags.contains("rust"))    // true
@@ -184,7 +184,7 @@ Sets support the usual algebra, with method twins for chaining.
 `add` / `remove` return a fresh set; `union` / `intersect` /
 `subtract` combine two; `toList` materialises the members in order.
 
-```kl
+```klassic
 val a = %(1, 2, 3)
 val b = %(3, 4, 5)
 println(a.union(b).toList())       // [1, 2, 3, 4, 5]

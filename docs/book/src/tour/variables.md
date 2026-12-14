@@ -2,7 +2,7 @@
 
 Klassic has two kinds of bindings:
 
-```kl
+```klassic
 val pi = 3.14159        // immutable
 mutable counter = 0     // reassignable
 counter = counter + 1
@@ -17,7 +17,7 @@ Klassic infers types Hindley-Milner style, so you rarely need
 annotations. They are still allowed (and sometimes required at module
 boundaries):
 
-```kl
+```klassic
 val name: String = "Klassic"
 def square(n: Int): Int = n * n
 ```
@@ -37,7 +37,7 @@ def square(n: Int): Int = n * n
 
 ## Numeric literals
 
-```kl
+```klassic
 val big = 1000L             // L → Long
 val pi = 3.14F              // F → Float, no suffix → Double
 val mask = 0xFF             // hex (radix 16)
@@ -53,7 +53,7 @@ Standard arithmetic operators (`+`, `-`, `*`, `/`), comparison
 `%` operator — `%` introduces map and set literals; use `std.math`'s
 `mod(a, b)` for the remainder.
 
-```kl
+```klassic
 val ok = (1 + 2) * 3 == 9 && true
 println(ok)   // true
 ```
@@ -61,7 +61,7 @@ println(ok)   // true
 Comparing two `Int` values uses their exact signed 64-bit values, including
 adjacent numbers above 2^53 and at either limit. For example:
 
-```kl
+```klassic
 val high = 9223372036854775807
 println(high > high - 1)  // true
 ```
