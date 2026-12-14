@@ -20,6 +20,18 @@ if (debug) println("hello")
 
 `if` doubles as a ternary. There is no separate `?:` syntax.
 
+Klassic also supports a postfix `then...else` form that reads more like
+a sentence:
+
+```kl
+val score = 75
+val label = score >= 60 then "pass" else "fail"
+```
+
+Both forms compile to the same `Expr::If` node, so they are fully
+interchangeable. `then...else` requires an `else` branch; use `if`
+without `else` when the result is `Unit`.
+
 ## `while` loops
 
 ```kl
