@@ -2238,7 +2238,7 @@ impl TypeChecker {
                     }
                     other => Err(type_error(
                         *span,
-                        match stdlib_module_defining(field) {
+                        match stdlib_module_defining(field, &other) {
                             // The evaluator loads every stdlib module, so a
                             // program that runs can still fail to compile with
                             // the same source: the native path only sees the
@@ -6130,13 +6130,43 @@ impl TypeVarNamer {
     }
 }
 
-/// Which embedded stdlib module defines a `def` with this name, if any.
-/// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
-    let needle = format!("def {name}(");
+/// Which embedded stdlib module defines an extension method with this name on
+/// the given receiver type, if any. Two conditions must both hold for the
+/// hint to be emitted:
+///
+/// 1. **Extension method only.** Only methods inside `extension { ... }`
+///    blocks are callable as `receiver.name(...)`. Free module-level functions
+///    (`def name(xs, ...)`) are indistinguishable from the method name but
+///    never work at a call site like `xs.name(...)`.  Extension bodies in the
+///    stdlib are indented with two spaces; `\n  def name(` matches them while
+///    skipping column-zero top-level defs.
+///
+/// 2. **Receiver type matches.** An `extension (this: Option<'a>)` block in
+///    `std.option` is irrelevant to a `List<Int>` receiver.  The base type
+///    name (e.g. `"List"`, `"Option"`) is checked against `this: TYPENAME` in
+///    the module source so that only a module whose extension covers the
+///    actual receiver is suggested.
+fn stdlib_module_defining(name: &str, receiver: &Type) -> Option<&'static str> {
+    let extension_method = format!("\n  def {name}(");
+    let receiver_base = match receiver {
+        Type::List(_) => "List",
+        Type::Map(_, _) => "Map",
+        Type::Set(_) => "Set",
+        Type::String => "String",
+        Type::Int => "Int",
+        Type::Long => "Long",
+        Type::Float => "Float",
+        Type::Double => "Double",
+        Type::Bool => "Boolean",
+        Type::Enum(n, _) | Type::Record(n, _) => n.as_str(),
+        _ => return None,
+    };
+    let this_pattern = format!("this: {receiver_base}");
     klassic_runtime::STDLIB_MODULES
         .iter()
-        .find(|module| module.source.contains(&needle))
+        .find(|module| {
+            module.source.contains(&extension_method) && module.source.contains(&this_pattern)
+        })
         .map(|module| module.path)
 }
 

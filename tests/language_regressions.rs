@@ -2059,3 +2059,37 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn stdlib_hint_only_fires_for_extension_methods_not_free_functions() {
+    // `std.list` defines `filter(xs, p)` as a free module-level function and
+    // `filterBy(p)` as an extension method on `List<a>`. Calling `.filter(p)`
+    // as a method must not produce a hint telling the user to `import std.list`
+    // — importing the module would not make the method call valid, so the hint
+    // was misleading. Only extension methods (callable as `receiver.method()`)
+    // justify the hint.
+    let err = evaluate_text("<expr>", "[1 2 3].filter((x) => x > 1)")
+        .expect_err("filter is a free function in std.list, not a method");
+    assert!(
+        !err.to_string().contains("std.list"),
+        "hint should not mention std.list for a free function: {err}"
+    );
+
+    // A truly unknown method name produces no std.list hint either.
+    let err2 =
+        evaluate_text("<expr>", "[1 2 3].noSuchMethod()").expect_err("noSuchMethod is undefined");
+    assert!(
+        !err2.to_string().contains("std.list"),
+        "hint should not mention std.list for a truly unknown method: {err2}"
+    );
+
+    // `filterBy` IS an extension method in std.list, so the hint correctly
+    // fires when it is missing (evaluate_text uses a fresh evaluator that does
+    // not pre-load stdlib modules, unlike the CLI).
+    let err3 = evaluate_text("<expr>", "[1 2 3].filterBy((x) => x > 1)")
+        .expect_err("filterBy requires std.list import in a fresh evaluator");
+    assert!(
+        err3.to_string().contains("std.list"),
+        "hint should mention std.list for the extension method: {err3}"
+    );
+}
