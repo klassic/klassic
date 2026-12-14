@@ -7,7 +7,7 @@ touches a heap pointer directly. Runs under the evaluator
 (`klassic wc.kl -- <path>`) and builds to a native executable on every
 target.
 
-```kl
+```kl,norun
 val args = CommandLine#args()
 if (size(args) != 1) {
   printlnError("usage: wc <path>")

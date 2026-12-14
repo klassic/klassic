@@ -16,7 +16,7 @@ modules from neighboring files, mapping `math.demo` to
 `math/demo.kl` (or `math.demo.kl`). Both the evaluator and native
 builds do this resolution.
 
-```kl
+```kl,norun
 import math.demo.{double, triple}
 
 println(double(21))   // 42
@@ -27,7 +27,7 @@ println(triple(7))    // 21
 
 Pick out exactly what you need:
 
-```kl
+```kl,norun
 import math.demo.{double}
 
 println(double(10))   // 20
@@ -40,7 +40,7 @@ dot or with `#` (the same accessor the builtin objects like
 `CommandLine#args` use) — both forms work in the evaluator and in
 native builds:
 
-```kl
+```kl,norun
 import math.demo as M
 
 println(M.double(10))   // 20
@@ -59,7 +59,7 @@ def f() = 42
 
 stored as `outer/inner.kl`, imported with:
 
-```kl
+```kl,norun
 import outer.inner.{f}
 
 println(f())   // 42

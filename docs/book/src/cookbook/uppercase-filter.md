@@ -3,7 +3,7 @@
 A Unix-style filter: read every line from stdin, uppercase it, write
 to stdout. Pairs nicely with `cat`, pipes, and shell redirection.
 
-```kl
+```kl,norun
 val lines = StandardInput#lines()
 foreach (line in lines) {
   println(line.toUpperCase())
@@ -24,7 +24,7 @@ echo -e "hello\nworld" | ./upper
 
 ## Adding line numbers
 
-```kl
+```kl,norun
 mutable n = 1
 val lines = StandardInput#lines()
 foreach (line in lines) {

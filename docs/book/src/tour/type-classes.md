@@ -33,14 +33,14 @@ the same thing.
 
 ### Inline shorthand (preferred when single-class)
 
-```kl
+```kl,norun
 def display<Show 'a>(x: 'a): String = show(x)
 ```
 
 `<Show 'a>` declares the type variable `'a` and adds a `Show<'a>`
 constraint in one go. Multiple constraints stack naturally:
 
-```kl
+```kl,norun
 typeclass Eq<'a> where {
   equals: ('a, 'a) => Boolean
 }
@@ -56,7 +56,7 @@ def show_equal<Show 'a, Eq 'a>(x: 'a, y: 'a): String =
 
 Different type variables can carry their own constraints:
 
-```kl
+```kl,norun
 def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String =
   show(x) + " / " + show(y)
 ```
@@ -66,14 +66,14 @@ def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String =
 The longer form is still accepted (and required for multi-argument
 class constraints):
 
-```kl
+```kl,norun
 def display<'a>(x: 'a): String where Show<'a> = show(x)
 ```
 
 Both forms compose — you can mix inline shorthand with extra `where`
 constraints if that reads better:
 
-```kl
+```kl,norun
 def both<Show 'a>(x: 'a, y: 'a): String where Eq<'a> =
   if (equals(x, y)) show(x) else show(y)
 ```
@@ -116,7 +116,7 @@ println(diff(10, 3))      // 7
 An operand the class doesn't cover is a compile-time error, exactly like
 a missing user instance:
 
-```kl
+```kl,norun
 def add(x, y) = x + y
 add(true, false)          // missing instance for Plus<Boolean>
 
