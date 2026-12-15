@@ -28,9 +28,46 @@ fn find_cc() -> Option<String> {
     .map(str::to_owned)
 }
 
+/// Returns true when `cc` can link a sanitized binary.  Clang may be present
+/// but its compiler-rt runtime (libclang_rt.asan-*.a) absent (e.g. in
+/// containers that install clang without libclang-rt-dev).  Probing up front
+/// avoids a confusing link-time failure mid-test.
+fn has_sanitizer_support(cc: &str) -> bool {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let tmp = std::env::temp_dir();
+    let src = tmp.join(format!("klassic_gc_san_probe_{nanos}.c"));
+    let bin = tmp.join(format!("klassic_gc_san_probe_{nanos}"));
+    let _ = std::fs::write(&src, "int main(void){return 0;}\n");
+    let ok = Command::new(cc)
+        .args([
+            "-fsanitize=address",
+            src.to_str().unwrap_or(""),
+            "-o",
+            bin.to_str().unwrap_or(""),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&bin);
+    ok
+}
+
 #[test]
 fn c_gc_passes_under_sanitizers() {
     let cc = find_cc().expect("C GC sanitizer validation requires a C compiler");
+    if !has_sanitizer_support(&cc) {
+        eprintln!(
+            "SKIP c_gc_passes_under_sanitizers: ASan runtime not found for {cc}; \
+             install libclang-rt-dev to enable"
+        );
+        return;
+    }
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/runtime/gc/run_tests.sh");
     let output = Command::new("bash")
         .arg(script)
