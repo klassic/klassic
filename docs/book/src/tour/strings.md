@@ -72,14 +72,14 @@ list in order, rendering every element with `toString`. A literal
 brace is written `{{`. `padStart` / `padEnd` widen a string to a
 target width with a chosen pad string; both have method twins.
 
-```kl
+```klassic
 println(format("Hello, {}! You have {} messages.", ["Klassic", "3"]))
                               // Hello, Klassic! You have 3 messages.
 println(format("{{not a slot}} {}", ["filled"]))
                               // {not a slot} filled
 println(padStart("7", 3, "0"))    // 007
 println(padEnd("7", 3, "."))      // 7..
-println("42".padStart(5, " "))    // "   42"
+println("42".padStart(5, " "))    //    42
 ```
 
 The `args` list is homogeneous like every Klassic list, so format an
