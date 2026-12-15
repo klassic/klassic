@@ -432,11 +432,11 @@ println(getOrElse("HOME", "/unknown"))   // env var or fallback
 println(exists("DEBUG"))                  // Boolean
 ```
 
-`get(name)` is equivalent to `Environment#get(name)` (returns "" or
-the empty string when missing, matching the builtin behaviour),
-`exists` to `Environment#exists`, `vars()` to `Environment#vars()`,
-and `getOrElse(name, fallback)` returns the env var's value when
-present, otherwise the supplied fallback.
+`get(name)` is equivalent to `Environment#get(name)` — it throws a
+runtime error when the variable is not set; use `getOrElse` when a
+fallback is needed. `exists` mirrors `Environment#exists`, `vars()`
+mirrors `Environment#vars()`, and `getOrElse(name, fallback)` returns
+the env var's value when present, otherwise the supplied fallback.
 
 ## std.file
 
