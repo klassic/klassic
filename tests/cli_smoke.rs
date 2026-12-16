@@ -25801,6 +25801,57 @@ fn evaluator_parses_and_stringifies_json() {
     );
 }
 
+/// std.json compiles and runs natively: the cons-style enums
+/// (`JsonValues` / `JsonMembers`) are what made native support
+/// possible, and this test guards that they stay that way.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_builds_and_runs_std_json() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-json-native-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be creatable");
+    let source_path = dir.join("json_prog.kl");
+    let bin_path = dir.join("json_prog");
+    fs::write(
+        &source_path,
+        "import std.json.{parse, stringify}\n\
+         import std.result.{ok, err}\n\
+         def show(text) = parse(text) match { case Ok(j) => stringify(j); case Err(e) => \"ERR: \" + e }\n\
+         println(show(\"  [ -42, true, false, \\\"hi\\\", {} ]  \"))\n\
+         println(show(\"{\\\"a\\\": [1, 2]}\"))\n\
+         println(show(\"[1, 2\"))\n",
+    )
+    .expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "std.json should compile natively\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native json binary should run");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "[-42,true,false,\"hi\",{}]\n\
+         {\"a\":[1,2]}\n\
+         ERR: expected `,` or `]` at position 5\n"
+    );
+}
+
 /// Stdlib v0.2 ships ADT-based Option / Result modules. Both expose
 /// pattern matching via `match` so callers stay decoupled from the
 /// underlying representation.
