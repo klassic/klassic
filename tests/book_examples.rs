@@ -62,7 +62,11 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
             continue;
         };
         let info = info.trim();
-        if info != "klassic" && !info.starts_with("klassic,") {
+        if info != "klassic"
+            && !info.starts_with("klassic,")
+            && info != "kl"
+            && !info.starts_with("kl,")
+        {
             continue;
         }
         let mut source = String::new();
