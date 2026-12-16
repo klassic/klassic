@@ -63,8 +63,9 @@ extension (this: String) {
   // (same caveat as `toInt`).
   def toDouble() = String#parseDouble(this)
   // Safe integer parse — returns `d` when the string is not a valid
-  // decimal integer.  Never crashes.
-  def toIntOr(d) = String#parseIntOr(this, d)
+  // decimal integer.  Never crashes.  Uses the same native-compatible
+  // isInt/parseInt/trim path that `parseIntOr` already uses.
+  def toIntOr(d) = if(String#isInt(this)) String#parseInt(trim(this)) else d
   // Safe floating-point parse — returns `d` on failure.
   def toDoubleOr(d) = String#parseDoubleOr(this, d)
   // Predicate: true iff the string is a valid decimal integer.

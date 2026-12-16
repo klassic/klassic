@@ -26613,6 +26613,52 @@ fn string_parse_int_or_parse_double_or_is_int_is_double() {
     );
 }
 
+/// `std.string`'s `.toIntOr(d)` extension method must work in native builds.
+/// Previously it delegated to `String#parseIntOr`, an evaluator-only builtin
+/// that is not supported by the native compiler. The fix rewrites it in terms
+/// of `String#isInt` / `String#parseInt` / `trim`, which are all native-supported.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_to_int_or_extension_method_works() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-to-int-or-{unique}.kl"));
+    let output_path = std::env::temp_dir().join(format!("klassic-to-int-or-{unique}"));
+    let program = concat!(
+        "import std.string\n",
+        "println(\"42\".toIntOr(0))\n",
+        "println(\"oops\".toIntOr(-1))\n",
+        "println(\"  7  \".toIntOr(0))\n",
+    );
+    fs::write(&source_path, program).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_string_lossy().as_ref(),
+            "-o",
+            output_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("build should run");
+    assert!(
+        build.status.success(),
+        "native build of toIntOr should succeed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output_path)
+        .output()
+        .expect("native binary should run");
+    let _ = fs::remove_file(&source_path);
+    let _ = fs::remove_file(&output_path);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "42\n-1\n7\n",
+        "native toIntOr output must match eval"
+    );
+}
+
 #[test]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
