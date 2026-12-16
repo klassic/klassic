@@ -526,10 +526,15 @@ enum Json {
   case JBool(b: Bool)
   case JNum(n: Int)
   case JStr(s: String)
-  case JArr(items: List<Json>)
-  case JObj(entries: List<JsonMember>)
+  case JArr(items: JsonValues)
+  case JObj(entries: JsonMembers)
 }
 ```
+
+Arrays and objects hold their elements in cons-style enums
+(`JsonValues` / `JsonMembers`) rather than `List<Json>` so that the
+module compiles natively on every target. `jsonValues(items)` and
+`jsonMembers(entries)` convert them to plain lists when needed.
 
 v1 boundaries: numbers are integers, and `\uXXXX` escapes report an
 error rather than decoding.
@@ -571,12 +576,8 @@ println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
 
 ## Native availability
 
-Nearly every stdlib module compiles natively: `import std.<X>` splices
+All stdlib modules compile natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
-`std.math`, `std.option`, `std.result`, `std.time`, and the rest run
-in `klassic build` output just like in the evaluator. The one current
-exception is `std.json`, whose `List<Json>` payload fields the native
-enum lowering does not support yet — importing it in a native build
-keeps the source-located "not yet available in native builds"
-diagnostic and runs fine under the evaluator.
+`std.math`, `std.option`, `std.result`, `std.time`, `std.json`, and
+the rest run in `klassic build` output just like in the evaluator.
