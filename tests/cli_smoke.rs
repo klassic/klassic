@@ -26613,6 +26613,61 @@ fn string_parse_int_or_parse_double_or_is_int_is_double() {
     );
 }
 
+/// `.toIntOr()` on `String` must compile and produce correct output in a
+/// native build.  The extension method in `std.string` previously delegated
+/// to `String#parseIntOr`, which no native backend implements; the fix routes
+/// it through the native-compatible free function instead.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_to_int_or_extension_method_works() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic_native_tointor_{stamp}.kl"));
+    let output_path = std::env::temp_dir().join(format!("klassic_native_tointor_{stamp}.bin"));
+    fs::write(
+        &source_path,
+        "import std.string\n\
+         println(\"42\".toIntOr(0))\n\
+         println(\"oops\".toIntOr(-1))\n\
+         println(\"  9  \".toIntOr(0))\n",
+    )
+    .expect("temp source file should write");
+
+    let build_output = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("source path should be utf-8"),
+            "-o",
+            output_path.to_str().expect("output path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+
+    assert!(
+        build_output.status.success(),
+        "native build of .toIntOr() should succeed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_output.stdout),
+        String::from_utf8_lossy(&build_output.stderr)
+    );
+
+    let run_output = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+
+    let _ = fs::remove_file(&source_path);
+    let _ = fs::remove_file(&output_path);
+
+    assert!(
+        run_output.status.success(),
+        "compiled binary should exit cleanly\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run_output.stdout),
+        String::from_utf8_lossy(&run_output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_output.stdout), "42\n-1\n9\n");
+}
+
 #[test]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
