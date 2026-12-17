@@ -99,7 +99,7 @@ instant iteration.
 
 ## A taste
 
-```kl
+```klassic
 enum Shape {
   case Circle(r: Double)
   case Rect(w: Double, h: Double)
