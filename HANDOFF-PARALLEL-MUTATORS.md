@@ -83,6 +83,14 @@ sweep collected 10,360/10,202/10,003 samples with p99.9 stopped times of
 17.767/17.416/18.498 us. These measurements characterize a shared CI
 runner. Section 11 specifies a dedicated reference machine for qualification.
 
+The Windows x86-64 artifact contains 70,518 samples with five mutators.
+Global stopped time was 9.6 us at p99.9 and 62.2 us at maximum. Time to
+safepoint was 124.9 us at p99.9 and 1.216 ms at maximum. The longest
+allocation stall was 27.313 ms. The 1/2/8-mutator sweep collected
+10,616/10,264/10,147 samples with p99.9 stopped times of
+13.2/24.1/22.3 us. The eight-mutator run reached 47.253 ms in time to
+safepoint on the shared runner.
+
 The Old extent workload still exited with the generic invariant diagnostic
 in one of 96 executions of `b7b026f3` at 12-way process parallelism. It
 emitted no program output. The next 128 executions of an instrumented
