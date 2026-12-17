@@ -67,6 +67,15 @@ GitHub Actions is running the [platform matrix][ci-pool-integration] and a
 macOS performance comparison against `9edcb3ad`.
 The [three-platform performance run][ci-pool-performance] collects longer
 traces on the GitHub-hosted Linux, Windows, and macOS runners.
+The Linux x86-64 artifact from that run contains 112,548 samples on a
+four-logical-CPU runner with five mutators. Global stopped time was
+17.757 us at p99.9 and 221.403 us at maximum. Time to safepoint was
+143.135 us at p99.9 and 2.391 ms at maximum, and the longest allocation
+stall was 32.357 ms. The trace recorded 2,957 Young collections and 2,821
+Young collections overlapping Old marking. The separate 1/2/8-mutator
+sweep collected 10,360/10,202/10,003 samples with p99.9 stopped times of
+17.767/17.416/18.498 us. These measurements characterize a shared CI
+runner. Section 11 specifies a dedicated reference machine for qualification.
 
 The Old extent workload still exited with the generic invariant diagnostic
 in one of 96 executions of `b7b026f3` at 12-way process parallelism. It
