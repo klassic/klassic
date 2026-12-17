@@ -43,7 +43,8 @@ impl Emitter {
     /// the legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
         use production::{
-            FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
+            FAIL_TEXT, INVALID_FIELD_TEXT, MISSING_HEAP_TARGET_TEXT, OLD_FULL_TEXT, OOM_TEXT,
+            RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
         };
         let map = self.asm.new_label();
         let legacy = [
@@ -101,6 +102,8 @@ impl Emitter {
         let data = Data {
             runtime,
             fail_text: text(FAIL_TEXT),
+            invalid_field_text: text(INVALID_FIELD_TEXT),
+            missing_heap_target_text: text(MISSING_HEAP_TARGET_TEXT),
             oom_text: text(OOM_TEXT),
             too_large_text: text(TOO_LARGE_TEXT),
             old_full_text: text(OLD_FULL_TEXT),

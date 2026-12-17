@@ -309,6 +309,8 @@ pub(crate) struct Labels<T> {
     zero: T,
     drain: T,
     fail: T,
+    invalid_field: T,
+    missing_heap_target: T,
     oom: T,
     too_large: T,
     old_full: T,
@@ -459,6 +461,8 @@ impl<T: Copy> Labels<T> {
             zero: create(),
             drain: create(),
             fail: create(),
+            invalid_field: create(),
+            missing_heap_target: create(),
             oom: create(),
             too_large: create(),
             old_full: create(),
@@ -528,6 +532,10 @@ impl<T: Copy> Labels<T> {
 }
 
 pub(crate) const FAIL_TEXT: &[u8] = b"klassic gc: --gc=generational runtime invariant violated\n";
+pub(crate) const INVALID_FIELD_TEXT: &[u8] =
+    b"klassic gc: invalid managed reference in slow field load\n";
+pub(crate) const MISSING_HEAP_TARGET_TEXT: &[u8] =
+    b"klassic gc: exit heap verification found a missing reference target\n";
 pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a young semispace)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
@@ -546,6 +554,8 @@ pub(crate) const TOO_LARGE_TEXT: &[u8] =
 pub(crate) struct Data<D> {
     pub runtime: D,
     pub fail_text: D,
+    pub invalid_field_text: D,
+    pub missing_heap_target_text: D,
     pub oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
@@ -696,6 +706,16 @@ pub(crate) fn emit<E: PortableAsm>(
     a.ret();
     for (label, text, len) in [
         (l.fail, data.fail_text, FAIL_TEXT.len()),
+        (
+            l.invalid_field,
+            data.invalid_field_text,
+            INVALID_FIELD_TEXT.len(),
+        ),
+        (
+            l.missing_heap_target,
+            data.missing_heap_target_text,
+            MISSING_HEAP_TARGET_TEXT.len(),
+        ),
         (l.oom, data.oom_text, OOM_TEXT.len()),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),

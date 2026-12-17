@@ -820,6 +820,10 @@ fn barriers_reject_interiors_and_retired_payloads() {
             h.root(0);
             h.mark_start();
             h.drain_marks();
+        } else if scenario == 3 {
+            // Valid mark and remembered colors with a reserved bit set.
+            h.g.mov_imm64(R::V0, 0x1532);
+            h.g.call_label(h.l.field_load);
         } else {
             h.alloc(2, 16, 1);
             h.root(1);
@@ -836,11 +840,16 @@ fn barriers_reject_interiors_and_retired_payloads() {
         }
     }
 
-    for scenario in 0..3 {
+    for scenario in 0..4 {
         let output = super::run_output(invalid, scenario, false, false);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+        let message = if scenario == 3 {
+            "invalid managed reference in slow field load"
+        } else {
+            "runtime invariant violated"
+        };
+        assert!(stderr.contains(message), "{stderr}");
     }
 }
 
@@ -1094,7 +1103,7 @@ fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
         let output = super::run_output(corrupt, size, false, true);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+        assert!(stderr.contains("missing reference target"), "{stderr}");
     }
 }
 

@@ -598,7 +598,7 @@ fn verify_reference<E: PortableAsm>(
     verify_start_bit(a, g, R::V2, R::V0, R::V10);
     a.load_ptr_disp32(R::V1, R::V0, 0);
     a.test_reg_reg(R::V1, R::V10);
-    a.jcc_label(C::Equal, l.fail);
+    a.jcc_label(C::Equal, l.missing_heap_target);
     if !remembered {
         a.mov_reg_reg(R::V1, R::V2);
         a.mov_reg_reg(R::V2, R::V8);

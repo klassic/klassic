@@ -295,7 +295,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.jcc_label(C::Equal, done);
     a.bt_reg_imm8(R::V0, 0);
     a.jcc_label(C::Below, decode);
-    field_offset(a, g, R::V0, R::V1, l.fail);
+    field_offset(a, g, R::V0, R::V1, l.invalid_field);
     a.push_reg(R::V7);
     super::starts::require(a, g, R::V1, R::V2, R::V7, l.fail);
     a.pop_reg(R::V7);
