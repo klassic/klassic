@@ -44,6 +44,20 @@ commits are pending integration into `main`.
   All four offsets are in the first Old half. Check same-half extent
   reuse and whether the verifier walked dead holders left resident.
 
+### 2026-12-17 exit verifier
+
+The merged baseline also failed once in 96 executions. A runtime snapshot
+from the instrumented branch baseline caught the exit verifier during
+`OLD_SCAN_STAGE`. The missing target at `0x080c2430` was behind the Old
+page cursor at `0x09e60000`. Its holder at `0x09ea4260` was ahead of it.
+The walk had removed the target's start before reaching the holder's
+page to neutralize dead references.
+
+Commit `3851f414` on `origin/codex/gc-exit-verifier-reclaim` drains pending
+reclamation under the existing worker lock before `--gc-verify` walks the
+exit heap. The separate invalid-color slow-load failure remains open.
+See the [exit verifier CI run][ci-exit-verifier].
+
 The [prototype CI run][ci-prototype] passed Linux, Windows, and macOS.
 Canonical acceptance and performance jobs were skipped. The [base branch
 CI run][ci-tip] identifies the exact pre-prototype revision.
@@ -52,6 +66,7 @@ acceptance and barrier commands below when changing page ownership.
 Keep the default-target and performance gates in the capability contract.
 
 [ci-prototype]: https://github.com/klassic/klassic/actions/runs/49089655818
+[ci-exit-verifier]: https://github.com/klassic/klassic/actions/runs/50009690401
 [ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
 [ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
 
