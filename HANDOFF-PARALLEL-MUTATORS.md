@@ -65,6 +65,14 @@ the native 1/2/8-mutator acceptance test and the Old extent reuse test.
 GitHub Actions is running the [platform matrix][ci-pool-integration] and a
 [separate dispatch][ci-pool-dispatch] for Linux C/LLVM acceptance and the
 macOS performance comparison against `9edcb3ad`.
+The [three-platform performance run][ci-pool-performance] collects longer
+traces on the GitHub-hosted Linux, Windows, and macOS runners.
+
+The Old extent workload still exited with the generic invariant diagnostic
+in one of 96 executions of `b7b026f3` at 12-way process parallelism. It
+emitted no program output. The next 128 executions of an instrumented
+copy completed without reaching a failure branch. The single failure's
+site is unknown.
 
 The [prototype CI run][ci-prototype] passed Linux, Windows, and macOS.
 Canonical acceptance and performance jobs were skipped. The [base branch
@@ -77,6 +85,7 @@ Keep the default-target and performance gates in the capability contract.
 [ci-exit-verifier]: https://github.com/klassic/klassic/actions/runs/50009690401
 [ci-pool-integration]: https://github.com/klassic/klassic/actions/runs/50010105297
 [ci-pool-dispatch]: https://github.com/klassic/klassic/actions/runs/50010311344
+[ci-pool-performance]: https://github.com/klassic/klassic/actions/runs/50010773382
 [ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
 [ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
 
