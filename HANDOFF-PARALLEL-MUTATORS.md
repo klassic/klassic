@@ -65,6 +65,12 @@ the native 1/2/8-mutator acceptance test and the Old extent reuse test.
 GitHub Actions is running the [platform matrix][ci-pool-integration] and a
 [separate dispatch][ci-pool-dispatch] for Linux C/LLVM acceptance and the
 macOS performance comparison against `9edcb3ad`.
+The Linux C/LLVM acceptance job passed all six backend and mutator-count
+combinations. Each executable run emitted the expected checksums, recorded
+18 Young and six Old collection completions, and recorded six Young
+collections during Old marking. Every shutdown verifier reported zero
+roots, objects, and active mutators.
+
 The Linux x86-64 native CI job passed. Its 1/2/8-mutator artifact recorded
 85 Young flips and one standalone Old collection in each run, with no
 Full flips. The three runs recorded 54/56/58 Young collections overlapping
