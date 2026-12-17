@@ -109,6 +109,14 @@ emitted no program output. The next 128 executions of an instrumented
 copy completed without reaching a failure branch. The single failure's
 site is unknown.
 
+Commit `8d0dc137` on `origin/codex/gc-reference-diagnostics` adds distinct
+errors for invalid references in the slow field load and missing targets
+in the exit heap verifier. The barrier harness exercises both errors.
+An Old extent workload run on this branch hit the slow field load error
+under 12-way process parallelism. This confirms the load failure can
+still occur after the exit verifier fix. The writer of the invalid word
+remains unknown. See the [diagnostics CI run][ci-reference-diagnostics].
+
 The [prototype CI run][ci-prototype] passed Linux, Windows, and macOS.
 Canonical acceptance and performance jobs were skipped. The [base branch
 CI run][ci-tip] identifies the exact pre-prototype revision.
@@ -121,6 +129,7 @@ Keep the default-target and performance gates in the capability contract.
 [ci-pool-integration]: https://github.com/klassic/klassic/actions/runs/50010105297
 [ci-pool-dispatch]: https://github.com/klassic/klassic/actions/runs/50010311344
 [ci-pool-performance]: https://github.com/klassic/klassic/actions/runs/50010773382
+[ci-reference-diagnostics]: https://github.com/klassic/klassic/actions/runs/50013361550
 [ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
 [ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
 
