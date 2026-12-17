@@ -23,7 +23,7 @@ These take and return `Double` (except `round`, which returns an
 | `exp(x)` | `exp(0.0)` | `1.0` |
 | `log(x)` / `log10(x)` / `log2(x)` | `log2(8.0)` | `3.0` |
 
-```kl
+```klassic
 println(round(3.7))         // 4
 println(pow(2.0, 10.0))     // 1024.0
 println(log2(8.0))          // 3.0
@@ -42,7 +42,7 @@ native-supported `String#parseInt`.
 
 The non-aborting parse builtins also live in the evaluator only:
 
-```kl
+```klassic
 println("42".toIntOr(0))      // 42
 println("oops".toIntOr(-1))   // -1
 println("4.2".isFloat())      // true
@@ -59,7 +59,7 @@ builtin forms and the `std.string` free functions.
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
-```kl
+```klassic,norun
 val result = Process#run("echo", ["hello"])
 println(result.exitCode)                       // 0
 println("[" + result.stdout + "]")             // [hello\n]
@@ -70,7 +70,7 @@ println("[" + result.stderr + "]")             // []
 its own trailing newline. A non-zero `exitCode` is reported, not
 thrown:
 
-```kl
+```klassic,norun
 val failed = Process#run("false", [])
 println(failed.exitCode)                        // 1
 ```
