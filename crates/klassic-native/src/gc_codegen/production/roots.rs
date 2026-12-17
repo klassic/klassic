@@ -339,6 +339,10 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.call_label(l.publish_pending);
     let walk_heap = a.create_text_label();
     if l.verify_heap {
+        // A dead Old run can lose its starts before the walk neutralizes
+        // dead holders on later pages. Verify the settled heap while the
+        // worker lock still excludes new reclamation work.
+        a.call_label(l.reclaim_all);
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 0);
         super::lea_rt(a, R::V7, g.layout.verify_starts as usize);
         a.mov_imm64(R::V1, g.object_start_words);
