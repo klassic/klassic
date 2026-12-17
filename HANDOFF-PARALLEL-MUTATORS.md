@@ -65,6 +65,12 @@ the native 1/2/8-mutator acceptance test and the Old extent reuse test.
 GitHub Actions is running the [platform matrix][ci-pool-integration] and a
 [separate dispatch][ci-pool-dispatch] for Linux C/LLVM acceptance and the
 macOS performance comparison against `9edcb3ad`.
+The Windows x86-64 acceptance job passed. Its 1/2/8-mutator artifact
+recorded 87/89/87 Young flips, including 0/1/0 Full flips, and one
+standalone Old collection in each run. It recorded 41/45/50 Young
+collections overlapping Old marking. The maximum registered mutator
+counts at standalone Old collection were 1/2/8.
+
 The [three-platform performance run][ci-pool-performance] collects longer
 traces on the GitHub-hosted Linux, Windows, and macOS runners.
 The Linux x86-64 artifact from that run contains 112,548 samples on a
