@@ -2059,3 +2059,39 @@ w",
         .join()
         .expect("weak builtins are rejected");
 }
+
+#[test]
+fn implicit_type_vars_in_annotations_are_generalized() {
+    // A lowercase name in a type annotation with no explicit `<a>` declaration
+    // should be treated as a type variable and generalized, so the function is
+    // polymorphic.  Previously these parsed as `Type::Named("a")` (a rigid
+    // concrete name) which made every annotated-but-unannotated-param def
+    // monomorphic and caused "a is not compatible with Int" errors.
+    assert_eq!(
+        evaluate_text("<expr>", "def identity(x: a): a = x; identity(42)").unwrap(),
+        Value::Int(42)
+    );
+    assert_eq!(
+        evaluate_text("<expr>", "def identity(x: a): a = x; identity(\"hello\")").unwrap(),
+        Value::String("hello".to_string())
+    );
+    // Two type variables that must remain distinct
+    assert_eq!(
+        evaluate_text("<expr>", "def first(x: a, y: b): a = x; first(1, true)").unwrap(),
+        Value::Int(1)
+    );
+    // Generic container: Option<a> without explicit <a>
+    assert_eq!(
+        evaluate_text(
+            "<expr>",
+            "enum MyOpt<a> { case MySome(value: a); case MyNone }\n\
+             def getOr(o: MyOpt<a>, d: a): a = o match {\n\
+               case MySome(v) => v\n\
+               case MyNone => d\n\
+             }\n\
+             getOr(MySome(99), 0)"
+        )
+        .unwrap(),
+        Value::Int(99)
+    );
+}
