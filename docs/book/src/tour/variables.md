@@ -66,7 +66,4 @@ val high = 9223372036854775807
 println(high > high - 1)  // true
 ```
 
-The evaluator previously converted both integers to `Double` for ordering,
-which incorrectly printed `false` for this example. Integer ordering now agrees
-with the native, C and LLVM backends. Comparisons involving floating values
-retain their numeric promotions and floating-point rounding.
+Comparisons involving floating values retain their numeric promotions and floating-point rounding.
