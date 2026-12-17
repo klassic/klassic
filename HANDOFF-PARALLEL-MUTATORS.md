@@ -58,6 +58,14 @@ reclamation under the existing worker lock before `--gc-verify` walks the
 exit heap. The separate invalid-color slow-load failure remains open.
 See the [exit verifier CI run][ci-exit-verifier].
 
+The Young page pool and exit verifier fix are combined in `b7b026f3` on
+`origin/codex/gc-page-pool-integration`. All 125 Linux barrier tests and all
+129 Linux GC integration tests passed locally on that revision, including
+the native 1/2/8-mutator acceptance test and the Old extent reuse test.
+GitHub Actions is running the [platform matrix][ci-pool-integration] and a
+[separate dispatch][ci-pool-dispatch] for Linux C/LLVM acceptance and the
+macOS performance comparison against `9edcb3ad`.
+
 The [prototype CI run][ci-prototype] passed Linux, Windows, and macOS.
 Canonical acceptance and performance jobs were skipped. The [base branch
 CI run][ci-tip] identifies the exact pre-prototype revision.
@@ -67,6 +75,8 @@ Keep the default-target and performance gates in the capability contract.
 
 [ci-prototype]: https://github.com/klassic/klassic/actions/runs/49089655818
 [ci-exit-verifier]: https://github.com/klassic/klassic/actions/runs/50009690401
+[ci-pool-integration]: https://github.com/klassic/klassic/actions/runs/50010105297
+[ci-pool-dispatch]: https://github.com/klassic/klassic/actions/runs/50010311344
 [ci-tip]: https://github.com/klassic/klassic/actions/runs/49089063154
 [ci-root-filter]: https://github.com/klassic/klassic/actions/runs/49055729594
 
