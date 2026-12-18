@@ -2244,11 +2244,21 @@ impl TypeChecker {
                             // the same source: the native path only sees the
                             // modules it was told to import. Saying where the
                             // name lives covers that and the plain typo.
-                            Some(module) => format!(
+                            Some((module, true)) => format!(
                                 "no method or field `{}` on {} -- `{module}` defines a `{}`, \
                                  so check the receiver's type and that `import {module}` is there",
                                 field,
                                 display_type(&other),
+                                field
+                            ),
+                            // A plain function is not dot-callable, so an
+                            // import alone never fixes `xs.name()`.
+                            Some((module, false)) => format!(
+                                "no method or field `{}` on {} -- `{module}` defines `{}` as a \
+                                 plain function, so call it as `{}(...)` instead of with dot syntax",
+                                field,
+                                display_type(&other),
+                                field,
                                 field
                             ),
                             None => {
@@ -6130,14 +6140,24 @@ impl TypeVarNamer {
     }
 }
 
-/// Which embedded stdlib module defines a `def` with this name, if any.
+/// Which embedded stdlib module defines a `def` with this name, if any, and
+/// whether it is an extension method (an indented `def` inside an `extension`
+/// block, so dot-callable) rather than a plain top-level function.
 /// A text search over the module sources, which is all a diagnostic needs.
-fn stdlib_module_defining(name: &str) -> Option<&'static str> {
-    let needle = format!("def {name}(");
-    klassic_runtime::STDLIB_MODULES
+fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
+    let top = format!("\ndef {name}(");
+    let indented = format!("\n  def {name}(");
+    let modules = klassic_runtime::STDLIB_MODULES;
+    modules
         .iter()
-        .find(|module| module.source.contains(&needle))
-        .map(|module| module.path)
+        .find(|m| m.source.contains(&indented))
+        .map(|m| (m.path, true))
+        .or_else(|| {
+            modules
+                .iter()
+                .find(|m| m.source.contains(&top) || m.source.starts_with(&top[1..]))
+                .map(|m| (m.path, false))
+        })
 }
 
 fn display_type(ty: &Type) -> String {

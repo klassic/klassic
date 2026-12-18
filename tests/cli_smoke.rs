@@ -717,6 +717,22 @@ fn field_access_error_names_the_member() {
     );
 }
 
+/// A stdlib name that is a plain function (not an extension method) must not
+/// be reported as if importing its module would make `xs.name()` work.
+#[test]
+fn dot_call_of_plain_stdlib_function_suggests_function_call() {
+    let output = Command::new(klassic_bin())
+        .args(["-e", "import std.list\n[3 1 2].sort()"])
+        .output()
+        .expect("binary should run");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("plain function") && stderr.contains("`sort(...)`"),
+        "expected a call-as-function hint, got:\n{stderr}"
+    );
+}
+
 /// Arithmetic operators introduce built-in type-class constraints
 /// (`Plus` for `+`, `Num` for `-` / `*` / `/` and unary minus), so an
 /// unannotated `def add(x, y) = x + y` generalizes polymorphically and
