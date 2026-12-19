@@ -455,7 +455,7 @@ fn mutator_young_copy<E: PortableAsm>(
     a.push_reg(R::V0);
     c.src.load(a, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V1);
-    a.rep_movsb();
+    copy_payload(a, c);
     a.pop_reg(R::V1);
     a.pop_reg(R::V1);
     young_copy_age(a, c);
@@ -553,7 +553,7 @@ fn worker_young_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
-    a.rep_movsb();
+    copy_payload(a, c);
     c.new.load(a, R::V6);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
@@ -662,7 +662,7 @@ fn promote_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
-    a.rep_movsb();
+    copy_payload(a, c);
     c.new.load(a, R::V7);
     a.shr_reg_imm8(R::V7, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -680,6 +680,31 @@ fn promote_copy<E: PortableAsm>(
         c.new.load(a, R::V0);
         super::old_holes::enqueue(a, R::V2);
     }
+}
+
+/// V6 = source, V7 = unpublished destination, V1 = payload bytes.
+/// A concurrent barrier can replace a colored slot in one aligned store.
+/// Read records and lists a word at a time so we cannot splice bytes from
+/// two different references. Raw payloads retain the bulk copy path.
+fn copy_payload<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    let words = a.create_text_label();
+    let tail = a.create_text_label();
+    c.desc.load(a, R::V2);
+    a.cmp_reg_imm8(R::V2, 2);
+    a.jcc_label(C::Equal, words);
+    a.cmp_reg_imm8(R::V2, 4);
+    a.jcc_label(C::NotEqual, tail);
+    a.bind_text_label(words);
+    a.cmp_reg_imm8(R::V1, 8);
+    a.jcc_label(C::Below, tail);
+    a.atomic_load_acquire(R::V2, R::V6);
+    a.store_ptr_disp32(R::V7, 0, R::V2);
+    a.add_reg_imm32(R::V6, 8);
+    a.add_reg_imm32(R::V7, 8);
+    a.sub_reg_imm8(R::V1, 8);
+    a.jmp_label(words);
+    a.bind_text_label(tail);
+    a.rep_movsb();
 }
 
 /// Return the source's next shared age record in V2.
