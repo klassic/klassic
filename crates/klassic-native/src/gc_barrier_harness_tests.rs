@@ -21,8 +21,10 @@ use crate::{
     TextLabel, write_executable_for_target,
 };
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where an operand comes from.
 #[derive(Clone, Copy)]
@@ -103,6 +105,37 @@ impl<'a> H<'a> {
     /// `slot = V0`.
     pub(super) fn keep(&mut self, slot: u32) {
         self.g.store_rbp_slot(slot_offset(slot), R::V0);
+    }
+
+    pub(super) fn weak_load_into(&mut self, handle: u32, out: u32) {
+        self.value(Src::Raw(handle));
+        self.g.load_rbp_slot(R::V1, slot_offset(out));
+        self.g.call_label(self.l.weak_load_into);
+    }
+
+    pub(super) fn weak_new(&mut self, src: Src) {
+        const INPUT: u32 = 43;
+        if let Src::Root(slot) = src {
+            self.g.load_rbp_slot(R::V0, slot_offset(slot));
+            self.g.call_label(self.l.weak_new);
+        } else {
+            self.value(src);
+            self.keep(INPUT);
+            self.root(INPUT);
+            self.g.load_rbp_slot(R::V0, slot_offset(INPUT));
+            self.g.call_label(self.l.weak_new);
+            self.pop_root();
+        }
+    }
+
+    pub(super) fn weak_value(&mut self, handle: u32) {
+        const OUT: u32 = 42;
+        self.value(Src::Null);
+        self.keep(OUT);
+        self.root(OUT);
+        self.weak_load_into(handle, OUT);
+        self.value(Src::Root(OUT));
+        self.pop_root();
     }
 
     /// Raw store of a scalar into a field of a freshly allocated object.
@@ -323,14 +356,7 @@ impl<'a> H<'a> {
 
     /// Small allocations until the relocation phase has finished.
     pub(super) fn settle(&mut self) {
-        let top = self.g.create_text_label();
-        self.g.bind_text_label(top);
-        self.g.mov_imm64(R::V7, 16);
-        self.g.mov_imm64(R::V6, 1);
-        self.g.call_label(self.l.alloc);
-        self.counter(Counter::PhaseOpen);
-        self.g.test_reg_reg(R::V0, R::V0);
-        self.g.jcc_label(C::NotEqual, top);
+        crate::gc_codegen::production::test_support::emit_settle(self.g, &self.l);
     }
 
     /// Repeat `body` `times` times (the count lives in a frame slot).
@@ -473,7 +499,7 @@ fn run_configured(
     verify: bool,
     discard: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, discard, false)
+    run_built(body, arg, worker_thread, verify, discard, false, "1")
 }
 
 /// `run_configured` with `--gc-epoch-stress` (`epoch_wrap.rs`) as well.
@@ -483,7 +509,25 @@ fn run_epoch_stressed(
     worker_thread: bool,
     verify: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, false, true)
+    run_built(body, arg, worker_thread, verify, false, true, "1")
+}
+
+fn run_with_mutators(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+    run_with_mutators_arg(body, 0)
+}
+
+fn run_with_mutators_arg(body: fn(&mut NativeCodeGenerator, u64), arg: u64) -> Observed {
+    // This expression selects managed thread hooks. The probe supplies the
+    // executable body, including the actual spawn.
+    observe(run_built(
+        body,
+        arg,
+        true,
+        false,
+        false,
+        false,
+        "thread(() => ())",
+    ))
 }
 
 fn run_built(
@@ -493,11 +537,12 @@ fn run_built(
     verify: bool,
     discard: bool,
     epoch_stress: bool,
+    source_text: &str,
 ) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
-    let source = SourceFile::new("<gc-harness>", "1");
-    let expr =
-        klassic_syntax::parse_inline_expression("<gc-harness>", "1").expect("trivial source");
+    let source = SourceFile::new("<gc-harness>", source_text);
+    let expr = klassic_syntax::parse_inline_expression("<gc-harness>", source_text)
+        .expect("harness source");
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
     generator.gc_verify = verify;
@@ -510,12 +555,27 @@ fn run_built(
     });
     let object = generator.compile(&expr).expect("harness program compiles");
     let bytes = write_executable_for_target(target, object);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir().join(format!("klassic-harness-{}-{nanos}", std::process::id()));
-    std::fs::write(&path, bytes).expect("write harness executable");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    static NEXT_EXECUTABLE: AtomicU64 = AtomicU64::new(0);
+    let path = loop {
+        let sequence = NEXT_EXECUTABLE.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("klassic-harness-{}-{sequence}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&path)
+        {
+            Ok(mut executable) => {
+                executable
+                    .write_all(&bytes)
+                    .expect("write harness executable");
+                break path;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create harness executable: {error}"),
+        }
+    };
     let output = (0..50)
         .find_map(|attempt| match Command::new(&path).output() {
             Ok(output) => Some(output),

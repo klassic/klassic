@@ -1,6 +1,7 @@
 /* Rooted C mutator adapter for the shared generational collector contracts. */
 #include "klassic_gen_runtime_internal.h"
 #include "klassic_gen_policy.h"
+#include "klassic_gen_string.h"
 #include "klassic_gen_weak_internal.h"
 #include "gc_root_journal.h"
 #include "gc_root_walk.h"
@@ -91,12 +92,13 @@ void kg_init(void){
     r->root_capacity=128;r->journal_capacity=256;
     NativeRuntimeConfig config={
         .heap={r->hard_max,r->soft_max,r->hard_max/8,UINT64_C(256)*1024*1024},
-        .root_cells=r->root_capacity,.root_changes=r->journal_capacity,.descriptor_capacity=64,
+        .root_cells=r->root_capacity,.root_changes=r->journal_capacity,.descriptor_capacity=256,
         .work={256,1,1024}};
     uint64_t s=gc_native_runtime_prepare(&r->native,&config,&r->os);
     if(s)kg_fail("native heap/bootstrap",s);
     r->primary=(KgMutator){.runtime=r,.context=&r->native.context,.participant=&r->native.participant,
         .worker=&r->native.worker,.owner=r->owner,.bootstrap=1,.state=KG_MUTATOR_REGISTERED};
+    atomic_init(&r->primary.root_audit_assist,false);
     kg_mutator=&r->primary;r->mutators=&r->primary;r->mutator_count=1;r->mutator_generation=1;r->root_sync=kg_root_revision_sync_locked;
     kg_lease_initialize(r,&r->native.context,1024,NULL);
     kg_weak_initialize_native(r,&r->native.context);
@@ -201,10 +203,10 @@ void kg_poll(void){
     /* The sole busy-owned driver transports the global journal inventory.
      * Polling peers must not create competing root walks while it proves
      * incoming absence. Explicit flush/retirement paths still drain as needed. */
-    kg_boundary(r,GC_WK_POLL);kg_driver_step(r);
+    kg_boundary(r,GC_WK_POLL);kg_driver_poll(r);
 }
-void kg_drain_journals(KgRuntime *r){
-    RootWalk walk={0};kg_lock(r);
+bool kg_drain_journals(KgRuntime *r){
+    RootWalk walk={0};bool drained=true;kg_lock(r);
     uint64_t status=gc_root_walk_locked(&r->native.roots,&walk,GC_RW_BEGIN);kg_unlock(r);
     while(status==GC_RW_ITEM){
         RootRegistration *reg=(void *)(uintptr_t)walk.lease.registration;
@@ -226,10 +228,16 @@ void kg_drain_journals(KgRuntime *r){
         }
         /* This walk discovers transport work only. It grants no root marking
          * or termination credit; each copied journal has its own real lease. */
-        kg_lock(r);walk.mask=walk.completed_mask=0;walk.cursor=walk.limit;
+        kg_lock(r);
+        RootSegment *segment=(void *)(uintptr_t)reg->segment;
+        BufferCursor *journal=(void *)(uintptr_t)segment->journal;
+        if(atomic_load_explicit(&journal->published,memory_order_acquire)!=
+           atomic_load_explicit(&journal->consumed,memory_order_acquire))drained=false;
+        walk.mask=walk.completed_mask=0;walk.cursor=walk.limit;
         status=gc_root_walk_locked(&r->native.roots,&walk,GC_RW_NEXT);kg_unlock(r);
     }
     if(status!=GC_RW_DONE)kg_fail("root journal discovery",status);
+    return drained;
 }
 RootRequest kg_root_request_locked(KgRuntime *r,const RootCell *cell){
     uint64_t address=(uintptr_t)cell;
@@ -382,6 +390,24 @@ static KgRootBlock *kg_grow_roots(KgRuntime *r){
     if(s)kg_fail("root storage publication",s);
     return b;
 }
+/* The owner has already published RELEASE's deletion journal entry. Reusing
+ * an empty cell leaves the scanned prefix unchanged. A later STORE publishes
+ * the new value through the ordinary journal, and a stale handle cannot
+ * address the new root because its reuse generation differs. */
+static RootCell *kg_reuse_root_locked(KgRootBlock *block){
+    RootSegment *segment=&block->roots->segment;
+    uint64_t used=atomic_load_explicit(&segment->used,memory_order_acquire);
+    if(block->live>=used)return NULL;
+    RootCell *cells=(void *)(uintptr_t)segment->cells;
+    for(uint64_t i=0;i<used;i++){
+        RootCell *cell=&cells[i];
+        if(cell->active||cell->reuse_generation==UINT64_MAX)continue;
+        if(atomic_load_explicit(&cell->value,memory_order_acquire))kg_fail("inactive root retains a value",i);
+        cell->reuse_generation++;cell->active=1;return cell;
+    }
+    return NULL;
+}
+
 RootCell *kg_root_new(void){
     KgRuntime *r=&kg_runtime;kg_require_owner(r);
     for(;;){
@@ -392,6 +418,8 @@ RootCell *kg_root_new(void){
             uint64_t s=gc_root_step(kg_context(r),&q,GC_ROOT_RESERVE);
             if(s==GC_ROOT_OK){b->live++;kg_unlock(r);return (void *)(uintptr_t)q.handle.cell;}
             if(s!=GC_ROOT_FULL)kg_fail("root reservation",s);
+            RootCell *cell=kg_reuse_root_locked(b);
+            if(cell){b->live++;kg_unlock(r);return cell;}
             if(!b->live)reuse=b;
         }
         kg_unlock(r);
@@ -453,12 +481,70 @@ static void kg_mutate_root(RootCell *out,const RootCell *source,uint64_t operati
 void kg_root_copy(RootCell *out,const RootCell *source){if(!source)kg_fail("null root source",0);kg_mutate_root(out,source,GC_ROOT_STORE);}
 void kg_root_clear(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_STORE);}
 void kg_root_release(RootCell *root){kg_mutate_root(root,NULL,GC_ROOT_RELEASE);}
-KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t generation){
+/* If only one object of the initial size fits, reserve a bounded number
+ * of additional slots for mixed allocation. Refill handles a full table. */
+static uint64_t kg_run_capacity(uint64_t pages,uint64_t first_bytes){
+    uint64_t bytes=pages*GC_HEAP_PAGE_BYTES;
+    if(first_bytes<sizeof(ObjectHeader)+16||first_bytes>bytes)kg_fail("run first object footprint",first_bytes);
+    uint64_t capacity=1+(bytes-first_bytes)/(sizeof(ObjectHeader)+16);
+    if(first_bytes>bytes/2&&capacity>64)capacity=64;
+    return capacity;
+}
+/* Bring allocation pressure forward to leave both payload and metadata
+ * available to the collector. Coalesce refillers while the cycle runs.
+ * A run reservation returns in Native with the heap lock held, so OS
+ * preparation sees the exact budget used for admission. */
+static uint64_t kg_pressure_rearm(uint64_t used,uint64_t soft,uint64_t limit){
+    if(used<soft)return soft;
+    if(used>=limit)return limit;
+    return used+(limit-used)/8;
+}
+static void kg_lock_run_admission(KgRuntime *r,uint64_t pages){
+    HeapPool *heap=&r->native.backing.heap;
+    for(;;){
+        if(pages)kg_enter_native(r);
+        kg_lock(r);
+        if(r->allocation_pressure_pending){
+            kg_unlock(r);if(!pages)kg_enter_native(r);
+            for(;;){
+                kg_lock(r);bool pending=r->allocation_pressure_pending;kg_unlock(r);
+                if(!pending)break;
+                kg_driver_step(r);kg_pressure_pause();
+            }
+            kg_leave_native(r);continue;
+        }
+        uint64_t metadata=heap->metadata_committed+heap->metadata_pending,metadata_soft=heap->metadata_max/2;
+        uint64_t payload=heap->committed+heap->pending,limit=heap->hard_max-heap->relocation_reserve;
+        uint64_t payload_soft=heap->soft_max<limit?heap->soft_max:limit;
+        if(!r->metadata_pressure_at||metadata<metadata_soft)r->metadata_pressure_at=metadata_soft;
+        if(!r->heap_pressure_at||payload<payload_soft)r->heap_pressure_at=payload_soft;
+        uint64_t bytes=pages*GC_HEAP_PAGE_BYTES;
+        bool metadata_pressure=metadata>=r->metadata_pressure_at;
+        bool payload_pressure=pages&&(payload>=r->heap_pressure_at||
+            (payload&&bytes>=r->heap_pressure_at-payload));
+        if(!metadata_pressure&&!payload_pressure)return;
+        r->allocation_pressure_pending=true;kg_unlock(r);
+
+        if(pages)kg_leave_native(r);
+        kg_driver_pressure(r,metadata_pressure?KG_PRESSURE_METADATA:KG_PRESSURE_SOFT_HEAP);
+        if(pages)kg_enter_native(r);
+
+        kg_lock(r);
+        /* A retained live set can exceed a soft watermark. Allow progress
+         * up to the next watermark, still within the pool's hard limits. */
+        r->metadata_pressure_at=kg_pressure_rearm(heap->metadata_committed+heap->metadata_pending,metadata_soft,heap->metadata_max);
+        r->heap_pressure_at=kg_pressure_rearm(heap->committed+heap->pending,payload_soft,limit);
+        r->allocation_pressure_pending=false;kg_notify(r);return;
+    }
+}
+KgRun *kg_reserve_run(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation){
+    /* A control mapping itself consumes part of the metadata budget. */
+    kg_lock_run_admission(r,0);kg_unlock(r);
     MetadataCharge receipt={0};KgRun *run=kg_control_map(r,sizeof(*run),&receipt);
     run->control=receipt;receipt=(MetadataCharge){0};
-    uint64_t capacity=(pages*GC_HEAP_PAGE_BYTES)/(sizeof(ObjectHeader)+16)+1;
+    uint64_t capacity=kg_run_capacity(pages,first_bytes);
     for(unsigned attempts=0;;attempts++){
-        kg_enter_native(r);kg_lock(r);
+        kg_lock_run_admission(r,pages);
         uint64_t s=gc_native_allocation_reserve_generation_locked(&run->native,&r->native,pages,capacity,generation,&r->os.metadata);kg_unlock(r);
         if(s==GC_POOL_OK){
             kg_prepare_run_native_retry(r,run,kg_context(r));
@@ -477,7 +563,7 @@ void kg_release_run_control(KgRuntime *r,KgRun *run){
 }
 /* Collector OS thread variant: never transitions, reads or borrows the
  * registered mutator's private context. Caller owns actor in BlockedNative. */
-KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t generation,
+KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t first_bytes,uint64_t generation,
         const MutatorContext *actor,uint64_t *status){
     if(!status||!actor||actor->abi_version!=GC_ABI_VERSION||!actor->thread_id||
        atomic_load_explicit(&actor->state,memory_order_acquire)!=GC_BLOCKED_NATIVE||
@@ -492,7 +578,7 @@ KgRun *kg_try_reserve_run_native(KgRuntime *r,uint64_t pages,uint64_t generation
     if(*status)kg_fail("collector control commit",*status);
     KgRun *run=(void *)(uintptr_t)receipt.allocation;
     run->control=receipt;receipt=(MetadataCharge){0};
-    uint64_t capacity=pages*GC_HEAP_PAGE_BYTES/(sizeof(ObjectHeader)+16)+1;
+    uint64_t capacity=kg_run_capacity(pages,first_bytes);
     kg_lock(r);*status=gc_native_allocation_reserve_target_locked(&run->native,&r->native,pages,capacity,generation,&r->os.metadata);kg_unlock(r);
     if(*status){
         kg_release_run_control_native(r,run,actor);
@@ -533,9 +619,26 @@ static void kg_initialization_ready(KgRuntime *r,RootCell *root,MetadataLeaseReq
     if(status)kg_fail("initialization publication",status);
 }
 
+/* Compiler-defined small word layouts are immutable after publication. */
+static struct {uint64_t references;TypeDescriptor descriptor;} kg_word_layouts[256];
+void kg_define_word_layout(uint64_t id,uint64_t words,uint64_t references){
+    KgRuntime *r=&kg_runtime;kg_require_owner(r);
+    if(id<16||id>=256||!words||words>64||(words<64&&(references>>words)))
+        kg_fail("word layout definition",id);
+    kg_lock(r);
+    if(kg_word_layouts[id].descriptor.id)kg_fail("word layout already defined",id);
+    kg_word_layouts[id].references=references;
+    TypeDescriptor *descriptor=&kg_word_layouts[id].descriptor;
+    *descriptor=(TypeDescriptor){.id=id,.alignment=8,.fixed_bytes=words*8,
+        .fixed_bitmap=references?(uintptr_t)&kg_word_layouts[id].references:0,
+        .fixed_bitmap_words=references!=0};
+    uint64_t status=gc_descriptor_register(kg_descriptors(r),descriptor);
+    kg_unlock(r);if(status)kg_fail("word layout registration",status);
+}
+
 void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out){
     KgRuntime *r=&kg_runtime;kg_require_owner(r);
-    if(kind!=1&&kind!=2)kg_fail("allocation descriptor",kind);
+    if(kind!=1&&kind!=2&&(kind<16||kind>=256))kg_fail("allocation descriptor",kind);
     if(bytes>r->hard_max-sizeof(ObjectHeader)-16)kg_fail("oversized object",bytes);
     kg_root_clear(out);
     if(r->flags&1)kg_driver_pressure(r,KG_PRESSURE_STRESS);
@@ -565,11 +668,43 @@ void kg_alloc_into(uint64_t bytes,uint64_t kind,RootCell *out){
         if(s==GC_ALLOC_ROOT_FLUSH){kg_drain_journals(r);continue;}
         if(s!=GC_ALLOC_REFILL&&s!=GC_ALLOC_METADATA_REFILL)kg_fail("rooted allocation",s);
         kg_lock(r);kg_close_tlab_locked(r);kg_unlock(r);
-        uint64_t total=sizeof(ObjectHeader)+((bytes+15)&~UINT64_C(15));
+        uint64_t total=sizeof(ObjectHeader)+(bytes?(bytes+15)&~UINT64_C(15):16);
         uint64_t pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;if(!pages)pages=1;
-        KgRun *run=kg_reserve_run(r,pages,GC_YOUNG);
+        KgRun *run=kg_reserve_run(r,pages,total,GC_YOUNG);
         kg_boundary(r,GC_WK_POLL);kg_lock(r);s=gc_native_allocation_bind_context_locked(&run->native,kg_context(r));
         if(!s)kg_current_mutator(r)->current=run;kg_unlock(r);if(s)kg_fail("TLAB bind",s);
+    }
+}
+void kg_string_copy_raw_chunk(const RootCell *root,uint64_t offset,void *buffer,uint64_t bytes,bool write){
+    KgRuntime *r=&kg_runtime;kg_require_owner(r);
+    if(!buffer||!bytes||bytes>KG_STRING_COPY_BYTES)kg_fail("string chunk size",bytes);
+    /* Chunk boundaries adopt the handshake. The enclosing scalar and
+     * allocation operations assist the driver; a chunk only assists if its
+     * own access needs to retry. */
+    kg_boundary(r,GC_WK_POLL);
+    RootAccess q={.follow={.context=(uintptr_t)kg_context(r)}};
+    kg_lock(r);q.follow.root=kg_root_request_locked(r,root);
+    for(;;){
+        uint64_t status=gc_root_access_locked(kg_leases(r),&q);kg_unlock(r);
+        if(status==GC_RAC_READY){
+            MutatorContext *ctx;ObjectHeader *header;
+            uint64_t phase=atomic_load_explicit(&kg_context(r)->adopted_phase,memory_order_acquire);
+            if(!gc_guarded_object((uintptr_t)&q.access.scope,q.follow.cleanup.page,phase,&ctx,&header)||
+               header->descriptor_id!=1||offset>header->payload_bytes||bytes>header->payload_bytes-offset)
+                kg_fail("string chunk range",offset);
+            unsigned char *payload=(unsigned char *)(header+1)+offset;
+            if(write)memcpy(payload,buffer,(size_t)bytes);
+            else memcpy(buffer,payload,(size_t)bytes);
+            do{status=gc_root_access_cleanup(NULL,&q,GC_RAC_EXIT);}while(status==GC_RESOLVE_WAIT);
+            if(status!=GC_RESOLVE_OK)kg_fail("string chunk guard exit",status);
+            kg_lock(r);status=gc_root_access_cleanup(kg_leases(r),&q,GC_RAC_RELEASE);kg_unlock(r);
+            if(status!=GC_RF_DONE)kg_fail("string chunk lease release",status);
+            return;
+        }
+        if(status==GC_RF_METADATA_FULL)kg_lease_pressure(r);
+        else if(status!=GC_RF_ADVANCED&&status!=GC_RF_WAIT&&status!=GC_RF_FLUSH)
+            kg_fail("string chunk receiver",status);
+        kg_poll();kg_lock(r);
     }
 }
 static uint64_t kg_scalar(const RootCell *base,uint64_t offset,uint64_t bits,uint64_t operation){

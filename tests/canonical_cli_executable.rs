@@ -79,7 +79,11 @@ fn checked(command: &mut Command) -> Output {
     output
 }
 fn execute(path: &Path) -> Output {
+    execute_args(path, &[])
+}
+fn execute_args(path: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(path);
+    command.args(args);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -139,14 +143,41 @@ fn canonical_gc_logs_json_startup_cycle_and_verification_events() {
         const PREFIX: &str = r#"{"collector":"generational","event":"#;
         let first = lines.next().expect("startup event");
         assert!(first.starts_with(PREFIX) && first.contains(r#""startup","heap":"#));
-        let mut cycled = false;
+        let mut cycles = 0;
+        let mut open = None;
+        let mut timestamp = 0;
         let mut verified = false;
         for line in lines {
             assert!(line.starts_with(PREFIX) && line.ends_with('}'), "{line}");
-            cycled |= line.contains(r#""cycle","generation":"Young","cycle":"#);
+            if let Some(record) = line
+                .strip_prefix(r#"{"collector":"generational","event":"cycle","version":1,"#)
+                .and_then(|row| row.strip_suffix('}'))
+            {
+                let fields: std::collections::HashMap<_, _> = record
+                    .split(',')
+                    .map(|field| {
+                        let (name, value) = field.split_once(':').expect("cycle field");
+                        (name, value.parse::<u64>().expect("numeric cycle field"))
+                    })
+                    .collect();
+                let cycle = fields[r#""cycle_id""#];
+                let generation = fields[r#""generation""#];
+                let now = fields[r#""timestamp_ns""#];
+                assert!(generation <= 1 && now >= timestamp, "{line}");
+                timestamp = now;
+                match fields[r#""phase""#] {
+                    0 => {
+                        cycles += 1;
+                        assert_eq!(cycle, cycles);
+                        assert!(open.replace((cycle, generation)).is_none());
+                    }
+                    1 => assert_eq!(open.take(), Some((cycle, generation))),
+                    phase => panic!("unknown relocation phase {phase}"),
+                }
+            }
             verified |= line.contains(r#""verify","roots":"#);
         }
-        assert!(cycled, "{stderr}");
+        assert!(cycles > 0 && open.is_none(), "{stderr}");
         assert!(verified, "{stderr}");
     }
 }
@@ -324,4 +355,187 @@ fn canonical_cli_links_modules_strings_and_preserves_output_on_failure() {
                 .to_string_lossy()
                 .starts_with(".klassic-canonical-"))
     );
+}
+
+#[test]
+fn canonical_static_thread_entries_allocate_and_finish() {
+    let scratch = Scratch::new();
+    for workers in [1, 2, 8] {
+        let input = scratch.0.join(format!("workers-{workers}.kl"));
+        let source = format!(
+            "def work(): String = {{\n\
+                 val result = \"abc\" + \"def\"\n\
+                 println(length(result))\n\
+                 result\n\
+             }}\n\
+             mutable launched = 1\n\
+             while (launched < {workers}) {{ thread(work); launched += 1 }}\n\
+             work()\n"
+        );
+        std::fs::write(&input, source).unwrap();
+        for backend in ["c", "llvm"] {
+            let binary = scratch.0.join(format!("{backend}-{workers}"));
+            checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+            let output = execute(&binary);
+            assert!(
+                output.status.success(),
+                "{backend} with {workers} workers: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, "6\n".repeat(workers).as_bytes(), "{backend}");
+        }
+    }
+}
+
+#[test]
+fn canonical_inline_threads_import_immutable_rooted_captures() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("captured workers.kl");
+    std::fs::write(
+        &input,
+        r#"
+        def report(label: String, number: Int): Unit =
+            println(length(label + label) + number)
+        mutable index = 0
+        while (index < 8) {
+            val label = "ca" + "t"
+            val number = index
+            val enabled = number >= 0
+            thread(() => {
+                if (enabled) { report(label, number) }
+            })
+            index += 1
+        }
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let mut values: Vec<i64> = stdout.lines().map(|line| line.parse().unwrap()).collect();
+        values.sort_unstable();
+        assert_eq!(values, (6..14).collect::<Vec<_>>(), "{backend}");
+    }
+}
+
+#[test]
+fn canonical_inline_threads_share_mutable_cells_across_relocation() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("shared workers.kl");
+    std::fs::write(
+        &input,
+        r#"
+        mutable start = false
+        mutable done = false
+        mutable text = "be" + "fore"
+        thread(() => {
+            while (!start) { }
+            text = text + "!"
+            done = true
+        })
+        text = "parent"
+        start = true
+        while (!done) { }
+        println(text)
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"parent!\n", "{backend}");
+    }
+}
+
+#[test]
+fn canonical_recursive_enums_survive_collection_and_shared_mutation() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("shared tree.kl");
+    std::fs::write(
+        &input,
+        r#"
+        enum Tree { case Empty; case Leaf(value: Int); case Branch(left: Tree, right: Tree) }
+        def total(tree: Tree): Int = tree match {
+          case Branch(Empty, Leaf(value)) => value
+          case Empty => 0
+          case Leaf(value) => value
+          case Branch(left, right) => total(left) + total(right)
+        }
+        mutable held = Branch(Empty, Leaf(41))
+        mutable done = false
+        thread(() => { held = Branch(held, Leaf(1)); done = true })
+        while (!done) { }
+        println(total(held))
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        let output = execute(&binary);
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42\n", "{backend}");
+    }
+}
+
+#[test]
+fn canonical_args_assertions_and_native_sleep() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("launch arguments.kl");
+    std::fs::write(
+        &input,
+        r#"
+        val args = CommandLine#args()
+        val count = size(args)
+        assert(isEmpty(args) == (count == 0))
+        assert(count < 4)
+        sleep(if (count < 3) 1 else -1)
+        println(count)
+        "#,
+    )
+    .unwrap();
+    for backend in ["c", "llvm"] {
+        let binary = scratch.0.join(backend);
+        checked(command(backend, &input, &binary).args(["--gc-stress", "--gc-verify"]));
+        for (args, expected) in [(&[][..], &b"0\n"[..]), (&["one", "two"][..], &b"2\n"[..])] {
+            let output = execute_args(&binary, args);
+            assert!(
+                output.status.success(),
+                "{backend}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, expected);
+        }
+        for (args, diagnostic) in [
+            (
+                &["one", "two", "three"][..],
+                "sleep expects a non-negative integer index",
+            ),
+            (&["one", "two", "three", "four"][..], "assertion failed"),
+        ] {
+            let output = execute_args(&binary, args);
+            assert!(!output.status.success(), "{backend}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+                "{backend}"
+            );
+        }
+    }
 }

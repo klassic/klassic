@@ -72,6 +72,14 @@ pub(super) const RERECORDED: usize = offset_of!(Runtime, remset_rerecorded);
 pub(super) const STALE_DROPPED: usize = offset_of!(Runtime, remset_stale_dropped);
 const FULL_MOVED: usize = offset_of!(Runtime, remset_full_moved_epoch);
 
+/// Address base for the movement epoch of a validated heap offset.
+fn page_stamp<E: PortableAsm>(a: &mut E, offset: R) {
+    a.sub_reg_imm32(offset, crate::gc_abi::HEAP_PAGE_BYTES as i32);
+    a.shr_reg_imm8(offset, HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(offset, 3);
+    a.add_reg_reg(offset, R::V3);
+}
+
 /// After the remembered epoch advanced in a pause that may move Old
 /// holders (V3 = runtime, every mutator parked; clobbers V0, V1): stamp
 /// the new epoch on a full collection (`full_flip`: this pause decided
@@ -95,10 +103,7 @@ pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_f
     a.jcc_label(C::Equal, done);
     super::reloc_set::each_set_page(a, |a| {
         a.mov_reg_reg(R::V7, R::V8);
-        a.sub_reg_imm32(R::V7, g.young_end as i32);
-        a.shr_reg_imm8(R::V7, HEAP_PAGE_SHIFT);
-        a.shl_reg_imm8(R::V7, 3);
-        a.add_reg_reg(R::V7, R::V3);
+        page_stamp(a, R::V7);
         a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
         a.store_ptr_disp32(R::V7, d(g.layout.remset_page_moved), R::V1);
     });
@@ -126,23 +131,21 @@ pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_reg_reg(R::V0, R::V7);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    // An Old holder: `field_store` records only slots at or above YOUNG_END.
-    a.sub_reg_imm32(R::V0, g.young_end as i32);
-    a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
-    a.shl_reg_imm8(R::V0, 3);
-    a.add_reg_reg(R::V0, R::V3);
+    // The field store recorded a validated heap slot. Its page stamp
+    // remains meaningful even after the holder moves.
+    page_stamp(a, R::V0);
     a.load_ptr_disp32(R::V0, R::V0, d(g.layout.remset_page_moved));
     a.cmp_reg_reg(R::V6, R::V0);
     a.jcc_label(C::Below, dropped);
     // 2. Re-read: only a slot that still holds a Young word matters.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, g, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, R::V2, dropped);
     // 3. Heal a from-space referent or a stale remap color.
     a.mov_reg_reg(R::V10, R::V7);
     a.call_label(l.field_load);
     // 4. Read again, register at the current epoch, then certify.
     a.atomic_load_acquire(R::V0, R::V7);
-    young_field_offset(a, g, R::V0, R::V1, dropped);
+    young_field_offset(a, g, R::V0, R::V1, R::V2, dropped);
     a.mov_reg_reg(R::V11, R::V0);
     remember(a, l, R::V7, R::V1, R::V2);
     bump(a, RERECORDED, R::V0);

@@ -26,7 +26,7 @@
  * most one control with the exclusive worker handoff required by that audit.
  * This receipt is necessary, never a substitute for the whole-cycle proof. */
 typedef struct {
-    uint64_t self,incarnation,phase,consumed;
+    uint64_t self,incarnation,phase,consumed,queue_by_lease,registry_token;
     NativeAllocationRun *run;
     NativeScanIncoming scans;
     NativeQueueIncoming queues;
@@ -48,6 +48,19 @@ static inline uint64_t gc_native_allocation_retire_check_begin_locked(NativeAllo
     }
     return status;
 }
+/* Canonical queue producers bind each task reference to a metadata lease on
+ * its physical run. On the sealed source, no such task can exist if its only
+ * lease is the independently authenticated pin registry token. This proof
+ * covers only queues and is rechecked under the heap lock through BEGIN. */
+static inline bool gc_native_retire_queue_leases_locked(NativeRunRetireCheck *check){
+    NativeAllocationRun *run=check->run;
+    AllocationPage *page=gc_native_allocation_page(run);
+    if(!page->metadata_leases)return true;
+    if(page->metadata_leases!=1||!check->registry_token)return false;
+    MetadataLeaseRequest registry={.token=check->registry_token};
+    return gc_metadata_step_locked(&gc_native_runtime_work(run->runtime)->leases,&registry,GC_ML_RESOLVE)==GC_ML_OK&&
+        registry.page==(uintptr_t)page&&registry.incarnation==run->lease.incarnation;
+}
 static inline uint64_t gc_native_allocation_retire_check_next_locked(NativeRunRetireCheck *check){
     if(!check||((uintptr_t)check&7)||check->self!=(uintptr_t)check||check->consumed||
        !gc_native_allocation_valid(check->run)||check->run->stage!=8)return GC_NSI_INVALID;
@@ -60,8 +73,12 @@ static inline uint64_t gc_native_allocation_retire_check_next_locked(NativeRunRe
         return GC_NSI_INVALID;
     uint64_t status=gc_native_scan_incoming_next_locked(&check->scans);
     if(status!=GC_NSI_DONE)return status;
-    status=gc_native_queue_incoming_next_locked(&check->queues);
-    if(status!=GC_NSI_DONE)return status;
+    if(check->queue_by_lease){
+        if(!gc_native_retire_queue_leases_locked(check))return GC_NSI_RESTART;
+    }else{
+        status=gc_native_queue_incoming_next_locked(&check->queues);
+        if(status!=GC_NSI_DONE)return status;
+    }
     /* Start lazily: a queue/scan finding must not unnecessarily pin roots. */
     if(!check->roots.self)return gc_native_root_incoming_begin_locked(run->runtime,page->start,page->limit,&check->roots);
     if(check->roots.runtime!=run->runtime||check->roots.target_start!=page->start||check->roots.target_limit!=page->limit)
@@ -112,7 +129,7 @@ static inline uint64_t gc_native_allocation_retire_begin_locked(NativeAllocation
     if(!check)return GC_SR_WAIT;
     if(((uintptr_t)check&7)||check->self!=(uintptr_t)check||check->run!=run||check->consumed)return GC_SR_INVALID;
     if(check->scans.stage!=2||check->scans.cursor||check->scans.remaining||check->scans.observed)return GC_SR_WAIT;
-    if(check->queues.stage!=3||check->queues.pin.token||check->queues.observed)return GC_SR_WAIT;
+    if((!check->queue_by_lease&&check->queues.stage!=3)||check->queues.pin.token||check->queues.observed)return GC_SR_WAIT;
     if(check->roots.stage!=2||check->roots.lease.kind||check->roots.observed)return GC_SR_WAIT;
     if(check->buffers.stage!=2||check->buffers.cursor||check->buffers.remaining)return GC_SR_WAIT;
     uint64_t checked=gc_native_allocation_retire_check_next_locked(check);

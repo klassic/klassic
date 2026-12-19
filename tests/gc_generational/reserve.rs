@@ -95,7 +95,13 @@ fn a_full_relocation_past_old_capacity_finishes_in_the_reserve() {
         let run = run_built(executable, &[], Some(std::time::Duration::from_secs(60)));
         let stderr = String::from_utf8_lossy(&run.stderr);
         let used = if run.status.code() == Some(1) {
-            assert!(run.stdout.is_empty(), "{leaves}: {stderr}");
+            // A worker can exhaust the reserve after the program has
+            // printed its first result. Any emitted prefix must be correct.
+            assert!(
+                spill_output(leaves).as_bytes().starts_with(&run.stdout),
+                "{leaves}: {:?}\n{stderr}",
+                String::from_utf8_lossy(&run.stdout)
+            );
             assert!(
                 stderr.contains(
                     "out of memory (--gc=generational live data exceeds an Old semispace)"

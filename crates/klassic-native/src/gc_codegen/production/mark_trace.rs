@@ -28,8 +28,9 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, la
     // Keep the published replacement live for Old reclamation.
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::Below, done);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
@@ -44,8 +45,9 @@ pub(super) fn preserve_copy_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, la
         // snapshot and SATB covers it.
         a.mov_reg_reg(R::V1, R::V0);
         a.shr_reg_imm8(R::V1, 16);
-        a.cmp_reg_imm32(R::V1, g.young_end as i32);
-        a.jcc_label(C::AboveOrEqual, destination);
+        super::scan::page_generation(a, g, R::V1, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::NotEqual, destination);
     }
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
@@ -78,7 +80,6 @@ pub(super) fn remap_pending<E: PortableAsm>(
     }
     let top = a.create_text_label();
     let helper = a.create_text_label();
-    let stack = a.create_text_label();
     let forward = a.create_text_label();
     let advance = a.create_text_label();
     let done = a.create_text_label();
@@ -96,15 +97,20 @@ pub(super) fn remap_pending<E: PortableAsm>(
     super::lea_rt(a, R::V2, lane.obj);
     a.jmp_label(forward);
     a.bind_text_label(helper);
-    a.cmp_reg_imm8(R::V0, 1);
-    a.jcc_label(C::NotEqual, stack);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, advance);
-    super::lea_rt(a, R::V2, lane.helper_object);
-    a.jmp_label(forward);
-    a.bind_text_label(stack);
-    a.sub_reg_imm8(R::V0, 2);
+    let mut stack_base = 1;
+    for slot in super::mark_help::slots(lane) {
+        let next = a.create_text_label();
+        a.cmp_reg_imm8(R::V0, stack_base);
+        a.jcc_label(C::NotEqual, next);
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, advance);
+        super::lea_rt(a, R::V2, slot.object);
+        a.jmp_label(forward);
+        a.bind_text_label(next);
+        stack_base += 1;
+    }
+    a.sub_reg_imm8(R::V0, stack_base);
     a.load_ptr_disp32(R::V1, R::V3, d(lane.young_stack_len));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
@@ -127,8 +133,10 @@ pub(super) fn remap_pending<E: PortableAsm>(
     set_mark(a, g, R::V2, R::V6, R::V7);
     let counted = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, cursor);
-    a.cmp_reg_imm8(R::V0, 1);
-    a.jcc_label(C::NotEqual, counted);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, counted);
+    a.cmp_reg_imm8(R::V0, stack_base);
+    a.jcc_label(C::AboveOrEqual, counted);
     bump(a, super::mark_help::REMAPS, R::V0);
     a.bind_text_label(counted);
     a.bind_text_label(advance);
@@ -160,10 +168,11 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     bit: R,
 ) {
     let done = a.create_text_label();
-    a.cmp_reg_imm32(off, g.young_end as i32 + HEADER);
-    a.jcc_label(C::Below, done);
     a.test_reg_reg(R::V0, bit);
     a.jcc_label(C::NotEqual, done);
+    super::scan::page_generation(a, g, off, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     a.push_reg(R::V0);
     a.push_reg(bit);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
@@ -189,9 +198,24 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     a.atomic_compare_exchange(addr, R::V9);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, retry);
+    if g.live_limit != 0 {
+        // Mark helpers can claim different objects concurrently.
+        a.push_reg(addr);
+        super::lea_rt(a, addr, super::director::OLD_LIVE);
+        let charge = a.create_text_label();
+        a.bind_text_label(charge);
+        a.atomic_load_acquire(R::V0, addr);
+        a.mov_reg_reg(R::V1, R::V0);
+        a.mov_reg_reg(R::V9, R::V0);
+        a.add_reg_reg(R::V9, R::V8);
+        a.atomic_compare_exchange(addr, R::V9);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, charge);
+        a.pop_reg(addr);
+    }
     let no_span = a.create_text_label();
     a.mov_reg_reg(R::V1, off);
-    a.sub_reg_imm32(R::V1, g.young_end as i32 + HEADER);
+    a.sub_reg_imm32(R::V1, super::HEAP_PAGE_BYTES as i32 + HEADER);
     a.mov_reg_reg(R::V9, R::V1);
     a.and_reg_imm32(R::V9, super::HEAP_PAGE_BYTES as i32 - 1);
     a.add_reg_reg(R::V9, R::V8);
@@ -214,7 +238,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(
 /// Map an Old payload offset to its header page's mark accounting word.
 pub(super) fn old_mark_page_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, addr: R, off: R) {
     a.mov_reg_reg(addr, off);
-    a.sub_reg_imm32(addr, g.young_end as i32 + HEADER);
+    a.sub_reg_imm32(addr, super::HEAP_PAGE_BYTES as i32 + HEADER);
     a.shr_reg_imm8(addr, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(addr, 3);
     a.add_reg_reg(addr, R::V3);
@@ -346,24 +370,28 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     }
     // When the helper is between batches, the primary can adopt its
     // partial object. A Full stall uses this after pausing helper claims.
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_inflight));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, paused);
-    let finished = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.helper_count));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, finished);
-    for (src, dst) in [
-        (lane.helper_object, lane.obj),
-        (lane.helper_field, lane.field),
-        (lane.helper_count, lane.count),
-    ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(src));
-        a.store_ptr_disp32(R::V3, d(dst), R::V0);
+    for slot in super::mark_help::slots(lane) {
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.inflight));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, paused);
     }
-    super::store_rt_imm(a, lane.helper_count, 0);
-    a.jmp_label(field_loop);
-    a.bind_text_label(finished);
+    for slot in super::mark_help::slots(lane) {
+        let empty = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, empty);
+        for (src, dst) in [
+            (slot.object, lane.obj),
+            (slot.field, lane.field),
+            (slot.count, lane.count),
+        ] {
+            a.load_ptr_disp32(R::V0, R::V3, d(src));
+            a.store_ptr_disp32(R::V3, d(dst), R::V0);
+        }
+        super::store_rt_imm(a, slot.count, 0);
+        a.jmp_label(field_loop);
+        a.bind_text_label(empty);
+    }
     a.mov_imm64(R::V0, 1);
     a.pop_reg(R::V10);
     a.ret();

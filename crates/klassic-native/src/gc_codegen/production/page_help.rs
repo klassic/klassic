@@ -41,7 +41,7 @@
 //! inbound edges (`old_inbound.rs`), which only the primary does.
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
-    RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_RY_HI, RT_SPACE_BASE, RT_SPACE_END,
+    RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_FROM_EPOCH,
     RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
 };
 use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
@@ -94,7 +94,7 @@ pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
 /// Jump to `idle` unless a Young flip's phase is open, plain or full.
 fn check_phase<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
-    for flag in [RT_PHASE_OPEN, RT_RY_HI] {
+    for flag in [RT_PHASE_OPEN, RT_YOUNG_FROM_EPOCH] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);
@@ -246,7 +246,8 @@ fn emit_claimer<E: PortableAsm>(
     a.store_ptr_disp32(R::V3, d(s.cursor), R::V1);
     a.store_ptr_disp32(R::V3, d(s.end), R::V2);
     a.mov_reg_reg(R::V0, R::V9);
-    super::scan::top_slot(a, R::V0);
+    super::scan::page_ptr(a, R::V0, R::V0, R::V1);
+    super::scan::physical_page_word(a, R::V0, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);
     a.store_ptr_disp32(R::V0, d(g.layout.young_scan_top), R::V1);
@@ -333,8 +334,9 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
     // Old referents move only in a full collection.
     let forward = a.create_text_label();
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, forward);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, forward);
     if_plain_flip(a, next_field);
     a.bind_text_label(forward);
     super::fields::forward_field(a, fwd);
@@ -455,8 +457,9 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     a.store_ptr_disp32(R::V3, d(s.old), R::V0);
     super::fields::field_offset(a, g, R::V0, R::V1, next_field);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::Equal, young);
     // An Old referent moves in a full collection and stays in a plain
     // Young flip; the copier leaves one outside the Old from-half alone.
     let stays = a.create_text_label();
@@ -474,8 +477,9 @@ fn scan_old_range<E: PortableAsm>(
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
     super::worker::heal_saved(a, l, s.old, lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old_target);
+    super::scan::page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.jmp_label(next_field);
     a.bind_text_label(old_target);
@@ -487,7 +491,7 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));
     super::scan::field_address(a, R::V2, R::V7, s.cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    super::fields::young_field_offset(a, g, R::V0, R::V1, next_field);
+    super::fields::young_field_offset(a, g, R::V0, R::V1, R::V6, next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(s.field));

@@ -6,8 +6,47 @@ use super::*;
 pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)> {
     [
         ("collections", RT_COLLECTIONS),
+        ("cycle_events", cycle_log::LEN),
+        ("cycle_events_dropped", cycle_log::DROPPED),
         ("full_collections", RT_FULL_COLLECTIONS),
+        (
+            "full_old_allocation",
+            offset_of!(Runtime, full_old_allocation),
+        ),
+        ("full_young_retry", offset_of!(Runtime, full_young_retry)),
+        ("full_remset_wrap", offset_of!(Runtime, full_remset_wrap)),
+        (
+            "full_promotion_bound",
+            offset_of!(Runtime, full_promotion_bound),
+        ),
         ("young_from_bytes", RT_YOUNG_FROM_BYTES),
+        ("young_cycle_ewma_ns", director::CYCLE_NS),
+        ("young_early_collections", director::EARLY_COLLECTIONS),
+        (
+            "allocation_ewma_bytes_per_ms",
+            director::TOTAL_ALLOCATION_EWMA,
+        ),
+        (
+            "assumption_last_allocation_bytes_per_ms",
+            director::ASSUMPTION_LAST_ALLOCATION_RATE,
+        ),
+        ("assumption_violations", director::ASSUMPTION_VIOLATIONS),
+        ("assumption_last_live_bytes", director::ASSUMPTION_LAST_LIVE),
+        ("full_survivor_bytes", director::FULL_SURVIVORS),
+        (
+            "assumption_last_full_live_bytes",
+            director::ASSUMPTION_LAST_FULL_LIVE,
+        ),
+        (
+            "assumption_last_young_bytes_per_ms",
+            director::ASSUMPTION_LAST_RATE,
+        ),
+        ("young_early_free_bytes", director::EARLY_FREE_BYTES),
+        ("young_soft_target_bytes", director::YOUNG_SOFT_TARGET),
+        (
+            "young_allocation_ewma_bytes_per_ms",
+            director::ALLOCATION_BYTES_PER_MS,
+        ),
         ("healed", RT_HEALED),
         ("load_recolored", fields::RECOLORED),
         ("slow_loads", fields::SLOW_LOADS),
@@ -26,6 +65,8 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("reserve_used_max", reserve::USED_MAX),
         ("uncommitted_pages", uncommit::UNCOMMITTED_PAGES),
         ("recommitted_pages", uncommit::RECOMMITTED_PAGES),
+        ("young_recommitted_pages", uncommit::YOUNG_RECOMMITTED_PAGES),
+        ("old_recommitted_pages", uncommit::OLD_RECOMMITTED_PAGES),
         ("uncommit_failures", uncommit::FAILURES),
         ("hugetlb_bytes", offset_of!(Runtime, hugetlb_bytes)),
         (
@@ -37,11 +78,13 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("old_objects", offset_of!(Runtime, old_objects)),
         ("old_published", offset_of!(Runtime, old_verified)),
         ("old_reused_allocations", old_reuse::REUSED),
+        ("old_reused_bytes", old_reuse::REUSED_BYTES),
         ("old_split_allocations", old_reuse::SPLIT),
         ("old_coalesced_extents", old_reuse::COALESCED),
         ("old_trimmed_bytes", old_reuse::TRIMMED),
         ("old_sparse_cycles", sparse_old::CYCLES),
         ("old_only_collections", sparse_old::OLD_ONLY_COLLECTIONS),
+        ("old_only_mutators_max", sparse_old::OLD_ONLY_MUTATORS_MAX),
         ("old_page_candidates", reclaim::OLD_PAGE_CANDIDATES),
         ("old_page_walks", reclaim::OLD_PAGE_WALKS),
         ("old_dead_pages", reclaim::OLD_DEAD_PAGES),
@@ -73,6 +116,20 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("old_reuse_pointer_objects", old_holes::POINTER_OBJECTS),
         ("worker_scanned", RT_WORKER_SCANNED),
+        ("worker_finished_phases", RT_WORKER_FINISHED_PHASES),
+        ("old_pin_waits", pins::WAITS),
+        ("old_pins_acquired", pins::ACQUIRED),
+        ("old_pin_scopes", pins::SCOPES),
+        ("young_pins_acquired", pins::YOUNG_ACQUIRED),
+        ("young_pin_scopes", pins::YOUNG_SCOPES),
+        ("young_pin_waits", pins::YOUNG_WAITS),
+        ("young_cut_age_0_bytes", young_lane::CUT_AGE_BYTES),
+        ("young_cut_age_1_bytes", young_lane::CUT_AGE_BYTES + 8),
+        ("young_cut_age_2_bytes", young_lane::CUT_AGE_BYTES + 16),
+        ("young_cut_age_3_bytes", young_lane::CUT_AGE_BYTES + 24),
+        ("young_cut_age_4_bytes", young_lane::CUT_AGE_BYTES + 32),
+        ("young_promotion_age", RT_PROMOTION_AGE),
+        ("young_cut_allocated_bytes", young_lane::CUT_ALLOCATED_BYTES),
         ("worker_copies", RT_WORKER_COPIES),
         ("worker_lost", RT_WORKER_LOST),
         ("scanner_started", super::scanner::ALIVE),
@@ -85,6 +142,9 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("mutator_lost", RT_MUTATOR_LOST),
         ("mark_cycles", RT_MARK_CYCLES),
         ("mark_helper_fields", mark_help::FIELDS),
+        ("mark_scanner_fields", mark_help::SCANNER_FIELDS),
+        ("mark_extra_started", mark_help::EXTRA_ALIVE),
+        ("mark_extra_fields", mark_help::EXTRA_FIELDS),
         ("mark_helper_marked", mark_help::MARKED),
         (
             "old_fields_traced_during_young",
@@ -158,6 +218,14 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pauses", RT_PAUSE_COUNT),
         ("global_stops", offset_of!(Runtime, global_stops)),
         (
+            "relocation_finish_attempts",
+            offset_of!(Runtime, relocation_finish_attempts),
+        ),
+        (
+            "old_mark_finish_attempts",
+            offset_of!(Runtime, old_mark_finish_attempts),
+        ),
+        (
             "shadow_roots_visited",
             offset_of!(Runtime, shadow_roots_visited),
         ),
@@ -229,4 +297,23 @@ pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
     } else {
         (b"gc[generational]:", b"\n")
     }
+}
+
+pub(crate) const ASSUMPTION_COUNT_OFFSET: i32 = director::ASSUMPTION_VIOLATIONS as i32;
+pub(crate) const ASSUMPTION_EVENT_START: &[u8] =
+    b"{\"collector\":\"generational\",\"event\":\"assumption_violation\"";
+
+pub(crate) fn assumption_log_fields() -> impl Iterator<Item = (String, i32, bool)> {
+    [
+        ("count", director::ASSUMPTION_VIOLATIONS),
+        ("live_bytes", director::ASSUMPTION_LAST_LIVE),
+        ("full_live_bytes", director::ASSUMPTION_LAST_FULL_LIVE),
+        ("young_bytes_per_ms", director::ASSUMPTION_LAST_RATE),
+        (
+            "allocation_bytes_per_ms",
+            director::ASSUMPTION_LAST_ALLOCATION_RATE,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, offset)| (format!(",\"{name}\":"), d(offset), false))
 }

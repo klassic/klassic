@@ -43,7 +43,8 @@ impl Emitter {
     /// the legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
         use production::{
-            FAIL_TEXT, OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
+            FAIL_TEXT, INVALID_FIELD_TEXT, MISSING_HEAP_TARGET_TEXT, OLD_FULL_TEXT, OOM_TEXT,
+            RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
         };
         let map = self.asm.new_label();
         let legacy = [
@@ -68,9 +69,12 @@ impl Emitter {
         let hooks = WorkerHooks {
             spawn: asm.new_label(),
             spawn_reclaimer: asm.new_label(),
-            spawn_scanner: None,
+            spawn_scanner: Some(asm.new_label()),
+            spawn_mark_extra: Some(asm.new_label()),
             park,
             park_reclaimer: park,
+            park_scanner: park,
+            park_mark_extra: park,
             relax: asm.new_label(),
             lock_wait: asm.new_label(),
             lock_wake: asm.new_label(),
@@ -79,8 +83,10 @@ impl Emitter {
             .with_timing(gc_log)
             .with_worker(hooks, || asm.new_label());
         labels.verify_heap = self.gc_verify;
+        labels.poison = self.gc_poison;
         labels.epoch_stress = self.gc_epoch_stress;
         labels.pause_samples = self.gc_pause_samples;
+        labels.cycle_events = self.gc_log_json;
         labels.geo = self.gc_geometry;
         if labels.geo.uncommit.is_some() {
             labels.uncommit = Some(production::UncommitLabels::new(|| asm.new_label(), true));
@@ -96,6 +102,8 @@ impl Emitter {
         let data = Data {
             runtime,
             fail_text: text(FAIL_TEXT),
+            invalid_field_text: text(INVALID_FIELD_TEXT),
+            missing_heap_target_text: text(MISSING_HEAP_TARGET_TEXT),
             oom_text: text(OOM_TEXT),
             too_large_text: text(TOO_LARGE_TEXT),
             old_full_text: text(OLD_FULL_TEXT),
@@ -163,6 +171,15 @@ impl Emitter {
         if self.gen_thread_spawn().is_some() {
             self.asm.mov_imm64(Reg::X0, 1000);
             self.emit_gen_native_import(ImportSymbol::Usleep);
+        }
+    }
+
+    pub(super) fn emit_gen_finish_ready(&mut self) {
+        if self.gc_gen.is_some() {
+            let finish = self.gen_labels().finish_ready;
+            self.asm.push_frame_record();
+            self.asm.branch(finish, BranchKind::Link);
+            self.asm.pop_frame_record();
         }
     }
 
@@ -333,6 +350,7 @@ impl Emitter {
             self.asm
                 .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
         }
+        self.emit_gen_finish_ready();
         self.asm.pop(Reg::X2);
         self.asm.push(Reg::X2);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept
@@ -355,26 +373,38 @@ impl Emitter {
             unreachable!("the runtime cell lives in __bss");
         };
         self.emit_generational_verify();
+        if self.gc_log_json {
+            let seal = self.gen_labels().seal_cycle_events;
+            PortableAsm::call_label(&mut self.asm, seal);
+        }
         let summarize = self.gen_labels().summarize_old_mark;
         PortableAsm::call_label(&mut self.asm, summarize);
         let (start, end) = production::log_delimiters(self.gc_log_json);
-        self.asm.emit_write_rodata(super::STDERR_FD, start);
-        for (name, offset, invert) in production::log_fields(self.gc_log_json) {
-            self.asm
-                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
+        self.emit_generational_log_fields(
+            cell,
+            start,
+            end,
+            production::log_fields(self.gc_log_json),
+        );
+        if self.gc_log_json && self.gc_geometry.has_assumptions() {
+            let done = self.asm.new_label();
             self.asm.load_data_address(Reg::X0, cell);
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
-            if invert {
-                let none = self.asm.new_label();
-                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
-                self.asm.mov_imm64(Reg::X1, u64::MAX);
-                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
-                self.asm.bind(none);
-            }
-            self.emit_gc_stat_digits();
+            PortableAsm::load_ptr_disp32(
+                &mut self.asm,
+                P::V0,
+                P::V0,
+                production::ASSUMPTION_COUNT_OFFSET,
+            );
+            self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+            self.emit_generational_log_fields(
+                cell,
+                production::ASSUMPTION_EVENT_START,
+                end,
+                production::assumption_log_fields(),
+            );
+            self.asm.bind(done);
         }
-        self.asm.emit_write_rodata(super::STDERR_FD, end);
         if self.gc_pause_samples {
             use production::{
                 PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
@@ -392,6 +422,39 @@ impl Emitter {
                 [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
             );
         }
+        if self.gc_log_json {
+            self.emit_generational_timing_samples(
+                cell,
+                production::cycle_event_offsets(&self.gc_geometry),
+                production::CYCLE_EVENT_FIELDS,
+            );
+        }
+    }
+
+    fn emit_generational_log_fields(
+        &mut self,
+        cell: super::DataLabel,
+        start: &[u8],
+        end: &[u8],
+        fields: impl Iterator<Item = (String, i32, bool)>,
+    ) {
+        self.asm.emit_write_rodata(super::STDERR_FD, start);
+        for (name, offset, invert) in fields {
+            self.asm
+                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
+            self.asm.load_data_address(Reg::X0, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
+            if invert {
+                let none = self.asm.new_label();
+                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+                self.asm.mov_imm64(Reg::X1, u64::MAX);
+                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.bind(none);
+            }
+            self.emit_gc_stat_digits();
+        }
+        self.asm.emit_write_rodata(super::STDERR_FD, end);
     }
 
     fn emit_gc_stat_digits(&mut self) {
@@ -405,13 +468,13 @@ impl Emitter {
         self.asm.add_sp_imm(32);
     }
 
-    fn emit_generational_timing_samples(
+    fn emit_generational_timing_samples<const N: usize>(
         &mut self,
         cell: super::DataLabel,
         (samples, len): (i32, i32),
-        fields: [&[u8]; 2],
+        fields: [&[u8]; N],
     ) {
-        use production::{PAUSE_SAMPLE_BYTES, PAUSE_SAMPLE_END};
+        use production::PAUSE_SAMPLE_END;
         let fd = super::STDERR_FD;
         let next = self.asm.new_label();
         let done = self.asm.new_label();
@@ -419,19 +482,20 @@ impl Emitter {
         self.asm.push(Reg::X20);
         self.asm.load_data_address(Reg::X19, cell);
         self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
-        self.asm.ldr_imm(Reg::X20, Reg::X19, len as u32);
+        self.asm.mov_imm64(Reg::X1, len as u64);
+        self.asm.add_reg(Reg::X1, Reg::X19, Reg::X1);
+        self.asm.ldr_imm(Reg::X20, Reg::X1, 0);
         self.asm.mov_imm64(Reg::X1, samples as u64);
         self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
         self.asm.bind(next);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
-        for (offset, prefix) in [0, 8].into_iter().zip(fields) {
+        for (index, prefix) in fields.into_iter().enumerate() {
             self.asm.emit_write_rodata(fd, prefix);
-            self.asm.ldr_imm(Reg::X0, Reg::X19, offset);
+            self.asm.ldr_imm(Reg::X0, Reg::X19, (index * 8) as u32);
             self.emit_gc_stat_digits();
         }
         self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
-        self.asm
-            .add_reg_imm(Reg::X19, Reg::X19, PAUSE_SAMPLE_BYTES as u32);
+        self.asm.add_reg_imm(Reg::X19, Reg::X19, (N * 8) as u32);
         self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
         self.asm.branch(next, BranchKind::Unconditional);
         self.asm.bind(done);
@@ -456,12 +520,19 @@ impl Emitter {
             }
         }
         if let Some(hooks) = l.worker_hooks() {
-            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap());
+            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap(), 0);
             emit_worker_spawn(
                 &mut self.asm,
                 hooks.spawn_reclaimer,
                 l.reclaim_worker_entry().unwrap(),
+                0,
             );
+            if let Some(spawn) = hooks.spawn_scanner {
+                emit_worker_spawn(&mut self.asm, spawn, l.scanner_entry().unwrap(), 4);
+            }
+            if let Some(spawn) = hooks.spawn_mark_extra {
+                emit_worker_spawn(&mut self.asm, spawn, l.mark_extra_entry().unwrap(), 5);
+            }
             emit_worker_wait(&mut self.asm, hooks);
         }
         for (legacy, inner) in runtime.wrapped {
@@ -486,7 +557,7 @@ impl Emitter {
     }
 }
 
-fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {
+fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, minimum_cpus: u32) {
     // spawn() -> 1 on success, 0 on failure. libSystem owns the worker's
     // stack. The callback loads the runtime itself and stays in its loop
     // until the process exits.
@@ -494,13 +565,33 @@ fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label) {
     asm.push_frame_record();
     asm.push(Reg::X3);
     asm.sub_sp_imm(16);
+    let failed = asm.new_label();
+    if minimum_cpus != 0 {
+        let name = asm.intern_rodata(b"hw.logicalcpu\0");
+        asm.load_rodata_address(Reg::X0, name);
+        asm.add_reg_sp_imm(Reg::X1, 0); // int output
+        asm.add_reg_sp_imm(Reg::X2, 8); // size_t in/out
+        asm.mov_imm64(Reg::X9, 4);
+        asm.str_imm(Reg::X9, Reg::X2, 0);
+        asm.mov_imm64(Reg::X3, 0);
+        asm.mov_imm64(Reg::X4, 0);
+        super::gc_macos::call_int(asm, ImportSymbol::SysctlByName);
+        asm.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+        asm.add_reg_sp_imm(Reg::X1, 8);
+        asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        asm.cmp_imm(Reg::X0, 4);
+        asm.branch(failed, BranchKind::Conditional(Cond::Ne));
+        asm.add_reg_sp_imm(Reg::X1, 0);
+        asm.ldr_imm32(Reg::X0, Reg::X1, 0);
+        asm.cmp_imm(Reg::X0, minimum_cpus);
+        asm.branch(failed, BranchKind::Conditional(Cond::Cc));
+    }
     asm.add_reg_sp_imm(Reg::X0, 0); // pthread_t output
     asm.mov_imm64(Reg::X1, 0); // default attributes
     asm.branch(entry, BranchKind::Address(Reg::X2));
     asm.mov_imm64(Reg::X3, 0); // unused callback argument
     asm.call_import(ImportSymbol::PthreadCreate);
     asm.word(0x2a00_03e0); // mov w0, w0: int result
-    let failed = asm.new_label();
     asm.branch(failed, BranchKind::CompareNonZero(Reg::X0));
     asm.mov_imm64(Reg::X0, 1);
     let started = asm.new_label();
@@ -896,5 +987,182 @@ impl PortableAsm for FlagAsm<'_> {
     }
     fn cycle_counter_rate(&mut self) {
         self.0.cycle_counter_rate();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_pthread_attaches_relocates_a_root_and_detaches() {
+    use super::gc_macos;
+    use production::test_support::{
+        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_weak_chunk_boundary, harness_labels,
+    };
+
+    let mut emitter = Emitter {
+        box_mutable_captures: true,
+        ..Emitter::default()
+    };
+    emitter.prepare_generational();
+    emitter.emit_generational_startup();
+    let runtime = emitter.gc_gen.as_ref().unwrap();
+    let threads = runtime.mutators.unwrap();
+    let labels = harness_labels(&runtime.labels);
+    let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+        unreachable!()
+    };
+    let a = &mut emitter.asm;
+    let child = a.new_label();
+    let failed = a.new_label();
+    a.sub_sp_imm(32);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 0);
+    a.branch(child, BranchKind::Address(Reg::X2));
+    a.mov_imm64(Reg::X3, 0);
+    gc_macos::call_int(a, ImportSymbol::PthreadCreate);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.branch(threads.block, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    gc_macos::call_int(a, ImportSymbol::PthreadJoin);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.branch(threads.unblock, BranchKind::Link);
+    a.branch(threads.join, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 16);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.emit_exit(0);
+
+    a.bind(child);
+    a.push_frame_record();
+    a.push(Reg::X28);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 64 << 10);
+    a.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.branch(threads.attach, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.mov_reg(Reg::X28, Reg::X0);
+    a.mov_imm64(Reg::X5, 16); // allocation bytes (V7)
+    a.mov_imm64(Reg::X4, 1); // record kind (V6)
+    a.branch(labels.alloc, BranchKind::Link);
+    a.mov_imm64(Reg::X1, 1234);
+    a.str_imm(Reg::X1, Reg::X0, 0);
+    a.mov_reg(Reg::X1, Reg::X0);
+    emit_object_identity(&mut FlagAsm(a));
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.push(Reg::X0);
+    a.mov_reg(Reg::X0, Reg::X1);
+    // Keep the original address as an opaque value for the move check.
+    a.push(Reg::X0);
+    a.push(Reg::X0);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.branch(labels.root_adopt, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    emit_weak_chunk_boundary(&mut FlagAsm(a), &labels);
+    a.mov_imm64(Reg::X1, 4096);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.branch(threads.hooks.enter_gate, BranchKind::Link);
+    a.load_data_address(Reg::X3, runtime);
+    a.ldr_imm(Reg::X3, Reg::X3, 0);
+    emit_collection(&mut FlagAsm(a), &labels);
+    a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    a.mov_imm64(Reg::X0, 4096);
+    a.branch(labels.weak_alive, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Eq));
+    a.mov_reg(Reg::X2, Reg::X0);
+    emit_object_identity(&mut FlagAsm(a));
+    a.add_reg_sp_imm(Reg::X1, 32);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.mov_reg(Reg::X0, Reg::X2);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.cmp_imm(Reg::X0, 1234);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    emit_settle(&mut FlagAsm(a), &labels);
+    for _ in 0..4 {
+        a.branch(threads.hooks.enter_gate, BranchKind::Link);
+        emit_collection(&mut FlagAsm(a), &labels);
+        a.branch(threads.hooks.leave_gate, BranchKind::Link);
+        emit_settle(&mut FlagAsm(a), &labels);
+    }
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.str_imm(Reg::X0, Reg::X1, 0);
+    emit_is_old(&mut FlagAsm(a));
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.branch(threads.hooks.enter_gate, BranchKind::Link);
+    emit_full_collection(&mut FlagAsm(a), &labels);
+    a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    emit_settle(&mut FlagAsm(a), &labels);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    a.branch(labels.root_load, BranchKind::Link);
+    a.add_reg_sp_imm(Reg::X1, 16);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Eq));
+    emit_object_identity(&mut FlagAsm(a));
+    a.add_reg_sp_imm(Reg::X1, 32);
+    a.ldr_imm(Reg::X1, Reg::X1, 0);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.mov_imm64(Reg::X0, 4096);
+    a.branch(labels.weak_alive, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.mov_imm64(Reg::X0, 0);
+    a.add_reg_sp_imm(Reg::X1, 0);
+    a.branch(labels.root_store, BranchKind::Link);
+    a.branch(threads.hooks.enter_gate, BranchKind::Link);
+    emit_full_collection(&mut FlagAsm(a), &labels);
+    a.branch(threads.hooks.leave_gate, BranchKind::Link);
+    emit_settle(&mut FlagAsm(a), &labels);
+    a.mov_imm64(Reg::X0, 4096);
+    a.branch(labels.weak_alive, BranchKind::Link);
+    a.cmp_imm(Reg::X0, 0);
+    a.branch(failed, BranchKind::Conditional(Cond::Ne));
+    a.branch(threads.detach, BranchKind::Link);
+    a.add_sp_imm(48);
+    a.pop(Reg::X28);
+    a.pop_frame_record();
+    a.mov_imm64(Reg::X0, 0);
+    a.ret();
+    a.bind(failed);
+    a.emit_exit(1);
+
+    emitter.emit_generational_runtime();
+    emitter.asm.finish();
+    let a = emitter.asm;
+    let image = crate::macho::write_executable(
+        a.code,
+        a.rodata,
+        &a.fixups,
+        "klassic-pthread-attach",
+        a.bss_len as u64,
+        &a.imports,
+    );
+    assert_eq!(&image[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("klassic-pthread-attach-{}", std::process::id()));
+        std::fs::write(&path, image).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = crate::gc_atomic_tests::run_with_deadline(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 }

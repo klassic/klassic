@@ -26,10 +26,13 @@ mod alloc;
 mod bounds;
 mod collect;
 mod copy;
+mod cycle_log;
+mod director;
 mod enums;
 mod epoch_wrap;
 mod fields;
 mod geometry;
+mod handles;
 mod identity;
 mod lane;
 mod mark;
@@ -50,6 +53,7 @@ mod old_window;
 mod pace;
 mod page_help;
 mod pause;
+mod pins;
 mod reclaim;
 mod reclaim_old;
 mod reloc_set;
@@ -78,19 +82,24 @@ mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;
 
+pub(crate) use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
 use offsets::*;
 use runtime::Runtime;
-pub(crate) use stats::{log_delimiters, log_fields};
+pub(crate) use stats::{
+    ASSUMPTION_COUNT_OFFSET, ASSUMPTION_EVENT_START, assumption_log_fields, log_delimiters,
+    log_fields,
+};
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
 /// Forward cells per page: one per smallest object (32-byte header plus
 /// 16-byte minimum payload), so a page can never exhaust its table first.
+const MAX_YOUNG_AGE: usize = 4;
 const CELLS_PER_PAGE: u64 = HEAP_PAGE_BYTES / 48;
 /// Object-start bitmap words per page (one bit per 16-byte granule).
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
 /// Old pages one sparse relocation can move (`reloc_set.rs`).
-const RELOC_PAGES: usize = 16;
+const RELOC_PAGES: usize = 32;
 /// Distinct identity range per page (granules per page).
 const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 /// Frame root cells (LIFO) plus the allocation scratch root.
@@ -132,7 +141,9 @@ const fn round_up(value: u64, align: u64) -> u64 {
     value.div_ceil(align) * align
 }
 
-const PAUSE_SAMPLE_CAPACITY: u64 = 32_768;
+// Long hosted traces can record more than 200,000 stops in one run.
+// This buffer is mapped only when pause sampling is enabled.
+const PAUSE_SAMPLE_CAPACITY: u64 = 524_288;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
@@ -186,10 +197,9 @@ pub(crate) fn root_flag_offsets() -> (i32, i32) {
     (d(RT_PHASE_OPEN), d(lane::ROOTS_ANY_PENDING))
 }
 
-/// Offset (in the runtime block) of the root load barrier's bad-granule
-/// table: one word per 64 KiB granule of an address, modulo 2^16.
-pub(crate) fn root_bad_table_offset(g: &HeapGeometry) -> i32 {
-    root_window::table_offset(g)
+/// Runtime offset of the active root load barrier map pointer.
+pub(crate) fn root_bad_map_offset() -> i32 {
+    root_window::active_offset()
 }
 
 /// Offset of the copy-out buffer inside the runtime block.
@@ -254,7 +264,9 @@ pub(crate) struct Labels<T> {
     forward: T,
     cheney: T,
     finish: T,
+    worker_finish: T,
     quantum: T,
+    pub(crate) finish_ready: T,
     /// Heap-field load: V0 = reference bits -> V0 = payload address.
     /// Preserves every other register.
     pub field_load: T,
@@ -273,13 +285,21 @@ pub(crate) struct Labels<T> {
     flush_satb_locked: T,
     /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
     pub deep_equal: T,
-    /// Weak handles. `weak_new`: V0 = payload address -> V0 = handle (all
-    /// ones: the table is full). `weak_get`: V0 = handle -> V0 = payload
-    /// address or null. `weak_alive`: V0 = handle -> V0 = 0 or 1. Each
-    /// preserves every other register.
+    /// Weak handles. `weak_new`: V0 = registered source RootCell ->
+    /// V0 = handle (all ones if empty or full). `weak_load_into`: V0 = handle,
+    /// V1 = registered empty RootCell -> V0 = success.
+    /// `weak_alive`: V0 = handle -> V0 = 0 or 1.
+    /// `weak_release`: V0 = handle -> V0 = whether it was retired.
+    /// Each preserves every other register.
     pub weak_new: T,
-    pub weak_get: T,
+    pub strong_new: T,
+    pub strong_load_into: T,
+    pub strong_release: T,
+    pub pin_begin: T,
+    pub pin_end: T,
+    pub weak_load_into: T,
     pub weak_alive: T,
+    pub weak_release: T,
     /// V0 = address of a native cell holding a payload address (or null):
     /// evacuate its referent and rewrite the cell. Called from `literals`.
     pub forward_cell_entry: T,
@@ -289,6 +309,8 @@ pub(crate) struct Labels<T> {
     zero: T,
     drain: T,
     fail: T,
+    invalid_field: T,
+    missing_heap_target: T,
     oom: T,
     too_large: T,
     old_full: T,
@@ -314,12 +336,15 @@ pub(crate) struct Labels<T> {
     verify_masks: T,
     pub(crate) park_clock: T,
     pub(crate) park_end: T,
+    pub(crate) seal_cycle_events: T,
     pub(crate) summarize_old_mark: T,
     pub(crate) verify_heap: bool,
+    pub(crate) poison: bool,
     /// `--gc-epoch-stress`: start the epochs near their wrap points
     /// (`epoch_wrap.rs`).
     pub(crate) epoch_stress: bool,
     pub(crate) pause_samples: bool,
+    pub(crate) cycle_events: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
     /// The heap geometry (`--gc-hard-max`), fixed at build time.
     pub(crate) geo: HeapGeometry,
@@ -354,10 +379,12 @@ impl<T: Copy> UncommitLabels<T> {
 /// The Linux backend supplies rendezvous and registry leaves.
 #[derive(Clone, Copy)]
 pub(crate) struct MutatorHooks<T> {
+    pub(crate) block: T,
     pub(crate) enter_gate: T,
     pub(crate) leave_gate: T,
     pub(crate) stop: T,
     pub(crate) start: T,
+    pub(crate) start_from_worker: T,
     pub(crate) poll: T,
 }
 
@@ -409,7 +436,9 @@ impl<T: Copy> Labels<T> {
             forward: create(),
             cheney: create(),
             finish: create(),
+            worker_finish: create(),
             quantum: create(),
+            finish_ready: create(),
             field_load: create(),
             field_load_check: create(),
             field_store_check: create(),
@@ -419,13 +448,21 @@ impl<T: Copy> Labels<T> {
             flush_satb_locked: create(),
             deep_equal: backend.deep_equal,
             weak_new: create(),
-            weak_get: create(),
+            strong_new: create(),
+            strong_load_into: create(),
+            strong_release: create(),
+            pin_begin: create(),
+            pin_end: create(),
+            weak_load_into: create(),
             weak_alive: create(),
+            weak_release: create(),
             forward_cell_entry: create(),
             literals: backend.literals,
             zero: create(),
             drain: create(),
             fail: create(),
+            invalid_field: create(),
+            missing_heap_target: create(),
             oom: create(),
             too_large: create(),
             old_full: create(),
@@ -441,10 +478,13 @@ impl<T: Copy> Labels<T> {
             verify_masks: create(),
             park_clock: create(),
             park_end: create(),
+            seal_cycle_events: create(),
             summarize_old_mark: create(),
             verify_heap: false,
+            poison: false,
             epoch_stress: false,
             pause_samples: false,
+            cycle_events: false,
             mutators: None,
             geo: HeapGeometry::default(),
         }
@@ -477,6 +517,10 @@ impl<T: Copy> Labels<T> {
     }
 
     /// Entry of the third collector thread, when the backend spawns one.
+    pub(crate) fn mark_extra_entry(&self) -> Option<T> {
+        self.worker.as_ref().map(|w| w.mark_extra_entry)
+    }
+
     pub(crate) fn scanner_entry(&self) -> Option<T> {
         self.worker.as_ref().map(|w| w.scanner_entry)
     }
@@ -488,6 +532,10 @@ impl<T: Copy> Labels<T> {
 }
 
 pub(crate) const FAIL_TEXT: &[u8] = b"klassic gc: --gc=generational runtime invariant violated\n";
+pub(crate) const INVALID_FIELD_TEXT: &[u8] =
+    b"klassic gc: invalid managed reference in slow field load\n";
+pub(crate) const MISSING_HEAP_TARGET_TEXT: &[u8] =
+    b"klassic gc: exit heap verification found a missing reference target\n";
 pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a young semispace)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
@@ -506,6 +554,8 @@ pub(crate) const TOO_LARGE_TEXT: &[u8] =
 pub(crate) struct Data<D> {
     pub runtime: D,
     pub fail_text: D,
+    pub invalid_field_text: D,
+    pub missing_heap_target_text: D,
     pub oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
@@ -613,6 +663,7 @@ pub(crate) fn emit<E: PortableAsm>(
 ) {
     emit_leaves(a, l);
     worker::emit_worker(a, l, data.runtime);
+    worker::emit_ready_finish(a, l, data.runtime);
     startup::emit_startup(a, l, data.runtime, pre_touch);
     alloc::emit_alloc(a, l, data.runtime, stress);
     old_reuse::emit_trim_tail(a, l);
@@ -632,8 +683,11 @@ pub(crate) fn emit<E: PortableAsm>(
     alloc::emit_publish_pending(a, l);
     roots::emit_roots(a, l, data.runtime);
     weak::emit_weak(a, l, data.runtime);
+    handles::emit(a, l, data.runtime);
+    pins::emit(a, l, data.runtime);
     pause::emit_rendezvous(a, l);
     pause::emit_mutator_park(a, l, data.runtime);
+    cycle_log::emit_seal(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     masks::emit_verify(a, l);
     // drain: consumed = published (the journal has no consumer in M-G1).
@@ -652,6 +706,16 @@ pub(crate) fn emit<E: PortableAsm>(
     a.ret();
     for (label, text, len) in [
         (l.fail, data.fail_text, FAIL_TEXT.len()),
+        (
+            l.invalid_field,
+            data.invalid_field_text,
+            INVALID_FIELD_TEXT.len(),
+        ),
+        (
+            l.missing_heap_target,
+            data.missing_heap_target_text,
+            MISSING_HEAP_TARGET_TEXT.len(),
+        ),
         (l.oom, data.oom_text, OOM_TEXT.len()),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),

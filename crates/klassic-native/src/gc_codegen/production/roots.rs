@@ -9,8 +9,7 @@
 use super::{
     HANDLE_CELL, HeapGeometry, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
     RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN,
-    RT_RO_HI, RT_RO_LO, RT_ROOT_CELL, RT_ROOT_SCAN, RT_RY_HI, RT_RY_LO, RT_SPACE_BASE,
-    RT_SPACE_END, RT_VERIFIED, d,
+    RT_ROOT_CELL, RT_ROOT_SCAN, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
@@ -220,15 +219,11 @@ pub(super) fn emit_roots<E: PortableAsm>(
     // V1 = heap offset of the referent (anything else is not a reference).
     a.mov_reg_reg(R::V7, R::V0);
     heap_offset(a, g, R::V7, R::V1, settled);
-    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
-        a.mov_reg_reg(R::V2, R::V1);
-        a.load_ptr_disp32(R::V6, R::V3, d(lo));
-        a.sub_reg_reg(R::V2, R::V6);
-        a.load_ptr_disp32(R::V7, R::V3, d(hi));
-        a.sub_reg_reg(R::V7, R::V6);
-        a.cmp_reg_reg(R::V2, R::V7);
-        a.jcc_label(C::Below, hit);
-    }
+    let old = a.create_text_label();
+    super::scan::young_from_member(a, g, R::V1, R::V2, R::V7, old);
+    a.jmp_label(hit);
+    a.bind_text_label(old);
+    super::scan::branch_if_full_old_source(a, R::V1, R::V2, hit);
     // ... or a page of an open sparse relocation set.
     super::reloc_set::member(a, g, R::V1, R::V2, settled);
     a.bind_text_label(hit);
@@ -321,19 +316,33 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.call_label(l.flush_remembered);
     a.call_label(l.flush_satb);
     let finish = a.create_text_label();
+    let retry = a.create_text_label();
     let settled = a.create_text_label();
     a.bind_text_label(finish);
     super::worker::lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, settled);
+    if l.worker.is_some() {
+        // Exit-time logging also settles an open relocation. Its closing
+        // stop cannot finish while a helper or the Old boundary walk
+        // still uses from-space.
+        super::mark_help::if_inflight(a, retry);
+        super::page_help::if_inflight(a, retry);
+        super::old_boundary::step(a, l, super::QUANTUM_OBJECTS, retry);
+    }
     super::worker::finish_with_rendezvous(a, l);
+    a.bind_text_label(retry);
     super::worker::unlock(a, l);
     a.jmp_label(finish);
     a.bind_text_label(settled);
     a.call_label(l.publish_pending);
     let walk_heap = a.create_text_label();
     if l.verify_heap {
+        // A dead Old run can lose its starts before the walk neutralizes
+        // dead holders on later pages. Verify the settled heap while the
+        // worker lock still excludes new reclamation work.
+        a.call_label(l.reclaim_all);
         super::store_rt_imm(a, offset_of!(super::Runtime, verify_fields), 0);
         super::lea_rt(a, R::V7, g.layout.verify_starts as usize);
         a.mov_imm64(R::V1, g.object_start_words);
@@ -370,9 +379,6 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.mov_imm64(R::V10, 0); // objects
     a.mov_imm64(R::V11, 0); // published
     let walk = a.create_text_label();
-    let locate = a.create_text_label();
-    a.bind_text_label(locate);
-    super::scan::page_ptr(a, R::V8, R::V9, R::V0);
     a.bind_text_label(pages);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
@@ -384,12 +390,12 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, walk);
     a.mov_reg_reg(R::V9, R::V0);
-    a.jmp_label(locate);
+    a.jmp_label(pages);
     a.bind_text_label(walk);
+    super::scan::page_ptr(a, R::V8, R::V9, R::V0);
     a.load_ptr_disp32(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
     a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.call_label(verify_range);
-    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(pages);
     a.bind_text_label(done);
@@ -581,16 +587,18 @@ fn verify_reference<E: PortableAsm>(
     super::fields::field_offset(a, g, R::V0, R::V2, l.fail);
     if !remembered {
         let check = a.create_text_label();
-        a.cmp_reg_imm32(R::V6, g.young_end as i32);
-        a.jcc_label(C::Below, check);
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::Below, done);
+        super::scan::page_generation(a, g, R::V6, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, check);
+        super::scan::page_generation(a, g, R::V2, R::V1);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, done);
         a.bind_text_label(check);
     }
     verify_start_bit(a, g, R::V2, R::V0, R::V10);
     a.load_ptr_disp32(R::V1, R::V0, 0);
     a.test_reg_reg(R::V1, R::V10);
-    a.jcc_label(C::Equal, l.fail);
+    a.jcc_label(C::Equal, l.missing_heap_target);
     if !remembered {
         a.mov_reg_reg(R::V1, R::V2);
         a.mov_reg_reg(R::V2, R::V8);

@@ -299,6 +299,190 @@ fn gc_windows_worker_launch_layout() {
 }
 
 #[test]
+fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
+    use crate::gc_codegen::production::test_support::{
+        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_weak_chunk_boundary, harness_labels,
+    };
+    use crate::{GcTestProgram, NativeTarget, NativeTargetContext, SourceFile};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let threads = runtime.threads.unwrap();
+        let (attach, detach) = threads.foreign.unwrap();
+        let tls = runtime.windows_tls.unwrap();
+        let hooks = runtime.labels.mutators.unwrap();
+        let runtime_cell = runtime.data.runtime;
+        let l = harness_labels(&runtime.labels);
+        let child = g.asm.create_text_label();
+        let failed = g.asm.create_text_label();
+        let done = g.asm.create_text_label();
+        let payload = 0x12345;
+
+        g.asm.mov_reg_reg(Reg::R12, Reg::Rsp);
+        g.emit_win_shim_align_stack(48);
+        for reg in [Reg::Rax, Reg::Rcx, Reg::Rdx, Reg::R9] {
+            g.asm.mov_imm64(reg, 0);
+        }
+        g.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+        g.asm.store_ptr_disp32(Reg::Rsp, 40, Reg::Rax);
+        g.asm.lea_text_addr(Reg::R8, child);
+        g.asm.call_import(I::CreateThread);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.mov_reg_reg(Reg::R13, Reg::Rax);
+        g.asm.call_label(threads.block);
+        g.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
+        g.asm.mov_imm64(Reg::Rdx, 10_000);
+        g.asm.call_import(I::WaitForSingleObject);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
+        g.asm.lea_disp32(Reg::Rdx, Reg::Rsp, 40);
+        g.asm.call_import(I::GetExitCodeThread);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rsp, 40);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
+        g.asm.call_import(I::CloseHandle);
+        g.asm.mov_reg_reg(Reg::Rsp, Reg::R12);
+        g.asm.call_label(threads.unblock);
+        g.asm.jmp_label(done);
+
+        g.asm.bind_text_label(child);
+        g.asm.mov_reg_reg(Reg::Rdi, Reg::Rsp);
+        g.asm.sub_reg_imm32(Reg::Rdi, 64 << 10);
+        g.asm.call_label(attach);
+        g.asm.cmp_reg_imm8(Reg::Rax, 1);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        // Runtime leaves expect the shared runtime pointer in RBX.
+        g.asm.mov_data_addr(Reg::Rbx, runtime_cell);
+        g.asm.load_ptr_disp32(Reg::Rbx, Reg::Rbx, 0);
+        g.asm.mov_imm64(Reg::Rdi, 16);
+        g.asm.mov_imm64(Reg::Rsi, 1);
+        g.asm.call_label(l.alloc);
+        g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
+        g.asm.mov_imm64(Reg::Rcx, payload);
+        g.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
+        emit_object_identity(g);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.push_reg(Reg::Rax);
+        g.asm.mov_reg_reg(Reg::Rax, Reg::R14);
+        g.asm.push_reg(Reg::Rax);
+        g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
+        g.asm.call_label(l.root_adopt);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        emit_weak_chunk_boundary(g, &l);
+        g.asm.cmp_reg_imm32(Reg::Rax, 4096);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.call_label(hooks.enter_gate);
+        emit_collection(g, &l);
+        g.asm.call_label(hooks.leave_gate);
+        g.asm.mov_imm64(Reg::Rax, 4096);
+        g.asm.call_label(l.weak_alive);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.call_label(l.root_load);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.push_reg(Reg::Rax);
+        emit_object_identity(g);
+        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 16);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.pop_reg(Reg::Rax);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        g.asm.cmp_reg_imm32(Reg::Rax, payload as i32);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        emit_settle(g, &l);
+        for _ in 0..4 {
+            g.asm.call_label(hooks.enter_gate);
+            emit_collection(g, &l);
+            g.asm.call_label(hooks.leave_gate);
+            emit_settle(g, &l);
+        }
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.call_label(l.root_load);
+        g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
+        emit_is_old(g);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.call_label(hooks.enter_gate);
+        emit_full_collection(g, &l);
+        g.asm.call_label(hooks.leave_gate);
+        emit_settle(g, &l);
+        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.call_label(l.root_load);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
+        g.asm.jcc_label(Condition::Equal, failed);
+        emit_object_identity(g);
+        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 8);
+        g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.mov_imm64(Reg::Rax, 4096);
+        g.asm.call_label(l.weak_alive);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::Equal, failed);
+        g.asm.mov_imm64(Reg::Rax, 0);
+        g.asm.mov_reg_reg(Reg::Rcx, Reg::Rsp);
+        g.asm.call_label(l.root_store);
+        g.asm.call_label(hooks.enter_gate);
+        emit_full_collection(g, &l);
+        g.asm.call_label(hooks.leave_gate);
+        emit_settle(g, &l);
+        g.asm.mov_imm64(Reg::Rax, 4096);
+        g.asm.call_label(l.weak_alive);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.call_label(detach);
+        g.emit_win_shim_align_stack(32);
+        g.asm.mov_data_addr(Reg::Rcx, tls.index);
+        g.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        g.asm.call_import(I::TlsGetValue);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::NotEqual, failed);
+        g.asm.mov_imm64(Reg::Rcx, 0);
+        g.asm.call_import(I::ExitThread);
+        g.asm.bind_text_label(failed);
+        g.emit_exit_code(1);
+        g.asm.bind_text_label(done);
+    }
+
+    let target = NativeTargetContext::for_target(NativeTarget::WindowsX86_64);
+    let source = "thread(() => ())";
+    let expr = klassic_syntax::parse_inline_expression("<win-attach>", source).unwrap();
+    let mut generator = NativeCodeGenerator::new(
+        SourceFile::new("<win-attach>", source),
+        None,
+        target.platform,
+    );
+    generator.gc_generational = true;
+    generator.gc_test = Some(GcTestProgram {
+        body: probe,
+        arg: 0,
+        no_worker_thread: false,
+    });
+    let object = generator
+        .compile(&expr)
+        .expect("compile Win64 attach probe");
+    let image = crate::write_executable_for_target(target, object);
+    assert_eq!(&image[..2], b"MZ");
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        let file =
+            std::env::temp_dir().join(format!("klassic-win-attach-{}.exe", std::process::id()));
+        std::fs::write(&file, image).expect("write Win64 attach probe");
+        let run = std::process::Command::new(&file).output();
+        let _ = std::fs::remove_file(&file);
+        let run = run.expect("execute Win64 attach probe");
+        assert!(run.status.success(), "{run:?}");
+    }
+}
+
+#[test]
 fn gc_windows_gc_clock_uses_native_shim() {
     let mut g = NativeCodeGenerator::new(
         crate::SourceFile::new("<gc-windows-clock>", ""),

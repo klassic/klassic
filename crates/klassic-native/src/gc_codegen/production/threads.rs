@@ -29,7 +29,9 @@ use super::{
     RT_LAST_REF, RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD,
     RT_THREAD_HIGH, RT_THREADS, d,
 };
-use crate::gc_abi::{ABI_VERSION, AllocationRequest, BufferCursor, MutatorContext, RootCell};
+use crate::gc_abi::{
+    ABI_VERSION, AllocationPage, AllocationRequest, BufferCursor, MutatorContext, RootCell,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -56,8 +58,8 @@ pub(super) const TH_SNAP: i32 = 32;
 pub(super) const TH_MSNAP: i32 = 40;
 /// Its machine stack mapping.
 const TH_STACK: i32 = 48;
-// Offset 56 is unused: it held the direct AArch64 compiler's raw
-// shadow stack, which RootCells replaced.
+/// Linux foreign attachment saves the native FS base for detachment.
+const TH_NATIVE_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
 /// Its private data base, used by managed code through FS.
@@ -126,12 +128,13 @@ pub(super) const TH_ROOT_WMARK: i32 = TH_HEAP_BASE + 8;
 /// (`masks::publish`), so the inline store fast path can encode a word
 /// for a null slot of a Young holder from the record alone.
 pub(super) const TH_FIELD_COLOR: i32 = TH_ROOT_WMARK + 8;
+const TH_PAGE_METADATA: i32 = TH_FIELD_COLOR + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
 const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_FIELD_COLOR + 8 <= 1 << RECORD_SHIFT);
+const _: () = assert!(TH_PAGE_METADATA + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -217,6 +220,42 @@ pub(super) fn tlab_context<E: PortableAsm>(a: &mut E) {
     }
 }
 
+/// V0 = closed plus open mutator pages' published footprint. All
+/// mutators are stopped and no relocation is open.
+pub(super) fn young_mutator_footprint<E: PortableAsm>(a: &mut E) {
+    let add_page = |a: &mut E| {
+        a.load_ptr_disp32(R::V7, R::V6, d(offset_of!(AllocationPage, allocated_top)));
+        a.load_ptr_disp32(R::V8, R::V6, d(offset_of!(AllocationPage, start)));
+        a.sub_reg_reg(R::V7, R::V8);
+        a.add_reg_reg(R::V0, R::V7);
+    };
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    if a.mutator_uses_tls() {
+        let each = a.create_text_label();
+        let next = a.create_text_label();
+        super::lea_rt(a, R::V1, RT_THREADS);
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_THREAD_HIGH));
+        a.bind_text_label(each);
+        a.test_reg_reg(R::V2, R::V2);
+        a.jcc_label(C::Equal, done);
+        a.load_ptr_disp32(R::V6, R::V1, TH_PAGE);
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, next);
+        add_page(a);
+        a.bind_text_label(next);
+        a.add_reg_imm32(R::V1, 1 << RECORD_SHIFT);
+        a.sub_reg_imm32(R::V2, 1);
+        a.jmp_label(each);
+    } else {
+        TLAB_PAGE.load(a, R::V6);
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, done);
+        add_page(a);
+    }
+    a.bind_text_label(done);
+}
+
 /// Close every mutator's TLAB while all mutators are stopped.
 pub(super) fn close_all_tlabs<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     if !a.mutator_uses_tls() {
@@ -280,7 +319,10 @@ pub(crate) struct ThreadOffsets {
     /// The record's heap base copy, and the runtime block's value.
     pub heap_base: i32,
     pub runtime_heap_base: i32,
+    pub page_metadata: i32,
+    pub runtime_page_metadata: i32,
     pub stack: i32,
+    pub native_fs: i32,
     pub arm_entry: i32,
     pub arm_argc: i32,
     pub arm_argv: i32,
@@ -323,7 +365,10 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         runtime_field_color: d(super::RT_FIELD_COLOR),
         heap_base: TH_HEAP_BASE,
         runtime_heap_base: d(super::RT_HEAP_BASE),
+        page_metadata: TH_PAGE_METADATA,
+        runtime_page_metadata: d(offset_of!(super::Runtime, page_metadata)),
         stack: TH_STACK,
+        native_fs: TH_NATIVE_FS,
         arm_entry: TH_ARM_ENTRY,
         arm_argc: TH_ARM_ARGC,
         arm_argv: TH_ARM_ARGV,
@@ -375,6 +420,8 @@ pub(super) fn init_main<E: PortableAsm>(a: &mut E) {
     a.store_ptr_disp32(R::V1, TH_LIMIT, R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_HEAP_BASE));
     a.store_ptr_disp32(R::V1, TH_HEAP_BASE, R::V0);
+    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, page_metadata)));
+    a.store_ptr_disp32(R::V1, TH_PAGE_METADATA, R::V0);
 }
 
 pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
@@ -442,6 +489,7 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
     a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
+    super::handles::snapshot(a, snap_field, rec_field, cell_field);
 }
 
 /// V2 = the next snapshotted cell of the cursor, without consuming it, or
@@ -457,6 +505,7 @@ pub(super) fn peek<E: PortableAsm>(
     let have = a.create_text_label();
     let next_record = a.create_text_label();
     let found = a.create_text_label();
+    super::handles::peek(a, snap_field, rec_field, cell_field, found);
     a.bind_text_label(entry);
     a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));

@@ -74,8 +74,8 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
 #[allow(dead_code)]
 fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
     let fields = stderr
-        .trim()
-        .strip_prefix(r#"{"collector":"generational","event":"summary","#)
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"{"collector":"generational","event":"summary","#))
         .and_then(|fields| fields.strip_suffix('}'))
         .unwrap_or_else(|| panic!("expected a JSON summary in:\n{stderr}"));
     let mut values = std::collections::HashMap::new();
@@ -94,6 +94,49 @@ fn assert_json_gc_summary(stderr: &str) {
     assert!(json_gc_summary(stderr)["collections"] > 0, "{stderr}");
 }
 
+fn assert_cycle_events(stderr: &str) {
+    let summary = json_gc_summary(stderr);
+    let events = stderr.lines().filter_map(|line| {
+        line.strip_prefix(r#"{"collector":"generational","event":"cycle","version":1,"#)
+            .and_then(|row| row.strip_suffix('}'))
+            .map(|row| {
+                row.split(',')
+                    .map(|field| {
+                        let (name, value) = field.split_once(':').expect("cycle field");
+                        (name, value.parse::<u64>().expect("cycle field value"))
+                    })
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+    });
+    let mut counts = [0; 3];
+    let mut open = None;
+    let mut last_timestamp = 0;
+    let mut seen = 0;
+    for event in events {
+        let id = event[r#""cycle_id""#];
+        let generation = event[r#""generation""#] as usize;
+        let timestamp = event[r#""timestamp_ns""#];
+        assert!(generation < counts.len());
+        assert!(timestamp >= last_timestamp, "{event:?}");
+        last_timestamp = timestamp;
+        match event[r#""phase""#] {
+            0 => {
+                assert!(open.replace((id, generation)).is_none(), "{event:?}");
+                counts[generation] += 1;
+                assert_eq!(id, counts.iter().sum::<u64>());
+            }
+            1 => assert_eq!(open.take(), Some((id, generation))),
+            phase => panic!("unknown cycle phase {phase}"),
+        }
+        seen += 1;
+    }
+    assert_eq!(summary["cycle_events_dropped"], 0);
+    assert_eq!(summary["cycle_events"], seen);
+    assert_eq!(summary["full_collections"], counts[2]);
+    assert_eq!(summary["collections"], counts[0] + counts[2]);
+    assert!(counts[1].abs_diff(summary["old_only_collections"]) <= 1);
+}
+
 #[allow(dead_code)]
 fn assert_pause_samples(stderr: &str) -> u64 {
     let mut events = stderr.lines();
@@ -103,6 +146,9 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut safepoint = 0;
     let mut parks = 0;
     for event in events {
+        if event.starts_with(r#"{"collector":"generational","event":"cycle","#) {
+            continue;
+        }
         if let Some(park) =
             event.strip_prefix(r#"{"collector":"generational","event":"park","mutator_slot":"#)
         {
@@ -251,6 +297,7 @@ fn windows_generational_emits_a_json_summary() {
     assert!(run.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "37");
     assert_pause_samples(&stderr);
+    assert_cycle_events(&stderr);
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -337,6 +384,68 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
     assert_eq!(run.stdout.len(), 16 * 65536 + 16);
 }
 
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn heap_strings_use_scoped_pins_when_writing_a_regular_file() {
+    let source = write_source(
+        "pinned_regular_output",
+        r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val seed = head(CommandLine#args())
+thread(() => {
+    println(dbl(seed, 18))
+    println(dbl(seed, 16))
+})
+"#,
+    );
+    let binary = temp_path(
+        "pinned_regular_output",
+        if cfg!(windows) { "exe" } else { "bin" },
+    );
+    let stdout = temp_path("pinned_regular_output", "txt");
+    let built = build(&["--gc-log", "--gc-verify"], &source, &binary);
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&binary)
+        .arg("x")
+        .stdout(fs::File::create(&stdout).expect("create regular output file"))
+        .output()
+        .expect("run the compiled program");
+    let piped = Command::new(&binary)
+        .arg("x")
+        .output()
+        .expect("run the compiled program with piped output");
+    let actual = fs::read(&stdout).expect("read regular output file");
+    let _ = fs::remove_file(stdout);
+    let _ = fs::remove_file(binary);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let mut expected = vec![b'x'; 1 << 18];
+    expected.push(b'\n');
+    expected.extend(vec![b'x'; 1 << 16]);
+    expected.push(b'\n');
+    assert_eq!(actual, expected);
+    let stats = gc_stats(&stderr);
+    assert!(stats["old_pins_acquired"] >= 4, "{stats:?}");
+    assert_eq!(stats["old_pin_scopes"], 0, "{stats:?}");
+    assert!(stats["young_pins_acquired"] > 0, "{stats:?}");
+    assert_eq!(stats["young_pin_scopes"], 0, "{stats:?}");
+    let pipe_stderr = String::from_utf8_lossy(&piped.stderr);
+    assert!(piped.status.success(), "{pipe_stderr}");
+    assert_eq!(piped.stdout, expected);
+    let pipe_stats = gc_stats(&pipe_stderr);
+    assert_eq!(pipe_stats["old_pins_acquired"], 0);
+    assert_eq!(pipe_stats["young_pins_acquired"], 0);
+}
+
 #[test]
 fn generational_c_and_llvm_reject_foreign_targets() {
     for backend in ["llvm", "c"] {
@@ -411,15 +520,55 @@ fn generational_builds_for_every_direct_target() {
 }
 
 #[test]
-fn generational_rejects_legacy_gc_debug_flags() {
+fn canonical_generational_rejects_direct_poison_mode() {
     let stderr = build_failure_stderr(
         "debug",
-        &["--gc=generational", "--gc-poison"],
+        &["--gc=generational", "--gc-poison", "--backend", "c"],
         "println(1)\n",
     );
     assert!(
         stderr.contains("not accepted with --gc=generational"),
         "stderr:\n{stderr}"
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn generational_poison_exercises_slow_barriers_under_stress() {
+    let input = write_source("gc_poison", GC_JSON_SOURCE);
+    let output = temp_path("gc_poison", if cfg!(windows) { "exe" } else { "bin" });
+    let result = build(
+        &[
+            "--gc=generational",
+            "--gc-stress",
+            "--gc-poison",
+            "--gc-verify",
+            "--gc-log",
+        ],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = run_built(&output, &[], Some(std::time::Duration::from_secs(30)));
+    let _ = fs::remove_file(output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"37\n");
+    let stats = gc_stats(&stderr);
+    assert!(
+        stats["collections"] > 0 && stats["slow_loads"] > 0,
+        "{stderr}"
     );
 }
 
@@ -627,6 +776,134 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
+fn admission_control_reports_live_set_beyond_the_bound() {
+    let program = r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val input = head(CommandLine#args())
+val keep = dbl(input, 22)
+val seed = dbl(input, 15)
+mutable i = 0
+mutable total = 0
+while (i < 2400) {
+    total += length(seed + seed)
+    i += 1
+}
+println(length(keep) + total)
+"#;
+    let source = write_source("gc_assumptions", program);
+    let executable = temp_path("gc_assumptions", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &[
+            "--gc=generational",
+            "--gc-log-format=json",
+            "--gc-assume-live-bytes=1048576",
+            "--gc-assume-young-bytes-per-ms=1",
+        ],
+        &source,
+        &executable,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(
+        &executable,
+        &["s"],
+        Some(std::time::Duration::from_secs(30)),
+    );
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"161480704\n");
+    let mut lines = stderr.lines();
+    let stats = json_gc_summary(lines.next().expect("GC summary"));
+    assert!(stats["assumption_violations"] >= 2, "{stderr}");
+    assert!(
+        stats["assumption_last_live_bytes"] >= 4 * 1024 * 1024,
+        "{stderr}"
+    );
+    assert!(stats["assumption_last_young_bytes_per_ms"] > 1, "{stderr}");
+    assert_eq!(
+        lines.next(),
+        Some(format!(
+            r#"{{"collector":"generational","event":"assumption_violation","count":{},"live_bytes":{},"full_live_bytes":{},"young_bytes_per_ms":{},"allocation_bytes_per_ms":0}}"#,
+            stats["assumption_violations"],
+            stats["assumption_last_live_bytes"],
+            stats["assumption_last_full_live_bytes"],
+            stats["assumption_last_young_bytes_per_ms"],
+        ).as_str())
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn admission_control_reports_direct_old_allocation_without_a_young_flip() {
+    // Cross the Old mark watermark while keeping total allocation below one
+    // Old half. Let the worker finish marking between Old allocations.
+    let program = r#"
+def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)
+val seed = dbl(head(CommandLine#args()), 20)
+mutable count = 0
+mutable bytes = 0
+while (count < 24) {
+    bytes += length(seed + seed)
+    count += 1
+    sleep(2)
+}
+println(bytes)
+"#;
+    let source = write_source("gc_old_rate", program);
+    let executable = temp_path("gc_old_rate", if cfg!(windows) { "exe" } else { "bin" });
+    let built = build(
+        &[
+            "--gc=generational",
+            "--gc-log",
+            "--gc-assume-allocation-bytes-per-ms=1",
+        ],
+        &source,
+        &executable,
+    );
+    let _ = fs::remove_file(source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_built(
+        &executable,
+        &["s"],
+        Some(std::time::Duration::from_secs(30)),
+    );
+    let _ = fs::remove_file(executable);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"50331648\n");
+    let stats = gc_stats(&stderr);
+    assert_eq!(stats["collections"], 0, "{stderr}");
+    assert!(stats["old_marks_completed"] > 0, "{stderr}");
+    assert!(stats["assumption_violations"] > 0, "{stderr}");
+    assert!(
+        stats["assumption_last_allocation_bytes_per_ms"] > 1,
+        "{stderr}"
+    );
+}
+
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
 fn native_old_mark_reuses_and_splits_large_extents() {
     let definitions = r#"
 enum Holder { case Text(bytes: String) }
@@ -758,6 +1035,7 @@ assert(length(guard) == 229376)
         );
         assert_eq!(stats["full_collections"], 0, "{stats:?}");
         assert!(stats["old_reused_allocations"] > 0, "{stats:?}");
+        assert!(stats["old_reused_bytes"] >= expected_bytes, "{stats:?}");
         if split {
             assert!(stats["old_split_allocations"] > 0, "{stats:?}");
             assert!(stats["old_coalesced_extents"] > 0, "{stats:?}");
@@ -908,8 +1186,7 @@ println(length(strong match { case Text(value) => value }))
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows")
 ))]
-#[test]
-fn native_moves_sparse_old_objects_while_two_mutators_churn() {
+fn sparse_old_holder() -> String {
     use std::fmt::Write;
 
     // The record is allocated directly in Old and provides an indexed
@@ -924,11 +1201,19 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     holder.push_str(")\ndef kept(holder: OldHolder): String = holder match { case Wide(link");
     holder.push_str(&", _".repeat(extra_fields));
     holder.push_str(") => link }");
+    holder
+}
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows")
+))]
+#[test]
+fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     // The seed, live string, filler and temporary boxes age into an
     // integral Old page before the filler scope ends.
     let source = include_str!("gc_generational/sparse_old_move.kl.in")
-        .replace("@HOLDER@", &holder)
+        .replace("@HOLDER@", &sparse_old_holder())
         .replace("@SEED@", &"s".repeat(8192))
         .replace("@FILLER@", &"f".repeat(122644));
     let input = write_source("sparse_old_move", &source);
@@ -964,37 +1249,33 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
 fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     use std::fmt::Write;
 
-    // As in the single-page test, a record allocated directly in Old holds
-    // the small strings, now one on each of three sparse pages (and the
-    // seeds of the second and third page).
+    // A promoted record holds the small strings on the three sparse
+    // pages and the seeds of the second and third page.
     const LINKS: [&str; 5] = ["keep", "more", "last", "seed_more", "seed_last"];
-    let extra_fields = 16_385;
     let mut holder = String::from("enum OldHolder { case Wide(");
     holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
-    for field in 0..extra_fields {
-        write!(holder, ", f{field}: Int").unwrap();
-    }
     holder.push_str(") }\ndef hold(");
     holder.push_str(&LINKS.map(|link| format!("{link}: String")).join(", "));
     holder.push_str("): OldHolder = Wide(");
     holder.push_str(&LINKS.join(", "));
-    holder.push_str(&", 1".repeat(extra_fields));
     holder.push_str(")\n");
     for (index, link) in LINKS.iter().enumerate() {
         let pattern = LINKS.map(|other| if other == *link { other } else { "_" });
         writeln!(
             holder,
-            "def kept{index}(holder: OldHolder): String = holder match {{ case Wide({}{}) => {link} }}",
-            pattern.join(", "),
-            ", _".repeat(extra_fields)
+            "def kept{index}(holder: OldHolder): String = holder match {{ case Wide({}) => {link} }}",
+            pattern.join(", ")
         )
         .unwrap();
     }
@@ -1041,6 +1322,14 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     assert!(gc["old_sparse_moved_objects"] >= 6, "{gc:?}");
     assert!(gc["old_sparse_indexed_slots"] > 0, "{gc:?}");
     assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+    if let Some(dir) = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from) {
+        fs::create_dir_all(&dir).expect("create GC acceptance artifact directory");
+        fs::write(
+            dir.join("sparse-old-multi-page-move.jsonl"),
+            stderr.as_bytes(),
+        )
+        .expect("write multi-page Old relocation summary");
+    }
 }
 
 #[cfg(any(
@@ -1064,7 +1353,23 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
         mutable i = 0
         while (i < 19) { seed = seed + seed; i += 1 }
         val input = seed
-        thread(() => { println(count(fill(input, 160, End))) })
+        val mutators = size(CommandLine#args())
+        mutable ready = 0
+        mutable start = false
+        mutable index = 1
+        while (index < mutators) {
+          val id = index
+          thread(() => {
+            ready = id
+            while (!start) { sleep(1) }
+            println(count(fill(input, 160, End)))
+          })
+          while (ready != id) { sleep(1) }
+          index += 1
+        }
+        println(ready + 1)
+        start = true
+        if (mutators == 1) { println(count(fill(input, 160, End))) }
     ";
     // Allocation exhaustion: each 1 MiB string allocates in Old directly.
     // Past the accounted capacity (the relocation reserve stays free), the
@@ -1075,8 +1380,7 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
             "native_child_oom",
             if cfg!(windows) { "exe" } else { "bin" },
         );
-        let mut flags = vec!["--gc=generational"];
-        flags.extend(hard_max);
+        let flags: Vec<_> = hard_max.into_iter().collect();
         let result = build(&flags, &source_path, &executable);
         let _ = fs::remove_file(source_path);
         assert!(
@@ -1084,15 +1388,29 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let runs = [1, 2, 8].map(|mutators| {
+            run_built(
+                &executable,
+                &vec!["worker"; mutators],
+                Some(std::time::Duration::from_secs(30)),
+            )
+        });
         let _ = fs::remove_file(executable);
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.code(), Some(1), "{flags:?}: {stderr}");
-        assert!(run.stdout.is_empty(), "{:?}", run.stdout);
-        assert!(
-            stderr.contains("out of memory (--gc=generational live data exceeds an Old semispace)"),
-            "{flags:?}: {stderr}"
-        );
+        for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "{flags:?}, {mutators}: {stderr}"
+            );
+            assert_eq!(run.stdout, format!("{mutators}\n").as_bytes());
+            assert!(
+                stderr.contains(
+                    "out of memory (--gc=generational live data exceeds an Old semispace)"
+                ),
+                "{flags:?}, {mutators}: {stderr}"
+            );
+        }
     }
 }
 
@@ -1106,7 +1424,13 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
 #[test]
 fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
-    let input = write_source("native_mutators", source);
+    let source = format!(
+        "{}\n{source}",
+        include_str!("gc_generational/sparse_old_acceptance.kl.in")
+            .replace("@SEED@", &"s".repeat(8192))
+            .replace("@FILLER@", &"f".repeat(122644))
+    );
+    let input = write_source("native_mutators", &source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
     let log_dir = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR").map(PathBuf::from);
     let mut flags = vec!["--gc-log-format=json", "--gc-verify"];
@@ -1134,8 +1458,26 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
-        assert_eq!(run.stdout, b"1048576000\n167772160\n3342337\n");
+        let expected = b"196608000\n122644\n442368004\nkeep\n1048576000\n167772160\n3342337\n";
+        assert_eq!(run.stdout, expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
+        assert_cycle_events(&stderr);
+        assert!(
+            stats["young_cycle_ewma_ns"] > 0 && stats["young_allocation_ewma_bytes_per_ms"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(
+            stats["old_only_collections"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert!(
+            stats["old_sparse_moved_objects"] > 0,
+            "{mutators} mutators: {stats:?}"
+        );
+        assert_eq!(
+            stats["old_only_mutators_max"], mutators as u64,
+            "{mutators} mutators: {stats:?}"
+        );
         assert_eq!(stats["reclaim_worker_started"], 1, "{mutators} mutators");
         assert!(
             stats
@@ -1159,8 +1501,12 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             "{mutators} mutators: {stats:?}"
         );
         assert!(stats["remset_flips"] > 0, "{mutators} mutators: {stats:?}");
-        assert!(
-            stats["full_collections"] > 0,
+        assert_eq!(
+            stats["full_collections"],
+            stats["full_old_allocation"]
+                + stats["full_young_retry"]
+                + stats["full_remset_wrap"]
+                + stats["full_promotion_bound"],
             "{mutators} mutators: {stats:?}"
         );
         assert!(
@@ -1739,8 +2085,9 @@ mod linux_x86_64 {
     #[test]
     fn generational_promotes_long_lived_data() {
         // A long-lived tree is promoted to Old and stays reachable while
-        // Young churns. Full Old relocation is exercised separately by
-        // generational_collects_old_when_large_strings_fill_it.
+        // Young churns through at least three collections, allowing for
+        // an extra Young survival when the age cohorts fit. The large
+        // string churn test exercises Full Old relocation separately.
         let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                       def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
                       def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
@@ -1748,7 +2095,7 @@ mod linux_x86_64 {
                       val keep = build(200)\n\
                       mutable i = 0\n\
                       mutable acc = 0\n\
-                      while(i < 40000) {\n\
+                      while(i < 60000) {\n\
                         acc += length(describe(\"abcdefghij\", i / 60000 + 20))\n\
                         i += 1\n\
                       }\n\
@@ -1760,7 +2107,7 @@ mod linux_x86_64 {
         assert!(run.status.success(), "stderr:\n{stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
         let stats = gc_stats(&stderr);
-        assert!(stats["collections"] >= 2, "stats: {stats:?}");
+        assert!(stats["collections"] >= 3, "stats: {stats:?}");
         assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
         let run = build_and_run(
             "old_stress",
@@ -2074,14 +2421,28 @@ mod linux_x86_64 {
                       println(churn(\"\", 9300))\n";
         let run = build_and_run_with_timeout(
             "combined_headroom",
-            &["--gc=generational", "--gc-log"],
+            &[
+                "--gc=generational",
+                "--gc-log",
+                "--gc-assume-live-bytes=1048576",
+            ],
             source,
             Some(std::time::Duration::from_secs(45)),
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
         assert_eq!(run.stdout, b"18600\n");
-        assert!(gc_stats(&stderr)["full_collections"] > 0, "{stderr}");
+        let stats = gc_stats(&stderr);
+        assert!(stats["full_promotion_bound"] > 0, "{stderr}");
+        assert!(stats["full_survivor_bytes"] > 32 * 1024 * 1024, "{stderr}");
+        assert_eq!(
+            stats["assumption_last_full_live_bytes"], stats["full_survivor_bytes"],
+            "{stderr}"
+        );
+        assert_eq!(
+            stats["full_collections"], stats["full_promotion_bound"],
+            "{stderr}"
+        );
     }
 
     #[test]
@@ -2193,8 +2554,14 @@ mod linux_x86_64 {
             );
             let discarded = stats["discarded_payload_bytes"];
             if flags.contains(&"--gc-uncommit-delay-ms=0") {
+                // Independent Old marks can reclaim the churn without
+                // flipping a semispace. They report discarded pages
+                // separately from relocation's discarded payload.
+                let dead_old = stats["discarded_dead_old_bytes"];
                 assert!(
-                    discarded >= 4096 && discarded.is_multiple_of(4096),
+                    discarded + dead_old >= 4096
+                        && discarded.is_multiple_of(4096)
+                        && dead_old.is_multiple_of(4096),
                     "{stats:?}"
                 );
             } else {

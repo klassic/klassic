@@ -65,25 +65,38 @@ static bool kgd_old_rebind(KgDriver *d,KgRun *source){
     if(!d->old_frozen)return true;
     KgRuntime *r=d->runtime;kg_lock(r);MarkQueue *q=kgd_old_queue_locked(d);
     if(d->rebind_source!=source){d->rebind_source=source;d->rebind_stage=0;}
+    AllocationPage *page=gc_native_allocation_page(&source->native);
+    /* Each queued task holds a source lease. The only lease that may
+     * remain without a borrower is this source's selected pin registry. */
+    uint64_t registry=r->pin_inventory&&kg_pin_source_selected_locked(r,source)?1u:0u;
+    if(page->metadata_leases==registry){kg_unlock(r);return true;}
     if(!d->rebind_stage){
         if(q->in_flight)kg_fail("Old rebind with claimed task",q->in_flight);
         d->rebind_stage=1;d->rebind_index=q->head;d->rebind_normal_tail=q->tail;d->rebind_normal_remaining=q->queued;
         d->rebind_node=q->overflow_head;d->rebind_tail=q->overflow_tail;
         d->rebind_revision=q->last_serial;
     }
-    if(d->rebind_stage==1&&!d->rebind_index){if(d->rebind_normal_remaining)kg_fail("Old rebind prefix incomplete",0);d->rebind_stage=2;}
-    if(d->rebind_stage==2&&!d->rebind_node)d->rebind_stage=3;
-    if(d->rebind_stage==3){kg_unlock(r);return true;}
-    uint64_t stage=d->rebind_stage,index=d->rebind_index,node=d->rebind_node;
-    MarkTask *task=kgd_old_task(q,stage,index,node);MarkTask captured=*task;
-    if(stage==1)d->rebind_index=kgd_old_prefix_next(&captured,index,d->rebind_normal_tail,&d->rebind_normal_remaining);
-    else d->rebind_node=node==d->rebind_tail?0:captured.next;
-    if(captured.state>1)kg_fail("Old rebind claimed during freeze",captured.state);
-    MetadataLeaseRequest old={.token=captured.metadata_lease};
-    if(!captured.state)kg_fail("Old linked frontier free task",index);
-    kgd_check("Old queued token resolve",gc_metadata_step_locked(kg_leases(r),&old,GC_ML_RESOLVE),GC_ML_OK);
-    if(old.incarnation!=captured.incarnation)kg_fail("Old queued incarnation",captured.incarnation);
-    if(old.page!=(uintptr_t)gc_native_allocation_page(&source->native)){kg_unlock(r);return false;}
+    uint64_t stage=0,index=0,node=0;
+    MarkTask *task=NULL,captured={0};
+    MetadataLeaseRequest old={0};
+    /* Skip unrelated entries in one bounded lock interval. Release the
+     * lock before following a matching reference as before. */
+    for(unsigned examined=0;examined<64;examined++){
+        if(d->rebind_stage==1&&!d->rebind_index){if(d->rebind_normal_remaining)kg_fail("Old rebind prefix incomplete",0);d->rebind_stage=2;}
+        if(d->rebind_stage==2&&!d->rebind_node)d->rebind_stage=3;
+        if(d->rebind_stage==3){kg_unlock(r);return true;}
+        stage=d->rebind_stage;index=d->rebind_index;node=d->rebind_node;
+        task=kgd_old_task(q,stage,index,node);captured=*task;
+        if(stage==1)d->rebind_index=kgd_old_prefix_next(&captured,index,d->rebind_normal_tail,&d->rebind_normal_remaining);
+        else d->rebind_node=node==d->rebind_tail?0:captured.next;
+        if(captured.state>1)kg_fail("Old rebind claimed during freeze",captured.state);
+        old=(MetadataLeaseRequest){.token=captured.metadata_lease};
+        if(!captured.state)kg_fail("Old linked frontier free task",index);
+        kgd_check("Old queued token resolve",gc_metadata_step_locked(kg_leases(r),&old,GC_ML_RESOLVE),GC_ML_OK);
+        if(old.incarnation!=captured.incarnation)kg_fail("Old queued incarnation",captured.incarnation);
+        if(old.page==(uintptr_t)page)break;
+    }
+    if(old.page!=(uintptr_t)page){kg_unlock(r);return false;}
     kg_unlock(r);
     PendingMark p={.context=(uintptr_t)&d->actor,.current={.reference=captured.reference}};
     kgd_check("Old queued canonical receiver",kgd_enter(d,&p),GC_RAC_READY);

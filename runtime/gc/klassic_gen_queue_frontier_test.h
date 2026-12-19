@@ -11,7 +11,7 @@ static bool queue_commit_fault(void *address,size_t bytes){
     if(queue_fail_commit){queue_fail_commit--;return false;}return queue_real_lease_ops.commit(address,bytes);
 }
 static void partial_and_late(bool full,bool moving){
-    kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,0);kg_init();
+    kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,KG_LOG_JSON);kg_init();
     KgRuntime *r=&kg_runtime;RootCell *prefix=kg_root_new(),*graph=kg_root_new(),*child=kg_root_new(),*observed=kg_root_new();
     kg_alloc_into(8,1,prefix);kg_store_i64(prefix,0,1717);
     kg_alloc_into(40*8,2,graph);

@@ -2,9 +2,9 @@
 //!
 //! Record writes and heals conservatively. Entries may outlive a field
 //! value, so consumers recheck the slot and the holder page's incarnation.
-//! A page whose row is saturated is never selected for a sparse move
-//! (`reloc_set.rs`), so every relocation scans only the rows of its own
-//! pages: the cursor runs over `index * ENTRIES + entry` of the open set.
+//! A sparse move normally scans only the rows of the selected pages:
+//! the cursor runs over `index * ENTRIES + entry` of the open set. When
+//! a selected row is saturated, the phase walks its existing Old holders.
 //! Full collection clears the retired half's rows, and sparse retirement
 //! clears each source row and advances its holder incarnation.
 use super::{
@@ -22,6 +22,8 @@ const ENTRIES_SHIFT: u8 = 7;
 const _: () = assert!(ENTRIES == 1 << ENTRIES_SHIFT);
 const ENTRY_BASE: i32 = 8;
 const PROBES: i32 = 8;
+/// This state cannot match the 32-bit incarnation packed into a slot.
+const UNINDEXABLE_HOLDER: u64 = 1 << 32;
 pub(super) const INDEXED: usize = offset_of!(Runtime, old_sparse_indexed_cycles);
 pub(super) const SLOTS: usize = offset_of!(Runtime, old_sparse_indexed_slots);
 /// Non-zero while the open set's rows are being scanned.
@@ -29,20 +31,22 @@ const ROW: usize = offset_of!(Runtime, old_inbound_row);
 const CURSOR: usize = offset_of!(Runtime, old_inbound_cursor);
 const END: usize = offset_of!(Runtime, old_inbound_end);
 const SLOT: usize = offset_of!(Runtime, old_inbound_slot);
+/// Nonzero when existing Old holders must be walked, even after the walk ends.
+pub(super) const WALK: usize = offset_of!(Runtime, old_inbound_walk);
 pub(super) const INFLIGHT: usize = offset_of!(Runtime, old_helper_inflight);
 
-/// Map an Old heap offset to its inbound row address.
+/// Map a heap offset to its inbound row address, skipping the guard page.
 pub(super) fn row_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    page_address(a, g, reg, ROW_SHIFT, g.layout.old_inbound_rows);
+    page_address(a, reg, ROW_SHIFT, g.layout.old_inbound_rows);
 }
 
 fn epoch_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R) {
-    page_address(a, g, reg, 3, g.layout.old_inbound_epochs);
+    page_address(a, reg, 3, g.layout.old_inbound_epochs);
 }
 
-fn page_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, reg: R, shift: u8, base: u64) {
-    a.sub_reg_imm32(reg, g.young_end as i32);
+fn page_address<E: PortableAsm>(a: &mut E, reg: R, shift: u8, base: u64) {
     a.shr_reg_imm8(reg, HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(reg, 1);
     a.shl_reg_imm8(reg, shift);
     a.add_reg_reg(reg, R::V3);
     a.add_reg_imm32(reg, base as i32);
@@ -61,7 +65,8 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         let done = a.create_text_label();
         let restore = a.create_text_label();
         let probe = a.create_text_label();
-        a.cmp_reg_imm32(R::V1, g.young_end as i32);
+        let saturate = a.create_text_label();
+        a.cmp_reg_imm32(R::V1, super::fields::YOUNG_LOW);
         a.jcc_label(C::Below, done);
         a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
         a.jcc_label(C::AboveOrEqual, done);
@@ -69,6 +74,9 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         for reg in saved {
             a.push_reg(reg);
         }
+        super::scan::page_generation(a, g, R::V1, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, restore);
         a.mov_reg_reg(R::V6, R::V2);
         a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
         a.sub_reg_reg(R::V6, R::V0);
@@ -90,6 +98,9 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.mov_reg_reg(R::V7, R::V6);
         epoch_address(a, g, R::V7);
         a.atomic_load_acquire(R::V0, R::V7);
+        a.mov_imm64(R::V8, UNINDEXABLE_HOLDER);
+        a.cmp_reg_reg(R::V0, R::V8);
+        a.jcc_label(C::Equal, saturate);
         a.mov_reg_reg(R::V8, R::V6);
         a.shr_reg_imm8(R::V8, 3);
         a.mov_reg_reg(R::V7, R::V6);
@@ -122,6 +133,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.sub_reg_imm8(R::V10, 1);
         a.test_reg_reg(R::V10, R::V10);
         a.jcc_label(C::NotEqual, probe);
+        a.bind_text_label(saturate);
         if verify {
             a.jmp_label(l.fail);
         } else {
@@ -137,15 +149,28 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// In the opening rendezvous: scan the frozen rows of every set entry
-/// (none is saturated, `reloc_set::open`).
-pub(super) fn open<E: PortableAsm>(a: &mut E) {
+/// In the opening rendezvous, choose how to find existing inbound edges.
+pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let walk = a.create_text_label();
+    let done = a.create_text_label();
+    reloc_set::each_set_page(a, |a| {
+        a.mov_reg_reg(R::V7, R::V8);
+        row_address(a, g, R::V7);
+        a.atomic_load_acquire(R::V0, R::V7);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, walk);
+    });
     store_rt_imm(a, ROW, 1);
     store_rt_imm(a, CURSOR, 0);
     a.load_ptr_disp32(R::V0, R::V3, d(reloc_set::SET_COUNT));
     a.shl_reg_imm8(R::V0, ENTRIES_SHIFT);
     a.store_ptr_disp32(R::V3, d(END), R::V0);
     bump(a, INDEXED, R::V0);
+    a.jmp_label(done);
+    a.bind_text_label(walk);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+    a.store_ptr_disp32(R::V3, d(WALK), R::V0);
+    a.bind_text_label(done);
 }
 
 /// With mutators stopped, invalidate every recorded slot in the retired
@@ -155,15 +180,26 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_reg_reg(R::V1, R::V8);
     epoch_address(a, g, R::V1);
     a.load_ptr_disp32(R::V2, R::V1, 0);
+    let publish = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_imm64(R::V0, UNINDEXABLE_HOLDER);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::Equal, done);
     a.add_reg_imm32(R::V2, 1);
-    // A 32-bit wrap saturates every row first (`epoch_wrap.rs`).
-    super::epoch_wrap::inbound_incarnation(a, g);
+    a.cmp_reg_reg(R::V2, R::V0);
+    a.jcc_label(C::NotEqual, publish);
+    // Invalidate old entries permanently for this holder. New edges from
+    // the page saturate only the rows of their actual referents.
+    bump(a, super::epoch_wrap::WRAPS, R::V0);
+    a.bind_text_label(publish);
     a.atomic_store_release(R::V1, R::V2);
+    a.bind_text_label(done);
 }
 
 /// The rows of the closed set are retired.
 pub(super) fn close<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, ROW, 0);
+    store_rt_imm(a, WALK, 0);
 }
 
 /// Process the frozen row in quanta. A page incarnation mismatch can
@@ -224,7 +260,7 @@ fn load_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.jcc_label(C::AboveOrEqual, next);
     let holder = a.create_text_label();
     // The selected pages' live holders are scanned at their destinations.
-    sparse_old::source_offset(a, g, holder);
+    reloc_set::member(a, g, R::V1, R::V7, holder);
     a.jmp_label(next);
     a.bind_text_label(holder);
     a.mov_reg_reg(R::V7, R::V1);
@@ -264,7 +300,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.sub_reg_imm8(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(END), R::V0);
     load_entry(a, g, next);
-    sparse_old::source_offset(a, g, next);
+    reloc_set::member(a, g, R::V1, R::V7, next);
     a.push_reg(R::V2);
     a.push_reg(R::V0);
     lea_rt(a, R::V2, INFLIGHT);
@@ -272,7 +308,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.atomic_store_release(R::V2, R::V7);
     a.call_label(w.unlock);
 
-    sparse_old::require_source(a, dead);
+    sparse_old::require_source(a, g, dead);
     fields::forward_field(a, w.old_help_forward);
     a.jmp_label(heal);
     a.bind_text_label(dead);
@@ -350,9 +386,9 @@ pub(super) fn repair<E: PortableAsm>(
 ) {
     let dead = a.create_text_label();
     let heal = a.create_text_label();
-    sparse_old::source_offset(a, &l.geo, next);
+    reloc_set::member(a, &l.geo, R::V1, R::V7, next);
     a.store_ptr_disp32(R::V3, d(SLOT), R::V2);
-    sparse_old::require_source(a, dead);
+    sparse_old::require_source(a, &l.geo, dead);
     fields::forward_field(a, fwd);
     a.jmp_label(heal);
     a.bind_text_label(dead);

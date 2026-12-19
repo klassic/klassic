@@ -23,6 +23,7 @@ const BALLAST: u32 = 5;
 const FIRST_SOURCE: u32 = 6;
 const FIRST_FILLER: u32 = 10;
 const LATE: u32 = 14;
+const SEPARATOR: u32 = 15;
 
 fn collect(h: &mut H) {
     emit_collection(h.g, &h.l);
@@ -33,14 +34,19 @@ fn collect(h: &mut H) {
 /// Three sparse Old pages as in `reloc_set.rs`, then a live ballast fills
 /// Old to `SLACK` bytes below its capacity. The flip that opens the set
 /// still fits its promotion reservation, and the three copies end past the
-/// capacity, inside the reserve. A later large allocation that needs bump
-/// room finds Old past its capacity and forces one full collection.
-fn probe(g: &mut NativeCodeGenerator, _: u64) {
+/// capacity, inside the reserve. A later large allocation needs to trace
+/// and reclaim the dropped ballast before it can fit.
+fn probe(g: &mut NativeCodeGenerator, mode: u64) {
     let geometry = HeapGeometry::default();
+    let separated = matches!(mode, 2 | 3);
     let mut h = H::begin(g);
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
     h.root(HOLDER);
     for i in 0..SOURCES {
+        if i == 1 && separated {
+            h.alloc(1, PAGE - HEADER, SEPARATOR);
+            h.root(SEPARATOR);
+        }
         h.alloc(2, SOURCE_BYTES, FIRST_SOURCE + i);
         h.set_scalar(Src::Raw(FIRST_SOURCE + i), 1, SCALAR + 2 * u64::from(i));
         h.root(FIRST_SOURCE + i);
@@ -52,11 +58,14 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
     for i in 0..SOURCES {
         h.store(Src::Root(HOLDER), i, Src::Root(FIRST_SOURCE + i), true);
     }
-    for _ in 0..2 * SOURCES {
+    if separated {
+        h.store(Src::Root(HOLDER), SOURCES, Src::Root(SEPARATOR), true);
+    }
+    for _ in 0..2 * SOURCES + u32::from(separated) {
         h.pop_root();
     }
     // Holder (two pages) and three source pages precede the ballast.
-    let used = (2 + u64::from(SOURCES)) * PAGE;
+    let used = (2 + u64::from(SOURCES) + u64::from(separated)) * PAGE;
     h.alloc(1, geometry.old_capacity() - used - HEADER - SLACK, BALLAST);
     h.root(BALLAST);
     h.report("ballast", |h| h.value(Src::Root(BALLAST)));
@@ -65,6 +74,30 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
     h.report_counter("phases_before", Counter::ReservePhases);
+    if mode == 5 {
+        h.alloc(2, 2 * SLACK, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        h.g.call_label(h.l.close_tlab);
+        collect(&mut h);
+        h.report_counter("old_only", Counter::OldOnlyCollections);
+        h.report_counter("window_averted", Counter::OldWindowAverted);
+        h.report_counter("full_after_promotion", Counter::FullCollections);
+        h.report("young_value", |h| h.load(Src::Root(LATE), 1));
+        return;
+    }
+    if (1..=3).contains(&mode) {
+        let payload = if mode == 3 { 2 * PAGE - HEADER } else { PAGE };
+        h.alloc(1, payload, LATE);
+        h.root(LATE);
+        h.report("cleared_payload", |h| h.load(Src::Root(LATE), 0));
+        h.set_scalar(Src::Root(LATE), 0, SCALAR);
+        h.report("late_payload", |h| h.load(Src::Root(LATE), 0));
+        h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+        h.report_counter("free_extents", Counter::OldSparseFree);
+        h.report_counter("full_after_large", Counter::FullCollections);
+        return;
+    }
     // The next flip opens the set together with a Young relocation.
     emit_collection(h.g, &h.l);
     h.report_counter("limit_open", Counter::SparseLimit);
@@ -81,10 +114,25 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
     }
-    // Two pages of RawBytes fit no single cleared page: the bump frontier
-    // is past the capacity, so the allocation forces a full collection.
+    if mode == 4 {
+        // Old already extends into the reserve. The next Young flip
+        // needs the evacuated run to meet its promotion bound.
+        h.alloc(2, 16, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        for _ in 0..5 {
+            collect(&mut h);
+        }
+        h.report_counter("window_averted", Counter::OldWindowAverted);
+        h.report_counter("window_promoted", Counter::OldWindowPromoted);
+        h.report_counter("full_after_promotion", Counter::FullCollections);
+        h.report("promoted_value", |h| h.load(Src::Root(LATE), 1));
+        return;
+    }
+    // Four pages exceed even the merged extent. The pressure trace can
+    // reclaim the ballast without moving the live Old objects again.
     h.pop_root();
-    h.alloc(1, 2 * PAGE, LATE);
+    h.alloc(1, 4 * PAGE, LATE);
     h.root(LATE);
     h.settle();
     h.report_counter("full_after_large", Counter::FullCollections);
@@ -93,6 +141,87 @@ fn probe(g: &mut NativeCodeGenerator, _: u64) {
             h.load_barriered(Src::Root(HOLDER), i);
             h.g.load_ptr_disp32(R::V0, R::V0, 8);
         });
+    }
+}
+
+#[test]
+fn old_allocation_can_reuse_a_sparse_relocation_run_without_a_full_flip() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 1, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("full_after_large"), 0, "{text}");
+        assert_eq!(output.get("cleared_payload"), 0, "{text}");
+        assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
+fn old_allocation_skips_a_sparse_run_that_is_too_small() {
+    for discard in [false, true] {
+        // A split leaves both runs in the pool. Consuming the exact fit
+        // removes only the later run.
+        for (mode, remaining) in [(2, 2), (3, 1)] {
+            let output = super::observe(super::run_configured(probe, mode, false, true, discard));
+            let text = output.text();
+            assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+            assert_eq!(output.get("full_after_large"), 0, "{text}");
+            assert_eq!(output.get("free_extents"), remaining, "{text}");
+            assert_eq!(output.get("cleared_payload"), 0, "{text}");
+            assert_eq!(output.get("late_payload"), SCALAR as i64, "{text}");
+        }
+    }
+}
+
+#[test]
+fn young_promotion_reserves_a_run_evacuated_by_old_relocation() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 4, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("moved_max"), i64::from(SOURCES), "{text}");
+        assert_eq!(output.get("full_after_promotion"), 0, "{text}");
+        assert!(output.get("window_averted") > 0, "{text}");
+        assert!(output.get("window_promoted") > 0, "{text}");
+        assert_eq!(output.get("promoted_value"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
+fn young_promotion_exhaustion_can_evacuate_old_first() {
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 5, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("old_only"), 1, "{text}");
+        assert_eq!(output.get("window_averted"), 1, "{text}");
+        assert_eq!(output.get("full_after_promotion"), 0, "{text}");
+        assert_eq!(output.get("young_value"), SCALAR as i64, "{text}");
+    }
+}
+
+#[test]
+fn young_promotion_exhaustion_can_trace_and_reclaim_old_first() {
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let mut h = H::begin(g);
+        let geometry = HeapGeometry::default();
+        h.alloc(1, geometry.old_capacity() - HEADER - SLACK, BALLAST);
+        h.alloc(2, 2 * SLACK, LATE);
+        h.set_scalar(Src::Raw(LATE), 1, SCALAR);
+        h.root(LATE);
+        h.g.call_label(h.l.close_tlab);
+        h.report_counter("marks_before", Counter::MarkCycles);
+        collect(&mut h);
+        h.report_counter("marks_after", Counter::MarkCycles);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("value", |h| h.load(Src::Root(LATE), 1));
+    }
+
+    for discard in [false, true] {
+        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+        let text = output.text();
+        assert_eq!(output.get("marks_before"), 0, "{text}");
+        assert_eq!(output.get("marks_after"), 1, "{text}");
+        assert_eq!(output.get("full"), 0, "{text}");
+        assert_eq!(output.get("value"), SCALAR as i64, "{text}");
     }
 }
 
@@ -115,7 +244,7 @@ fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
         assert!(used <= g.reserve_bytes() as i64, "{text}");
         assert_eq!(output.get("full_after_move"), 0, "{text}");
         assert_eq!(output.get("unmarked"), 0, "{text}");
-        assert_eq!(output.get("full_after_large"), 1, "{text}");
+        assert_eq!(output.get("full_after_large"), 0, "{text}");
         for i in 0..SOURCES {
             let expected = SCALAR as i64 + 2 * i64::from(i);
             assert_eq!(output.get(&format!("value{i}")), expected, "{text}");

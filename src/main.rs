@@ -144,6 +144,14 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     } else {
         GenerationalBackendConfig::default()
     };
+    if !direct_generational_build
+        && (command.config.gc_live_limit != 0
+            || command.config.gc_young_rate_limit != 0
+            || command.config.gc_allocation_rate_limit != 0)
+    {
+        eprintln!("error: GC assumptions require a direct --gc=generational build");
+        return Err(1);
+    }
     let direct_hard_max = direct_heap_options.hard_max;
     let discards_retired_pages = direct_generational_build
         && direct_target == Some(NativeTarget::LinuxX86_64)
@@ -278,13 +286,6 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     );
                     return Err(1);
                 }
-                if command.config.gc_poison {
-                    eprintln!(
-                        "error: --gc-poison is not accepted with --gc=generational\n  \
-                         note: it colors legacy absolute pointers; generational references are offsets"
-                    );
-                    return Err(1);
-                }
             }
             if command.config.c_backend {
                 return build_with_c_backend(&input, &text, &output);
@@ -326,6 +327,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 gc_epoch_stress: command.config.gc_epoch_stress,
                 gc_hard_max: direct_hard_max,
                 gc_soft_max: direct_heap_options.soft_max,
+                gc_live_limit: command.config.gc_live_limit,
+                gc_young_rate_limit: command.config.gc_young_rate_limit,
+                gc_allocation_rate_limit: command.config.gc_allocation_rate_limit,
                 gc_min_heap: direct_heap_options.min_heap,
                 gc_uncommit_delay_ns: direct_heap_options.uncommit_delay_ns,
                 gc_large_pages: command.config.gc_large_pages,
@@ -347,6 +351,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && !command.config.gc_pre_touch
                     && !command.config.gc_epoch_stress
                     && direct_heap_options == GenerationalBackendConfig::default()
+                    && command.config.gc_live_limit == 0
+                    && command.config.gc_young_rate_limit == 0
+                    && command.config.gc_allocation_rate_limit == 0
                     && target.backend() == NativeBackend::DirectAarch64,
             };
             let user_modules = user_modules_for(&input, &text)?;

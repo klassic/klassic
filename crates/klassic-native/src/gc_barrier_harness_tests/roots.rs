@@ -5,8 +5,9 @@
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_full_collection, emit_is_old, emit_object_identity,
-    emit_old_pressure, emit_scan_budget, emit_unpublished_promotion_probe,
+    Counter, counter_offset, emit_collection, emit_full_collection, emit_is_old,
+    emit_object_identity, emit_old_pressure, emit_promotion_headroom, emit_scan_budget,
+    emit_unpublished_promotion_probe,
 };
 use crate::portable_asm::PortableAsm;
 use crate::{NativeCodeGenerator, Reg};
@@ -18,6 +19,507 @@ const A_RAW: u32 = 3;
 const B_RAW: u32 = 4;
 const C_RAW: u32 = 5;
 const MAGIC_A: u64 = 0x1a1a;
+
+#[test]
+fn full_assumption_counts_young_and_old_survivors_once() {
+    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+
+    const OLD: u64 = 2 * HEAP_PAGE_BYTES;
+    const YOUNG: u64 = 4096;
+    const HEADER: u64 = size_of::<ObjectHeader>() as u64;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        g.gc_gen.as_mut().unwrap().labels.geo =
+            crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
+                gc_live_limit: OLD + HEADER + YOUNG / 2,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut h = H::begin(g);
+        h.alloc(1, OLD, A);
+        h.root(A);
+        h.alloc(1, YOUNG, B);
+        h.root(B);
+        h.value(Src::Root(B));
+        h.keep(C);
+        h.root(C);
+        h.alloc(1, YOUNG, A_RAW);
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("first_bytes", Counter::FullSurvivorBytes);
+        h.report_counter("first_violation", Counter::AssumptionLastFullLive);
+        h.pop_root();
+        h.pop_root();
+        emit_full_collection(h.g, &h.l);
+        h.settle();
+        h.report_counter("second_bytes", Counter::FullSurvivorBytes);
+        h.report_counter("violations", Counter::AssumptionViolations);
+    }
+    for worker in [false, true] {
+        let output = run(probe, 0, worker);
+        let combined = (OLD + YOUNG + 2 * HEADER) as i64;
+        assert_eq!(output.get("first_bytes"), combined, "{}", output.text());
+        assert_eq!(output.get("first_violation"), combined);
+        assert_eq!(output.get("second_bytes"), (OLD + HEADER) as i64);
+        assert_eq!(output.get("violations"), 1);
+    }
+}
+
+#[test]
+fn a_strong_handle_keeps_its_referent_across_relocation() {
+    const HANDLE: u32 = 5;
+    const REUSED: u32 = 6;
+    const CURRENT: u32 = 7;
+
+    fn get(h: &mut H<'_>, handle: u32) {
+        h.value(Src::Raw(B));
+        use crate::portable_asm::Reg as R;
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(handle));
+        h.g.call_label(h.g.gc_gen.as_ref().unwrap().labels.strong_load_into);
+    }
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let labels = &g.gc_gen.as_ref().unwrap().labels;
+        let (new, release) = (labels.strong_new, labels.strong_release);
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Raw(A));
+        h.g.call_label(new);
+        h.keep(HANDLE);
+        h.pop_root();
+
+        h.young_mark_start();
+        h.drain_young();
+        h.report_counter("marked", Counter::YoungMarked);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.value(Src::Null);
+        h.keep(B);
+        h.root(B);
+        h.report("loaded", |h| get(h, HANDLE));
+        h.report("relocated", |h| h.value(Src::Root(B)));
+        h.report("original", |h| h.value(Src::Raw(A_RAW)));
+        h.report("payload", |h| h.load(Src::Root(B), 1));
+        h.report("released", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(release);
+        });
+        h.value(Src::Raw(B));
+        h.g.call_label(new);
+        h.keep(REUSED);
+        h.value(Src::Null);
+        h.set_root(B);
+        h.report("stale", |h| get(h, HANDLE));
+        h.report("reused", |h| get(h, REUSED));
+        h.value(Src::Root(B));
+        h.keep(CURRENT);
+        h.value(Src::Null);
+        h.set_root(B);
+        h.young_mark_start();
+        h.report("released_during_mark", |h| {
+            h.value(Src::Raw(REUSED));
+            h.g.call_label(release);
+        });
+        h.drain_young();
+        h.report("retained_by_satb", |h| h.marked(Src::Raw(CURRENT)));
+    }
+
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("marked"), 1);
+    assert_eq!(output.get("loaded"), 1);
+    assert_ne!(output.get("relocated"), output.get("original"));
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+    assert_eq!(output.get("released"), 1);
+    assert_eq!(output.get("stale"), 0);
+    assert_eq!(output.get("reused"), 1);
+    assert_eq!(output.get("released_during_mark"), 1);
+    assert_eq!(output.get("retained_by_satb"), 1);
+}
+
+#[test]
+fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    const HANDLE: u32 = 5;
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let threads = runtime.threads.unwrap();
+        let (new, load, release) = (
+            runtime.labels.strong_new,
+            runtime.labels.strong_load_into,
+            runtime.labels.strong_release,
+        );
+        let mut h = H::begin(g);
+        rooted_record(&mut h, A, A_RAW, MAGIC_A);
+        h.value(Src::Raw(A));
+        h.g.call_label(new);
+        h.keep(HANDLE);
+        h.pop_root();
+
+        let stage = h.g.asm.data_label_with_i64s(&[0]);
+        let captures = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.extend([stage.0, captures.0]);
+        let child = h.g.create_text_label();
+        let parent_wait = h.g.create_text_label();
+        let child_wait = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.asm.lea_text_addr(Reg::Rdi, child);
+        h.g.mov_imm64(R::V6, 2048);
+        h.g.mov_data_addr(R::V2, captures);
+        h.g.call_label(threads.spawn);
+        h.g.bind_text_label(parent_wait);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, parent_wait);
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 2);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.call_label(threads.join);
+        h.report("child_stage", |h| {
+            h.g.mov_data_addr(R::V1, stage);
+            h.g.atomic_load_acquire(R::V0, R::V1);
+        });
+        h.report("stale_release", |h| {
+            h.value(Src::Raw(HANDLE));
+            h.g.call_label(release);
+        });
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.mov_reg_reg(R::V4, R::V5);
+        h.g.sub_reg_imm32(R::V4, 2048);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(child_wait);
+        h.g.emit_mutator_poll();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 2);
+        h.g.jcc_label(Cc::NotEqual, child_wait);
+
+        h.value(Src::Null);
+        h.keep(B);
+        h.root(B);
+        h.value(Src::Raw(B));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Raw(HANDLE));
+        h.g.call_label(load);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(A_RAW));
+        h.g.mov_reg_reg(R::V1, R::V0);
+        h.value(Src::Root(B));
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.load(Src::Root(B), 1);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(HANDLE));
+        h.g.call_label(release);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 3);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.jmp_label(threads.exit);
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("child_stage"), 3);
+    assert_eq!(output.get("stale_release"), 0);
+}
+
+#[test]
+fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        const STACK_BYTES: i32 = 1 << 20;
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let (attach, detach) = runtime.threads.unwrap().foreign.unwrap();
+        let hooks = runtime.labels.mutators.unwrap();
+        let mut h = H::begin(g);
+        let stage = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.insert(stage.0);
+        let child = h.g.create_text_label();
+        let wait_ready = h.g.create_text_label();
+        let wait_exit = h.g.create_text_label();
+        let wait_collection = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.mov_imm64(R::V6, STACK_BYTES as u64);
+        h.g.mov_imm64(R::V7, 0);
+        h.g.mov_imm64(R::V2, 3);
+        h.g.mov_imm64(R::V10, 0x22);
+        h.g.mov_imm64(R::V8, u64::MAX);
+        h.g.mov_imm64(R::V9, 0);
+        h.g.mov_imm64(R::V0, 9); // mmap
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Less, failed);
+        h.g.asm.mov_reg_reg(Reg::R12, Reg::Rax);
+        h.g.mov_reg_reg(R::V6, R::V0);
+        h.g.add_reg_imm32(R::V6, STACK_BYTES);
+        h.g.asm.mov_reg_reg(Reg::R8, Reg::R12);
+        h.g.mov_imm64(R::V7, 0x000d_0f00); // clone with its own FS base
+        h.g.mov_imm64(R::V2, 0);
+        h.g.mov_imm64(R::V10, 0);
+        h.g.mov_imm64(R::V0, 56);
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, child);
+        h.g.jcc_label(Cc::Less, failed);
+
+        h.g.bind_text_label(wait_ready);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, wait_ready);
+        h.g.call_label(hooks.enter_gate);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
+        h.settle();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 2);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(wait_exit);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 3);
+        h.g.jcc_label(Cc::NotEqual, wait_exit);
+        h.report_counter("collections", Counter::Collections);
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
+        h.g.call_label(attach);
+        h.g.cmp_reg_imm8(R::V0, 1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_imm64(R::V7, 16);
+        h.g.mov_imm64(R::V6, 1);
+        h.g.call_label(h.l.alloc);
+        h.g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.store_ptr_disp32(R::V0, 0, R::V1);
+        h.g.push_reg(R::V0);
+        h.g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
+        h.g.call_label(h.l.root_adopt);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(wait_collection);
+        h.g.emit_mutator_poll();
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.cmp_reg_imm8(R::V0, 2);
+        h.g.jcc_label(Cc::NotEqual, wait_collection);
+        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.call_label(h.l.root_load);
+        h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.call_label(detach);
+        h.g.mov_imm64(R::V7, 0x1003); // ARCH_GET_FS
+        h.g.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+        h.g.mov_imm64(R::V0, 158);
+        h.g.asm.syscall();
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R12);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.g.mov_data_addr(R::V1, stage);
+        h.g.mov_imm64(R::V0, 3);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.mov_imm64(R::V7, 0);
+        h.g.mov_imm64(R::V0, 60); // exit just this thread
+        h.g.asm.syscall();
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("collections"), 1);
+}
+
+#[test]
+fn a_pinned_semispace_waits_before_stopping_mutators() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, old: u64) {
+        let runtime = g.gc_gen.as_ref().unwrap();
+        let threads = runtime.threads.unwrap();
+        let hooks = runtime.labels.mutators.unwrap();
+        let (begin, end) = (runtime.labels.pin_begin, runtime.labels.pin_end);
+        let mut h = H::begin(g);
+        let (bytes, waits) = if old != 0 {
+            (crate::gc_abi::HEAP_PAGE_BYTES * 2, Counter::OldPinWaits)
+        } else {
+            (16, Counter::YoungPinWaits)
+        };
+        h.alloc(1, bytes, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_A);
+        h.root(A);
+
+        let ready = h.g.asm.data_label_with_i64s(&[0]);
+        let captures = h.g.asm.data_label_with_i64s(&[0]);
+        h.g.thread_shared_data.extend([ready.0, captures.0]);
+        let child = h.g.create_text_label();
+        let parent_wait = h.g.create_text_label();
+        let child_wait = h.g.create_text_label();
+        let failed = h.g.create_text_label();
+        let done = h.g.create_text_label();
+
+        h.g.asm.lea_text_addr(Reg::Rdi, child);
+        h.g.mov_imm64(R::V6, 2048);
+        h.g.mov_data_addr(R::V2, captures);
+        h.g.call_label(threads.spawn);
+        h.g.bind_text_label(parent_wait);
+        h.g.mov_data_addr(R::V1, ready);
+        h.g.atomic_load_acquire(R::V0, R::V1);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, parent_wait);
+        h.g.call_label(hooks.enter_gate);
+        if old != 0 {
+            emit_full_collection(h.g, &h.l);
+        } else {
+            emit_collection(h.g, &h.l);
+        }
+        h.g.call_label(hooks.leave_gate);
+        h.g.call_label(threads.join);
+        h.settle();
+        h.report_counter("pin_waits", waits);
+        h.report_counter("collections", Counter::Collections);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+        h.g.jmp_label(done);
+
+        h.g.bind_text_label(child);
+        h.g.mov_reg_reg(R::V4, R::V5);
+        h.g.sub_reg_imm32(R::V4, 2048);
+        h.value(Src::Raw(A));
+        h.g.call_label(begin);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, failed);
+        h.keep(B);
+        h.g.mov_data_addr(R::V1, ready);
+        h.g.mov_imm64(R::V0, 1);
+        h.g.atomic_store_release(R::V1, R::V0);
+        h.g.bind_text_label(child_wait);
+        h.g.emit_mutator_poll();
+        h.counter(waits);
+        h.g.test_reg_reg(R::V0, R::V0);
+        h.g.jcc_label(Cc::Equal, child_wait);
+        h.g.call_label(hooks.enter_gate);
+        if old != 0 {
+            emit_collection(h.g, &h.l);
+        }
+        h.g.call_label(hooks.leave_gate);
+        h.value(Src::Raw(B));
+        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.mov_imm64(R::V1, MAGIC_A);
+        h.g.cmp_reg_reg(R::V0, R::V1);
+        h.g.jcc_label(Cc::NotEqual, failed);
+        h.value(Src::Raw(B));
+        h.g.call_label(end);
+        h.g.jmp_label(threads.exit);
+        h.g.bind_text_label(failed);
+        h.g.plat_exit(1);
+        h.g.bind_text_label(done);
+    }
+    for old in [0, 1] {
+        let output = super::run_with_mutators_arg(probe, old);
+        assert!(output.get("pin_waits") > 0);
+        assert_eq!(output.get("collections"), 1 + old as i64);
+        assert_eq!(output.get("full"), old as i64);
+        assert_eq!(output.get("payload"), MAGIC_A as i64);
+    }
+}
+
+#[test]
+fn native_wait_completion_can_close_relocation_without_allocating() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let finish = g.gc_gen.as_ref().unwrap().labels.finish_ready;
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_A);
+        h.root(A);
+        emit_collection(h.g, &h.l);
+        let scanned = h.g.create_text_label();
+        h.repeat(100_000, |h| {
+            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::WorkerDone));
+            h.g.test_reg_reg(R::V0, R::V0);
+            h.g.jcc_label(Cc::NotEqual, scanned);
+            h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
+            h.g.asm.syscall();
+        });
+        h.g.bind_text_label(scanned);
+        h.g.call_label(finish);
+        h.report_counter("phase_open", Counter::PhaseOpen);
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+    let output = run(probe, 0, true);
+    assert_eq!(output.get("phase_open"), 0);
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+}
+
+#[test]
+fn worker_finishes_relocation_while_the_mutator_is_blocked() {
+    use crate::portable_asm::{Condition as Cc, Reg as R};
+
+    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+        let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
+        let mut h = H::begin(g);
+        h.alloc(1, 16, A);
+        h.set_scalar(Src::Raw(A), 0, MAGIC_A);
+        h.root(A);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(threads.block);
+        let closed = h.g.create_text_label();
+        h.repeat(100_000, |h| {
+            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+            h.g.test_reg_reg(R::V0, R::V0);
+            h.g.jcc_label(Cc::Equal, closed);
+            h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
+            h.g.asm.syscall();
+        });
+        h.g.bind_text_label(closed);
+        h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+        h.g.push_reg(R::V0);
+        h.g.call_label(threads.unblock);
+        h.report("blocked_phase_open", |h| h.g.pop_reg(R::V0));
+        h.report("payload", |h| h.load(Src::Root(A), 0));
+    }
+    let output = super::run_with_mutators(probe);
+    assert_eq!(output.get("blocked_phase_open"), 0);
+    assert_eq!(output.get("payload"), MAGIC_A as i64);
+}
+
+#[test]
+fn promotion_headroom_excludes_retired_mutators() {
+    fn probe(g: &mut NativeCodeGenerator, live_children: u64) {
+        let mut h = H::begin(g);
+        h.report("fits", |h| emit_promotion_headroom(h.g, live_children));
+    }
+    assert_eq!(run(probe, 0, false).get("fits"), 1);
+    assert_eq!(run(probe, 8, false).get("fits"), 0);
+}
 
 #[test]
 fn relocation_resumes_inside_a_large_object() {
@@ -318,6 +820,10 @@ fn barriers_reject_interiors_and_retired_payloads() {
             h.root(0);
             h.mark_start();
             h.drain_marks();
+        } else if scenario == 3 {
+            // Valid mark and remembered colors with a reserved bit set.
+            h.g.mov_imm64(R::V0, 0x1532);
+            h.g.call_label(h.l.field_load);
         } else {
             h.alloc(2, 16, 1);
             h.root(1);
@@ -334,23 +840,38 @@ fn barriers_reject_interiors_and_retired_payloads() {
         }
     }
 
-    for scenario in 0..3 {
+    for scenario in 0..4 {
         let output = super::run_output(invalid, scenario, false, false);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+        let message = if scenario == 3 {
+            "invalid managed reference in slow field load"
+        } else {
+            "runtime invariant violated"
+        };
+        assert!(stderr.contains(message), "{stderr}");
     }
 }
 
 #[test]
-fn a_large_allocation_retries_after_the_full_relocation_closes() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn a_large_allocation_traces_old_before_falling_back_to_full_relocation() {
+    fn probe(g: &mut NativeCodeGenerator, fragmented: u64) {
         let mut h = H::begin(g);
-        h.alloc(1, 24 << 20, 0);
+        let live = if fragmented != 0 { 12 } else { 24 };
+        h.alloc(1, live << 20, 0);
         h.set_scalar(Src::Raw(0), 0, MAGIC_A);
         h.root(0);
         h.report("before", |h| h.value(Src::Root(0)));
-        h.alloc(1, 28 << 20, 1);
+        if fragmented != 0 {
+            h.alloc(1, 14 << 20, 1);
+            h.alloc(1, 14 << 20, 1);
+            h.root(1);
+            h.alloc(1, 14 << 20, 1);
+            h.alloc(1, 1 << 20, 1);
+            h.root(1);
+        } else {
+            h.alloc(1, 28 << 20, 1);
+        }
         h.alloc(1, 24 << 20, 2);
         h.report_counter("full", Counter::FullCollections);
         h.report_counter("phase_open", Counter::PhaseOpen);
@@ -358,11 +879,13 @@ fn a_large_allocation_retries_after_the_full_relocation_closes() {
         h.report("kept_payload", |h| h.load(Src::Root(0), 0));
     }
 
-    let output = run(probe, 0, false);
-    assert_eq!(output.get("full"), 1);
-    assert_eq!(output.get("phase_open"), 0);
-    assert_ne!(output.get("before"), output.get("after"));
-    assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+    for fragmented in 0..=1 {
+        let output = run(probe, fragmented, false);
+        assert_eq!(output.get("full"), fragmented as i64);
+        assert_eq!(output.get("phase_open"), 0);
+        assert_eq!(output.get("before") != output.get("after"), fragmented != 0);
+        assert_eq!(output.get("kept_payload"), MAGIC_A as i64);
+    }
 }
 
 #[test]
@@ -580,7 +1103,7 @@ fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
         let output = super::run_output(corrupt, size, false, true);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+        assert!(stderr.contains("missing reference target"), "{stderr}");
     }
 }
 

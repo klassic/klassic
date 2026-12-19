@@ -141,11 +141,13 @@ pub(super) fn young_field_offset<E: PortableAsm>(
     g: &HeapGeometry,
     value: R,
     out: R,
+    scratch: R,
     outside: E::TextLabel,
 ) {
     field_offset(a, g, value, out, outside);
-    a.cmp_reg_imm32(out, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, outside);
+    super::scan::page_generation(a, g, out, scratch);
+    a.test_reg_reg(scratch, scratch);
+    a.jcc_label(C::NotEqual, outside);
 }
 
 /// Encode a typed pointer for a heap slot. The caller owns the slot.
@@ -293,7 +295,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.jcc_label(C::Equal, done);
     a.bt_reg_imm8(R::V0, 0);
     a.jcc_label(C::Below, decode);
-    field_offset(a, g, R::V0, R::V1, l.fail);
+    field_offset(a, g, R::V0, R::V1, l.invalid_field);
     a.push_reg(R::V7);
     super::starts::require(a, g, R::V1, R::V2, R::V7, l.fail);
     a.pop_reg(R::V7);
@@ -339,14 +341,20 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.bind_text_label(settled);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, old);
+    // A stale color may still name a live Young object. Check the page's
+    // bind epoch because logical allocation slots can move across halves.
     a.shr_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.sub_reg_imm8(R::V1, 1); // guard page
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
-    a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.half as i32);
-    a.jcc_label(C::AboveOrEqual, l.fail);
+    a.shl_reg_imm8(R::V1, 3);
+    a.add_reg_reg(R::V1, R::V3);
+    a.add_reg_imm32(R::V1, g.layout.young_page_epochs as i32);
+    a.atomic_load_acquire(R::V1, R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::NotEqual, l.fail);
     a.jmp_label(recolor);
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
@@ -542,15 +550,19 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
+    a.cmp_reg_imm32(R::V0, YOUNG_LOW);
     a.jcc_label(C::Below, done);
     a.mov_imm64(R::V1, g.heap_bytes);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
+    super::scan::page_generation(a, g, R::V0, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     field_offset(a, g, R::V6, R::V0, done);
     let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V0, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, young);
     a.mov_reg_reg(R::V1, R::V0);
     a.mov_reg_reg(R::V2, R::V7);
     a.call_label(l.record_old_edge);

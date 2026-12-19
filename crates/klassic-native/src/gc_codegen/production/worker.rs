@@ -10,7 +10,8 @@
 //! worker (relocation pause, mark start, phase finish, `--gc-log` verify)
 //! and on the SATB slow path. A worker heal of a heap field is a CAS against
 //! the word it read, so a racing mutator store always wins. The worker sets
-//! `worker_done` and the mutator finishes the phase at its next allocation.
+//! `worker_done` once scanned. A mutator can finish the phase, or the
+//! worker can finish it while all registered mutators are blocked.
 //! A second worker traces mark batches, copies indexed Old targets and
 //! remembered Young referents, and clears retired Young payload outside
 //! the lock. Without a worker, allocation quanta drive relocation and
@@ -49,11 +50,16 @@ pub(crate) struct WorkerHooks<T> {
     /// (`scanner.rs`); also answers 0 on a host with fewer than four
     /// CPUs. Backends without it run two collector threads.
     pub spawn_scanner: Option<T>,
+    /// Optional fourth worker, dedicated to marking.
+    pub spawn_mark_extra: Option<T>,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,
     /// Same contract as `park`, with separate state on backends that need it.
     pub park_reclaimer: T,
+    /// Same contract as `park`, for the scanner.
+    pub park_scanner: T,
+    pub park_mark_extra: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
@@ -96,6 +102,7 @@ pub(super) struct WorkerLabels<T> {
     /// The third collector thread (`scanner.rs`): its loop, its copier
     /// and its page claims.
     pub(super) scanner_entry: T,
+    pub(super) mark_extra_entry: T,
     pub(super) scanner_forward: T,
     pub(super) page_help_scanner: T,
     /// Marking: `mark_ref` (V2 = payload offset), budgeted `mark_loop`,
@@ -106,6 +113,8 @@ pub(super) struct WorkerLabels<T> {
     pub(super) mark_loop: T,
     pub(super) mark_assist_loop: T,
     pub(super) mark_help: T,
+    pub(super) mark_scanner: T,
+    pub(super) mark_extra: T,
     pub(super) mark_start: T,
     pub(super) mark_finish: T,
     /// The Young lane's trace (`young_lane.rs`) and its start pause.
@@ -136,6 +145,7 @@ impl<T: Copy> WorkerLabels<T> {
             page_help_primary: create(),
             page_help_mutator: create(),
             scanner_entry: create(),
+            mark_extra_entry: create(),
             scanner_forward: create(),
             page_help_scanner: create(),
             mark_ref: create(),
@@ -143,6 +153,8 @@ impl<T: Copy> WorkerLabels<T> {
             mark_loop: create(),
             mark_assist_loop: create(),
             mark_help: create(),
+            mark_scanner: create(),
+            mark_extra: create(),
             mark_start: create(),
             mark_finish: create(),
             young_mark_ref: create(),
@@ -350,6 +362,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     }
     let mutator = a.create_text_label();
     let not_done = a.create_text_label();
+    let defer_finish = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
@@ -363,11 +376,19 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     try_lock(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, not_done);
+    // A descheduled helper can hold a claim across many mutator
+    // allocations. It needs the collector lock to publish the claim,
+    // and the closing pass cannot proceed until it does.
+    super::mark_help::if_inflight(a, defer_finish);
+    super::page_help::if_inflight(a, defer_finish);
     finish_with_rendezvous(a, l);
     // The reclamation job `finish` opened is the worker's.
     request_work(a);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+    a.ret();
+    a.bind_text_label(defer_finish);
+    unlock(a, l);
     a.ret();
     let relaxed = a.create_text_label();
     let finish = a.create_text_label();
@@ -404,12 +425,73 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     // A pause that finishes the phase is a finish pause.
     a.bind_text_label(finish);
     super::pace::assist_end(a, l);
+    super::mark_help::if_inflight(a, defer_finish);
+    super::page_help::if_inflight(a, defer_finish);
     finish_with_rendezvous(a, l);
     request_work(a);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
     a.ret();
     a.bind_text_label(mutator);
+}
+
+/// A mutator returning from a native wait can finish a phase the worker
+/// scanned while it was idle, without making another allocation.
+pub(super) fn emit_ready_finish<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+) {
+    a.bind_text_label(l.finish_ready);
+    if l.worker.is_none() {
+        a.ret();
+        return;
+    }
+    let done = a.create_text_label();
+    let leave = a.create_text_label();
+    a.push_reg(R::V0);
+    a.push_reg(R::V3);
+    load_runtime(a, runtime);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    let saved = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.enter_gate);
+    }
+    // Unlike an allocation, a return from native code may be the last
+    // opportunity to finish. Wait for the worker to release its final
+    // scan quantum instead of deferring if its lock is still held.
+    let release = a.create_text_label();
+    lock(a, l);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, release);
+    super::pause::begin(a, l);
+    finish_with_rendezvous(a, l);
+    request_work(a);
+    unlock(a, l);
+    super::pause::end(a, l, super::RT_PAUSE_MAX_FINISH);
+    a.jmp_label(leave);
+    a.bind_text_label(release);
+    unlock(a, l);
+    a.bind_text_label(leave);
+    if let Some(hooks) = l.mutators {
+        a.call_label(hooks.leave_gate);
+    }
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.bind_text_label(done);
+    a.pop_reg(R::V3);
+    a.pop_reg(R::V0);
+    a.ret();
 }
 
 /// Keep the field word just read (V0) for `heal`'s CAS (worker builds).
@@ -459,6 +541,12 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     if let Some(spawn) = w.hooks.spawn_scanner {
         a.call_label(spawn);
         a.store_ptr_disp32(R::V3, d(super::scanner::ALIVE), R::V0);
+        if let Some(spawn_extra) = w.hooks.spawn_mark_extra {
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, done);
+            a.call_label(spawn_extra);
+            a.store_ptr_disp32(R::V3, d(super::mark_help::EXTRA_ALIVE), R::V0);
+        }
     }
     a.bind_text_label(done);
 }
@@ -604,6 +692,9 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
     a.bind_text_label(walked);
+    if w.hooks.spawn_scanner.is_some() {
+        super::mark_help::observe_scanner_backlog(a);
+    }
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
@@ -617,7 +708,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.jcc_label(C::Equal, idle);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, idle);
+    let ready = a.create_text_label();
+    a.jcc_label(C::NotEqual, ready);
     // The phase cannot close while the Old boundary walk reads from-space.
     super::old_boundary::step(a, l, WORKER_QUANTUM, scanned);
     a.mov_imm64(R::V0, WORKER_QUANTUM);
@@ -636,6 +728,8 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(scanned);
     a.call_label(w.unlock);
     a.jmp_label(top);
+    a.bind_text_label(ready);
+    finish_while_blocked(a, l, idle);
     // No phase to scan: reclaim the space the last one evacuated, one
     // bounded step per lock hold, so a pause never waits for more.
     let parked = a.create_text_label();
@@ -663,7 +757,70 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::remset::emit_helper(a, l);
     super::page_help::emit(a, l);
     super::scanner::emit(a, l, w, runtime);
+    super::scanner::emit_extra_marker(a, w, runtime);
     super::reclaim::emit_worker(a, l, w, runtime);
+}
+
+/// The primary holds the collector lock. Claim the registry gate only
+/// if free, since a mutator holding it may be waiting for this lock.
+/// Pair the pause-request fence with native re-entry's running-word
+/// fence. If anyone is still running, abort without waiting for them.
+fn finish_while_blocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, idle: E::TextLabel) {
+    let Some(hooks) = l.mutators else {
+        return;
+    };
+    let o = super::threads::thread_offsets();
+    let resume = a.create_text_label();
+    let record = a.create_text_label();
+    let finish = a.create_text_label();
+    // Avoid requesting a pause on the usual path where the main
+    // mutator is still doing managed work. Recheck under the gate.
+    a.load_ptr_disp32(R::V0, R::V3, o.threads + o.running);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, idle);
+    lea_rt(a, R::V1, super::RT_GATE_SERVING);
+    a.atomic_load_acquire(R::V0, R::V1);
+    a.mov_reg_reg(R::V8, R::V0);
+    a.mov_reg_reg(R::V2, R::V0);
+    a.add_reg_imm32(R::V2, 1);
+    lea_rt(a, R::V1, super::RT_GATE_NEXT);
+    a.atomic_compare_exchange(R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::NotEqual, idle);
+
+    a.mov_imm64(R::V0, 1);
+    lea_rt(a, R::V1, super::RT_PAUSE_REQUESTED);
+    a.atomic_store_release(R::V1, R::V0);
+    a.atomic_fence();
+    lea_rt(a, R::V1, super::RT_THREADS);
+    a.load_ptr_disp32(R::V2, R::V3, o.high);
+    a.bind_text_label(record);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, finish);
+    a.mov_reg_reg(R::V7, R::V1);
+    a.add_reg_imm32(R::V7, o.running);
+    a.atomic_load_acquire(R::V0, R::V7);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, resume);
+    a.add_reg_imm32(R::V1, o.record_bytes);
+    a.sub_reg_imm32(R::V2, 1);
+    a.jmp_label(record);
+
+    a.bind_text_label(finish);
+    super::old_lab::close(
+        a,
+        &l.geo,
+        super::old_lab::WORKER,
+        l.discard_payload.is_some(),
+    );
+    a.call_label(l.worker_finish);
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, resume);
+    super::copy::bump(a, super::RT_WORKER_FINISHED_PHASES, R::V0);
+    a.bind_text_label(resume);
+    a.call_label(hooks.start_from_worker);
+    a.call_label(hooks.leave_gate);
 }
 
 /// gc_lock: the collector threads' acquire. Mutators queue on the fair

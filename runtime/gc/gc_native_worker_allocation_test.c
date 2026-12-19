@@ -28,6 +28,8 @@ static void *prepare_target_on_worker(void *arg){
     lock_test(t);
     assert(gc_native_allocation_publish_locked(&target)==GC_POOL_OK);
     assert(gc_native_allocation_page(&target)->generation==GC_OLD);
+    assert(target.marks.capacity==4&&!target.marks.records&&!target.mark_records.stage);
+    assert(gc_native_allocation_bind_context_locked(&target,&actor)==GC_POOL_INVALID);
     assert(gc_native_allocation_cancel_locked(&target)==GC_POOL_OK);
     unlock_test(t);
     /* The real registered mutator remains Running with its actual TLAB. A

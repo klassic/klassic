@@ -214,6 +214,26 @@ fn actual_c_driver_handles_two_and_eight_owners_and_pinned_detach() {
 #[test]
 fn actual_c_rooted_publication_cannot_be_overtaken_by_source_retirement() {
     let fixture = Fixture::compile();
+    fixture.run(
+        &["1", "metadata-headroom"],
+        "metadata pressure starts before the hard budget PASS",
+    );
+    fixture.run(
+        &["1", "heap-headroom"],
+        "heap headroom triggers an early Young collection PASS",
+    );
+    fixture.run(
+        &["1", "large-run"],
+        "one full-run object reserves one metadata slot PASS",
+    );
+    fixture.run(
+        &["1", "reuse-roots"],
+        "released root cells reuse storage without closing the TLAB PASS",
+    );
+    fixture.run(
+        &["1", "late-old"],
+        "late Old request waits for Young retirement PASS",
+    );
     fixture.run(&["1", "publication"], "restarts incoming proof PASS");
     fixture.run(
         &["1", "lease-worker"],
@@ -339,6 +359,10 @@ fn actual_c_tiny_queues_keep_old_snapshot_through_young_copy_and_retirement() {
     ] {
         fixture.run(&[mode], "PASS");
     }
+    let trace = std::fs::read_to_string(fixture.0.join("partial.stderr")).unwrap();
+    assert!(trace.lines().any(|line| {
+        line.contains(r#""generation":0,"phase":1"#) && line.contains(r#""old_marking":1"#)
+    }));
 }
 
 #[test]

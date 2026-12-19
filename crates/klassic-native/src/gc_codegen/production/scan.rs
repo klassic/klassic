@@ -15,8 +15,8 @@
 //! a reserved slot's descriptor and the result of any forwarding claim.
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
-    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PAGES,
-    RT_PROGRESS, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH,
+    RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PROGRESS,
+    RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_SCAN_EPOCH, RT_YOUNG_SLOTS,
     copy::{DESCRIPTOR, HEADER, load_copy_low},
     d,
     fields::{field_offset, forward_field, young_field_offset},
@@ -31,22 +31,87 @@ pub(super) const RESUME_B: u8 = 2;
 pub(super) const RESUME_OLD: u8 = 3;
 const RESUME_HOLE: u8 = 4;
 const RESUME_WINDOW: u8 = 5;
+const RESUME_OLD_INBOUND: u8 = 6;
 
-/// `dst = pages + index * 112`.
+/// Resolve a Young allocation slot to its physical page descriptor.
 pub(super) fn page_ptr<E: PortableAsm>(a: &mut E, dst: R, index: R, scratch: R) {
     a.mov_reg_reg(dst, index);
-    a.shl_reg_imm8(dst, 7);
-    a.mov_reg_reg(scratch, index);
-    a.shl_reg_imm8(scratch, 4);
-    a.sub_reg_reg(dst, scratch);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_PAGES));
+    a.shl_reg_imm8(dst, 3);
+    a.load_ptr_disp32(scratch, R::V3, d(RT_YOUNG_SLOTS));
     a.add_reg_reg(dst, scratch);
+    a.load_ptr_disp32(dst, dst, 0);
 }
 
-/// Convert a page index into the address base for the scan table.
-pub(super) fn top_slot<E: PortableAsm>(a: &mut E, index: R) {
-    a.shl_reg_imm8(index, 3);
-    a.add_reg_reg(index, R::V3);
+/// The first table entry describes the page after the heap's guard page.
+fn page_metadata<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+    a.mov_reg_reg(dst, offset);
+    a.shr_reg_imm8(dst, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(dst, 1);
+    a.shl_reg_imm8(dst, 3);
+    a.add_reg_reg(dst, R::V3);
+    a.load_ptr_disp32(dst, dst, d(g.layout.page_generations as usize));
+}
+
+/// Load the generation of a validated heap offset.
+pub(super) fn page_generation<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+    page_metadata(a, g, offset, dst);
+    a.and_reg_imm32(dst, 1);
+}
+
+/// Load the mark bitmap epoch domain of a validated heap offset.
+pub(super) fn page_mark_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, dst: R) {
+    page_metadata(a, g, offset, dst);
+    a.shr_reg_imm8(dst, 1);
+}
+
+/// Branch when the validated heap offset is outside the active Young
+/// source set. The page bind publishes its epoch before its first object.
+pub(super) fn young_from_member<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    off: R,
+    page: R,
+    epoch: R,
+    outside: E::TextLabel,
+) {
+    a.load_ptr_disp32(epoch, R::V3, d(super::RT_YOUNG_FROM_EPOCH));
+    a.test_reg_reg(epoch, epoch);
+    a.jcc_label(C::Equal, outside);
+    a.mov_reg_reg(page, off);
+    a.shr_reg_imm8(page, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(page, 1);
+    a.shl_reg_imm8(page, 3);
+    a.add_reg_reg(page, R::V3);
+    a.add_reg_imm32(page, g.layout.young_page_epochs as i32);
+    a.atomic_load_acquire(page, page);
+    a.cmp_reg_reg(page, epoch);
+    a.jcc_label(C::NotEqual, outside);
+}
+
+/// Branch when the offset belongs to the Old half evacuated by Full.
+pub(super) fn branch_if_full_old_source<E: PortableAsm>(
+    a: &mut E,
+    off: R,
+    scratch: R,
+    moving: E::TextLabel,
+) {
+    let outside = a.create_text_label();
+    a.load_ptr_disp32(scratch, R::V3, d(super::RT_RO_LO));
+    a.cmp_reg_reg(off, scratch);
+    a.jcc_label(C::Below, outside);
+    a.load_ptr_disp32(scratch, R::V3, d(super::RT_RO_HI));
+    a.cmp_reg_reg(off, scratch);
+    a.jcc_label(C::Below, moving);
+    a.bind_text_label(outside);
+}
+
+/// Runtime-relative base for per-physical-page words. May overwrite page.
+pub(super) fn physical_page_word<E: PortableAsm>(a: &mut E, page: R, dst: R) {
+    a.load_ptr_disp32(dst, page, d(offset_of!(AllocationPage, start)));
+    a.shr_reg_imm8(dst, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.sub_reg_imm8(dst, 1);
+    a.shl_reg_imm8(dst, 3);
+    a.add_reg_reg(dst, R::V3);
 }
 
 /// Revisit the earlier bound pages too. A TLAB may have appended to any of
@@ -68,7 +133,7 @@ pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let new_page = a.create_text_label();
     let known = a.create_text_label();
     page_ptr(a, R::V8, R::V0, R::V1);
-    top_slot(a, R::V0);
+    physical_page_word(a, R::V8, R::V0);
     a.load_ptr_disp32(R::V1, R::V0, d(g.layout.young_scan_top));
     a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);
@@ -87,7 +152,8 @@ pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 
 fn store_frontier<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, cursor: usize) {
     a.load_ptr_disp32(R::V0, R::V3, d(page));
-    top_slot(a, R::V0);
+    page_ptr(a, R::V0, R::V0, R::V1);
+    physical_page_word(a, R::V0, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(cursor));
     a.load_ptr_disp32(R::V2, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.or_reg_reg(R::V1, R::V2);
@@ -122,7 +188,7 @@ pub(super) fn spend_field_block<E: PortableAsm>(a: &mut E, paused: E::TextLabel)
 
 /// Point the chain-A cursor at the first to-space page and the chain-B
 /// cursor at the last one.
-pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, RT_CS_RESUME, 0);
     super::old_holes::reset(a);
     // Old-only work revisits still-bound Young pages. Invalidate old
@@ -130,8 +196,6 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.mov_imm64(R::V1, 1 << 32);
     a.add_reg_reg(R::V0, R::V1);
-    // At the wrap every frontier is cleared instead (`epoch_wrap.rs`).
-    super::epoch_wrap::scan_epoch(a, g);
     a.store_ptr_disp32(R::V3, d(RT_YOUNG_SCAN_EPOCH), R::V0);
     rewind_chain_a(a);
     rewind_chain_b(a);
@@ -162,6 +226,7 @@ fn emit_cheney<E: PortableAsm>(
     let a_fields = a.create_text_label();
     let b_fields = a.create_text_label();
     let old_field = a.create_text_label();
+    let inbound_field = a.create_text_label();
     let hole_field = a.create_text_label();
     let window_field = a.create_text_label();
     let roots = a.create_text_label();
@@ -180,6 +245,7 @@ fn emit_cheney<E: PortableAsm>(
         (RESUME_OLD, old_field),
         (RESUME_HOLE, hole_field),
         (RESUME_WINDOW, window_field),
+        (RESUME_OLD_INBOUND, inbound_field),
     ] {
         a.cmp_reg_imm8(R::V0, kind as i8);
         a.jcc_label(C::Equal, fields);
@@ -193,6 +259,41 @@ fn emit_cheney<E: PortableAsm>(
     // Old fields remembered as pointing into Young.
     super::remset::scan_entries(a, l, fwd, paused);
     super::old_inbound::scan(a, l, fwd, paused);
+
+    if l.worker.is_some() {
+        let inbound_page = a.create_text_label();
+        let inbound_done = a.create_text_label();
+        let stable = a.create_text_label();
+        let cursor = super::old_inbound::WALK;
+        a.load_ptr_disp32(R::V1, R::V3, d(cursor));
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, inbound_done);
+        a.bind_text_label(inbound_page);
+        a.load_ptr_disp32(R::V1, R::V3, d(cursor));
+        a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+        a.cmp_reg_reg(R::V1, R::V0);
+        a.jcc_label(C::AboveOrEqual, inbound_done);
+        spend(a, paused);
+        // Source pages have independent destinations. Their headers may
+        // already contain forwarding words and their fields are stale.
+        super::reloc_set::member(a, g, R::V1, R::V7, stable);
+        a.add_reg_imm32(R::V1, super::sparse_old::PAGE);
+        a.store_ptr_disp32(R::V3, d(cursor), R::V1);
+        a.jmp_label(inbound_page);
+        a.bind_text_label(stable);
+        scan_existing_object(
+            a,
+            l,
+            fwd,
+            cursor,
+            inbound_page,
+            (RESUME_OLD_INBOUND, inbound_field),
+            paused,
+        );
+        a.bind_text_label(inbound_done);
+    } else {
+        a.bind_text_label(inbound_field);
+    }
 
     // Chain A: pages [cs_page, next_page) bottom-up.
     let a_page = a.create_text_label();
@@ -215,7 +316,7 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(a_in);
     a.store_ptr_disp32(R::V3, d(RT_CS_OFF), R::V1);
     spend(a, paused);
-    scan_young_object(
+    scan_existing_object(
         a,
         l,
         fwd,
@@ -251,7 +352,7 @@ fn emit_cheney<E: PortableAsm>(
     a.bind_text_label(b_in);
     a.store_ptr_disp32(R::V3, d(RT_CB_OFF), R::V1);
     spend(a, paused);
-    scan_young_object(
+    scan_existing_object(
         a,
         l,
         fwd,
@@ -425,9 +526,10 @@ fn scan_old_object<E: PortableAsm>(
     field_address(a, R::V2, R::V7, s.cursor);
     super::worker::heal(a, l, lost);
     a.shr_reg_imm8(R::V1, 16);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
     let old_target = a.create_text_label();
-    a.jcc_label(C::AboveOrEqual, old_target);
+    page_generation(a, g, R::V1, R::V6);
+    a.test_reg_reg(R::V6, R::V6);
+    a.jcc_label(C::NotEqual, old_target);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.jmp_label(next_field);
     a.bind_text_label(old_target);
@@ -440,7 +542,7 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     field_address(a, R::V2, R::V7, s.cursor);
     a.load_ptr_disp32(R::V0, R::V2, 0);
-    young_field_offset(a, g, R::V0, R::V1, next_field);
+    young_field_offset(a, g, R::V0, R::V1, R::V6, next_field);
     super::remset::remember(a, l, R::V2, R::V1, R::V6);
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
@@ -452,10 +554,11 @@ fn scan_old_object<E: PortableAsm>(
     a.jmp_label(paused);
 }
 
-/// Scan the Young object at heap offset `[cursor]`. Old-only relocation
-/// also sees dead Young holders, so use the same checks as inbound Old
-/// scanning for those edges. Advance the cursor and jump to `back`.
-fn scan_young_object<E: PortableAsm>(
+/// Scan a pre-existing object at heap offset `[cursor]`. Old-only
+/// relocation and the fallback Old walk can encounter dead holders, so
+/// repair selected Old edges using the saved liveness bits. Advance the
+/// cursor and jump to `back`.
+fn scan_existing_object<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     fwd: E::TextLabel,
@@ -467,7 +570,6 @@ fn scan_young_object<E: PortableAsm>(
     let g = &l.geo;
     let fields = a.create_text_label();
     let (kind, field_loop) = resume;
-    let forward = a.create_text_label();
     let next_field = a.create_text_label();
     let next_object = a.create_text_label();
     let field_paused = a.create_text_label();
@@ -497,26 +599,32 @@ fn scan_young_object<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V2, 0);
     super::worker::remember_read(a, l);
     field_offset(a, g, R::V0, R::V1, next_field);
-    let young_flip = a.create_text_label();
-    a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
-    a.test_reg_reg(R::V6, R::V6);
-    a.jcc_label(C::Equal, young_flip);
-    super::old_inbound::repair(a, l, fwd, next_field);
-    a.bind_text_label(young_flip);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::Below, forward);
-    // Old referents move in a full collection or a sparse move.
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::NotEqual, forward);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LIMIT));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::Equal, next_field);
-    a.bind_text_label(forward);
-    forward_field(a, fwd);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
-    field_address(a, R::V2, R::V7, cursor);
-    super::worker::heal(a, l, next_field);
+    if kind == RESUME_OLD_INBOUND {
+        super::old_inbound::repair(a, l, fwd, next_field);
+    } else {
+        let forward = a.create_text_label();
+        let young_flip = a.create_text_label();
+        a.load_ptr_disp32(R::V6, R::V3, d(super::sparse_old::OLD_ONLY));
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, young_flip);
+        super::old_inbound::repair(a, l, fwd, next_field);
+        a.bind_text_label(young_flip);
+        page_generation(a, g, R::V1, R::V6);
+        a.test_reg_reg(R::V6, R::V6);
+        a.jcc_label(C::Equal, forward);
+        // Old referents move in a full collection or a sparse move.
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_RO_HI));
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::NotEqual, forward);
+        a.load_ptr_disp32(R::V1, R::V3, d(super::sparse_old::LIMIT));
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, next_field);
+        a.bind_text_label(forward);
+        forward_field(a, fwd);
+        a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
+        field_address(a, R::V2, R::V7, cursor);
+        super::worker::heal(a, l, next_field);
+    }
     a.bind_text_label(next_field);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_CS_FIELD));
     a.add_reg_imm32(R::V7, 1);

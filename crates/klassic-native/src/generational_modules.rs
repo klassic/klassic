@@ -95,6 +95,8 @@ pub(crate) struct Program {
     pub expr: Expr,
     pub names: HashMap<String, String>,
     pub sources: Sources,
+    pub shared: HashSet<String>,
+    pub enums: crate::generational_enums::Enums,
 }
 #[derive(Clone)]
 struct Import {
@@ -131,7 +133,9 @@ fn walk(
     visitor: &mut impl FnMut(&mut Expr) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     match expr {
-        Expr::DefDecl { body, .. } | Expr::Unary { expr: body, .. } => walk(body, visitor)?,
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } | Expr::Unary { expr: body, .. } => {
+            walk(body, visitor)?
+        }
         Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => walk(value, visitor)?,
         Expr::Block { expressions, .. } => {
             for child in expressions {
@@ -168,6 +172,17 @@ fn walk(
                 walk(child, visitor)?;
             }
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            walk(scrutinee, visitor)?;
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    walk(guard, visitor)?;
+                }
+                walk(&mut arm.body, visitor)?;
+            }
+        }
         Expr::While {
             condition, body, ..
         } => {
@@ -202,6 +217,33 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
                     annotation.span.end += base;
                 }
             }
+            Expr::EnumDeclaration { variants, .. } => {
+                for variant in variants {
+                    let shift = |span: &mut Span| {
+                        span.start += base;
+                        span.end += base;
+                    };
+                    shift(&mut variant.span);
+                    for (_, annotation) in &mut variant.params {
+                        shift(&mut annotation.span);
+                    }
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    arm.span.start += base;
+                    arm.span.end += base;
+                    crate::generational_enums::offset_pattern(&mut arm.pattern, base);
+                }
+            }
+            Expr::Lambda {
+                param_annotations, ..
+            } => {
+                for annotation in param_annotations.iter_mut().flatten() {
+                    annotation.span.start += base;
+                    annotation.span.end += base;
+                }
+            }
             Expr::VarDecl {
                 annotation: Some(annotation),
                 ..
@@ -230,7 +272,10 @@ fn relocate(expr: &mut Expr, base: usize) -> Result<(), Diagnostic> {
             | Expr::FieldAccess { span, .. }
             | Expr::Block { span, .. }
             | Expr::If { span, .. }
-            | Expr::While { span, .. } => *span = shifted,
+            | Expr::While { span, .. }
+            | Expr::Lambda { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::EnumDeclaration { span, .. } => *span = shifted,
             _ => return Err(unsupported(shifted, "this module function syntax")),
         }
         Ok(())
@@ -516,9 +561,9 @@ fn qualified(
         }
         // Pre-order matters for the call-label spelling above.
         match node {
-            Expr::DefDecl { body, .. } | Expr::Unary { expr: body, .. } => {
-                visit(body, bound, exports, functions, labels)?
-            }
+            Expr::DefDecl { body, .. }
+            | Expr::Lambda { body, .. }
+            | Expr::Unary { expr: body, .. } => visit(body, bound, exports, functions, labels)?,
             Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => {
                 visit(value, bound, exports, functions, labels)?
             }
@@ -555,6 +600,17 @@ fn qualified(
                 visit(then_branch, bound, exports, functions, labels)?;
                 if let Some(child) = else_branch {
                     visit(child, bound, exports, functions, labels)?;
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                visit(scrutinee, bound, exports, functions, labels)?;
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        visit(guard, bound, exports, functions, labels)?;
+                    }
+                    visit(&mut arm.body, bound, exports, functions, labels)?;
                 }
             }
             Expr::While {
@@ -621,7 +677,8 @@ pub(crate) fn prepare(
         public,
     });
     let refs = units.iter().map(|unit| &unit.expr).collect::<Vec<_>>();
-    klassic_types::typecheck_programs_isolated(&refs).map_err(|(_, d)| loader.sources.error(d))?;
+    let inferred = klassic_types::typecheck_programs_with_local_types_isolated(&refs)
+        .map_err(|(_, d)| loader.sources.error(d))?;
     let all_text = units
         .iter()
         .map(|unit| unit.source.text())
@@ -634,7 +691,47 @@ pub(crate) fn prepare(
     let mut serial = 0;
     let mut alpha = crate::generational_lexical::Alpha::new(&all_text);
     let mut global_values = HashSet::new();
-    for unit in units {
+    for (mut unit, inferred) in units.into_iter().zip(inferred) {
+        let annotations: HashMap<_, _> = inferred
+            .into_iter()
+            .map(|local| {
+                use klassic_types::KnownType;
+                let text = match local.ty {
+                    KnownType::Byte => "Byte",
+                    KnownType::Short => "Short",
+                    KnownType::Int => "Int",
+                    KnownType::Long => "Long",
+                    KnownType::Float => "Float",
+                    KnownType::Double => "Double",
+                    KnownType::Bool => "Bool",
+                    KnownType::String => "String",
+                    KnownType::Named(ref name) => name,
+                    _ => unreachable!("type checker reports only representable local types"),
+                };
+                (
+                    (local.span.start, local.span.end, local.name),
+                    klassic_syntax::TypeAnnotation {
+                        text: text.into(),
+                        span: local.span,
+                    },
+                )
+            })
+            .collect();
+        walk(&mut unit.expr, &mut |node| {
+            if let Expr::VarDecl {
+                name,
+                annotation,
+                span,
+                ..
+            } = node
+                && annotation.is_none()
+                && let Some(inferred) = annotations.get(&(span.start, span.end, name.clone()))
+            {
+                *annotation = Some(inferred.clone());
+            }
+            Ok(())
+        })
+        .map_err(|d| loader.sources.error(d))?;
         let mut lowered = alpha
             .lower(unit.expr)
             .map_err(|d| loader.sources.error(d))?;
@@ -845,7 +942,9 @@ pub(crate) fn prepare(
     // One package-wide pass transports immutable module environments through
     // all cross-module and diagnostic-variant calls using actual rooted args.
     loader.sources.symbols.extend(names.clone());
-    let lowered = generational_nested::lower(expr, &loader.sources.segments[0].source)
+    let enums =
+        crate::generational_enums::Enums::collect(&expr).map_err(|d| loader.sources.error(d))?;
+    let lowered = generational_nested::lower(expr, &loader.sources.segments[0].source, &enums)
         .map_err(|d| loader.sources.error(d))?;
     for (symbol, original) in &lowered.binding_names {
         let display = loader
@@ -866,10 +965,18 @@ pub(crate) fn prepare(
         .collect();
     let expr = lowered.expr;
     loader.sources.symbols.extend(names.clone());
-    klassic_types::typecheck_program_isolated(&expr).map_err(|d| loader.sources.error(d))?;
+    if lowered.shared.is_empty() {
+        klassic_types::typecheck_program_isolated(&expr)
+    } else {
+        let checked = generational_nested::typecheck_view(&expr, &lowered.shared);
+        klassic_types::typecheck_program_isolated(&checked)
+    }
+    .map_err(|d| loader.sources.error(d))?;
     Ok(Program {
         expr,
         names,
         sources: loader.sources,
+        shared: lowered.shared,
+        enums,
     })
 }

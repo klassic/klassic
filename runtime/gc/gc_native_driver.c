@@ -33,6 +33,8 @@ typedef struct KgDriver {
     KgCollectorThread thread;
     MutatorContext actor;
     uint64_t busy,stop,requested[2],state,generation,serial,next_serial,young_cycles;
+    unsigned root_audit_retries;
+    uint64_t log_cycle_id;
     uint64_t background_old,old_root_started,old_serial,selection_cutoff,cleanup_waiters;
     uint64_t old_frozen,old_scan_quanta,old_pin_done,young_old_normal_remaining,young_old_normal_tail,young_old_stage,young_old_index,young_old_node,young_old_tail;
     uint64_t rebind_stage,rebind_index,rebind_node,rebind_tail,rebind_revision,rebind_normal_tail,rebind_normal_remaining;
@@ -49,7 +51,8 @@ typedef struct KgDriver {
     RelocationJob job;
     RelocationCompletion completion;
     NativeRunRetireCheck retirement;
-    uint64_t retirement_root_revision,transport_identity;
+    uint64_t retirement_root_revision,transport_identity,journal_revision;
+    bool journals_drained;
     SourceUncommit uncommit;
     uint64_t source_os_failures,record_os_failures;
     KgMetadataRetire control_retire;
@@ -175,16 +178,31 @@ static void kgd_satb(KgDriver *d,MutatorContext *ctx){
         return; /* One actual bounded batch; other owners cannot be starved. */
     }
 }
+static bool kgd_buffer_pending(const BufferCursor *cursor){
+    return atomic_load_explicit(&cursor->published,memory_order_acquire)!=
+        atomic_load_explicit(&cursor->consumed,memory_order_acquire);
+}
 static void kgd_transport(KgDriver *d){
-    KgRuntime *r=d->runtime;kg_drain_journals(r);
+    KgRuntime *r=d->runtime;
+    kg_lock(r);uint64_t revision=kg_root_revision_locked(r);kg_unlock(r);
+    /* A drained inventory stays empty until an owner journals another
+     * root change. Keep the revision from before the walk so a concurrent
+     * publication cannot be hidden by a later clean sample. */
+    if(!d->journals_drained||d->journal_revision!=revision){
+        d->journals_drained=kg_drain_journals(r);d->journal_revision=revision;
+    }
     /* A native context pin retains registration and both ring packages across
      * all actual CLAIM/COPY/process/ACK work. Only scalar identity survives a
      * quantum; a detach/reused address can never become a saved next pointer.
      * Visit one registered owner per quantum in decreasing identity order. */
     kg_lock(r);MutatorContext *ctx=kg_context_acquire_after_locked(r,d->transport_identity);
     if(!ctx){d->transport_identity=0;kg_unlock(r);return;}
-    d->transport_identity=ctx->thread_id;kg_unlock(r);
-    kgd_satb(d,ctx);kg_remembered_drain_context(r,ctx);
+    d->transport_identity=ctx->thread_id;
+    bool satb=kgd_buffer_pending(&ctx->satb),remembered=kgd_buffer_pending(&ctx->remembered);
+    if(!satb&&!remembered){kg_context_release_locked(r,ctx);kg_unlock(r);return;}
+    kg_unlock(r);
+    if(satb)kgd_satb(d,ctx);
+    if(remembered)kg_remembered_drain_context(r,ctx);
     kg_lock(r);kg_context_release_locked(r,ctx);kg_unlock(r);
 }
 static void kgd_scan(KgDriver *d,unsigned gen){
@@ -273,10 +291,23 @@ static void kgd_native(KgDriver *d,bool enter){
     if(atomic_load_explicit(&d->actor.access_epoch,memory_order_acquire))kg_fail("collector native guard",0);
     atomic_store_explicit(&d->actor.state,enter?GC_BLOCKED_NATIVE:GC_RUNNING,memory_order_release);
 }
-static KgRun *kgd_target(KgDriver *d,uint64_t pages,unsigned gen){
-    KgRuntime *r=d->runtime;uint64_t status;
-    kgd_native(d,true);KgRun *run=kg_try_reserve_run_native(r,pages,gen,&d->actor,&status);
-    if(!run)kg_fail("relocation to-space exhausted",status);
+static KgRun *kgd_target(KgDriver *d,uint64_t total,unsigned gen){
+    KgRuntime *r=d->runtime;uint64_t status,pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;
+    kgd_native(d,true);KgRun *run=kg_try_reserve_run_native(r,pages,total,gen,&d->actor,&status);
+    if(!run){
+        if(r->flags&KG_LOG_JSON){
+            kg_lock(r);HeapPool *heap=&r->native.backing.heap;
+            uint64_t committed=heap->committed,pending=heap->pending;
+            uint64_t metadata=heap->metadata_committed+heap->metadata_pending;
+            kg_unlock(r);
+            fprintf(stderr,"{\"collector\":\"generational\",\"event\":\"relocation_admission_failed\","
+                "\"generation\":%u,\"pages\":%llu,\"committed\":%llu,\"pending\":%llu,\"metadata\":%llu,\"status\":%llu}\n",
+                gen,(unsigned long long)pages,(unsigned long long)committed,(unsigned long long)pending,
+                (unsigned long long)metadata,(unsigned long long)status);
+        }
+        if(status==GC_POOL_METADATA_LIMIT)kg_fail("relocation metadata budget exhausted",status);
+        kg_fail("relocation to-space exhausted",status);
+    }
     if(gen==GC_OLD){status=kg_remembered_attach(r,run,&d->actor);kgd_check("relocation remembered backing",status,GC_BUDGET_OK);}
     kgd_native(d,false);return run;
 }
@@ -356,8 +387,8 @@ static bool kgd_copy(KgDriver *d){
             bool fits=total<=page->limit-top&&atomic_load_explicit(&forward->used,memory_order_acquire)<forward->capacity;kg_unlock(r);
             if(!fits)target=NULL;
         }
-        if(!target){uint64_t pages=(total+GC_HEAP_PAGE_BYTES-1)/GC_HEAP_PAGE_BYTES;
-            target=kgd_target(d,pages,target_gen);d->target[target_gen]=target;}
+        if(!target){
+            target=kgd_target(d,total,target_gen);d->target[target_gen]=target;}
         kg_lock(r);status=gc_relocate_target_locked(gc_native_allocation_page(&target->native),&d->copy,GC_TARGET_PREPARE);kg_unlock(r);
         kgd_check("relocation target preparation",status,GC_TARGET_OK);d->copy_stage=2;
     }
@@ -501,8 +532,29 @@ static bool kgd_heap_heal(KgDriver *d){
  * this real forwarding/heap absence audit. New mutator allocations publish
  * zero references, and every later field/root store canonicalizes first; they
  * cannot reintroduce this obsolete range behind a completed cursor. */
-static bool kgd_closure(KgDriver *d,KgRun *source){
-    KgRuntime *r=d->runtime;AllocationPage *retiring=gc_native_allocation_page(&source->native);
+/* The driver has sealed every selected source and has not retired any
+ * of them yet. Only this cycle can evacuate a run while the mover gates
+ * are closed. Tail pages inherit their head's evacuation status. */
+static bool kgd_evacuated_locked(uint64_t offset,void *argument){
+    KgRuntime *r=argument;HeapPool *heap=&r->native.backing.heap;
+    uint64_t index=(offset>>GC_HEAP_PAGE_SHIFT)-1;
+    if(index>=heap->page_count)return false;
+    AllocationPage *pages=(void *)(uintptr_t)heap->pages;
+    uint64_t state=atomic_load_explicit(&pages[index].state,memory_order_acquire);
+    if(state==GC_PAGE_RUN_TAIL){
+        uint64_t head=pages[index].run_head;
+        if(head>=index)kg_fail("incoming reference tail owner",index);
+        state=atomic_load_explicit(&pages[head].state,memory_order_acquire);
+    }
+    return state==GC_PAGE_EVACUATED;
+}
+static bool kgd_evacuated(uint64_t offset,void *argument){
+    KgRuntime *r=argument;kg_lock(r);
+    bool evacuated=kgd_evacuated_locked(offset,argument);
+    kg_unlock(r);return evacuated;
+}
+static bool kgd_closure(KgDriver *d){
+    KgRuntime *r=d->runtime;
     kg_lock(r);
     for(unsigned g=0;g<2;g++){
         RelocationGate *gate=&r->native.cycle[g].gate;
@@ -520,8 +572,8 @@ static bool kgd_closure(KgDriver *d,KgRun *source){
         uint64_t used=atomic_load_explicit(&table->used,memory_order_acquire);
         if(!d->closure_forward.incarnation||d->closure_forward.used!=used)
             d->closure_forward=(ForwardIncoming){.incarnation=run->native.lease.incarnation,.used=used,
-                .target_start=retiring->start,.target_limit=retiring->limit,.budget=16};
-        uint64_t status=gc_forward_incoming(table,&d->closure_forward);
+                .target_start=GC_HEAP_PAGE_BYTES,.target_limit=GC_MAX_OFFSET&~UINT64_C(15),.budget=16};
+        uint64_t status=gc_forward_incoming_matching(table,&d->closure_forward,kgd_evacuated_locked,r);
         if(status==GC_FI_DONE){d->closure_cursor=(void *)(uintptr_t)run->native.next;d->closure_forward=(ForwardIncoming){0};}
         kg_unlock(r);
         if(status!=GC_FI_DONE&&status!=GC_FI_MORE)kg_fail("incoming forwarding closure",status);
@@ -551,8 +603,8 @@ static bool kgd_closure(KgDriver *d,KgRun *source){
     }
     HeapIncoming incoming={.scope=(uintptr_t)&probe.access.scope,.page=probe.current.lease.page,
         .registry=(uintptr_t)kg_descriptors(r),.phase=r->native.roots.phase,
-        .target_start=retiring->start,.target_limit=retiring->limit,.cursor=d->closure_field};
-    uint64_t status=gc_heap_incoming(&incoming),canonical=probe.current.reference;
+        .target_start=GC_HEAP_PAGE_BYTES,.target_limit=GC_MAX_OFFSET&~UINT64_C(15),.cursor=d->closure_field};
+    uint64_t status=gc_heap_incoming_matching(&incoming,kgd_evacuated,r),canonical=probe.current.reference;
     kgd_exit(&probe);
     if(status==GC_HI_FOUND){
         /* Reread the actual field under its new canonical guard, exact-CAS
@@ -574,7 +626,6 @@ static bool kgd_retire_run(KgDriver *d){
         kg_lock(r);bool pin_selected=kg_pin_source_selected_locked(r,run);kg_unlock(r);
         if(!pin_selected)kg_fail("source lost pin selection",0);
         if(!d->uncommit.stage){
-            if(!kgd_closure(d,run))return false;
             if(run->remembered){
                 kg_remembered_migrate_run(r,run,kgd_remembered_visit,d);
                 kgd_native(d,true);s=kg_pin_remembered_detach(r,run,&d->actor);kgd_native(d,false);
@@ -594,7 +645,12 @@ static bool kgd_retire_run(KgDriver *d){
         if(!d->retirement.self){kg_lock(r);
             d->retirement_root_revision=kg_root_revision_locked(r);
             s=gc_native_allocation_retire_check_begin_locked(source,&d->retirement);
-            if(s==GC_NSI_MORE&&d->old_frozen)s=gc_native_queue_incoming_prefer_fifo_locked(&d->retirement.queues);
+            if(s==GC_NSI_MORE){
+                d->retirement.registry_token=kg_pin_source_token_locked(r,run);
+                d->retirement.queue_by_lease=gc_native_retire_queue_leases_locked(&d->retirement);
+                if(!d->retirement.queue_by_lease&&d->old_frozen)
+                    s=gc_native_queue_incoming_prefer_fifo_locked(&d->retirement.queues);
+            }
             kg_unlock(r);
             kgd_check("source incoming admission",s,GC_NSI_MORE);return false;}
         kg_lock(r);
@@ -645,7 +701,7 @@ static bool kgd_retire_run(KgDriver *d){
     }
     kgd_check("physically retired source stage",source->stage,10);
     d->cursor=(void *)(uintptr_t)source->next;d->retirement=(NativeRunRetireCheck){0};d->uncommit=(SourceUncommit){0};
-    d->closure_stage=d->closure_index=d->closure_field=0;d->closure_cursor=NULL;d->closure_forward=(ForwardIncoming){0};return false;
+    return false;
 }
 static bool kgd_control_retire(KgDriver *d,MetadataCharge *source){
     KgRuntime *r=d->runtime;kgd_native(d,true);
@@ -755,7 +811,12 @@ static bool kgd_background(KgDriver *d){
     KgRuntime *r=d->runtime;NativeRuntimeOwner *n=&r->native;uint64_t s;
     kg_lock(r);
     if(kg_weak_phase_frozen_locked(r)){kg_unlock(r);return false;}
-    if(!d->background_old&&d->generation==GC_YOUNG&&d->requested[GC_OLD]&&!n->handshake.active){
+    /* Young MarkEnd checks that the background Old root walk has released
+     * its inventory lease. After that checkpoint a new Old walk could hold
+     * a lease through Young retirement and force endless final re-audits.
+     * Leave a late request pending for the next Young marking interval. */
+    if(d->state<=3&&!d->background_old&&d->generation==GC_YOUNG&&
+       d->requested[GC_OLD]&&!n->handshake.active){
         kgd_begin_locked(d,GC_OLD);d->old_serial=++d->next_serial;d->background_old=1;d->old_root_started=0;d->old_pin_done=0;kg_unlock(r);return true;
     }
     kg_unlock(r);
@@ -777,6 +838,29 @@ static bool kgd_background(KgDriver *d){
     }
     return false;
 }
+/* Relocation ownership is serialized even when an Old trace is suspended
+ * for Young. Assign the JSON ID at relocation open, after releasing the
+ * adoption rendezvous, so the emitted IDs follow the observable order. */
+static void kgd_log_relocation(KgDriver *d, unsigned generation, bool close){
+    if(!(d->runtime->flags&KG_LOG_JSON))return;
+    if(!close)d->log_cycle_id++;
+    fprintf(stderr,
+        "{\"collector\":\"generational\",\"event\":\"cycle\",\"version\":1,"
+        "\"cycle_id\":%llu,\"generation\":%u,\"phase\":%u,\"timestamp_ns\":%llu,\"old_marking\":%u}\n",
+        (unsigned long long)d->log_cycle_id,generation==GC_OLD?1u:0u,close?1u:0u,
+        (unsigned long long)kg_policy_clock(),generation==GC_YOUNG&&d->background_old==3?1u:0u);
+}
+
+static void kgd_retry_root_audit_locked(KgDriver *d,unsigned gen){
+    if(++d->root_audit_retries!=4)return;
+    d->root_audit_retries=0;
+    for(KgMutator *m=d->runtime->mutators;m;m=m->next){
+        MutatorContext *ctx=m->context;
+        if(ctx->root_audit_revision[gen]!=atomic_load_explicit(&ctx->root_revision,memory_order_acquire))
+            atomic_store_explicit(&m->root_audit_assist,true,memory_order_release);
+    }
+}
+
 static void kgd_step(KgDriver *d){
     KgRuntime *r=d->runtime;NativeRuntimeOwner *n=&r->native;uint64_t s;
 #ifdef KG_DRIVER_DEBUG
@@ -808,10 +892,14 @@ static void kgd_step(KgDriver *d){
         if(d->cleanup_waiters){kg_unlock(r);return;}
         if(n->backing.heap.pressure&&!d->stop){d->requested[0]=1;if(d->young_cycles>=2)d->requested[1]=1;}
         if(!d->requested[0]&&!d->requested[1]){kg_unlock(r);return;}
-        /* A pending Major starts with a Young tracing lane as well. */
-        d->generation=GC_YOUNG;d->serial=++d->next_serial;kgd_begin_locked(d,GC_YOUNG);
+        /* Overlap requested lanes when both are pending. A lone Old
+         * request must see the Young objects left by the preceding
+         * relocation, even when they would die in a new Young mark. */
+        unsigned next=d->requested[GC_YOUNG]?GC_YOUNG:GC_OLD;
+        d->generation=next;d->serial=++d->next_serial;kgd_begin_locked(d,next);
+        if(next==GC_OLD)d->old_frozen=d->old_pin_done=d->old_scan_quanta=0;
         d->state=1;d->root_started=d->heap_started=d->pin_started=0;d->target[0]=d->target[1]=NULL;kg_unlock(r);
-        kg_remembered_begin(r,n->remembered.epoch);return;
+        if(next==GC_YOUNG)kg_remembered_begin(r,n->remembered.epoch);return;
     }
     /* An active Old mark is a suspended snapshot, not a prerequisite drain
      * for a later Young request. No raw cursor from the Old conservative
@@ -842,11 +930,9 @@ static void kgd_step(KgDriver *d){
         }
         kgd_check("cycle verification",s,KG_VERIFY_OK);
         if(gen==GC_YOUNG)d->young_cycles++;
-        if(r->flags&(KG_LOG_TEXT|KG_LOG_JSON)){
-            const char *format=(r->flags&KG_LOG_JSON)
-                ? "{\"collector\":\"generational\",\"event\":\"cycle\",\"generation\":\"%s\",\"cycle\":%llu}\n"
-                : "klassic GC: %s cycle=%llu completed\n";
-            fprintf(stderr,format,gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
+        if((r->flags&KG_LOG_TEXT)&&!(r->flags&KG_LOG_JSON)){
+            fprintf(stderr,"klassic GC: %s cycle=%llu completed\n",
+                gen?"Old":"Young",(unsigned long long)n->cycle[gen].ticket.cycle);
         }
         d->state=0;d->snapshot=d->cursor=NULL;d->root_started=d->heap_started=0;d->target[0]=d->target[1]=NULL;return;
     }
@@ -878,12 +964,44 @@ static void kgd_step(KgDriver *d){
     }
     if(d->state==4||d->state==5){
         kg_lock(r);
-        if(d->state==4)d->selection_cutoff=n->roots.phase>>16;
+        if(d->state==4){
+            d->selection_cutoff=n->roots.phase>>16;
+#ifdef KG_DRIVER_DEBUG
+            if(n->handshake.acknowledged==n->handshake.expected){
+                MarkPhaseControl *phase=&n->cycle[gen].marking;
+                MarkEndRequest end={phase->handshake,phase->audit,phase->rendezvous,phase->remembered};
+                uint64_t ready=gc_mark_end_check_locked(&n->roots,&end,0);
+                if(ready!=GC_ME_READY){
+                    static _Thread_local uint64_t retries;
+                    retries++;
+                    if(!(retries&(retries-1))){
+                        RootAudit audit=*(RootAudit *)(uintptr_t)phase->audit;
+                        fprintf(stderr,"mark end retry predicate=%llu attempts=%llu audit_scope=%llu registry_scope=%llu\n",
+                            (unsigned long long)ready,(unsigned long long)retries,
+                            (unsigned long long)audit.last_scope,(unsigned long long)n->roots.last_scope);
+                        for(KgMutator *m=r->mutators;m;m=m->next){
+                            MutatorContext *ctx=m->context;
+                            fprintf(stderr,"mark end owner=%llu audit=%llu/%llu revision=%llu/%llu\n",
+                                (unsigned long long)ctx->thread_id,
+                                (unsigned long long)ctx->root_audit_serial[gen],(unsigned long long)audit.serial,
+                                (unsigned long long)ctx->root_audit_revision[gen],
+                                (unsigned long long)atomic_load_explicit(&ctx->root_revision,memory_order_acquire));
+                        }
+                    }
+                }
+            }
+#endif
+        }
         s=kg_weak_mark_locked(r,gen,d->state==4?GC_MP_DECIDE:GC_MP_RELEASE);
         if(s==GC_MP_WAIT){kg_unlock(r);return;}
         if(d->state==4){kgd_check("mark end decision",s,GC_MP_ADVANCED);d->state=5;}
-        else if(s==GC_MP_RETRY){d->state=3;d->root_started=d->pin_started=0;d->young_old_stage=0;if(gen==GC_OLD){d->old_young_started=0;d->old_pin_done=0;}}
+        else if(s==GC_MP_RETRY){
+            kgd_retry_root_audit_locked(d,gen);
+            d->state=3;d->root_started=d->pin_started=0;d->young_old_stage=0;
+            if(gen==GC_OLD){d->old_young_started=0;d->old_pin_done=0;}
+        }
         else{kgd_check("mark termination",s,GC_MP_SELECT);
+            d->root_audit_retries=0;
             d->snapshot=d->cursor=(void *)(uintptr_t)n->allocations;d->state=6;}
         kg_unlock(r);return;
     }
@@ -914,7 +1032,11 @@ static void kgd_step(KgDriver *d){
         kg_lock(r);s=gc_native_cycle_move_locked(n,gen,d->state==7?GC_RP_ACTIVATE:GC_RP_RELEASE);kg_unlock(r);
         if(s==GC_RP_WAIT)return;
         if(d->state==7){kgd_check("relocation activation",s,GC_RP_ADVANCED);d->state=8;}
-        else{kgd_check("relocation adoption",s,GC_RP_RELOCATING);d->cursor=d->snapshot;d->object_index=0;d->state=9;}
+        else{
+            kgd_check("relocation adoption",s,GC_RP_RELOCATING);
+            kgd_log_relocation(d,gen,false);
+            d->cursor=d->snapshot;d->object_index=0;d->state=9;
+        }
         return;
     }
     if(d->state==9){
@@ -928,11 +1050,14 @@ static void kgd_step(KgDriver *d){
     if(d->state==10){
         kg_lock(r);s=gc_native_cycle_retire_locked(n,gen,GC_RR_RELEASE);kg_unlock(r);
         if(s==GC_RP_WAIT)return;kgd_check("retirement adoption",s,GC_RP_RETIRING);
-        d->root_started=d->heap_started=0;d->state=11;return;
+        d->root_started=d->heap_started=0;
+        d->closure_stage=d->closure_index=d->closure_field=0;
+        d->closure_cursor=NULL;d->closure_forward=(ForwardIncoming){0};
+        d->state=11;return;
     }
     if(d->state==11){
         bool roots=kgd_roots(d,true),heap=kgd_heap_heal(d);
-        if(roots&&heap){d->cursor=d->snapshot;d->state=12;}return;
+        if(roots&&heap&&kgd_closure(d)){d->cursor=d->snapshot;d->state=12;}return;
     }
     if(d->state==12){if(kgd_retire_run(d)){d->cursor=NULL;d->state=13;}return;}
     if(d->state==13){if(kgd_records(d)){d->root_started=0;d->state=14;}return;}
@@ -941,25 +1066,33 @@ static void kgd_step(KgDriver *d){
         kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,GC_NC_BEGIN);kg_unlock(r);
         if(s==GC_NC_WAIT)return;kgd_check("cycle final rendezvous",s,GC_NC_ADVANCED);d->state=15;return;
     }
-    kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,d->state==15?GC_NC_DECIDE:GC_NC_RELEASE);kg_unlock(r);
+    kg_lock(r);s=gc_native_cycle_complete_locked(n,gen,d->state==15?GC_NC_DECIDE:GC_NC_RELEASE);
+    if(s==GC_NC_REAUDIT)kgd_retry_root_audit_locked(d,gen);
+    kg_unlock(r);
     if(s==GC_NC_WAIT)return;
     if(s==GC_NC_REAUDIT){d->root_started=0;d->state=14;return;}
     if(d->state==15){kgd_check("cycle final decision",s,GC_NC_ADVANCED);d->state=16;return;}
     kgd_check("cycle full completion",s,GC_NC_COMPLETE);
+    d->root_audit_retries=0;
     kg_lock(r);kg_weak_cycle_finish_locked(r,gen);kg_unlock(r);
+    kgd_log_relocation(d,gen,true);
     d->state=17;
 }
 /* A registered mutator, the shutdown owner, or the OS worker holds driver
  * lifetime here. Shutdown closes admission, waits for every peer/attach/detach,
  * then drains busy/cleanup owners and joins the worker before unpublishing and
  * disposing d. The common mutex closes the worker stale-stop decision window. */
-static bool kgd_acquire_for(KgDriver *d,bool graph){
-    KgRuntime *r=d->runtime;kg_lock(r);
+static bool kgd_acquire_locked(KgDriver *d,bool graph){
+    KgRuntime *r=d->runtime;
     /* Only this busy owner can advance phase. Reference transport must not
      * begin graph work in an already active rendezvous; metadata assistance
      * remains available to finish/release that rendezvous first. */
-    if(d->busy||d->stop==2||(graph&&r->native.handshake.active)){kg_unlock(r);return false;}
-    d->busy=1;kgd_adopt(d);kg_unlock(r);kg_owned_driver=d;return true;
+    if(d->busy||d->stop==2||(graph&&r->native.handshake.active))return false;
+    d->busy=1;kgd_adopt(d);kg_owned_driver=d;return true;
+}
+static bool kgd_acquire_for(KgDriver *d,bool graph){
+    KgRuntime *r=d->runtime;kg_lock(r);
+    bool acquired=kgd_acquire_locked(d,graph);kg_unlock(r);return acquired;
 }
 static bool kgd_acquire(KgDriver *d){return kgd_acquire_for(d,false);}
 static void kgd_leave(KgDriver *d){
@@ -968,25 +1101,51 @@ static void kgd_leave(KgDriver *d){
     kg_owned_driver=NULL;kg_lock(r);atomic_store_explicit(&d->actor.state,GC_BLOCKED_NATIVE,memory_order_release);
     d->busy=0;kg_notify(r);kg_unlock(r);
 }
+static void kgd_assist_native(KgDriver *d){
+    KgRuntime *r=d->runtime;
+    kg_enter_native(r);
+    uint64_t start=kg_policy_clock();
+    for(unsigned step=0;step<256&&kg_policy_clock()-start<1000000;step++){
+        if(kgd_acquire(d)){kgd_step(d);kgd_leave(d);}
+        else kg_yield();
+    }
+    kg_leave_native(r);
+}
 void kg_driver_step(KgRuntime *r){
     KgDriver *d=r->driver;if(!d||kg_owned_driver==d)return;
     /* NativeBufferIncoming consumes a real per-owner quiescent handoff. The
      * actual mutator OS thread closes its own TLAB and publishes Native for
-     * one finite audit quantum; a coordinator never changes its state. */
+     * a bounded batch of audit quanta; a coordinator never changes its state. */
     MutatorContext *ctx=kg_current_context(r);
     kg_lock(r);bool native=!d->busy&&ctx&&d->state==12&&!kg_current_initializing(r)&&
         atomic_load_explicit(&ctx->state,memory_order_acquire)==GC_RUNNING&&
         !atomic_load_explicit(&ctx->access_epoch,memory_order_acquire)&&
-        !atomic_load_explicit(&ctx->private_producers,memory_order_acquire);kg_unlock(r);
+        !atomic_load_explicit(&ctx->private_producers,memory_order_acquire);
+    bool acquired=!native&&kgd_acquire_locked(d,false);kg_unlock(r);
     if(native){
-        kg_enter_native(r);
-        while(!kgd_acquire(d)){
-            kg_lock(r);bool terminal=r->driver!=d||d->stop==2;kg_unlock(r);
-            if(terminal){kg_leave_native(r);return;}kg_yield();
-        }
-        kgd_step(d);kgd_leave(d);kg_leave_native(r);return;
+        kgd_assist_native(d);return;
     }
-    if(kgd_acquire(d)){kgd_step(d);kgd_leave(d);}
+    if(acquired){kgd_step(d);kgd_leave(d);}
+}
+void kg_driver_poll(KgRuntime *r){
+    KgMutator *m=kg_current_mutator(r);
+    if(!m||!atomic_load_explicit(&m->root_audit_assist,memory_order_acquire)){
+        kg_driver_step(r);return;
+    }
+    kg_lock(r);
+    KgDriver *d=r->driver;
+    bool assist=d&&!kg_owned_driver&&!m->initializing&&!m->publications&&
+        atomic_load_explicit(&m->context->state,memory_order_acquire)==GC_RUNNING&&
+        !atomic_load_explicit(&m->context->access_epoch,memory_order_acquire)&&
+        !atomic_load_explicit(&m->context->private_producers,memory_order_acquire);
+    if(assist)atomic_store_explicit(&m->root_audit_assist,false,memory_order_release);
+    kg_unlock(r);
+    if(!assist){kg_driver_step(r);return;}
+
+    /* Give the audit a stable owner even if the application immediately
+     * rewrites its scratch roots after every poll. Other mutators stay
+     * runnable and the usual mark-end checks still certify their roots. */
+    kgd_assist_native(d);
 }
 uint64_t kg_driver_cleanup_enter(KgRuntime *r,KgRun *run){
     KgDriver *d=r->driver;if(!d)return 2;
@@ -997,7 +1156,7 @@ uint64_t kg_driver_cleanup_enter(KgRuntime *r,KgRun *run){
            (d->state==3&&d->generation==GC_OLD&&d->old_young_started&&d->old_young_cursor==run)||
            (d->state==3&&d->pin_started&&d->pin_cursor==run)||
            (d->state==11&&d->heap_started&&d->heap_cursor==run)||
-           (d->state==12&&d->closure_stage&&d->closure_cursor==run))kg_fail("private cleanup still has driver readers",0);
+           (d->state==11&&d->closure_stage&&d->closure_cursor==run))kg_fail("private cleanup still has driver readers",0);
         return 1;
     }
     kg_lock(r);if(d->stop==2){kg_unlock(r);kg_fail("cleanup after collector terminal stop",0);}
@@ -1135,18 +1294,25 @@ void kg_driver_start(KgRuntime *r){
     kg_leave_native(r);
 }
 static void kgd_wait(KgRuntime *r,uint64_t young,uint64_t old){
+    /* This owner cannot allocate until the requested collections finish.
+     * Publish buffers and close its TLAB once, so retirement can audit the
+     * blocked owner and other waiters do not spin on the collector lock. */
+    kg_enter_native(r);
     for(;;){
         kg_lock(r);bool done=r->native.cycles.completed[0]>=young&&r->native.cycles.completed[1]>=old;kg_unlock(r);
-        if(done)return;
-        kg_poll();kg_yield();
+        if(done)break;
+        kg_driver_step(r);
+        kg_pressure_pause();
     }
+    kg_leave_native(r);
 }
 void kg_driver_pressure(KgRuntime *r,uint64_t reason){
     KgDriver *d=r->driver;if(!d)kg_fail("pressure before collector initialization",reason);
     if(kg_owned_driver==d)kg_fail("recursive to-space exhaustion",reason);
     kg_lock(r);uint64_t young=r->native.cycles.completed[0]+1,old=0;
     d->requested[0]=1;
-    if(reason!=KG_PRESSURE_STRESS||r->native.cycles.completed[0]%4==3){d->requested[1]=1;old=r->native.cycles.completed[1]+1;}
+    bool periodic_old=reason==KG_PRESSURE_STRESS||reason==KG_PRESSURE_SOFT_HEAP;
+    if(!periodic_old||r->native.cycles.completed[0]%4==3){d->requested[1]=1;old=r->native.cycles.completed[1]+1;}
     kg_unlock(r);kgd_wait(r,young,old);
 }
 void kg_driver_stop(KgRuntime *r){

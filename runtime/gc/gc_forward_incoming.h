@@ -13,7 +13,8 @@
 #define KLASSIC_GC_FORWARD_INCOMING_H
 #include "gc_forward.h"
 enum { GC_FI_DONE=0, GC_FI_INVALID=1, GC_FI_MORE=2, GC_FI_FOUND=3, GC_FI_WAIT=4 };
-static inline uint64_t gc_forward_incoming(const ForwardTable *t,ForwardIncoming *q){
+static inline uint64_t gc_forward_incoming_matching(const ForwardTable *t,ForwardIncoming *q,
+        bool (*matches)(uint64_t,void *),void *argument){
     if(!t->cells||(t->cells&7)||!t->capacity||t->capacity>UINT32_MAX||
         t->cells>UINT64_MAX-t->capacity*sizeof(ForwardCell)||!q->incarnation||
         q->used>t->capacity||q->used!=atomic_load_explicit(&t->used,memory_order_acquire)||
@@ -32,11 +33,15 @@ static inline uint64_t gc_forward_incoming(const ForwardTable *t,ForwardIncoming
             uint64_t ref=word&~UINT64_C(3);
             if((word&3)!=2||!gc_forward_destination(ref,offset))return GC_FI_INVALID;
             uint64_t destination=ref>>16;
-            if(destination>=q->target_start&&destination<q->target_limit){status=GC_FI_FOUND;source=offset;break;}
+            if(destination>=q->target_start&&destination<q->target_limit&&
+               (!matches||matches(destination,argument))){status=GC_FI_FOUND;source=offset;break;}
         }
         cursor++;
     }
     if(status==GC_FI_DONE&&cursor<q->used)status=GC_FI_MORE;
     q->cursor=cursor;q->examined=examined;q->source_offset=source;return status;
+}
+static inline uint64_t gc_forward_incoming(const ForwardTable *t,ForwardIncoming *q){
+    return gc_forward_incoming_matching(t,q,NULL,NULL);
 }
 #endif

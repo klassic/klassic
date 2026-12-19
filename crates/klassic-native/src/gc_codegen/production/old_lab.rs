@@ -196,14 +196,17 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.atomic_store_release(R::V9, R::V0);
     if discard {
         // The filler's header stays readable, as a losing copy's does.
+        // Keep the heap offset in V6 for the object-start publication below.
         a.push_reg(R::V1);
         a.push_reg(R::V2);
+        a.push_reg(R::V6);
         a.push_reg(R::V8);
         a.mov_reg_reg(R::V0, R::V6);
         a.add_reg_imm32(R::V0, HEADER);
         a.shl_reg_imm8(R::V0, 16);
         super::starts::protect_old_header(a, g);
         a.pop_reg(R::V8);
+        a.pop_reg(R::V6);
         a.pop_reg(R::V2);
         a.pop_reg(R::V1);
     }

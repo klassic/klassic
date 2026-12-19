@@ -5,7 +5,8 @@
 //!   the first Young trigger, the cap its adaptive tuning may reach, and
 //!   the Old trigger and its per-start headroom. Concurrent marking then
 //!   starts at a smaller footprint, so the heap tends to stay below the
-//!   soft max while the hard max still bounds it.
+//!   soft max while the hard max still bounds it. Young relocation and
+//!   Old pressure also use the remaining share of that soft footprint.
 //! - `--gc-uncommit-delay-ms` lets the reclamation worker release idle
 //!   free pages that stayed idle that long (`uncommit.rs`).
 //! - `--gc-min-heap` is the committed size uncommit never goes below.
@@ -32,13 +33,21 @@ pub(crate) struct UncommitPolicy {
 }
 
 impl HeapGeometry {
+    pub(crate) fn has_assumptions(&self) -> bool {
+        self.live_limit != 0 || self.young_rate_limit != 0 || self.allocation_rate_limit != 0
+    }
+
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
-        Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
+        let mut geometry = Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
             soft_max: config.gc_soft_max,
             min_heap: config.gc_min_heap,
             uncommit_delay_ns: config.gc_uncommit_delay_ns,
-        })
+        })?;
+        geometry.live_limit = config.gc_live_limit;
+        geometry.young_rate_limit = config.gc_young_rate_limit;
+        geometry.allocation_rate_limit = config.gc_allocation_rate_limit;
+        Ok(geometry)
     }
 
     /// Apply `bounds`, or explain which combination is invalid: the soft
@@ -68,6 +77,7 @@ impl HeapGeometry {
             ));
         }
         if soft_max != 0 && soft_max < hard_max {
+            self.soft_max = soft_max;
             let scale = |value: u64| {
                 (u128::from(value) * u128::from(soft_max) / u128::from(hard_max)) as u64
             };

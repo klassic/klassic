@@ -14,11 +14,12 @@ pub(super) struct Runtime {
     pub(super) ctx: MutatorContext,
     pub(super) builtins: [u64; 25],
     pub(super) heap_base: u64,
+    pub(super) page_metadata: u64,
     pub(super) pretouched_bytes: u64,
     pub(super) hugetlb_bytes: u64,
     pub(super) discarded_payload_bytes: u64,
     pub(super) discarded_dead_old_bytes: u64,
-    pub(super) pages: u64,
+    pub(super) young_slots: u64,
     pub(super) next_page: u64,
     pub(super) segment: u64,
     pub(super) journal: u64,
@@ -72,15 +73,23 @@ pub(super) struct Runtime {
     pub(super) old_from_end: u64,
     pub(super) full: u64,
     pub(super) full_collections: u64,
+    pub(super) full_old_allocation: u64,
+    pub(super) full_young_retry: u64,
+    /// Legacy log field. Epoch wrap no longer requests a Full collection.
+    pub(super) full_remset_wrap: u64,
+    pub(super) full_promotion_bound: u64,
     pub(super) phase_open: u64,
     pub(super) field_color: u64,
     /// The bad masks every thread record copies (`masks.rs`).
     pub(super) load_bad: u64,
+    pub(super) poison_barriers: u64,
     pub(super) store_bad: u64,
     pub(super) pause_depth: u64,
     pub(super) safepoint_started_ns: u64,
     pub(super) stopped_started_ns: u64,
     pub(super) global_stops: u64,
+    pub(super) relocation_finish_attempts: u64,
+    pub(super) old_mark_finish_attempts: u64,
     pub(super) shadow_roots_visited: u64,
     pub(super) safepoint_total_ns: u64,
     pub(super) safepoint_max_ns: u64,
@@ -96,14 +105,13 @@ pub(super) struct Runtime {
     pub(super) budget: u64,
     /// Keeps the words around it off this cache line (`isolate`).
     pub(super) pad_after_budget: [u64; 8],
-    pub(super) ry_lo: u64,
-    pub(super) ry_hi: u64,
+    /// The Young allocation epoch being evacuated, or zero.
+    pub(super) young_from_epoch: u64,
+    pub(super) young_allocation_epoch: u64,
     pub(super) ro_lo: u64,
     pub(super) ro_hi: u64,
-    /// The span of granules the root load barrier's table marks while a
-    /// relocation phase is open (`root_window.rs`).
-    pub(super) root_bad_first: u64,
-    pub(super) root_bad_last: u64,
+    /// Active root load barrier map (`root_window.rs`).
+    pub(super) root_bad_active: u64,
     pub(super) healed: u64,
     /// Settled loads that installed the good remap color (`fields.rs`).
     pub(super) load_recolored: u64,
@@ -148,6 +156,15 @@ pub(super) struct Runtime {
     /// Weak handle high-water mark, number cleared, and the one-based free
     /// list head (`weak.rs`). The table is at the end of the block.
     pub(super) weak_len: u64,
+    pub(super) strong_len: u64,
+    pub(super) strong_free: u64,
+    pub(super) old_pin_scopes: u64,
+    pub(super) old_pins_acquired: u64,
+    pub(super) old_pin_waits: u64,
+    pub(super) young_pin_scopes: u64,
+    pub(super) young_pins_acquired: u64,
+    pub(super) young_pin_waits: u64,
+    pub(super) strong_snapshot_end: [u64; 3],
     pub(super) weak_cleared: u64,
     pub(super) weak_free: u64,
     pub(super) weak_sweep_cursor: u64,
@@ -198,7 +215,6 @@ pub(super) struct Runtime {
     pub(super) old_candidate_blocked: u64,
     pub(super) old_candidate_ready: u64,
     /// Each candidate's saved mark bitmap, one page of starts per entry.
-    pub(super) old_candidate_starts: [u64; STARTS_WORDS as usize * RELOC_PAGES],
     /// The open relocation set by candidate index (0: excluded), written
     /// only in the opening and closing rendezvous.
     pub(super) old_reloc_pages: [u64; RELOC_PAGES],
@@ -214,8 +230,10 @@ pub(super) struct Runtime {
     pub(super) old_sparse_limit: u64,
     pub(super) old_only_phase: u64,
     pub(super) old_only_collections: u64,
+    pub(super) old_only_mutators_max: u64,
     pub(super) old_sparse_retired: u64,
     pub(super) old_sparse_free: u64,
+    pub(super) old_sparse_extents: [u64; super::sparse_old::EXTENT_CAPACITY],
     pub(super) old_sparse_cycles: u64,
     pub(super) old_sparse_moved_objects: u64,
     pub(super) old_sparse_reuses: u64,
@@ -225,6 +243,7 @@ pub(super) struct Runtime {
     pub(super) old_inbound_cursor: u64,
     pub(super) old_inbound_end: u64,
     pub(super) old_inbound_slot: u64,
+    pub(super) old_inbound_walk: u64,
     pub(super) old_helper_inflight: u64,
     pub(super) copy_helper_source: u64,
     pub(super) copy_helper_target: u64,
@@ -307,6 +326,8 @@ pub(super) struct Runtime {
     pub(super) worker_alive: u64,
     pub(super) worker_done: u64,
     pub(super) worker_scanned: u64,
+    /// Relocations closed by the primary while every mutator was blocked.
+    pub(super) worker_finished_phases: u64,
     pub(super) cs_old: u64,
     /// M-G6 lock-free copying: packed to-space page bounds (next_page in
     /// the low half, the worker's copy_low in the high half), the worker
@@ -323,8 +344,8 @@ pub(super) struct Runtime {
     pub(super) rc_payload_inflight: u64,
     pub(super) reclaim_worker_alive: u64,
     pub(super) reclaim_worker_pages: u64,
-    /// Eleven (cursor, limit) pairs for the primary's reclamation work.
-    pub(super) rc: [u64; 22],
+    /// Cursor and limit for each stage of the primary's reclamation work.
+    pub(super) rc: [u64; super::reclaim::STAGES as usize * 2],
     /// Progress inside the page being recycled (which part, qwords done),
     /// the qwords a step may still zero, and the size of the allocation
     /// that paces a mutator-side step.
@@ -342,6 +363,7 @@ pub(super) struct Runtime {
     pub(super) old_reuse_len: u64,
     pub(super) old_reuse_extents: [u64; old_reuse::CAPACITY],
     pub(super) old_reused_allocations: u64,
+    pub(super) old_reused_bytes: u64,
     pub(super) old_split_allocations: u64,
     pub(super) old_coalesced_extents: u64,
     pub(super) old_hole_promotions: u64,
@@ -390,7 +412,7 @@ pub(super) struct Runtime {
     /// Young/Full collection count at the last mark start, plus one.
     pub(super) mark_start_collection: u64,
     pub(super) old_mark_trigger_bytes: u64,
-    pub(super) old_trigger_window_base: u64,
+    pub(super) old_trigger_reuse_base: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
     /// Keeps the words around it off this cache line (`isolate`).
@@ -407,6 +429,24 @@ pub(super) struct Runtime {
     pub(super) mark_helper_count: u64,
     pub(super) mark_helper_paused: u64,
     pub(super) mark_helper_inflight: u64,
+    pub(super) mark_scanner_object: u64,
+    pub(super) mark_scanner_field: u64,
+    pub(super) mark_scanner_count: u64,
+    pub(super) mark_scanner_inflight: u64,
+    pub(super) mark_scanner_batch: [u64; mark_help::BATCH_FIELDS as usize],
+    pub(super) mark_scanner_fields: u64,
+    pub(super) mark_backlog_cycle: u64,
+    pub(super) mark_backlog_streak: u64,
+    pub(super) mark_extra_object: u64,
+    pub(super) mark_extra_field: u64,
+    pub(super) mark_extra_count: u64,
+    pub(super) mark_extra_inflight: u64,
+    pub(super) mark_extra_batch: [u64; mark_help::BATCH_FIELDS as usize],
+    pub(super) mark_extra_fields: u64,
+    pub(super) mark_extra_alive: u64,
+    pub(super) mark_extra_backlog_cycle: u64,
+    pub(super) mark_extra_backlog_streak: u64,
+    pub(super) mark_extra_sequence: u64,
     pub(super) mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
     pub(super) mark_helper_fields: u64,
     pub(super) mark_helper_marked: u64,
@@ -514,10 +554,34 @@ pub(super) struct Runtime {
     /// The longest Young-exhausted stall (registry gate holder).
     pub(super) young_stall_max: u64,
     /// Shared, read-only age records for Young copies.
-    pub(super) survivor: MarkRecord,
-    pub(super) survivor_twice: MarkRecord,
+    pub(super) survivors: [MarkRecord; super::MAX_YOUNG_AGE],
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
+    /// Footprint by source age in the in-progress and last validated Young cuts.
+    pub(super) young_mark_age_bytes: [u64; super::MAX_YOUNG_AGE + 1],
+    pub(super) young_cut_age_bytes: [u64; super::MAX_YOUNG_AGE + 1],
+    pub(super) young_mark_start_bytes: u64,
+    pub(super) young_cut_allocated_bytes: u64,
+    pub(super) young_cycle_started_ns: u64,
+    pub(super) young_cycle_ewma_ns: u64,
+    pub(super) young_allocation_ewma_bytes_per_ms: u64,
+    pub(super) young_early_collections: u64,
+    pub(super) young_early_free_bytes: u64,
+    pub(super) young_soft_target_bytes: u64,
+    pub(super) cycle_event_id: u64,
+    pub(super) cycle_events_sealed: u64,
+    pub(super) cycle_events: u64,
+    pub(super) cycle_events_dropped: u64,
+    pub(super) assumption_violations: u64,
+    pub(super) assumption_old_live_bytes: u64,
+    pub(super) assumption_last_live_bytes: u64,
+    pub(super) full_survivor_bytes: u64,
+    pub(super) assumption_last_full_live_bytes: u64,
+    pub(super) assumption_last_young_bytes_per_ms: u64,
+    pub(super) assumption_last_allocation_bytes_per_ms: u64,
+    pub(super) allocation_rate_sample_ns: u64,
+    pub(super) allocation_rate_sample_bytes: u64,
+    pub(super) allocation_rate_ewma: u64,
     /// Shared MarkRecord (age 0) of every freshly allocated object.
     pub(super) nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
@@ -526,9 +590,14 @@ pub(super) struct Runtime {
     pub(super) identity_high: u64,
     pub(super) identity_next: u64,
     pub(super) identity_end: u64,
-    /// The next collection must be a full one (a large allocation did not
-    /// fit Old), and whether that allocation already forced one.
+    /// The next collection must be Full because a large allocation did
+    /// not fit Old.
     pub(super) force_full: u64,
+    /// Retry an exhausted Young allocation with all survivors tenured.
+    pub(super) tenure_young: u64,
+    /// Whether the current Young collection has tried an Old trace for space.
+    pub(super) young_pressure_trace: u64,
+    /// The pending large allocation's collection retry stage.
     pub(super) large_retry: u64,
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
@@ -536,18 +605,18 @@ pub(super) struct Runtime {
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).
-    pub(super) young_scan_top: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
+    pub(super) young_scan_top: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     pub(super) young_scan_epoch: u64,
     /// Per Old page (from `YOUNG_END`), the first remembered epoch after a
     /// sparse Old move took the page's holders elsewhere
     /// (`remset_lease.rs`). Written in the move's pause with every mutator
     /// parked. Spilled like `young_scan_top` (`Layout::remset_page_moved`).
-    pub(super) remset_page_moved: [u64; geometry::RUNTIME_OLD_PAGES as usize],
+    pub(super) remset_page_moved: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     /// Per Young page, the payload bytes from its `start` that the
     /// reclamation job left unzeroed; the next bind zeroes them
     /// (`reclaim::emit_clean_young_page`). Spilled like `young_scan_top`
     /// (`Layout::young_dirty`).
-    pub(super) young_dirty: [u64; geometry::RUNTIME_YOUNG_PAGES as usize],
+    pub(super) young_dirty: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     /// Payload bytes zeroed when a Young page was bound (`--gc-log`).
     pub(super) young_bind_zeroed_bytes: u64,
     pub(super) marks: MarkArena,
@@ -567,7 +636,8 @@ pub(super) struct Runtime {
     pub(super) gate_slots: [u64; threads::GATE_SLOTS as usize],
     /// The weak table, last: it is large and a program without weak
     /// handles never touches it.
-    pub(super) weak: [u64; weak::WEAK_ENTRIES * weak::WEAK_WORDS],
+    pub(super) weak: [u64; weak::WEAK_CHUNKS],
+    pub(super) strong: [RootCell; handles::CAPACITY],
     /// Delayed uncommit and the committed heap size (`uncommit.rs`). After
     /// the weak table, so every earlier field keeps its offset.
     pub(super) uncommit: uncommit::State,

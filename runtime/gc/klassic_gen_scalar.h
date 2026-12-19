@@ -13,4 +13,7 @@ int64_t kg_i64_sub_at(int64_t,int64_t,const char *,uint64_t);
 int64_t kg_i64_mul_at(int64_t,int64_t,const char *,uint64_t);
 int64_t kg_i64_div_at(int64_t,int64_t,const char *,uint64_t);
 int64_t kg_i64_neg_at(int64_t,const char *,uint64_t);
+void kg_assert_at(int64_t,const char *,uint64_t);
+void kg_sleep_at(int64_t,const char *,uint64_t);
+void kg_match_fail_at(const char *,uint64_t);
 #endif

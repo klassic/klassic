@@ -274,6 +274,11 @@ roots.**
   - Linux `madvise(DONTNEED)` (existing `discard_payload` path);
   - Windows `VirtualFree(MEM_DECOMMIT)` (`native_metadata.rs`);
   - Mach-O `madvise` import.
+- Young destination recommit runs before requesting the mutator rendezvous.
+  The collector lock suspends release until the flip publishes the next idle
+  region. A conservative promotion bound also prepares Old before the
+  rendezvous if Full is possible. The stopped check can still retain
+  the current Old half if the exact footprint fits.
 - Soft max lowers the mark trigger. Min heap keeps pages committed.
 - Pre-touch on Windows and Mach-O (`startup.rs:210`).
 - Tests on all three targets: `uncommit_returns_idle_pages_after_delay`
@@ -281,16 +286,15 @@ roots.**
   `soft_max_starts_marks_earlier`.
 
 3.3 **Multi-page Old relocation set.**
-- `sparse_old` holds up to 16 pages: a page table of
-  `{page, live_bytes, starts}` replacing `OLD_CANDIDATE_*`, plus a
-  relocation bitmap per page that replaces the single `RT_RO_LO/HI`
-  window.
+- `sparse_old` holds up to 32 pages. The candidate table records each
+  page and its live bytes. Membership and saved starts use heap offsets.
 - `require_moving` tests the page bit. `FREE` / `RETIRED` become lists.
 - Selection: the pages with the lowest live ratio, up to a byte budget.
-- A saturated inbound row excludes that page from selection, so the
-  whole-half rewind is removed.
+- Selection prefers indexed inbound rows. A move that includes a
+  saturated row repairs existing Old holders in bounded scan quanta.
 - Tests:
   - harness `three_old_pages_move_in_one_phase_and_are_reused`;
+  - harness `thirty_two_old_pages_can_move_in_one_phase`;
   - source `native_moves_several_sparse_old_pages_while_two_mutators_churn`
     (extends the existing two-mutator test).
 

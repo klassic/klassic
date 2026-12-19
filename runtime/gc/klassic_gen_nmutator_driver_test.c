@@ -342,6 +342,96 @@ static void worker_lease_growth(void){
     kg_load_ref_into(record,0,observed);assert(kg_load_i64(observed,0)==8877);
     kg_root_release(observed);kg_root_release(record);kg_root_release(number);
 }
+static void late_old_request(void){
+    KgRuntime *r=&kg_runtime;
+    RootCell *root=kg_root_new();kg_alloc_into(8,1,root);kg_store_i64(root,0,771);
+    kg_enter_native(r);uint64_t ownership=kg_driver_cleanup_enter(r,NULL);assert(!ownership);
+    KgDriver *d=r->driver;uint64_t turns=0;
+    kg_lock(r);d->requested[GC_YOUNG]=1;kg_unlock(r);
+    while(d->state!=9){assert(++turns<UINT64_C(2000000));actual_quantum(r,d);}
+    assert(d->generation==GC_YOUNG&&!d->background_old);
+    uint64_t young=r->native.cycles.completed[GC_YOUNG],old=r->native.cycles.completed[GC_OLD];
+    kg_lock(r);d->requested[GC_OLD]=1;kg_unlock(r);
+    actual_quantum(r,d);
+    assert(!d->background_old&&d->requested[GC_OLD]);
+    while(d->state||d->background_old||d->requested[GC_YOUNG]||d->requested[GC_OLD]){
+        assert(++turns<UINT64_C(2000000));actual_quantum(r,d);
+    }
+    assert(r->native.cycles.completed[GC_YOUNG]>young&&r->native.cycles.completed[GC_OLD]>old);
+    kgd_native(d,true);kg_driver_cleanup_leave(r,ownership);kg_leave_native(r);
+    assert(kg_load_i64(root,0)==771);kg_root_release(root);
+}
+static void large_run_capacity(void){
+    KgRuntime *r=&kg_runtime;RootCell *root=kg_root_new();
+    uint64_t payload=2*GC_HEAP_PAGE_BYTES-sizeof(ObjectHeader);
+    kg_alloc_into(payload,1,root);kg_store_i64(root,0,771);
+    kg_lock(r);
+    KgRun *run=kg_current_mutator(r)->current;
+    assert(run&&run->native.lease.page_count==2&&run->native.marks.capacity==1);
+    kg_unlock(r);
+    kg_driver_pressure(r,KG_PRESSURE_HEAP);
+    assert(kg_load_i64(root,0)==771);kg_root_release(root);
+}
+static void heap_headroom(void){
+    KgRuntime *r=&kg_runtime;RootCell *root=kg_root_new();
+    kg_lock(r);
+    HeapPool *heap=&r->native.backing.heap;
+    uint64_t young=r->native.cycles.completed[GC_YOUNG],old=r->native.cycles.completed[GC_OLD];
+    heap->soft_max=3*GC_HEAP_PAGE_BYTES;
+    kg_unlock(r);
+    for(unsigned i=0;i<3;i++){
+        kg_alloc_into(GC_HEAP_PAGE_BYTES/2,1,root);
+        kg_store_i64(root,0,i);
+        assert(kg_load_i64(root,0)==i);
+        kg_root_clear(root);
+    }
+    kg_lock(r);
+    assert(r->heap_pressure_at>=heap->soft_max&&!r->allocation_pressure_pending);
+    assert(r->native.cycles.completed[GC_YOUNG]>young&&r->native.cycles.completed[GC_OLD]==old);
+    kg_unlock(r);kg_root_release(root);
+}
+static void root_slot_reuse(void){
+    KgRuntime *r=&kg_runtime;RootCell *retained=kg_root_new(),*scratch=NULL;
+    kg_alloc_into(16,1,retained);kg_store_i64(retained,0,2718);
+    KgMutator *mutator=kg_current_mutator(r);
+    KgRun *run=mutator->current;KgRootBlock *block=mutator->root_blocks;
+    RootRequest stale={0};
+    bool reused=false;
+    for(uint64_t i=0;i<3*r->root_capacity;i++){
+        scratch=kg_root_new();
+        if(i==0){kg_lock(r);stale=kg_root_request_locked(r,scratch);kg_unlock(r);}
+        if((uintptr_t)scratch==stale.handle.cell&&i){
+            kg_lock(r);assert(gc_root_step(kg_context(r),&stale,GC_ROOT_READ_RAW)==GC_ROOT_INVALID);kg_unlock(r);
+            reused=true;
+        }
+        kg_root_copy(scratch,retained);
+        assert(kg_load_i64(scratch,0)==2718);
+        kg_root_release(scratch);
+    }
+    assert(reused);
+    assert(mutator->root_blocks==block);
+    assert(mutator->current==run);
+    kg_driver_pressure(r,KG_PRESSURE_HEAP);
+    assert(kg_load_i64(retained,0)==2718);kg_root_release(retained);
+}
+static void metadata_headroom(void){
+    KgRuntime *r=&kg_runtime;RootCell *scratch=kg_root_new();
+    kg_lock(r);
+    HeapPool *heap=&r->native.backing.heap;
+    heap->metadata_max=heap->metadata_committed+4*1024*1024;
+    uint64_t completed=r->native.cycles.completed[GC_YOUNG];
+    kg_unlock(r);
+    for(unsigned i=0;i<512;i++){
+        kg_alloc_into(4096,1,scratch);
+        kg_store_i64(scratch,0,i);
+        assert(kg_load_i64(scratch,0)==i);
+        kg_root_clear(scratch);
+    }
+    kg_lock(r);
+    assert(r->metadata_pressure_at>=heap->metadata_max/2&&!r->allocation_pressure_pending);
+    assert(r->native.cycles.completed[GC_YOUNG]>completed&&heap->committed<heap->soft_max);
+    kg_unlock(r);kg_root_release(scratch);
+}
 int main(int argc,char **argv){
     unsigned count=argc>1?(unsigned)strtoul(argv[1],NULL,10):2;
     bool pin=argc>2&&!strcmp(argv[2],"pin");
@@ -349,15 +439,30 @@ int main(int argc,char **argv){
     bool peer_publication=argc>2&&!strcmp(argv[2],"peer-publication");
     bool prelock=argc>2&&!strcmp(argv[2],"prelock");
     bool rendezvous=argc>2&&!strcmp(argv[2],"rendezvous");
+    bool headroom=argc>2&&!strcmp(argv[2],"metadata-headroom");
+    bool reuse_roots=argc>2&&!strcmp(argv[2],"reuse-roots");
+    bool heap_room=argc>2&&!strcmp(argv[2],"heap-headroom");
+    bool large_run=argc>2&&!strcmp(argv[2],"large-run");
+    bool late_old=argc>2&&!strcmp(argv[2],"late-old");
     bool lease_worker=argc>2&&!strcmp(argv[2],"lease-worker");
     kg_configure(UINT64_C(16)*1024*1024,0,UINT64_C(8)*1024*1024,0);kg_init();
     if(prelock){shutdown_prelock_race();puts("N-mutator driver: actual prelock admission survives shutdown and rejects late mutex access PASS");return 0;}
-    if(lease_worker)worker_lease_growth();
+    if(headroom)metadata_headroom();
+    else if(reuse_roots)root_slot_reuse();
+    else if(heap_room)heap_headroom();
+    else if(large_run)large_run_capacity();
+    else if(late_old)late_old_request();
+    else if(lease_worker)worker_lease_growth();
     else if(rendezvous)graph_admission_rendezvous();
     else if(pin)pinned_detach();else if(publication)publication_retirement();
     else if(peer_publication)peer_publication_retirement();else pressure(count,80);
     kg_verify();kg_shutdown();
-    puts(lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
+    puts(headroom?"N-mutator driver: metadata pressure starts before the hard budget PASS":
+        reuse_roots?"N-mutator driver: released root cells reuse storage without closing the TLAB PASS":
+        heap_room?"N-mutator driver: heap headroom triggers an early Young collection PASS":
+        large_run?"N-mutator driver: one full-run object reserves one metadata slot PASS":
+        late_old?"N-mutator driver: late Old request waits for Young retirement PASS":
+        lease_worker?"N-mutator driver: actual pending mark and registered scan receiver retain work through lease growth PASS":
         rendezvous?"N-mutator driver: actual rendezvous excludes graph work and permits metadata assistance PASS":
         peer_publication?"N-mutator driver: actual secondary root publication restarts retirement with primary revision unchanged PASS":
         publication?"N-mutator driver: actual rooted publication excludes early retirement and restarts incoming proof PASS":

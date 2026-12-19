@@ -30,6 +30,7 @@ const ZEROED: usize = offset_of!(Runtime, old_reuse_zeroed);
 pub(super) const LEN: usize = offset_of!(Runtime, old_reuse_len);
 pub(super) const EXTENTS: i32 = offset_of!(Runtime, old_reuse_extents) as i32;
 pub(super) const REUSED: usize = offset_of!(Runtime, old_reused_allocations);
+pub(super) const REUSED_BYTES: usize = offset_of!(Runtime, old_reused_bytes);
 pub(super) const SPLIT: usize = offset_of!(Runtime, old_split_allocations);
 pub(super) const COALESCED: usize = offset_of!(Runtime, old_coalesced_extents);
 pub(super) const TRIMMED: usize = offset_of!(Runtime, old_trimmed_bytes);
@@ -50,7 +51,7 @@ pub(super) fn directory_entry<E: PortableAsm>(
     entry: R,
 ) {
     a.mov_reg_reg(entry, page_offset);
-    a.sub_reg_imm32(entry, g.young_end as i32);
+    a.sub_reg_imm32(entry, HEAP_PAGE_BYTES as i32);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 4);
     a.add_reg_reg(entry, R::V3);
@@ -154,6 +155,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     let size = a.create_text_label();
     let finished = a.create_text_label();
     let prepared = a.create_text_label();
+    let pinned = a.create_text_label();
     let fits = a.create_text_label();
     let budget_ready = a.create_text_label();
     let done = a.create_text_label();
@@ -176,6 +178,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.load_ptr_disp32(R::V0, R::V3, d(END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, skip);
+    super::reloc_set::if_pinned(a, g, R::V8, R::V7, pinned);
     a.mov_reg_reg(R::V2, R::V8);
     a.add_reg_imm32(R::V2, HEADER);
     mark::test_mark(a, g, R::V2, R::V0, R::V7);
@@ -245,6 +248,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(LEN), R::V0);
     a.bind_text_label(prepared);
+    a.bind_text_label(pinned);
     store_rt_imm(a, ZEROED, 0);
     a.bind_text_label(skip);
     // Charge directory inspection as well as actual zeroing to this quantum.
@@ -349,10 +353,14 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
+    // Keep pre-existing headers stable while the sparse phase walks them.
+    a.load_ptr_disp32(R::V0, R::V3, d(super::old_inbound::WALK));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, miss);
     a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, miss);
-    super::sparse_old::take(a, found);
+    super::sparse_old::take(a, l, found);
     a.mov_imm64(R::V7, 0); // First splittable header, if no exact fit exists.
     a.load_ptr_disp32(R::V8, R::V3, d(LEN));
     a.mov_reg_reg(R::V9, R::V8);
@@ -410,6 +418,7 @@ pub(super) fn take_extent<E: PortableAsm>(
         forget_discarded_pages(a, g, R::V6, R::V2);
     }
     copy::bump(a, REUSED, R::V0);
+    a.add_shared_word(R::V3, d(REUSED_BYTES), R::V2, R::V0);
     a.jmp_label(found);
     a.bind_text_label(miss);
 }
@@ -500,10 +509,15 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
 
 /// Clear the discard stamps of the pages the caller will write.
 /// Clobbers V0, V1, V7 and V9.
-fn forget_discarded_pages<E: PortableAsm>(a: &mut E, g: &HeapGeometry, start: R, bytes: R) {
+pub(super) fn forget_discarded_pages<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    start: R,
+    bytes: R,
+) {
     let page = a.create_text_label();
     a.mov_reg_reg(R::V7, start);
-    a.sub_reg_imm32(R::V7, g.young_end as i32);
+    a.sub_reg_imm32(R::V7, HEAP_PAGE_BYTES as i32);
     a.mov_reg_reg(R::V9, R::V7);
     a.add_reg_reg(R::V9, bytes);
     a.sub_reg_imm8(R::V9, 1);

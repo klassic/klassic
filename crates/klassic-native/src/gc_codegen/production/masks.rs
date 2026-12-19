@@ -75,6 +75,7 @@ use std::mem::offset_of;
 
 pub(super) const RT_LOAD_BAD: usize = offset_of!(Runtime, load_bad);
 pub(super) const RT_STORE_BAD: usize = offset_of!(Runtime, store_bad);
+pub(super) const POISON: usize = offset_of!(Runtime, poison_barriers);
 
 /// Which of the two masks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,9 +130,16 @@ fn compute<E: PortableAsm>(a: &mut E) {
     // A sparse Old page is evacuating: a word into it can carry the good
     // remap color, so every remap color is bad until the phase closes.
     let settled = a.create_text_label();
+    let widen = a.create_text_label();
     a.load_ptr_disp32(R::V2, R::V3, d(sparse_old::LIMIT));
     a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, widen);
+    // Encoded offsets are already invalid as raw pointers. Poison mode
+    // also exercises the load and store slow paths on settled references.
+    a.load_ptr_disp32(R::V2, R::V3, d(POISON));
+    a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, settled);
+    a.bind_text_label(widen);
     a.mov_imm64(R::V0, u64::from(REMAP_MASK) | 1);
     a.bind_text_label(settled);
     a.or_reg_reg(R::V1, R::V0);
