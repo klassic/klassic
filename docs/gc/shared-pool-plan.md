@@ -1,6 +1,42 @@
 # Plan: a shared page pool for Young and Old (G10, G12)
 
-Status: proposed, 2026-12-09. Nothing here is implemented.
+Status: step 1 started. The direct collector initializes a heap-wide
+page-generation table from its fixed geometry. Weak-reference admission,
+SATB routing, marking, relocation scans, and barrier verification use
+the table to classify objects. Bitmap lookup and half reuse select the
+same epoch domain from page metadata. Relocation membership, pins,
+remembered-set movement epochs, Old inbound rows and holder epochs, and
+Old mark summaries and free-extent metadata are indexed by heap page
+across both generations. At Old allocation
+pressure, an Old trace can prepare reusable extents and a sparse set
+can be evacuated before a Full flip.
+Adjacent retired pages form larger free extents outside the pause,
+including pages retired in different sparse relocation phases.
+The Young promotion bound can reserve those runs when the Old bump
+frontier is short on space, including with physical payload discard.
+If closed Young pages alone exceed the remaining promotion capacity,
+the collector can finish an Old trace to reclaim space or evacuate a
+prepared Old set before flipping Young.
+Remembered-set stamp wrap uses the ordinary set rotation in both phases.
+Sparse relocation can also move a page whose inbound row is saturated
+by walking existing Old holders in bounded scan quanta.
+An exhausted Young allocation can retry by tenuring its survivors
+without moving Old when the promotion reservation fits.
+Retirement clears mark words on evacuated Young and sparse Old pages.
+Epoch wrap finds affected pages from their recorded mark domain.
+Old relocation snapshots index live starts by heap offset, independently
+of the candidate table. A phase can select up to 32 sparse pages.
+Young forwarding, weak processing, and remembered-slot repair identify
+source pages by their allocation epoch. The inline root filter builds
+its Young coverage from bound pages and selects it by epoch at the flip.
+Young allocation and scan cursors resolve through a table of physical
+page descriptors. Reclamation and scan frontiers use physical page
+metadata, including when slots are arranged out of address order.
+Physical descriptors cover the entire heap. Young start and forwarding
+storage is attached from the allocation slot when a page binds.
+Binding also assigns the slot's Young mark domain. The native harness
+exercises assignments across the two physical Young halves.
+Allocation still uses fixed Young semispaces and Old halves.
 
 ## Why
 
@@ -28,7 +64,7 @@ page by page (selected sparse pages), never by copying it whole.
 
 ## Target
 
-- One page pool of `hard_max` bytes. Each 2 MiB page is free, Young,
+- One page pool of `hard_max` bytes. Each heap page is free, Young,
   Old, or relocation reserve.
 - Young is a set of pages, not two fixed semispaces. A Young flip evacuates
   the current Young pages into pages taken from the pool. The pages it
@@ -59,8 +95,8 @@ these assumes a fixed address range:
   the half flip.
 - The mark arena (`collect::arena`) and the per-page forward cells, which
   are sized per Young semispace. They become per page.
-- `young_scan_top`, `remset_page_moved`, and the inbound rows are already per
-  page and keep their layout.
+- `young_scan_top`, `young_dirty`, `remset_page_moved`, and inbound rows
+  already cover the heap.
 
 ## Steps (each one is a separate change with its own tests)
 

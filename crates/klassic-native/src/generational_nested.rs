@@ -1,6 +1,6 @@
 //! Lift lexical functions onto the canonical backend's existing direct call
-//! ABI. Explicitly typed immutable captures become hidden value/root arguments;
-//! mutable cells, unknown capture types and escaping function values are unsupported.
+//! ABI. Explicitly typed captures become hidden arguments. A mutable capture
+//! passes the same managed cell through every lexical caller and child.
 //! Declarations may follow a call-free immutable initialization prefix: all
 //! evaluator placeholder cells are filled before any body can run, including
 //! mutual recursion.
@@ -27,9 +27,11 @@ pub(crate) struct Program {
     pub expr: Expr,
     pub function_names: HashMap<String, String>,
     pub binding_names: HashMap<String, String>,
+    pub shared: HashSet<String>,
 }
 struct Lowering<'a> {
     source: &'a SourceFile,
+    enums: &'a crate::generational_enums::Enums,
     next: usize,
     lifted: Vec<Expr>,
     names: HashMap<String, String>,
@@ -86,15 +88,6 @@ impl Lowering<'_> {
             Some(Binding::Variable(symbol)) => {
                 let variable = &self.variables[symbol];
                 if variable.owner != owner {
-                    if variable.mutable {
-                        return Err(unsupported(
-                            span,
-                            &format!(
-                                "a mutable nested function capture of `{}`",
-                                variable.original
-                            ),
-                        ));
-                    }
                     let Some(annotation) = &variable.annotation else {
                         return Err(unsupported(
                             span,
@@ -115,7 +108,8 @@ impl Lowering<'_> {
                             | "Bool"
                             | "Boolean"
                             | "String"
-                    ) {
+                    ) && !self.enums.names.contains(annotation.text.trim())
+                    {
                         return Err(unsupported(
                             span,
                             &format!(
@@ -285,6 +279,43 @@ impl Lowering<'_> {
             pass_captures(expr, &signatures);
         }
     }
+    fn lift_thread(&mut self, body: Expr, span: Span, scope: &Scope) -> Result<Expr, Diagnostic> {
+        let entry = self.fresh();
+        let function = self.function(
+            Expr::DefDecl {
+                name: "thread".into(),
+                type_params: vec![],
+                constraints: vec![],
+                params: vec![],
+                param_annotations: vec![],
+                return_annotation: Some(TypeAnnotation {
+                    text: "Unit".into(),
+                    span,
+                }),
+                body: Box::new(Expr::Block {
+                    expressions: vec![body, Expr::Unit { span }],
+                    span,
+                }),
+                span,
+            },
+            scope,
+            entry.clone(),
+        )?;
+        self.lifted.push(function);
+        // Keep the lambda wrapper for typechecking. The direct call inside it
+        // receives the lifted captures in bind_captures.
+        Ok(Expr::Lambda {
+            params: vec![],
+            param_annotations: vec![],
+            body: Box::new(Expr::Call {
+                callee: Box::new(Expr::Identifier { name: entry, span }),
+                arguments: vec![],
+                span,
+            }),
+            span,
+        })
+    }
+
     fn expression(
         &mut self,
         expr: Expr,
@@ -340,6 +371,25 @@ impl Lowering<'_> {
                 arguments,
                 span,
             } => {
+                if !scope.contains_key("thread")
+                    && matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "thread")
+                    && let [
+                        Expr::Lambda {
+                            params,
+                            body,
+                            span: lambda_span,
+                            ..
+                        },
+                    ] = arguments.as_slice()
+                    && params.is_empty()
+                {
+                    let callback = self.lift_thread(body.as_ref().clone(), *lambda_span, scope)?;
+                    return Ok(Expr::Call {
+                        callee,
+                        arguments: vec![callback],
+                        span,
+                    });
+                }
                 let callee = self.expression(*callee, scope, owner)?;
                 let arguments = arguments
                     .into_iter()
@@ -348,6 +398,35 @@ impl Lowering<'_> {
                 Expr::Call {
                     callee: Box::new(callee),
                     arguments,
+                    span,
+                }
+            }
+            Expr::Match {
+                scrutinee,
+                mut arms,
+                span,
+            } => {
+                let scrutinee = Box::new(self.expression(*scrutinee, scope, owner)?);
+                for arm in &mut arms {
+                    let mut inner = scope.clone();
+                    crate::generational_enums::rename_pattern_bindings(
+                        &mut arm.pattern,
+                        &mut |name| {
+                            let symbol = self.variable(name, owner, false, None);
+                            inner.insert(name.to_owned(), Binding::Variable(symbol.clone()));
+                            symbol
+                        },
+                    );
+                    arm.guard = arm
+                        .guard
+                        .take()
+                        .map(|guard| self.expression(guard, &mut inner, owner))
+                        .transpose()?;
+                    arm.body = self.expression(arm.body.clone(), &mut inner, owner)?;
+                }
+                Expr::Match {
+                    scrutinee,
+                    arms,
                     span,
                 }
             }
@@ -450,7 +529,7 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
                 }));
             }
         }
-        Expr::DefDecl { body, .. } => pass_captures(body, signatures),
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => pass_captures(body, signatures),
         Expr::Block { expressions, .. } => {
             for expr in expressions {
                 pass_captures(expr, signatures);
@@ -482,6 +561,17 @@ fn pass_captures(expr: &mut Expr, signatures: &HashMap<String, Vec<String>>) {
                 pass_captures(branch, signatures);
             }
         }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            pass_captures(scrutinee, signatures);
+            for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    pass_captures(guard, signatures);
+                }
+                pass_captures(&mut arm.body, signatures);
+            }
+        }
         Expr::While {
             condition, body, ..
         } => {
@@ -504,12 +594,18 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
         } => {
             if let Expr::Identifier { name, .. } = callee.as_ref() {
                 output.push((name.clone(), *span));
+                if name == "thread"
+                    && let [Expr::Identifier { name: entry, .. }] = arguments.as_slice()
+                {
+                    output.push((entry.clone(), *span));
+                }
             }
             calls(callee, output);
             for argument in arguments {
                 calls(argument, output);
             }
         }
+        Expr::Lambda { body, .. } => calls(body, output),
         Expr::Block { expressions, .. } => {
             for expr in expressions {
                 calls(expr, output);
@@ -537,6 +633,17 @@ fn calls(expr: &Expr, output: &mut Vec<(String, Span)>) {
             calls(then_branch, output);
             if let Some(branch) = else_branch {
                 calls(branch, output);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            calls(scrutinee, output);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    calls(guard, output);
+                }
+                calls(&arm.body, output);
             }
         }
         Expr::While {
@@ -592,7 +699,11 @@ fn validate_initialization(
     Ok(())
 }
 
-pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnostic> {
+pub(crate) fn lower(
+    expr: Expr,
+    source: &SourceFile,
+    enums: &crate::generational_enums::Enums,
+) -> Result<Program, Diagnostic> {
     let span = expr.span();
     let expressions = match expr {
         // parse_source returns its sole expression directly. A braced block's
@@ -624,6 +735,7 @@ pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnost
     let top_level = scope.keys().cloned().collect::<HashSet<_>>();
     let mut lowering = Lowering {
         source,
+        enums,
         next: 0,
         lifted: Vec::new(),
         names: HashMap::new(),
@@ -642,16 +754,95 @@ pub(crate) fn lower(expr: Expr, source: &SourceFile) -> Result<Program, Diagnost
     output.append(&mut lowering.lifted);
     lowering.bind_captures(&mut output);
     validate_initialization(&output, &top_level)?;
+    let shared = lowering
+        .captures
+        .values()
+        .flatten()
+        .filter(|name| lowering.variables[*name].mutable)
+        .cloned()
+        .collect();
     Ok(Program {
         expr: Expr::Block {
             expressions: output,
             span,
         },
         function_names: lowering.names,
+        shared,
         binding_names: lowering
             .variables
             .into_iter()
             .map(|(symbol, variable)| (symbol, variable.original))
             .collect(),
     })
+}
+
+pub(crate) fn thread_entry(arguments: &[Expr]) -> Option<(&str, &[Expr])> {
+    match arguments {
+        [Expr::Identifier { name, .. }] => Some((name, &[])),
+        [Expr::Lambda { body, params, .. }] if params.is_empty() => {
+            let Expr::Call {
+                callee, arguments, ..
+            } = body.as_ref()
+            else {
+                return None;
+            };
+            let Expr::Identifier { name, .. } = callee.as_ref() else {
+                return None;
+            };
+            Some((name, arguments))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn capture_fields(captures: &[Expr]) -> Vec<(String, Expr)> {
+    captures
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| (format!("capture_{index}"), expr.clone()))
+        .collect()
+}
+
+/// Reconstruct the original mutable binding for the second type pass.
+/// Actual lowering passes its cell, so this alias is only used for validation.
+pub(crate) fn typecheck_view(expr: &Expr, shared: &HashSet<String>) -> Expr {
+    let mut checked = expr.clone();
+    if let Expr::Block { expressions, .. } = &mut checked {
+        for item in expressions {
+            let Expr::DefDecl {
+                params,
+                param_annotations,
+                body,
+                span,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let mut aliases = Vec::new();
+            for (name, annotation) in params.iter_mut().zip(param_annotations) {
+                if shared.contains(name) {
+                    let incoming = format!("{name}__incoming");
+                    aliases.push(Expr::VarDecl {
+                        mutable: true,
+                        name: std::mem::replace(name, incoming.clone()),
+                        annotation: annotation.clone(),
+                        value: Box::new(Expr::Identifier {
+                            name: incoming,
+                            span: *span,
+                        }),
+                        span: *span,
+                    });
+                }
+            }
+            if !aliases.is_empty() {
+                aliases.push(std::mem::replace(&mut **body, Expr::Unit { span: *span }));
+                **body = Expr::Block {
+                    expressions: aliases,
+                    span: *span,
+                };
+            }
+        }
+    }
+    checked
 }

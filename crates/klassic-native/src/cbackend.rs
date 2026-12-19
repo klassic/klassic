@@ -540,6 +540,8 @@ pub(crate) fn emit_c_generational_program(
     config: crate::GenerationalBackendConfig,
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
+    shared: &std::collections::HashSet<String>,
+    enums: &crate::generational_enums::Enums,
 ) -> Result<String, Diagnostic> {
     if config.flags & !15 != 0 {
         return Err(unsupported(
@@ -547,5 +549,5 @@ pub(crate) fn emit_c_generational_program(
             "unknown canonical GC configuration flags",
         ));
     }
-    generational::emit(expr, config, source, function_names)
+    generational::emit(expr, config, source, function_names, shared, enums)
 }

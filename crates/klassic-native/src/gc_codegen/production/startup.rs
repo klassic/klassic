@@ -1,6 +1,7 @@
 //! M-G startup: map the runtime block and heap, prepare pages, descriptors
 //! and root storage.
 use super::*;
+use crate::gc_abi::Generation;
 
 pub(super) fn emit_startup<E: PortableAsm>(
     a: &mut E,
@@ -14,8 +15,10 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Metadata mapping; the runtime block sits at its start.
     a.mov_imm64(
         R::V7,
-        if l.pause_samples {
+        if l.cycle_events {
             g.layout.total
+        } else if l.pause_samples {
+            g.layout.cycle_events
         } else {
             super::round_up(g.layout.pause_samples, 4096)
         },
@@ -39,17 +42,17 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);
     store_rt_imm(a, RT_IDENTITY_HIGH, 1);
-    // Page table: every page READY, owning its start bitmap and forward table.
+    // Physical descriptors cover the heap. Only Young slots get copy metadata.
     let page = |field: usize| d(field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     lea_rt(a, R::V8, g.layout.pages as usize);
-    lea_rt(a, R::V10, g.layout.starts as usize);
     lea_rt(a, R::V11, g.layout.tables as usize);
     lea_rt(a, R::V2, g.layout.cells as usize);
     a.mov_imm64(R::V6, HEAP_PAGE_BYTES);
     a.mov_imm64(R::V7, 1);
     a.mov_imm64(R::V9, 0);
     let fill = a.create_text_label();
+    let next = a.create_text_label();
     a.bind_text_label(fill);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, heap_base)), R::V1);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, start)), R::V6);
@@ -70,29 +73,51 @@ pub(super) fn emit_startup<E: PortableAsm>(
         R::V7,
     );
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, run_head)), R::V9);
+    a.cmp_reg_imm32(R::V9, imm(g.pages));
+    a.jcc_label(C::AboveOrEqual, next);
+    a.mov_reg_reg(R::V0, R::V9);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.store_ptr_disp32(R::V0, g.layout.young_slots as i32, R::V8);
     a.mov_imm64(R::V0, PAGE_READY);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, state)), R::V0);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, starts)), R::V10);
-    a.mov_imm64(R::V0, STARTS_WORDS);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, starts_words)), R::V0);
-    a.store_ptr_disp32(
-        R::V8,
-        page(offset_of!(AllocationPage, forward_table)),
-        R::V11,
-    );
     a.store_ptr_disp32(R::V11, d(offset_of!(ForwardTable, cells)), R::V2);
     a.mov_imm64(R::V0, CELLS_PER_PAGE);
     a.store_ptr_disp32(R::V11, d(offset_of!(ForwardTable, capacity)), R::V0);
-    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
-    a.add_reg_imm32(R::V10, imm(STARTS_WORDS * 8));
     a.add_reg_imm32(R::V11, d(size_of::<ForwardTable>()));
     a.add_reg_imm32(R::V2, imm(CELLS_PER_PAGE * size_of::<ForwardCell>() as u64));
+    a.bind_text_label(next);
+    a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V6, imm(HEAP_PAGE_BYTES));
     a.add_reg_imm32(R::V7, imm(IDENTITY_STRIDE));
     a.add_reg_imm32(R::V9, 1);
-    a.cmp_reg_imm32(R::V9, imm(g.pages));
+    a.cmp_reg_imm32(R::V9, imm(g.pages + g.old_pages));
     a.jcc_label(C::Below, fill);
-    store_rt_addr(a, RT_PAGES, g.layout.pages as usize);
+    store_rt_addr(a, RT_YOUNG_SLOTS, g.layout.young_slots as usize);
+    store_rt_addr(
+        a,
+        offset_of!(Runtime, page_metadata),
+        g.layout.page_generations as usize,
+    );
+    // The zero-initialized first Young half uses generation and domain
+    // zero. The other regions store the generation in bit zero and the
+    // bitmap epoch domain in the remaining bits.
+    lea_rt(a, R::V8, (g.layout.page_generations + g.half * 8) as usize);
+    for (domain, count, generation) in [
+        (1, g.half, Generation::Young),
+        (2, g.old_pages / 2, Generation::Old),
+        (3, g.old_pages / 2, Generation::Old),
+    ] {
+        let next = a.create_text_label();
+        a.mov_imm64(R::V9, count);
+        a.mov_imm64(R::V0, (domain << 1) | generation as u64);
+        a.bind_text_label(next);
+        a.store_ptr_disp32(R::V8, 0, R::V0);
+        a.add_reg_imm32(R::V8, 8);
+        a.sub_reg_imm8(R::V9, 1);
+        a.test_reg_reg(R::V9, R::V9);
+        a.jcc_label(C::NotEqual, next);
+    }
     // Mark-record arena covering every possible object.
     store_rt_addr(
         a,
@@ -109,10 +134,17 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_OLD_TOP, g.young_end);
     store_rt_imm(a, RT_OLD_BASE, g.young_end);
     store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);
-    store_rt_imm(a, RT_SURVIVOR + offset_of!(MarkRecord, age), 1);
-    store_rt_imm(a, RT_SURVIVOR_TWICE + offset_of!(MarkRecord, age), 2);
+    for age in 1..=MAX_YOUNG_AGE {
+        store_rt_imm(
+            a,
+            RT_SURVIVOR + (age - 1) * size_of::<MarkRecord>() + offset_of!(MarkRecord, age),
+            age as u64,
+        );
+    }
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
+    store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
+    super::root_window::startup(a, g);
     super::uncommit::startup(a, l);
     super::reserve::startup(a, g);
     super::pace::calibrate(a);
@@ -199,7 +231,15 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
     a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V1);
     threads::init_main(a);
+    if l.poison {
+        store_rt_imm(a, super::masks::POISON, 1);
+    }
     super::masks::publish(a);
+    super::director::start_allocation_sample(a, g);
+    if g.soft_max != 0 {
+        a.mov_imm64(R::V0, 0);
+        super::director::update_soft_target(a, g);
+    }
     super::worker::emit_spawn_call(a, l);
     a.pop_reg(R::V3);
     a.ret();

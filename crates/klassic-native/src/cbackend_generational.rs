@@ -13,6 +13,8 @@ enum Ty {
     Bool,
     String,
     Record(usize),
+    Enum,
+    Args,
     Unit,
 }
 impl Ty {
@@ -21,12 +23,15 @@ impl Ty {
             Self::Int | Self::Bool => "int64_t",
             Self::Double => "double",
             Self::Float => "float",
-            Self::String | Self::Record(_) => "RootCell *",
+            Self::String | Self::Record(_) | Self::Enum | Self::Args => "RootCell *",
             Self::Unit => "void",
         }
     }
     fn managed(self) -> bool {
-        matches!(self, Self::String | Self::Record(_))
+        matches!(
+            self,
+            Self::String | Self::Record(_) | Self::Enum | Self::Args
+        )
     }
 }
 #[derive(Clone)]
@@ -49,6 +54,9 @@ struct Function {
 #[derive(Default)]
 struct Emitter {
     functions: Vec<Function>,
+    shared: std::collections::HashSet<String>,
+    enums: crate::generational_enums::Enums,
+    thread_entries: std::collections::BTreeSet<String>,
     shapes: Vec<Vec<(String, Ty)>>,
     scopes: Vec<Scope>,
     roots: Vec<String>,
@@ -132,6 +140,231 @@ impl Emitter {
             .collect::<String>();
         (format!("\"{bytes}\""), prefix.len())
     }
+    fn box_leaf(&mut self, value: Value) -> Value {
+        if value.ty.managed() {
+            let out = self.result(value.ty);
+            self.copy(&out, &value);
+            out
+        } else {
+            let bits = if value.ty == Ty::Float {
+                format!("kg_f32_bits({})", value.code)
+            } else if value.ty == Ty::Double {
+                format!("kg_f64_bits({})", value.code)
+            } else {
+                format!("(uint64_t)({})", value.code)
+            };
+            let leaf = self.root();
+            self.line(&format!(
+                "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
+                leaf.code
+            ));
+            self.line(&format!(
+                "kg_store_i64({}, UINT64_C(0), {bits});",
+                leaf.code
+            ));
+            leaf
+        }
+    }
+    fn record_literal(
+        &mut self,
+        fields: &[(String, Expr)],
+        span: Span,
+        captures: bool,
+    ) -> Result<Value, Diagnostic> {
+        if fields.is_empty() {
+            return Err(unsupported(span, "an empty record"));
+        }
+        let record = self.root();
+        self.line(&format!("kg_root_clear({});", record.code));
+        let mut values = Vec::new();
+        for (name, expr) in fields {
+            let value = if captures {
+                self.capture_value(expr)?
+            } else {
+                self.expression(expr)?
+            };
+            if value.ty == Ty::Unit {
+                return Err(unsupported(expr.span(), "a unit record field"));
+            }
+            let ty = value.ty;
+            values.push((name.clone(), ty, self.box_leaf(value)));
+        }
+        Ok(self.record(record, values))
+    }
+    fn capture_value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
+        if let Expr::Identifier { name, span } = expr
+            && self.shared.contains(name)
+        {
+            return self.lookup(name, *span);
+        }
+        self.expression(expr)
+    }
+    fn record(&mut self, mut record: Value, values: Vec<(String, Ty, Value)>) -> Value {
+        let mut shape = Vec::new();
+        let mut leaves = Vec::new();
+        for (name, ty, leaf) in values {
+            shape.push((name, ty));
+            leaves.push(leaf);
+        }
+        self.line(&format!(
+            "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
+            leaves.len() * 8,
+            record.code
+        ));
+        for (i, leaf) in leaves.into_iter().enumerate() {
+            self.line(&format!(
+                "kg_store_ref({}, UINT64_C({}), {});",
+                record.code,
+                i * 8,
+                leaf.code
+            ));
+            self.line(&format!("kg_root_clear({});", leaf.code));
+        }
+        record.ty = self.record_type(shape);
+        record
+    }
+    fn record_type(&mut self, shape: Vec<(String, Ty)>) -> Ty {
+        let id = self
+            .shapes
+            .iter()
+            .position(|s| s == &shape)
+            .unwrap_or_else(|| {
+                self.shapes.push(shape);
+                self.shapes.len() - 1
+            });
+        Ty::Record(id)
+    }
+    fn field_value(&mut self, base: Value, field: &str, span: Span) -> Result<Value, Diagnostic> {
+        let Ty::Record(shape) = base.ty else {
+            return Err(unsupported(span, "a field on a non-record"));
+        };
+        let Some((index, (_, ty))) = self.shapes[shape]
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name == field)
+        else {
+            return Err(unsupported(span, "an unknown record field"));
+        };
+        let (index, ty) = (index, *ty);
+        Ok(self.read_field(&base, index, ty))
+    }
+    fn read_field(&mut self, base: &Value, index: usize, ty: Ty) -> Value {
+        let leaf = self.root();
+        self.line(&format!(
+            "kg_load_ref_into({}, UINT64_C({}), {});",
+            base.code,
+            index * 8,
+            leaf.code
+        ));
+        if ty.managed() {
+            return Value {
+                code: leaf.code,
+                ty,
+            };
+        }
+        let bits = self.fresh();
+        self.line(&format!(
+            "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
+            leaf.code
+        ));
+        self.line(&format!("kg_root_clear({});", leaf.code));
+        self.scalar_value(ty, &bits)
+    }
+    fn scalar_value(&mut self, ty: Ty, bits: &str) -> Value {
+        let code = if ty == Ty::Float {
+            format!("kg_bits_f32((uint32_t){bits})")
+        } else if ty == Ty::Double {
+            format!("kg_bits_f64({bits})")
+        } else {
+            format!("(int64_t){bits}")
+        };
+        self.temp(ty, &code)
+    }
+    fn enum_inline(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let result = self.result(Ty::Enum);
+        let mut values = Vec::new();
+        for (argument, annotation) in arguments.iter().zip(&variant.fields) {
+            let value = self.expression(argument)?;
+            if value.ty != ty(annotation, span, &self.enums)? {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            let stable = if value.ty.managed() {
+                let root = self.result(value.ty);
+                self.copy(&root, &value);
+                root
+            } else {
+                self.temp(value.ty, &value.code)
+            };
+            values.push(stable);
+        }
+        self.line(&format!(
+            "kg_alloc_into(UINT64_C({}), UINT64_C({}), {});",
+            (values.len() + 1) * 8,
+            variant.layout_id(),
+            result.code
+        ));
+        self.line(&format!(
+            "kg_store_i64({}, UINT64_C(0), UINT64_C({}));",
+            result.code, variant.tag
+        ));
+        for (index, field) in values.into_iter().enumerate() {
+            let offset = (index + 1) * 8;
+            if field.ty.managed() {
+                self.line(&format!(
+                    "kg_store_ref({}, UINT64_C({offset}), {});",
+                    result.code, field.code
+                ));
+                self.line(&format!("kg_root_clear({});", field.code));
+            } else {
+                let bits = match field.ty {
+                    Ty::Float => format!("kg_f32_bits({})", field.code),
+                    Ty::Double => format!("kg_f64_bits({})", field.code),
+                    _ => format!("(uint64_t)({})", field.code),
+                };
+                self.line(&format!(
+                    "kg_store_i64({}, UINT64_C({offset}), {bits});",
+                    result.code
+                ));
+            }
+        }
+        Ok(result)
+    }
+    fn enum_construct(
+        &mut self,
+        variant: crate::generational_enums::Variant,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        if arguments.len() != variant.fields.len() {
+            return Err(unsupported(span, "an enum constructor arity mismatch"));
+        }
+        if self.enums.inline_payloads() {
+            return self.enum_inline(variant, arguments, span);
+        }
+        let record = self.root();
+        self.line(&format!("kg_root_clear({});", record.code));
+        let tag = Value {
+            code: format!("INT64_C({})", variant.tag),
+            ty: Ty::Int,
+        };
+        let mut fields = vec![("tag".into(), Ty::Int, self.box_leaf(tag))];
+        for (index, (argument, annotation)) in arguments.iter().zip(variant.fields).enumerate() {
+            let value = self.expression(argument)?;
+            let expected = ty(&annotation, span, &self.enums)?;
+            if value.ty != expected {
+                return Err(unsupported(argument.span(), "an enum field representation"));
+            }
+            fields.push((format!("field_{index}"), expected, self.box_leaf(value)));
+        }
+        let mut value = self.record(record, fields);
+        value.ty = Ty::Enum;
+        Ok(value)
+    }
     fn expression(&mut self, e: &Expr) -> Result<Value, Diagnostic> {
         match e {
             Expr::Int { value, .. } => Ok(Value {
@@ -180,7 +413,38 @@ impl Emitter {
                 ));
                 Ok(out)
             }
-            Expr::Identifier { name, span } => self.lookup(name, *span),
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => {
+                let identity = self.next;
+                self.next += 1;
+                let lowered = self.enums.lower_match(scrutinee, arms, *span, identity)?;
+                self.expression(&lowered)
+            }
+            Expr::Identifier { name, span } => {
+                let value = match self.lookup(name, *span) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if let Some(variant) = self
+                            .enums
+                            .variants
+                            .get(name)
+                            .filter(|v| v.fields.is_empty())
+                            .cloned()
+                        {
+                            return self.enum_construct(variant, &[], *span);
+                        }
+                        return Err(error);
+                    }
+                };
+                if self.shared.contains(name) {
+                    self.field_value(value, "value", *span)
+                } else {
+                    Ok(value)
+                }
+            }
             Expr::Unary { op, expr, span } => {
                 let value = self.expression(expr)?;
                 let code = match (op, value.ty) {
@@ -320,114 +584,14 @@ impl Emitter {
                 };
                 Ok(self.temp(ty, &format!("({} {operator} {})", left.code, right.code)))
             }
-            Expr::RecordLiteral { fields, span } => {
-                if fields.is_empty() {
-                    return Err(unsupported(*span, "an empty record"));
-                }
-                let mut record = self.root();
-                let mut leaves = Vec::new();
-                let mut shape = Vec::new();
-                self.line(&format!("kg_root_clear({});", record.code));
-                for (name, expr) in fields {
-                    let value = self.expression(expr)?;
-                    if value.ty == Ty::Unit {
-                        return Err(unsupported(expr.span(), "a unit record field"));
-                    }
-                    let leaf = if value.ty.managed() {
-                        let out = self.result(value.ty);
-                        self.copy(&out, &value);
-                        out
-                    } else {
-                        let bits = if value.ty == Ty::Float {
-                            format!("kg_f32_bits({})", value.code)
-                        } else if value.ty == Ty::Double {
-                            format!("kg_f64_bits({})", value.code)
-                        } else {
-                            format!("(uint64_t)({})", value.code)
-                        };
-                        let leaf = self.root();
-                        self.line(&format!(
-                            "kg_alloc_into(UINT64_C(8), UINT64_C(1), {});",
-                            leaf.code
-                        ));
-                        self.line(&format!(
-                            "kg_store_i64({}, UINT64_C(0), {bits});",
-                            leaf.code
-                        ));
-                        leaf
-                    };
-                    leaves.push(leaf);
-                    shape.push((name.clone(), value.ty));
-                }
-                self.line(&format!(
-                    "kg_alloc_into(UINT64_C({}), UINT64_C(2), {});",
-                    fields.len() * 8,
-                    record.code
-                ));
-                for (i, leaf) in leaves.into_iter().enumerate() {
-                    self.line(&format!(
-                        "kg_store_ref({}, UINT64_C({}), {});",
-                        record.code,
-                        i * 8,
-                        leaf.code
-                    ));
-                    self.line(&format!("kg_root_clear({});", leaf.code));
-                }
-                let id = self
-                    .shapes
-                    .iter()
-                    .position(|s| s == &shape)
-                    .unwrap_or_else(|| {
-                        self.shapes.push(shape);
-                        self.shapes.len() - 1
-                    });
-                record.ty = Ty::Record(id);
-                Ok(record)
-            }
+            Expr::RecordLiteral { fields, span } => self.record_literal(fields, *span, false),
             Expr::FieldAccess {
                 target,
                 field,
                 span,
             } => {
                 let base = self.expression(target)?;
-                let Ty::Record(shape) = base.ty else {
-                    return Err(unsupported(*span, "a field on a non-record"));
-                };
-                let Some((index, (_, ty))) = self.shapes[shape]
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (name, _))| name == field)
-                else {
-                    return Err(unsupported(*span, "an unknown record field"));
-                };
-                let (index, ty) = (index, *ty);
-                let leaf = self.root();
-                self.line(&format!(
-                    "kg_load_ref_into({}, UINT64_C({}), {});",
-                    base.code,
-                    index * 8,
-                    leaf.code
-                ));
-                if ty.managed() {
-                    return Ok(Value {
-                        code: leaf.code,
-                        ty,
-                    });
-                }
-                let bits = self.fresh();
-                self.line(&format!(
-                    "uint64_t {bits} = kg_load_i64({}, UINT64_C(0));",
-                    leaf.code
-                ));
-                self.line(&format!("kg_root_clear({});", leaf.code));
-                let code = if ty == Ty::Float {
-                    format!("kg_bits_f32((uint32_t){bits})")
-                } else if ty == Ty::Double {
-                    format!("kg_bits_f64({bits})")
-                } else {
-                    format!("(int64_t){bits}")
-                };
-                Ok(self.temp(ty, &code))
+                self.field_value(base, field, *span)
             }
             Expr::Block { expressions, .. } => {
                 self.open();
@@ -508,6 +672,105 @@ impl Emitter {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return Err(unsupported(*span, "a non-identifier call"));
                 };
+                use crate::generational_enums::Operation;
+                if let Some(operation) = self.enums.operation(name) {
+                    let (index, field_type) = match operation {
+                        Operation::Tag => (0, Ty::Int),
+                        Operation::Field(index, annotation) => {
+                            (index, ty(annotation, *span, &self.enums)?)
+                        }
+                        Operation::Miss => {
+                            let (prefix, length) = self.error_prefix(*span);
+                            self.line(&format!("kg_match_fail_at({prefix}, UINT64_C({length}));"));
+                            return Ok(Value {
+                                code: String::new(),
+                                ty: Ty::Unit,
+                            });
+                        }
+                    };
+                    let base = self.expression(&arguments[0])?;
+                    if base.ty != Ty::Enum {
+                        return Err(unsupported(*span, "a constructor pattern on a non-enum"));
+                    }
+                    if self.enums.inline_payloads() && !field_type.managed() {
+                        return Ok(self.scalar_value(
+                            field_type,
+                            &format!("kg_load_i64({}, UINT64_C({}))", base.code, index * 8),
+                        ));
+                    }
+                    return Ok(self.read_field(&base, index, field_type));
+                }
+                if let Some(variant) = self.enums.variants.get(name).cloned() {
+                    return self.enum_construct(variant, arguments, *span);
+                }
+                if !self.functions.iter().any(|f| f.name == *name) {
+                    match (name.as_str(), arguments.as_slice()) {
+                        ("CommandLine#args", []) => {
+                            let out = self.result(Ty::Args);
+                            self.line(&format!("kg_args_into({});", out.code));
+                            return Ok(out);
+                        }
+                        ("size" | "isEmpty", [argument]) => {
+                            let value = self.expression(argument)?;
+                            if value.ty != Ty::Args {
+                                return Err(unsupported(*span, "this list representation"));
+                            }
+                            let count = format!("kg_args_size({})", value.code);
+                            return Ok(if name == "size" {
+                                self.temp(Ty::Int, &format!("(int64_t){count}"))
+                            } else {
+                                self.temp(Ty::Bool, &format!("{count} == 0"))
+                            });
+                        }
+                        ("sleep" | "assert", [argument]) => {
+                            let value = self.expression(argument)?;
+                            let (prefix, length) = self.error_prefix(*span);
+                            self.line(&format!(
+                                "kg_{name}_at({}, {prefix}, UINT64_C({length}));",
+                                value.code
+                            ));
+                            return Ok(Value {
+                                code: String::new(),
+                                ty: Ty::Unit,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                if name == "thread" && !self.functions.iter().any(|f| f.name == *name) {
+                    let Some((entry, captures)) =
+                        crate::generational_nested::thread_entry(arguments)
+                    else {
+                        return Err(unsupported(*span, "a dynamic thread callback"));
+                    };
+                    if !self
+                        .functions
+                        .iter()
+                        .any(|f| f.name == entry && f.params.len() == captures.len())
+                    {
+                        return Err(unsupported(
+                            *span,
+                            "a thread callback without a static entry",
+                        ));
+                    }
+                    self.thread_entries.insert(entry.to_owned());
+                    let environment = if captures.is_empty() {
+                        "NULL".to_owned()
+                    } else {
+                        let fields = crate::generational_nested::capture_fields(captures);
+                        self.record_literal(&fields, *span, true)?.code
+                    };
+                    self.line(&format!(
+                        "kg_thread_spawn(kl_thread_{entry}, {environment});"
+                    ));
+                    if !captures.is_empty() {
+                        self.line(&format!("kg_root_clear({environment});"));
+                    }
+                    return Ok(Value {
+                        code: String::new(),
+                        ty: Ty::Unit,
+                    });
+                }
                 if name == "length"
                     && arguments.len() == 1
                     && !self.functions.iter().any(|f| f.name == *name)
@@ -529,8 +792,12 @@ impl Emitter {
                     return Err(unsupported(*span, "a function arity mismatch"));
                 }
                 let mut values = Vec::new();
-                for (arg, (_, expected)) in arguments.iter().zip(&function.params) {
-                    let v = self.expression(arg)?;
+                for (arg, (parameter, expected)) in arguments.iter().zip(&function.params) {
+                    let v = if self.shared.contains(parameter) {
+                        self.capture_value(arg)?
+                    } else {
+                        self.expression(arg)?
+                    };
                     if v.ty != *expected {
                         return Err(unsupported(arg.span(), "an argument type"));
                     }
@@ -596,7 +863,13 @@ impl Emitter {
                 if value.ty == Ty::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
-                let out = if value.ty.managed() {
+                let out = if self.shared.contains(name) {
+                    let ty = value.ty;
+                    let record = self.root();
+                    self.line(&format!("kg_root_clear({});", record.code));
+                    let leaf = self.box_leaf(value);
+                    self.record(record, vec![("value".into(), ty, leaf)])
+                } else if value.ty.managed() {
                     let mut v = self.root();
                     v.ty = value.ty;
                     self.copy(&v, &value);
@@ -613,6 +886,15 @@ impl Emitter {
             Expr::Assign { name, value, span } => {
                 let out = self.lookup(name, *span)?;
                 let value = self.expression(value)?;
+                if self.shared.contains(name) {
+                    let leaf = self.box_leaf(value);
+                    self.line(&format!(
+                        "kg_store_ref({}, UINT64_C(0), {});",
+                        out.code, leaf.code
+                    ));
+                    self.line(&format!("kg_root_clear({});", leaf.code));
+                    return Ok(());
+                }
                 if out.ty != value.ty {
                     return Err(unsupported(*span, "an assignment type"));
                 }
@@ -729,7 +1011,10 @@ impl Emitter {
         self.open();
     }
 }
-fn ty(text: &str, span: Span) -> Result<Ty, Diagnostic> {
+fn ty(text: &str, span: Span, enums: &crate::generational_enums::Enums) -> Result<Ty, Diagnostic> {
+    if enums.names.contains(text.trim()) {
+        return Ok(Ty::Enum);
+    }
     if text.trim() == "Float" {
         return Ok(Ty::Float);
     }
@@ -746,9 +1031,13 @@ pub(super) fn emit(
     c: crate::GenerationalBackendConfig,
     source: &crate::generational_modules::Sources,
     function_names: &std::collections::HashMap<String, String>,
+    shared: &std::collections::HashSet<String>,
+    enums: &crate::generational_enums::Enums,
 ) -> Result<String, Diagnostic> {
     let mut e = Emitter {
         source: Some(source.clone()),
+        shared: shared.clone(),
+        enums: enums.clone(),
         ..Default::default()
     };
     let statements: Vec<&Expr> = if let Expr::Block { expressions, .. } = expr {
@@ -772,13 +1061,18 @@ pub(super) fn emit(
                 let Some(a) = annotation else {
                     return Err(unsupported(*span, "an unannotated function parameter"));
                 };
-                let parameter = ty(&a.text, *span)?;
+                let parameter = ty(&a.text, *span, enums)?;
                 if parameter == Ty::Unit {
                     return Err(unsupported(
                         *span,
                         "a Unit function parameter in canonical mode",
                     ));
                 }
+                let parameter = if shared.contains(name) {
+                    e.record_type(vec![("value".into(), parameter)])
+                } else {
+                    parameter
+                };
                 ps.push((name.clone(), parameter));
             }
             let Some(a) = return_annotation else {
@@ -787,13 +1081,13 @@ pub(super) fn emit(
             e.functions.push(Function {
                 name: name.clone(),
                 params: ps,
-                ret: ty(&a.text, *span)?,
+                ret: ty(&a.text, *span, enums)?,
                 body: body.as_ref().clone(),
             });
         }
     }
     let mut out = String::from(
-        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
+        "/* generated canonical RootCell C; link the shared generational runtime */\n#include <stdint.h>\n#include <string.h>\n#include \"klassic_gen_runtime.h\"\n#include \"klassic_gen_thread.h\"\n#include \"klassic_gen_string.h\"\n#include \"klassic_gen_scalar.h\"\nextern void klassic_rt_println_i64(int64_t);\nextern void klassic_rt_println_f64(double);\nextern void klassic_rt_println_f32(float);\nextern void klassic_rt_println_bool(int64_t);\n",
     );
     let header_end = out.len();
     let signature = |f: &Function| {
@@ -819,6 +1113,7 @@ pub(super) fn emit(
     for f in &e.functions {
         out.push_str(&format!("{};\n", signature(f)));
     }
+    let entries_at = out.len();
     for f in e.functions.clone() {
         e.reset();
         e.current_function = Some(function_names.get(&f.name).unwrap_or(&f.name).clone());
@@ -859,7 +1154,10 @@ pub(super) fn emit(
     e.reset();
     e.line("kg_poll();");
     for statement in statements {
-        if !matches!(statement, Expr::DefDecl { .. }) {
+        if !matches!(
+            statement,
+            Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+        ) {
             e.statement(statement)?;
         }
     }
@@ -871,7 +1169,53 @@ pub(super) fn emit(
         .uncommit_delay_ns
         .map(|ns| format!("    kg_configure_uncommit_delay(UINT64_C({ns}));\n"))
         .unwrap_or_default();
-    out.push_str(&format!("int main(void) {{\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    let layouts = enums.layouts().into_iter().map(|(id, words, references)| {
+        format!("    kg_define_word_layout(UINT64_C({id}), UINT64_C({words}), UINT64_C({references}));\n")
+    }).collect::<String>();
+    out.push_str(&format!("int main(int argc, char **argv) {{\n    kg_args_install(argc, argv);\n    kg_configure(UINT64_C({}), UINT64_C({}), UINT64_C({}), UINT64_C({}));\n{delay}    kg_init();\n{layouts}{}}}\n",c.hard_max,c.min_heap,c.soft_max,c.flags,e.frame()));
+    let mut entries = String::new();
+    for f in e
+        .functions
+        .iter()
+        .filter(|f| e.thread_entries.contains(&f.name))
+    {
+        entries.push_str(&format!(
+            "static uint64_t kl_thread_{}(const RootCell *argument, void *userdata) {{\n    (void)argument; (void)userdata;\n",
+            f.name
+        ));
+        let mut arguments = Vec::new();
+        for (index, (_, ty)) in f.params.iter().enumerate() {
+            let slot = format!("capture_{index}");
+            entries.push_str(&format!(
+                "    RootCell *{slot} = kg_root_new();\n    kg_load_ref_into(argument, UINT64_C({}), {slot});\n",
+                index * 8
+            ));
+            let bits = format!("kg_load_i64({slot}, UINT64_C(0))");
+            arguments.push(match ty {
+                Ty::Float => format!("kg_bits_f32((uint32_t){bits})"),
+                Ty::Double => format!("kg_bits_f64({bits})"),
+                t if t.managed() => slot,
+                _ => format!("(int64_t){bits}"),
+            });
+        }
+        if f.ret.managed() {
+            entries.push_str("    RootCell *out = kg_root_new();\n");
+            arguments.push("out".into());
+        }
+        entries.push_str(&format!(
+            "    (void)kl_{}({});\n",
+            f.name,
+            arguments.join(", ")
+        ));
+        if f.ret.managed() {
+            entries.push_str("    kg_root_release(out);\n");
+        }
+        for index in (0..f.params.len()).rev() {
+            entries.push_str(&format!("    kg_root_release(capture_{index});\n"));
+        }
+        entries.push_str("    return 0;\n}\n");
+    }
+    out.insert_str(entries_at, &entries);
     if out.contains("kg_f32_bits(") {
         out.insert_str(header_end,"static inline uint32_t kg_f32_bits(float v) { uint32_t b; memcpy(&b, &v, sizeof b); return b; }\n");
     }

@@ -13,9 +13,9 @@ def read_samples(path, warmup, warmup_parks):
         events = [json.loads(line) for line in log]
     if summary["collector"] != "generational" or summary["event"] != "summary":
         raise ValueError(f"{path}: expected a generational GC summary")
-    if any(row["collector"] != "generational" or row["event"] not in ("pause", "park")
-           for row in events):
-        raise ValueError(f"{path}: expected generational GC pause or park events")
+    kinds = {"pause", "park", "cycle", "assumption_violation"}
+    if any(row["collector"] != "generational" or row["event"] not in kinds for row in events):
+        raise ValueError(f"{path}: unexpected record in the generational GC log")
     pauses = [row for row in events if row["event"] == "pause"]
     parks = [row for row in events if row["event"] == "park"]
     if summary["pause_samples_dropped"] or summary["global_stops"] != len(pauses):

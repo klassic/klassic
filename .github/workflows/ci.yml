@@ -13,10 +13,49 @@ on:
         description: With gc_performance, compare this commit SHA on the same macOS runner
         type: string
         default: ''
+      gc_heap_sweep:
+        description: With gc_performance, measure 32 MiB, 256 MiB, and 2 GiB heaps
+        type: boolean
+        default: false
+      gc_live_stack_sweep:
+        description: With gc_performance, measure live tree size and stack depth
+        type: boolean
+        default: false
+      gc_canonical_acceptance:
+        description: With gc_performance, run the Linux C and LLVM mutator matrix
+        type: boolean
+        default: false
 
 jobs:
+  gc-c-sanitizer:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ['address,undefined', 'thread']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run C GC suites under the sanitizer
+        env:
+          KLASSIC_CLANG: clang-18
+        run: bash runtime/gc/run_tests.sh '${{ matrix.sanitizer }}'
+
+  gc-deterministic-model:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check generational schedules
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p klassic-native --lib gc_model::generational | tee "$RUNNER_TEMP/gc-model.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-model.log"
+
   gc-performance:
-    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == '' && !inputs.gc_canonical_acceptance
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +70,7 @@ jobs:
             python: python3
             compiler: target/release/klassic
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 24
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +80,27 @@ jobs:
         run: >-
           ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
           ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
+      - name: Measure native collector with one, two, and eight mutators
+        if: ${{ !inputs.gc_heap_sweep && !inputs.gc_live_stack_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/mutator-sweep"
+          --cell control --cell mutators-2 --cell mutators-8
+      - name: Measure native collector at three heap limits
+        if: ${{ inputs.gc_heap_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/heap-sweep"
+          --cell heap-32m --cell heap-256m --cell heap-2g
+      - name: Measure native collector with a larger live tree or deeper stack
+        if: ${{ inputs.gc_live_stack_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/live-stack-sweep"
+          --cell control --cell live-large --cell stack-5000
       - name: Upload GC performance traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,6 +111,40 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/*.kl
             ${{ runner.temp }}/klassic-gc-performance/*.sample.txt
+            ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/mutator-sweep/**/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/heap-sweep/**/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.kl
+
+  gc-canonical-acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_canonical_acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compiler and runtime
+        run: cargo build --release --workspace
+      - name: Verify the C and LLVM mutator matrix
+        env:
+          KLASSIC_GEN_CC: clang-18
+        run: >-
+          python3 docs/gc/repro/canonical-mutator-acceptance.py
+          "${{ runner.temp }}/klassic-canonical-acceptance"
+          --klassic target/release/klassic
+      - name: Upload canonical GC logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gc-canonical-acceptance-linux-x64
+          path: |
+            ${{ runner.temp }}/klassic-canonical-acceptance/*.stdout
+            ${{ runner.temp }}/klassic-canonical-acceptance/*.stderr
 
   gc-performance-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
@@ -116,6 +210,7 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
@@ -123,7 +218,16 @@ jobs:
           if-no-files-found: error
 
       - name: Build release binary
+        id: linux-release
+        if: ${{ !cancelled() }}
         run: cargo build --release
+
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() && steps.linux-release.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: bash docs/gc/repro/mutator-scaling.sh
 
   # Apple Silicon job. Beyond keeping the evaluator / REPL / C backend
   # honest on macOS, this runner is where the direct aarch64 Mach-O
@@ -155,6 +259,7 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
@@ -168,6 +273,13 @@ jobs:
         run: |
           cargo build --release
           KLASSIC=target/release/klassic bash docs/gc/repro/pause-report.sh 3
+
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
 
   # Windows x86_64 job. This is the execution runner for the direct
   # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
@@ -194,11 +306,19 @@ jobs:
         run: cargo test
 
       - name: Upload native GC acceptance samples
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
           if-no-files-found: error
+
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: python docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic.exe 320000000
 
   # --------------------------------------------------------------------
   # Cross-execution guarantee.
@@ -453,6 +573,15 @@ jobs:
           import subprocess
           from pathlib import Path
 
+          def gc_report(stderr):
+              summary, *events = [json.loads(line) for line in stderr.splitlines()]
+              assert summary["collector"] == "generational" and summary["event"] == "summary"
+              cycles = [event for event in events if event["event"] == "cycle"]
+              assert len(cycles) == summary["cycle_events"], (summary, cycles)
+              assert summary["cycle_events_dropped"] == 0, summary
+              assert all(event["version"] == 1 for event in cycles), cycles
+              return summary, cycles
+
           assert platform.system() == "Darwin" and platform.machine() == "arm64"
           for name in ("worker", "clock"):
               image = Path("cross-exec-out/gc") / (name + ".macho")
@@ -468,7 +597,7 @@ jobs:
           result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
           assert result.returncode == 0, result
           assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
-          gc = json.loads(result.stderr)
+          gc, _ = gc_report(result.stderr)
           assert gc["full_collections"] == 0, gc
           assert gc["old_mark_footprint_bytes"] <= 2 * 128 * 1024, gc
           if gc["old_candidate_page"] > 0:
@@ -486,9 +615,11 @@ jobs:
               assert result.returncode == 0, result
               expected = f"196608000\n{length}\n442368004\nkeep\n16384\n"
               assert result.stdout == expected.encode(), result
-              gc = json.loads(result.stderr)
+              gc, cycles = gc_report(result.stderr)
               assert gc["full_collections"] == 0, gc
               if gc["old_only_collections"] > 0:
+                  assert any(event["generation"] == 1 and event["phase"] == 1
+                             for event in cycles), (gc, cycles)
                   assert gc["old_sparse_moved_objects"] >= 2, gc
                   assert gc["old_sparse_indexed_cycles"] > 0, gc
                   print(f"PASS: Old-only relocation with two mutators on macOS ARM64 ({length})")

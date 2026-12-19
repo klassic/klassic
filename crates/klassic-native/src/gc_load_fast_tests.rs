@@ -66,6 +66,11 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
             i += modrm(i);
             X86::Plain
         }
+        0x01 => {
+            assert_eq!(text[i] >> 6, 3, "only register add at {at:#x}");
+            i += modrm(i);
+            X86::Plain
+        }
         0xc1 => {
             assert!(
                 matches!((text[i] >> 3) & 7, 4 | 5),
@@ -80,6 +85,11 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
                 "only and/cmp imm32 at {at:#x}"
             );
             i += modrm(i) + 4;
+            X86::Plain
+        }
+        0x83 => {
+            assert_eq!((text[i] >> 3) & 7, 5, "only sub imm8 at {at:#x}");
+            i += modrm(i) + 1;
             X86::Plain
         }
         0x50..=0x5f => X86::Plain,

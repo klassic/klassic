@@ -82,6 +82,10 @@ bool kg_pin_source_selected_locked(KgRuntime *r,KgRun *run){
     return !run->pin_retired&&gc_pin_selection_locked(&p->registry,&kgp_record(p,run)->lifetime,
         &p->selected[run->native.lease.head_index])==GC_RG_OK;
 }
+uint64_t kg_pin_source_token_locked(KgRuntime *r,KgRun *run){
+    KgPinInventory *p=kgp_inventory(r);
+    return p&&!run->pin_retired&&kg_pin_source_selected_locked(r,run)?kgp_record(p,run)->lifetime.token:0;
+}
 uint64_t kg_pin_source_seal_locked(KgRuntime *r,KgRun *run,uint64_t budget){
     KgPinInventory *p=kgp_inventory(r);
     if(!p)return gc_native_selected_source_seal_locked(&run->selection,budget);

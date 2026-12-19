@@ -72,8 +72,7 @@ fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
         h.alloc(2, crate::gc_abi::HEAP_PAGE_BYTES + 16, X);
         h.root(X);
         young(&mut h, NODE, MAGIC_Y);
-        h.value(Src::Raw(NODE));
-        h.g.call_label(h.l.weak_new);
+        h.weak_new(Src::Raw(NODE));
         h.keep(W);
         young(&mut h, Y, MAGIC_A);
         h.store(Src::Raw(Y), 0, Src::Raw(NODE), true);
@@ -150,8 +149,7 @@ fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
         h.g.call_label(h.l.reclaim_all);
         h.report("holder_is_old", |h| h.is_old(Src::Root(X)));
         h.repeat(384, |h| {
-            h.value(Src::Root(X));
-            h.g.call_label(h.l.weak_new);
+            h.weak_new(Src::Root(X));
         });
         h.mark_start();
         h.drain_marks();

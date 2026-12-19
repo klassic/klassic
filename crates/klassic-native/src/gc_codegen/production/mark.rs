@@ -39,11 +39,11 @@ const START_COLLECTION: usize = offset_of!(super::Runtime, mark_start_collection
 pub(super) const FLIP_ASSISTS: usize = offset_of!(super::Runtime, mark_flip_assists);
 pub(super) const MAX_YOUNG_OVERLAPS: usize = offset_of!(super::Runtime, mark_max_young_overlaps);
 pub(super) const ASSIST_BUDGET: u64 = 256;
-const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
+pub(super) const OLD_TRIGGER_BYTES: usize = offset_of!(super::Runtime, old_mark_trigger_bytes);
 pub(super) const OLD_START_PENDING: usize = offset_of!(super::Runtime, old_mark_start_pending);
 const STARTED_FOR_OLD: usize = offset_of!(super::Runtime, mark_started_for_old_pressure);
-/// `old_window::PROMOTED` at the last full collection.
-const WINDOW_BASE: usize = offset_of!(super::Runtime, old_trigger_window_base);
+/// Allocation traffic below the Old frontier at the last full collection.
+const REUSE_BASE: usize = offset_of!(super::Runtime, old_trigger_reuse_base);
 pub(super) const OLD_PRESSURE_STARTS: usize = offset_of!(super::Runtime, old_pressure_mark_starts);
 pub(super) const CUT_SWEEP_PENDING: i8 = 1;
 const CUT_SWEPT: u64 = 2;
@@ -68,7 +68,8 @@ pub(super) fn emit_summary<E: PortableAsm>(
     super::load_runtime(a, runtime);
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
-    a.mov_imm64(R::V1, g.old_pages);
+    let heap_pages = g.pages + g.old_pages;
+    a.mov_imm64(R::V1, heap_pages);
     a.load_ptr_disp32(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
@@ -89,7 +90,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_reg(R::V8, R::V0);
     a.add_reg_imm32(R::V9, 1);
-    a.mov_imm64(R::V2, g.old_pages);
+    a.mov_imm64(R::V2, heap_pages);
     a.sub_reg_reg(R::V2, R::V1);
     let one_page = a.create_text_label();
     let end_ready = a.create_text_label();
@@ -159,8 +160,9 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let old = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 16);
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, old);
     a.load_ptr_disp32(R::V2, R::V3, d(lane::YOUNG.active));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, mark);
@@ -238,17 +240,20 @@ pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, OLD_TRIGGER_BYTES, g.old_trigger);
     super::store_rt_imm(a, OLD_START_PENDING, 0);
     a.load_ptr_disp32(R::V0, R::V3, d(super::old_window::PROMOTED));
-    a.store_ptr_disp32(R::V3, d(WINDOW_BASE), R::V0);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::old_reuse::REUSED_BYTES));
+    a.add_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(REUSE_BASE), R::V0);
 }
 
-/// Latch pressure on the committed bump frontier. A direct Old allocation
-/// does this after publication so the next TLAB allocation can start the
-/// trace. The registry gate serializes requests. Preserves V0.
+/// Latch Old pressure after publication or on an allocation slow path.
+/// The registry gate serializes requests. Preserves V0.
 pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
         return;
     }
     let done = a.create_text_label();
+    let request = a.create_text_label();
+    let check_interval = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
@@ -258,22 +263,66 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     old_usage(a, R::V1, R::V2);
     a.load_ptr_disp32(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
     a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::AboveOrEqual, request);
+    if l.geo.soft_max != 0 {
+        let normal_headroom = a.create_text_label();
+        // When the two active generations share a soft footprint limit,
+        // more Young pages leave less room for the Old frontier.
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+        a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+        a.sub_reg_reg(R::V1, R::V2);
+        a.test_reg_reg(R::V1, R::V1);
+        a.jcc_label(C::Equal, normal_headroom);
+        a.push_reg(R::V0);
+        super::copy::load_copy_low(a, R::V2);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+        a.sub_reg_reg(R::V2, R::V0);
+        a.mov_imm64(R::V0, l.geo.half);
+        a.sub_reg_reg(R::V0, R::V2);
+        a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
+        a.add_reg_reg(R::V1, R::V0);
+        a.pop_reg(R::V0);
+        a.mov_imm64(R::V2, l.geo.soft_max);
+        a.cmp_reg_reg(R::V1, R::V2);
+        a.jcc_label(C::AboveOrEqual, check_interval);
+        a.bind_text_label(normal_headroom);
+    }
+    // If the frontier leaves less than a Young semispace of promotion
+    // headroom, take a fresh Old snapshot early in the next interval.
+    // Limit this extra trigger to one start per Young/Full collection.
+    let headroom_watermark = l
+        .geo
+        .old_capacity
+        .saturating_sub(l.geo.young_semi_bytes)
+        .max(l.geo.old_trigger);
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V1, R::V2);
+    a.cmp_reg_imm32(R::V1, super::imm(headroom_watermark));
     a.jcc_label(C::Below, done);
+    a.bind_text_label(check_interval);
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTIONS));
+    a.add_reg_imm32(R::V1, 1);
+    a.load_ptr_disp32(R::V2, R::V3, d(START_COLLECTION));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Equal, done);
+    a.bind_text_label(request);
     a.mov_imm64(R::V1, 1);
     a.store_ptr_disp32(R::V3, d(OLD_START_PENDING), R::V1);
     a.bind_text_label(done);
 }
 
-/// The bump frontier's distance from the Old base, plus the promotions
-/// placed in dead runs below it since the last full collection
-/// (`old_window.rs`): those fill Old without moving the frontier.
+/// The frontier's distance from the Old base, plus traffic through reused
+/// extents and promotion windows below it since the last full collection.
 fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
     a.load_ptr_disp32(used, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(base, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(used, base);
     a.load_ptr_disp32(base, R::V3, d(super::old_window::PROMOTED));
     a.add_reg_reg(used, base);
-    a.load_ptr_disp32(base, R::V3, d(WINDOW_BASE));
+    a.load_ptr_disp32(base, R::V3, d(super::old_reuse::REUSED_BYTES));
+    a.add_reg_reg(used, base);
+    a.load_ptr_disp32(base, R::V3, d(REUSE_BASE));
     a.sub_reg_reg(used, base);
 }
 
@@ -452,14 +501,13 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
     let work = if full { a.create_text_label() } else { none };
-    let fields = [
-        lane.roots_pending,
-        lane.count,
-        lane.helper_count,
-        lane.young_stack_len,
-    ];
+    let fields = [lane.roots_pending, lane.count, lane.young_stack_len];
     // Validation also requires the lane's boundary walk to be complete.
-    for field in fields.into_iter().chain(lane.boundary_pending) {
+    for field in fields
+        .into_iter()
+        .chain(lane.boundary_pending)
+        .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+    {
         a.load_ptr_disp32(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, work);
@@ -479,10 +527,13 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
             lane.young_stack_len,
             lane.old_stack_len,
             lane.count,
-            lane.helper_count,
             lane.roots_pending,
         ];
-        for field in fields.into_iter().chain(lane.boundary_pending) {
+        for field in fields
+            .into_iter()
+            .chain(lane.boundary_pending)
+            .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+        {
             a.store_ptr_disp32(R::V3, d(field), R::V0);
         }
         lane::publish_roots_pending(a);
@@ -501,8 +552,13 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     if lane.boundary_pending.is_some() {
         super::old_assist::record_validation(a);
     }
+    super::director::sample_allocation(a, g);
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
+    if g.live_limit != 0 {
+        a.load_ptr_disp32(R::V0, R::V3, d(super::director::OLD_LIVE));
+        super::director::check_assumption(a, g.live_limit, super::director::ASSUMPTION_LAST_LIVE);
+    }
     super::weak::publish_mark(a);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
     a.bind_text_label(tune);
@@ -523,18 +579,23 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     if lane.ignores_young {
         // The Old lane reaches Old objects behind Young through its
         // boundary walk (`old_boundary.rs`), not by tracing Young.
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::Below, known);
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, known);
     }
     if lane.ignores_old {
         // The Young lane leaves Old objects to the Old lane: an Old->Young
         // edge reaches it through the remembered set instead.
-        a.cmp_reg_imm32(R::V2, g.young_end as i32);
-        a.jcc_label(C::AboveOrEqual, known);
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, known);
     }
     set_mark(a, g, R::V2, R::V6, R::V7);
     a.test_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, known);
+    if lane.ignores_old {
+        super::young_lane::account_age(a);
+    }
     bump(a, lane.marked, R::V0);
     a.load_ptr_disp32(R::V6, R::V3, d(lane.young_stack_len));
     a.load_ptr_disp32(R::V7, R::V3, d(lane.old_stack_len));
@@ -542,13 +603,20 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     a.add_reg_reg(R::V0, R::V7);
     a.cmp_reg_imm32(R::V0, lane.stack_entries(g) as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    let young = a.create_text_label();
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::Below, young);
-    push_object(a, g, lane, R::V7, lane.old_stack_len);
-    a.ret();
-    a.bind_text_label(young);
-    push_object(a, g, lane, R::V6, lane.young_stack_len);
+    if lane.ignores_young {
+        push_object(a, g, lane, R::V7, lane.old_stack_len);
+    } else if lane.ignores_old {
+        push_object(a, g, lane, R::V6, lane.young_stack_len);
+    } else {
+        let young = a.create_text_label();
+        super::scan::page_generation(a, g, R::V2, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, young);
+        push_object(a, g, lane, R::V7, lane.old_stack_len);
+        a.ret();
+        a.bind_text_label(young);
+        push_object(a, g, lane, R::V6, lane.young_stack_len);
+    }
     a.ret();
     a.bind_text_label(known);
     a.mov_imm64(R::V0, 0);
@@ -580,6 +648,13 @@ fn emit_mark_finish<E: PortableAsm>(
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     super::worker::lock(a, l);
+    if l.timing {
+        bump(
+            a,
+            std::mem::offset_of!(super::Runtime, old_mark_finish_attempts),
+            R::V0,
+        );
+    }
     a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, sweep);
@@ -598,7 +673,7 @@ fn emit_mark_finish<E: PortableAsm>(
 
     a.bind_text_label(sweep);
     super::weak::sweep_mark(a, g, release);
-    super::reclaim::open_mark_job(a, l);
+    super::reclaim::open_mark_job(a);
     super::store_rt_imm(a, lane.cut, CUT_SWEPT);
     super::worker::request_work(a);
     a.bind_text_label(release);
@@ -618,7 +693,10 @@ fn emit_mark_start<E: PortableAsm>(
     let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
+    let done = a.create_text_label();
     a.bind_text_label(entry);
+    super::epoch_wrap::prepare_trace_bitmaps(a, l, lane, done);
+    super::epoch_wrap::prepare_mark_tag(a, l, done);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Nothing is open, so the worker is idle and the lock free; if it is
@@ -637,24 +715,24 @@ fn emit_mark_start<E: PortableAsm>(
     // A swept cut has no outstanding weak readers. Change its epoch
     // before starting the next trace in the same rendezvous.
     super::store_rt_imm(a, lane.cut, 0);
-    super::mark_bits::advance_trace_epochs(a, g, lane);
+    super::mark_bits::advance_trace_epochs(a, l, lane);
     super::fields::flip_mark_color(a, lane);
     a.mov_imm64(R::V0, 0);
     for field in [
         lane.young_stack_len,
         lane.old_stack_len,
         lane.count,
-        lane.helper_count,
         lane.done,
         RT_MARK_FINISHED_PAGES,
         super::RT_MARK_RELOC_CURSOR,
+        super::director::OLD_LIVE,
         lane.valid,
-    ] {
+    ]
+    .into_iter()
+    .chain(super::mark_help::slots(lane).map(|slot| slot.count))
+    {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
-    // The per-page liveness tag restarts after clearing its tables at
-    // the 32-bit wrap, instead of matching old table entries.
-    super::epoch_wrap::mark_tag(a, g);
     a.mov_imm64(R::V0, 1);
     a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
@@ -686,5 +764,6 @@ fn emit_mark_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
+    a.bind_text_label(done);
     a.ret();
 }

@@ -11,7 +11,7 @@
 //!   old & TH_STORE_BAD != 0                      -> call field_store
 //!   old == 0 (see "Null slots" below)            -> CAS null -> encoded value, or call field_store
 //!   value == 0                                   -> [slot] = 0
-//!   value - TH_HEAP_BASE in YOUNG_PAYLOADS       -> [slot] = (value - TH_HEAP_BASE) << 16
+//!   value is on a Young heap page                -> [slot] = (value - TH_HEAP_BASE) << 16
 //!                                                      | (old & 0xffff)
 //!   otherwise (an Old or external value)         -> call field_store
 //! ```
@@ -172,11 +172,14 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V1, R::V7);
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
+    a.cmp_reg_imm32(R::V1, fields::YOUNG_LOW);
     a.jcc_label(C::Below, l.fail);
     a.mov_imm64(R::V8, g.heap_bytes);
     a.cmp_reg_reg(R::V1, R::V8);
     a.jcc_label(C::AboveOrEqual, l.fail);
+    super::scan::page_generation(a, g, R::V1, R::V8);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::Equal, l.fail);
     // A null or Young value.
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, remembered);
@@ -184,8 +187,11 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, g.young_payloads().start);
     a.jcc_label(C::Below, l.fail);
-    a.cmp_reg_imm32(R::V1, g.young_payloads().end);
+    a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
     a.jcc_label(C::AboveOrEqual, l.fail);
+    super::scan::page_generation(a, g, R::V1, R::V8);
+    a.test_reg_reg(R::V8, R::V8);
+    a.jcc_label(C::NotEqual, l.fail);
 
     a.bind_text_label(remembered);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));

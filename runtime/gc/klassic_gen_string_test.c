@@ -22,6 +22,14 @@ int main(int argc,char **argv){
         kg_string_concat(a,alias,a);assert(kg_string_length(a)==6+(i+1)*3);
         assert(kg_string_length(alias)==3&&kg_string_compare(alias,alias)==0);
     }
+    unsigned char joined[KG_STRING_COPY_BYTES+3+sizeof(text)];
+    memset(joined,'x',sizeof(joined)-sizeof(text));
+    memcpy(joined+sizeof(joined)-sizeof(text),text,sizeof(text));
+    kg_string_from_utf8(joined,sizeof(joined)-sizeof(text),a);
+    kg_string_from_utf8(joined,sizeof(joined),empty);
+    kg_string_concat(a,alias,a);
+    assert(kg_string_length(a)==KG_STRING_COPY_BYTES+6&&kg_string_compare(a,empty)==0);
+    kg_string_from_utf8(NULL,0,empty);
     kg_string_println(alias);kg_string_println(empty);
     assert(kg_verification_count()>4&&kg_committed_bytes()>=UINT64_C(1024)*1024);
     kg_root_release(empty);kg_root_release(alias);kg_root_release(a);kg_shutdown();

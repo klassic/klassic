@@ -49,18 +49,24 @@ static inline uint64_t gc_native_allocation_install_copy_locked(NativeAllocation
     else target->stage=8;
     return status;
 }
+/* A relocation run owns forwarding slots and imports, but no record arena. */
+static inline bool gc_native_records_empty_target(const NativeAllocationRun *run){
+    return run->lease.relocation&&!run->mark_records.stage&&!run->mark_records.bytes&&
+        !run->mark_records.allocation&&!run->marks.records&&!run->marks.used&&!run->import_users;
+}
 /* Seal the entire logical arena against new imports. Complete physical
  * retirement and zero imported copies imply no protected record borrowers,
  * provided every actor obeyed the lease/installation ownership ABI above. */
 static inline uint64_t gc_native_records_begin_locked(NativeAllocationRun *run){
     if(!gc_native_allocation_valid(run)||run->stage!=10||run->retirement.stage!=2||
-       run->mark_records.stage!=2||!run->mark_records.allocation||
-       run->marks.records!=run->mark_records.allocation)return GC_SR_INVALID;
+       (!gc_native_records_empty_target(run)&&(run->mark_records.stage!=2||
+        !run->mark_records.allocation||run->marks.records!=run->mark_records.allocation)))return GC_SR_INVALID;
     if(run->import_users)return GC_SR_WAIT;
     run->stage=11;return GC_SR_DONE;
 }
 static inline uint64_t gc_native_records_dispose_native(NativeAllocationRun *run,const NativeMetadataOps *ops,const MutatorContext *actor){
     if(!gc_native_allocation_actor_native(run,actor)||run->stage!=11||run->import_users)return GC_POOL_INVALID;
+    if(gc_native_records_empty_target(run))return GC_POOL_OK;
     uint64_t status=gc_native_metadata_dispose(&run->mark_records,ops);
     if(status)return status==GC_NATIVE_METADATA_OS_ERROR?GC_NATIVE_RUN_OS_ERROR:GC_POOL_INVALID;
     /* Keep the lock-published sealed stage unchanged during OS cleanup. Copy
@@ -74,7 +80,8 @@ static inline uint64_t gc_native_records_dispose(NativeAllocationRun *run,const 
 static inline uint64_t gc_native_records_finish_locked(NativeAllocationRun *run){
     if(!gc_native_allocation_valid(run)||run->stage!=11||run->import_users||run->marks.records||run->mark_records.allocation||
        !gc_native_allocation_links_valid(run))return GC_POOL_INVALID;
-    if(gc_budget_step_locked(&run->runtime->backing.heap,&run->mark_records,GC_BUDGET_RELEASE)!=GC_BUDGET_OK)return GC_POOL_INVALID;
+    if(!gc_native_records_empty_target(run)&&
+       gc_budget_step_locked(&run->runtime->backing.heap,&run->mark_records,GC_BUDGET_RELEASE)!=GC_BUDGET_OK)return GC_POOL_INVALID;
     gc_native_allocation_unlink(run);return GC_POOL_OK;
 }
 #endif

@@ -26,9 +26,36 @@ pub(super) enum Cause {
     StressFlip,
 }
 
+fn unless_old_pressure<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    cause: Cause,
+    target: E::TextLabel,
+) {
+    let trace = a.create_text_label();
+    if cause == Cause::LargeAllocation {
+        super::threads::LARGE_RETRY.load(a, R::V0);
+        a.cmp_reg_imm8(R::V0, super::alloc::LARGE_TRACE_RETRY);
+        a.jcc_label(C::Equal, trace);
+    }
+    unless_full(a, g, target);
+    a.bind_text_label(trace);
+}
+
 /// Jump to `target` when this allocation can carry a mark into a Young flip.
 /// Call after any pending phase has finished adding promotions to Old.
 pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
+    estimate_young_flip(a, g, None, target);
+}
+
+/// The stall holds the collector lock when it can read the prepared
+/// extent pool. Other callers use the frontier-only estimate.
+fn estimate_young_flip<E: PortableAsm>(
+    a: &mut E,
+    g: &HeapGeometry,
+    locked: Option<&Labels<E::TextLabel>>,
+    target: E::TextLabel,
+) {
     let full = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
@@ -36,10 +63,10 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    // Closed pages have exact sizes. Each registered mutator can still
-    // contribute at most one open page. Allow for the bootstrap mutator and
-    // the primary worker even when there is no parallel mutator registry.
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_THREAD_HIGH));
+    // Closed pages have exact sizes. An exiting child closes its TLAB
+    // before decrementing LIVE_THREADS, under the same registry gate.
+    // Add one open page each for the main mutator and primary worker.
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_LIVE_THREADS));
     a.add_reg_imm32(R::V1, 2);
     for page in [super::copy::HELPER_PAGE, super::copy::SCANNER_PAGE] {
         let unbound = a.create_text_label();
@@ -68,12 +95,24 @@ pub(super) fn unless_full<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     // As the flip decides: against the capacity, not the reserve.
     a.cmp_reg_imm32(R::V0, super::imm(g.old_capacity));
     a.jcc_label(C::Below, target);
+    if let Some(l) = locked {
+        // Use the same conservative room as the opening pause, including
+        // its allowance for the last object that cannot fit the window.
+        a.push_reg(R::V0);
+        super::old_window::room(a, l);
+        a.pop_reg(R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, full);
+        a.sub_reg_reg(R::V1, R::V0);
+        a.cmp_reg_imm32(R::V1, super::imm(g.old_capacity));
+        a.jcc_label(C::Below, target);
+    }
     a.bind_text_label(full);
 }
 
 /// Jump to `target` when the flip can proceed without waiting. The allocator
 /// holds the registry gate, and the worker cannot open a new phase.
-fn unless_pending<E: PortableAsm>(
+pub(super) fn unless_pending<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     cause: Cause,
@@ -82,10 +121,7 @@ fn unless_pending<E: PortableAsm>(
     let g = &l.geo;
     let pending = a.create_text_label();
     if cause != Cause::LargeAllocation && l.worker.is_some() {
-        super::lea_rt(a, R::V1, super::lane::OLD.helper_inflight);
-        a.atomic_load_acquire(R::V0, R::V1);
-        a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, pending);
+        super::mark_help::if_inflight(a, pending);
     }
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
         a.load_ptr_disp32(R::V0, R::V3, d(flag));
@@ -110,7 +146,7 @@ fn unless_pending<E: PortableAsm>(
             a.bind_text_label(young);
             super::old_assist::unless_due(a, target);
         } else {
-            unless_full(a, g, target);
+            unless_old_pressure(a, g, cause, target);
         }
     } else {
         a.jmp_label(target);
@@ -214,7 +250,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
         // in time-bounded lock holds, while mutators still run.
         if cause == Cause::YoungExhausted {
             let young = a.create_text_label();
-            unless_full(a, g, young);
+            estimate_young_flip(a, g, Some(l), young);
             trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
             a.jmp_label(next);
             a.bind_text_label(young);
@@ -224,7 +260,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             super::old_assist::refund(a);
             a.jmp_label(next);
         } else {
-            unless_full(a, g, finished);
+            unless_old_pressure(a, g, cause, finished);
             trace_mark(a, w.mark_loop, Some(super::pace::STALL_CAP), complete);
             a.jmp_label(next);
         }

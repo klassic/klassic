@@ -16,9 +16,8 @@ use super::identity;
 use super::threads::{self, Word};
 use super::{
     Labels, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PROMOTED, RT_RO_HI, RT_RO_LO, RT_RY_HI, RT_RY_LO, RT_SURVIVOR, RT_UNMARKED,
-    RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE, RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED,
-    RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
+    RT_OLD_TOP, RT_PROMOTED, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
+    RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
 };
 use crate::gc_abi::{
     AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
@@ -32,7 +31,7 @@ pub(super) const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 pub(super) const DESCRIPTOR: i32 = offset_of!(ObjectHeader, descriptor_id) as i32 - HEADER;
 pub(super) const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32 - HEADER;
 pub(super) const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32 - HEADER;
-const AGE: i32 = offset_of!(MarkRecord, age) as i32;
+pub(super) const AGE: i32 = offset_of!(MarkRecord, age) as i32;
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 
 /// Jump to `not` unless the descriptor word in `reg` is a forwarding word.
@@ -237,29 +236,18 @@ fn require_moving<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(not_ref);
     a.ret();
     a.bind_text_label(heap);
-    // Only objects in this collection's from-space ranges move: Young
-    // from-space and, in a full collection, the Old from-half.
-    for (lo, hi) in [(RT_RY_LO, RT_RY_HI), (RT_RO_LO, RT_RO_HI)] {
-        a.mov_reg_reg(R::V2, R::V1);
-        a.push_reg(R::V1);
-        a.load_ptr_disp32(R::V1, R::V3, d(lo));
-        a.sub_reg_reg(R::V2, R::V1);
-        a.load_ptr_disp32(R::V1, R::V3, d(hi));
-        a.push_reg(R::V0);
-        a.load_ptr_disp32(R::V0, R::V3, d(lo));
-        a.sub_reg_reg(R::V1, R::V0);
-        a.pop_reg(R::V0);
-        a.cmp_reg_reg(R::V2, R::V1);
-        a.pop_reg(R::V1);
-        a.jcc_label(C::Below, moving);
-    }
+    let old = a.create_text_label();
+    super::scan::young_from_member(a, &l.geo, R::V1, R::V2, R::V7, old);
+    a.jmp_label(moving);
+    a.bind_text_label(old);
+    super::scan::branch_if_full_old_source(a, R::V1, R::V2, moving);
     // A sparse move: only the pages of the relocation set move, and only
     // the objects the selecting mark saved as sources.
     a.load_ptr_disp32(R::V2, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, not_ref);
-    super::sparse_old::source_offset(a, &l.geo, not_ref);
-    super::sparse_old::require_source(a, l.fail);
+    super::reloc_set::member(a, &l.geo, R::V1, R::V7, not_ref);
+    super::sparse_old::require_source(a, &l.geo, l.fail);
     a.bind_text_label(moving);
 }
 
@@ -310,8 +298,9 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, promote);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, promote);
     a.jmp_label(copy_young);
     a.bind_text_label(young_only);
     let age = a.create_text_label();
@@ -321,8 +310,9 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.mov_reg_reg(R::V1, R::V0);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, promote);
+    super::scan::page_generation(a, g, R::V1, R::V2);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, promote);
     a.bind_text_label(age);
     a.load_ptr_disp32(R::V2, R::V0, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
@@ -432,8 +422,9 @@ fn unmarked_check<E: PortableAsm>(a: &mut E, g: &HeapGeometry, counter: usize) {
     a.mov_reg_reg(R::V2, R::V0);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, d(g.young_end as usize));
-    a.jcc_label(C::Below, young);
+    super::scan::page_generation(a, g, R::V2, R::V1);
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, young);
     a.load_ptr_disp32(R::V1, R::V3, d(super::lane::OLD.valid));
     a.jmp_label(gated);
     a.bind_text_label(young);
@@ -464,7 +455,7 @@ fn mutator_young_copy<E: PortableAsm>(
     a.push_reg(R::V0);
     c.src.load(a, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V1);
-    a.rep_movsb();
+    copy_payload(a, c);
     a.pop_reg(R::V1);
     a.pop_reg(R::V1);
     young_copy_age(a, c);
@@ -562,7 +553,7 @@ fn worker_young_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
-    a.rep_movsb();
+    copy_payload(a, c);
     c.new.load(a, R::V6);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
@@ -618,7 +609,7 @@ fn promote_copy<E: PortableAsm>(
     // Every copier fills the phase's window next (`old_window.rs`), so a
     // Young flip decided on the window's room keeps its promotions in it.
     if concurrent {
-        super::old_window::alloc(a, reserved);
+        super::old_window::alloc(a, l, reserved);
     }
     // A GC worker fills its own Old buffer; a mutator reserves each copy.
     let lab = match c.kind {
@@ -671,7 +662,7 @@ fn promote_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
-    a.rep_movsb();
+    copy_payload(a, c);
     c.new.load(a, R::V7);
     a.shr_reg_imm8(R::V7, 16);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
@@ -691,19 +682,47 @@ fn promote_copy<E: PortableAsm>(
     }
 }
 
+/// V6 = source, V7 = unpublished destination, V1 = payload bytes.
+/// A concurrent barrier can replace a colored slot in one aligned store.
+/// Read records and lists a word at a time so we cannot splice bytes from
+/// two different references. Raw payloads retain the bulk copy path.
+fn copy_payload<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
+    let words = a.create_text_label();
+    let tail = a.create_text_label();
+    c.desc.load(a, R::V2);
+    a.cmp_reg_imm8(R::V2, 2);
+    a.jcc_label(C::Equal, words);
+    a.cmp_reg_imm8(R::V2, 4);
+    a.jcc_label(C::NotEqual, tail);
+    a.bind_text_label(words);
+    a.cmp_reg_imm8(R::V1, 8);
+    a.jcc_label(C::Below, tail);
+    a.atomic_load_acquire(R::V2, R::V6);
+    a.store_ptr_disp32(R::V7, 0, R::V2);
+    a.add_reg_imm32(R::V6, 8);
+    a.add_reg_imm32(R::V7, 8);
+    a.sub_reg_imm8(R::V1, 8);
+    a.jmp_label(words);
+    a.bind_text_label(tail);
+    a.rep_movsb();
+}
+
 /// Return the source's next shared age record in V2.
 fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
-    let first = a.create_text_label();
     let done = a.create_text_label();
     c.src.load(a, R::V2);
     a.load_ptr_disp32(R::V2, R::V2, MARK_RECORD);
     a.load_ptr_disp32(R::V2, R::V2, AGE);
-    a.test_reg_reg(R::V2, R::V2);
-    a.jcc_label(C::Equal, first);
-    super::lea_rt(a, R::V2, super::RT_SURVIVOR_TWICE);
-    a.jmp_label(done);
-    a.bind_text_label(first);
-    super::lea_rt(a, R::V2, RT_SURVIVOR);
+    for source_age in 0..super::MAX_YOUNG_AGE - 1 {
+        let older = a.create_text_label();
+        a.cmp_reg_imm8(R::V2, source_age as i8);
+        a.jcc_label(C::NotEqual, older);
+        super::lea_rt(a, R::V2, RT_SURVIVOR + source_age * size_of::<MarkRecord>());
+        a.jmp_label(done);
+        a.bind_text_label(older);
+    }
+    let oldest = super::MAX_YOUNG_AGE - 1;
+    super::lea_rt(a, R::V2, RT_SURVIVOR + oldest * size_of::<MarkRecord>());
     a.bind_text_label(done);
 }
 
@@ -734,6 +753,28 @@ fn emit_claim<E: PortableAsm>(
         a.jcc_label(C::NotEqual, lost.expect("concurrent claim"));
     } else {
         a.store_ptr_disp32(R::V7, 0, R::V6);
+    }
+    if g.live_limit != 0 {
+        let done = a.create_text_label();
+        let charge = a.create_text_label();
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, done);
+        // Charge the source footprint once, after the forwarding claim.
+        // Allocation into to-space and losing copies are excluded.
+        c.src.load(a, R::V7);
+        a.load_ptr_disp32(R::V2, R::V7, PAYLOAD);
+        footprint(a, R::V2, R::V2);
+        super::lea_rt(a, R::V7, super::director::FULL_SURVIVORS);
+        a.bind_text_label(charge);
+        a.atomic_load_acquire(R::V0, R::V7);
+        a.mov_reg_reg(R::V1, R::V0);
+        a.mov_reg_reg(R::V6, R::V0);
+        a.add_reg_reg(R::V6, R::V2);
+        a.atomic_compare_exchange(R::V7, R::V6);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::NotEqual, charge);
+        a.bind_text_label(done);
     }
     bump(a, c.copies, R::V1);
     if c.kind == CopierKind::YoungHelper && !promoted {

@@ -7,6 +7,23 @@
 use super::*;
 
 #[test]
+fn aarch64_oversized_frame_with_a_root_reports_a_diagnostic() {
+    use std::fmt::Write;
+
+    let mut source = String::from("def wide(x: Int): String = {\n");
+    for index in 0..540 {
+        writeln!(source, "val a{index} = x + {index}").unwrap();
+    }
+    source.push_str("val text = \"root #{a539}\"\ntext\n}\nprintln(wide(1))\n");
+    let stderr = build_failure_stderr(
+        "arm_gc_frame_limit",
+        &["--target", "aarch64-apple-darwin", "--gc-verify"],
+        &source,
+    );
+    assert!(stderr.contains("this many local variables"), "{stderr}");
+}
+
+#[test]
 fn aarch64_generational_emits_a_json_summary() {
     let Some(run) = build_and_emulate(
         "arm_gc_log_json",
@@ -25,6 +42,7 @@ fn aarch64_generational_emits_a_json_summary() {
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"37\n");
     assert_pause_samples(&stderr);
+    assert_cycle_events(&stderr);
 }
 
 #[test]
@@ -293,7 +311,7 @@ fn aarch64_deep_recursion_temporaries_are_root_cells() {
 fn aarch64_deep_recursion_pause_is_independent_of_depth() {
     /// Absorbs timer granularity when both pauses are a few microseconds.
     const SLACK_NS: u64 = 100_000;
-    let max_pause = |depth: u64| -> u64 {
+    let max_global_stop = |depth: u64| -> u64 {
         let source = deep_temporaries_program(depth, 20_000);
         // The quietest of three runs: scheduler noise only ever adds time.
         (0..3)
@@ -313,16 +331,30 @@ fn aarch64_deep_recursion_pause_is_independent_of_depth() {
                 let stats = json_gc_summary(&stderr);
                 assert!(stats["collections"] >= 3, "{stats:?}");
                 assert_eq!(stats["shadow_roots_visited"], 0, "{stats:?}");
-                stats["max_pause_ns"]
+                // max_pause_ns also includes GC worker quanta while
+                // mutators run. Measure the stopped interval here.
+                assert!(stats["global_stops"] > 0, "{stats:?}");
+                assert!(stats["stopped_max_ns"] > 0, "{stats:?}");
+                eprintln!(
+                    "depth={depth} round={round} stopped={} relocate={} finish={} mark_start={} mark_finish={} early_flips={} full_flips={}",
+                    stats["stopped_max_ns"],
+                    stats["max_relocate_ns"],
+                    stats["max_finish_ns"],
+                    stats["max_mark_start_ns"],
+                    stats["max_mark_finish_ns"],
+                    stats["young_early_collections"],
+                    stats["full_collections"],
+                );
+                stats["stopped_max_ns"]
             })
             .min()
             .expect("three runs")
     };
-    let shallow = max_pause(100);
-    let deep = max_pause(5000);
+    let shallow = max_global_stop(100);
+    let deep = max_global_stop(5000);
     assert!(
         deep <= 2 * shallow + SLACK_NS,
-        "max pause at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)"
+        "max global stop at depth 5000 ({deep} ns) vs depth 100 ({shallow} ns)"
     );
 }
 
@@ -565,6 +597,16 @@ fn aarch64_generational_can_pre_touch_heap_at_startup() {
     assert_eq!(run.stdout, b"1\n");
     let stats = gc_stats(&stderr);
     assert_eq!(stats["pretouched_bytes"], 192 << 20);
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 4)
+    {
+        assert_eq!(stats["scanner_started"], 1, "{stderr}");
+    }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 5)
+    {
+        assert_eq!(stats["mark_extra_started"], 1, "{stderr}");
+    }
     assert_eq!(stats["min_pause_ns"], 0);
     assert_eq!(stats["unmarked_copied"], 0);
     assert_eq!(stats["remset_flips"], 0);

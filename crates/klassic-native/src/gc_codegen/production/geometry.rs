@@ -4,9 +4,8 @@
 //! the Young and Old semispaces, the page table, the per-page metadata, the
 //! heap-wide bitmaps, the remembered sets and the metadata layout -- is
 //! computed here once, at build time, from `--gc-hard-max`, and carried to
-//! the emitters in `Labels::geo`. The values are emitted as immediates, so a
-//! build at the default hard max (192 MiB) is byte-for-byte the build the
-//! former constants produced.
+//! the emitters in `Labels::geo`. The default hard max (192 MiB) keeps
+//! the former Young and Old semispace sizes.
 //!
 //! Supported range and rounding (`HeapGeometry::new`):
 //! - the hard max is between `MIN_HARD_MAX` (32 MiB) and `MAX_HARD_MAX`
@@ -42,12 +41,9 @@ pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
 pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
 const MAX_YOUNG_SEMI: u64 = 128 << 20;
 const OLD_GRANULE: u64 = 2 << 20;
-/// Young pages whose relocation scan tops fit `Runtime::young_scan_top`,
-/// and Old pages whose epochs fit `Runtime::remset_page_moved` (the
-/// default geometry). A larger heap places those arrays in the metadata
-/// mapping instead (`Layout::spill`).
-pub(super) const RUNTIME_YOUNG_PAGES: u64 = 512;
-pub(super) const RUNTIME_OLD_PAGES: u64 = 1024;
+/// Largest heap-page array kept in the runtime block. A larger heap
+/// places those arrays in the metadata mapping instead (`Layout::spill`).
+pub(super) const RUNTIME_HEAP_PAGES: u64 = 1536;
 /// The remembered sets hold at least this many entries each, and one per
 /// 128 bytes of Old beyond that (the default heap's ratio).
 const MIN_REMSET_ENTRIES: u64 = 1 << 20;
@@ -98,6 +94,10 @@ pub(crate) struct HeapGeometry {
     pub(super) old_trigger_step: u64,
     /// The requested hard max (the default when none was given).
     pub(super) hard_max: u64,
+    pub(super) soft_max: u64,
+    pub(super) live_limit: u64,
+    pub(super) young_rate_limit: u64,
+    pub(super) allocation_rate_limit: u64,
     /// `--gc-min-heap` and `--gc-uncommit-delay-ms` (`bounds.rs`); None:
     /// idle pages stay committed.
     pub(crate) uncommit: Option<super::bounds::UncommitPolicy>,
@@ -112,6 +112,11 @@ pub(crate) struct HeapGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) pages: u64,
+    /// Young allocation slots point to the physical page descriptors.
+    pub(super) young_slots: u64,
+    pub(super) page_generations: u64,
+    /// Per heap page, the Young allocation epoch last bound to it.
+    pub(super) young_page_epochs: u64,
     pub(super) starts: u64,
     pub(super) tables: u64,
     pub(super) cells: u64,
@@ -124,29 +129,35 @@ pub(super) struct Layout {
     pub(super) mbits: u64,
     pub(super) mstack: u64,
     pub(super) ystack: u64,
+    /// Old accounting and reuse metadata, indexed by heap page.
     pub(super) old_mark_pages: u64,
+    /// Tagged exclusive span ends measured from the end of the guard page.
     pub(super) old_mark_span_ends: u64,
     pub(super) old_discards: u64,
     pub(super) old_headers: u64,
     pub(super) old_large_extents: u64,
+    /// Inbound Old edges and holder incarnations indexed by heap page.
     pub(super) old_inbound_rows: u64,
     pub(super) old_inbound_epochs: u64,
-    /// Per Old page: its relocation-set entry while a sparse move is open
-    /// (`reloc_set.rs`), zero otherwise.
-    pub(super) old_reloc_index: u64,
+    /// Per heap page: nonzero while it belongs to the open relocation set.
+    pub(super) reloc_members: u64,
+    pub(super) pin_counts: u64,
     pub(super) object_starts: u64,
+    /// Published live starts saved for Old relocation, indexed by heap offset.
+    pub(super) reloc_starts: u64,
     pub(super) verify_starts: u64,
-    /// Per Young page relocation scan tops (`Runtime::young_scan_top` or a
+    /// Per heap page Young relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
     pub(super) young_scan_top: usize,
-    /// Per Young page unzeroed payload bytes (`Runtime::young_dirty` or a
+    /// Per heap page unzeroed Young payload bytes (`Runtime::young_dirty` or a
     /// spilled array), from the runtime block.
     pub(super) young_dirty: usize,
-    /// Per Old page remembered epochs (`Runtime::remset_page_moved` or a
+    /// Per heap page remembered epochs (`Runtime::remset_page_moved` or a
     /// spilled array), from the runtime block.
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
+    pub(super) cycle_events: u64,
     /// The root load barrier's bad-granule table (`root_window.rs`).
     pub(super) root_bad: u64,
     pub(super) total: u64,
@@ -211,6 +222,10 @@ impl HeapGeometry {
             old_trigger: old_half / 4,
             old_trigger_step: old_half / 8,
             hard_max: 0,
+            soft_max: 0,
+            live_limit: 0,
+            young_rate_limit: 0,
+            allocation_rate_limit: 0,
             uncommit: None,
             // A larger object could never be allocated below the reserve.
             max_large_payload: old_half - reserve_bytes - 4096,
@@ -310,6 +325,9 @@ const fn prev_power_of_two(value: u64) -> u64 {
 impl Layout {
     const EMPTY: Self = Self {
         pages: 0,
+        young_slots: 0,
+        page_generations: 0,
+        young_page_epochs: 0,
         starts: 0,
         tables: 0,
         cells: 0,
@@ -329,22 +347,27 @@ impl Layout {
         old_large_extents: 0,
         old_inbound_rows: 0,
         old_inbound_epochs: 0,
-        old_reloc_index: 0,
+        reloc_members: 0,
+        pin_counts: 0,
         object_starts: 0,
+        reloc_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
         young_dirty: 0,
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
+        cycle_events: 0,
         root_bad: 0,
         total: 0,
     };
 }
 
 fn layout(g: &HeapGeometry) -> Layout {
+    let heap_pages = g.pages + g.old_pages;
     let pages = round_up(size_of::<Runtime>() as u64, 4096);
-    let starts = pages + g.pages * size_of::<AllocationPage>() as u64;
+    let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
+    let starts = young_slots + g.pages * 8;
     let tables = starts + g.pages * STARTS_WORDS * 8;
     let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
     let marks = cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64;
@@ -362,15 +385,17 @@ fn layout(g: &HeapGeometry) -> Layout {
     let mstack = round_up(mbits + g.mark_words * 8, 64);
     let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
     let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
-    let old_mark_span_ends = old_mark_pages + g.old_pages * 8;
-    let old_discards = old_mark_span_ends + g.old_pages * 8;
-    let old_headers = old_discards + g.old_pages * 8;
-    let old_large_extents = old_headers + g.old_pages * 8;
-    let old_inbound_rows = round_up(old_large_extents + g.old_pages * 16, 64);
-    let old_inbound_epochs = old_inbound_rows + g.old_pages * old_inbound::ROW_BYTES;
-    let old_reloc_index = old_inbound_epochs + g.old_pages * 8;
-    let object_starts = round_up(old_reloc_index + g.old_pages * 8, 64);
-    let verify_starts = object_starts + g.object_start_words * 8;
+    let old_mark_span_ends = old_mark_pages + heap_pages * 8;
+    let old_discards = old_mark_span_ends + heap_pages * 8;
+    let old_headers = old_discards + heap_pages * 8;
+    let old_large_extents = old_headers + heap_pages * 8;
+    let old_inbound_rows = round_up(old_large_extents + heap_pages * 16, 64);
+    let old_inbound_epochs = old_inbound_rows + heap_pages * old_inbound::ROW_BYTES;
+    let reloc_members = old_inbound_epochs + heap_pages * 8;
+    let pin_counts = reloc_members + heap_pages * 8;
+    let object_starts = round_up(pin_counts + heap_pages * 8, 64);
+    let reloc_starts = object_starts + g.object_start_words * 8;
+    let verify_starts = reloc_starts + g.object_start_words * 8;
     // The per-page arrays a larger heap no longer fits in the runtime block
     // follow the bitmaps (zero bytes at the default geometry).
     let mut spill = verify_starts + g.object_start_words * 8;
@@ -384,31 +409,37 @@ fn layout(g: &HeapGeometry) -> Layout {
         }
     };
     let young_scan_top = place(
-        g.pages,
-        RUNTIME_YOUNG_PAGES,
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, young_scan_top),
     );
     let young_dirty = place(
-        g.pages,
-        RUNTIME_YOUNG_PAGES,
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, young_dirty),
     );
     let remset_page_moved = place(
-        g.old_pages,
-        RUNTIME_OLD_PAGES,
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
     // The root load barrier's table is always mapped; the pause samples
     // after it only with `--gc-pause-samples` (`startup.rs`).
-    let root_bad = round_up(spill, 4096);
+    let page_generations = round_up(spill, 8);
+    let young_page_epochs = page_generations + heap_pages * 8;
+    let root_bad = round_up(young_page_epochs + heap_pages * 8, 4096);
     let pause_samples = root_bad + super::root_window::TABLE_BYTES;
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
-    let total = round_up(
+    let cycle_events = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
         4096,
     );
+    let total = cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES;
     Layout {
         pages,
+        young_slots,
+        page_generations,
+        young_page_epochs,
         starts,
         tables,
         cells,
@@ -428,14 +459,17 @@ fn layout(g: &HeapGeometry) -> Layout {
         old_large_extents,
         old_inbound_rows,
         old_inbound_epochs,
-        old_reloc_index,
+        reloc_members,
+        pin_counts,
         object_starts,
+        reloc_starts,
         verify_starts,
         young_scan_top,
         young_dirty,
         remset_page_moved,
         pause_samples,
         park_samples,
+        cycle_events,
         root_bad,
         total,
     }
@@ -467,8 +501,15 @@ mod tests {
             offset_of!(Runtime, remset_page_moved)
         );
         assert_eq!(
+            g.layout.page_generations,
+            round_up(g.layout.verify_starts + g.object_start_words * 8, 8)
+        );
+        assert_eq!(
             g.layout.root_bad,
-            round_up(g.layout.verify_starts + g.object_start_words * 8, 4096)
+            round_up(
+                g.layout.young_page_epochs + (g.pages + g.old_pages) * 8,
+                4096
+            )
         );
         assert_eq!(
             g.layout.pause_samples,

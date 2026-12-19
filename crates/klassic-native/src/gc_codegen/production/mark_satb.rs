@@ -14,8 +14,9 @@ use super::threads::{SATB_CAPACITY, TH_SATB_SLOTS, TH_SATB_TOP, TH_SELF};
 fn unless_lane_active<E: PortableAsm>(a: &mut E, g: &HeapGeometry, skip: E::TextLabel) {
     let old = a.create_text_label();
     let gated = a.create_text_label();
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V2, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, old);
     a.load_ptr_disp32(R::V0, R::V3, d(lane::YOUNG.active));
     a.jmp_label(gated);
     a.bind_text_label(old);
@@ -36,13 +37,16 @@ pub(super) fn enqueue_barrier<E: PortableAsm>(
 ) {
     let known = a.create_text_label();
     let old = a.create_text_label();
-    unless_lane_active(a, g, known);
-    a.cmp_reg_imm32(R::V2, g.young_end as i32);
-    a.jcc_label(C::AboveOrEqual, old);
+    super::scan::page_generation(a, g, R::V2, R::V0);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, old);
     for (lane, mark_ref, next) in [
         (&lane::YOUNG, w.young_mark_ref, Some(old)),
         (&lane::OLD, w.mark_ref, None),
     ] {
+        a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, known);
         a.call_label(mark_ref);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, known);
@@ -86,13 +90,12 @@ fn record_previous_in<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, locke
     let Some(w) = &l.worker else {
         return;
     };
-    let done = a.create_text_label();
-    unless_lane_active(a, g, done);
     if !a.mutator_uses_tls() {
         enqueue_barrier(a, g, w);
-        a.bind_text_label(done);
         return;
     }
+    let done = a.create_text_label();
+    unless_lane_active(a, g, done);
     let append = a.create_text_label();
     test_mark(a, g, R::V2, R::V6, R::V7);
     a.jcc_label(C::NotEqual, done);

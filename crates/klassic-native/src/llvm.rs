@@ -45,6 +45,8 @@ enum LType {
     /// A heap record pointer; the `usize` indexes `Emitter::shapes` for the
     /// field layout. Its LLVM type is an opaque `ptr`.
     Record(usize),
+    Enum,
+    Args,
 }
 
 impl LType {
@@ -55,13 +57,16 @@ impl LType {
             LType::F32 => "float",
             LType::I1 => "i1",
             LType::Unit => "void",
-            LType::String | LType::Record(_) => "ptr",
+            LType::String | LType::Record(_) | LType::Enum | LType::Args => "ptr",
         }
     }
 
     /// A heap pointer whose barriered loads/stores go through the GC.
     fn is_heap(self) -> bool {
-        matches!(self, LType::String | LType::Record(_))
+        matches!(
+            self,
+            LType::String | LType::Record(_) | LType::Enum | LType::Args
+        )
     }
 }
 
@@ -120,6 +125,9 @@ struct Emitter {
     gen_string_globals: String,
     gen_next_string: u64,
     gen_next_error: u64,
+    gen_shared: std::collections::HashSet<String>,
+    gen_enums: crate::generational_enums::Enums,
+    gen_thread_entries: std::collections::BTreeSet<String>,
     gen_source: Option<crate::generational_modules::Sources>,
     gen_current_function: Option<String>,
     gen_function_names: std::collections::HashMap<String, String>,
@@ -277,6 +285,14 @@ impl Emitter {
     }
 
     /// Lower an expression to a value, appending any instructions.
+    fn gen_local_value(&mut self, name: &str, span: Span) -> Result<Value, Diagnostic> {
+        let (ptr, ty) = self
+            .lookup(name)
+            .ok_or_else(|| unsupported(span, &format!("identifier `{name}`")))?;
+        let temp = self.fresh();
+        self.emit(&format!("{temp} = load {}, ptr {ptr}", ty.llvm()));
+        Ok(Value { operand: temp, ty })
+    }
     fn expr(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         match expr {
             Expr::Int { value, .. } => Ok(Value {
@@ -307,13 +323,39 @@ impl Emitter {
                 ty: LType::I1,
             }),
             Expr::String { value, .. } if self.generational => Ok(self.gen_string(value)),
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } if self.generational => {
+                let identity = self.next_temp;
+                self.next_temp += 1;
+                let lowered =
+                    self.gen_enums
+                        .lower_match(scrutinee, arms, *span, identity as u64)?;
+                self.expr(&lowered)
+            }
             Expr::Identifier { name, span } => {
-                let (ptr, ty) = self
-                    .lookup(name)
-                    .ok_or_else(|| unsupported(*span, &format!("identifier `{name}`")))?;
-                let temp = self.fresh();
-                self.emit(&format!("{temp} = load {}, ptr {ptr}", ty.llvm()));
-                Ok(Value { operand: temp, ty })
+                let value = match self.gen_local_value(name, *span) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if let Some(variant) = self
+                            .gen_enums
+                            .variants
+                            .get(name)
+                            .filter(|v| v.fields.is_empty())
+                            .cloned()
+                        {
+                            return self.gen_enum_construct(variant, &[], *span);
+                        }
+                        return Err(error);
+                    }
+                };
+                if self.gen_shared.contains(name) {
+                    self.gen_field_value(value, "value", *span)
+                } else {
+                    Ok(value)
+                }
             }
             Expr::Unary { op, expr, span } => {
                 let value = self.expr(expr)?;
@@ -418,6 +460,132 @@ impl Emitter {
                 "a call whose callee is not a plain function name",
             ));
         };
+        if self.generational {
+            use crate::generational_enums::Operation;
+            if let Some(operation) = self.gen_enums.operation(name) {
+                let (index, ty) = match operation {
+                    Operation::Tag => (0, LType::I64),
+                    Operation::Field(index, annotation) => {
+                        (index, self.gen_annotation(annotation, span)?)
+                    }
+                    Operation::Miss => {
+                        let (prefix, length) = self.gen_error_prefix(span);
+                        self.emit(&format!(
+                            "call void @kg_match_fail_at(ptr {prefix}, i64 {length})"
+                        ));
+                        return Ok(Value {
+                            operand: String::new(),
+                            ty: LType::Unit,
+                        });
+                    }
+                };
+                let base = self.expr(&arguments[0])?;
+                if base.ty != LType::Enum {
+                    return Err(unsupported(span, "a constructor pattern on a non-enum"));
+                }
+                if self.gen_enums.inline_payloads() && !ty.is_heap() {
+                    let bits = self.fresh();
+                    self.emit(&format!(
+                        "{bits} = call i64 @kg_load_i64(ptr {}, i64 {})",
+                        base.operand,
+                        index * 8
+                    ));
+                    return self.gen_scalar_from_bits(bits, ty, span);
+                }
+                return self.gen_read_field(&base, index, ty, span);
+            }
+            if let Some(variant) = self.gen_enums.variants.get(name).cloned() {
+                return self.gen_enum_construct(variant, arguments, span);
+            }
+        }
+        if self.generational && !self.functions.iter().any(|f| f.name == *name) {
+            match (name.as_str(), arguments) {
+                ("CommandLine#args", []) => {
+                    let operand = self.gen_root();
+                    self.emit(&format!("call void @kg_args_into(ptr {operand})"));
+                    return Ok(Value {
+                        operand,
+                        ty: LType::Args,
+                    });
+                }
+                ("size" | "isEmpty", [argument]) => {
+                    let value = self.expr(argument)?;
+                    if value.ty != LType::Args {
+                        return Err(unsupported(span, "this list representation"));
+                    }
+                    let count = self.fresh();
+                    self.emit(&format!(
+                        "{count} = call i64 @kg_args_size(ptr {})",
+                        value.operand
+                    ));
+                    if name == "size" {
+                        return Ok(Value {
+                            operand: count,
+                            ty: LType::I64,
+                        });
+                    }
+                    let operand = self.fresh();
+                    self.emit(&format!("{operand} = icmp eq i64 {count}, 0"));
+                    return Ok(Value {
+                        operand,
+                        ty: LType::I1,
+                    });
+                }
+                ("sleep" | "assert", [argument]) => {
+                    let value = self.expr(argument)?;
+                    let operand = if name == "assert" {
+                        let widened = self.fresh();
+                        self.emit(&format!("{widened} = zext i1 {} to i64", value.operand));
+                        widened
+                    } else {
+                        value.operand
+                    };
+                    let (prefix, length) = self.gen_error_prefix(span);
+                    self.emit(&format!(
+                        "call void @kg_{name}_at(i64 {operand}, ptr {prefix}, i64 {length})"
+                    ));
+                    return Ok(Value {
+                        operand: String::new(),
+                        ty: LType::Unit,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if self.generational && name == "thread" && !self.functions.iter().any(|f| f.name == *name)
+        {
+            let Some((entry, captures)) = crate::generational_nested::thread_entry(arguments)
+            else {
+                return Err(unsupported(span, "a dynamic thread callback"));
+            };
+            if !self
+                .functions
+                .iter()
+                .any(|f| f.name == entry && f.params.len() == captures.len())
+            {
+                return Err(unsupported(
+                    span,
+                    "a thread callback without a static entry",
+                ));
+            }
+            self.gen_thread_entries.insert(entry.to_owned());
+            let environment = if captures.is_empty() {
+                "null".to_owned()
+            } else {
+                let fields = crate::generational_nested::capture_fields(captures);
+                self.gen_record_from_exprs(&fields, span, true)?.operand
+            };
+            self.emit(&format!(
+                "call void @kg_thread_spawn(ptr @klassic_thread_{entry}, ptr {environment})"
+            ));
+            if !captures.is_empty() {
+                self.emit(&format!("call void @kg_root_clear(ptr {environment})"));
+            }
+            return Ok(Value {
+                operand: String::new(),
+                ty: LType::Unit,
+            });
+        }
         if self.generational
             && name == "length"
             && arguments.len() == 1
@@ -457,8 +625,12 @@ impl Emitter {
             ));
         }
         let mut argument_operands = Vec::with_capacity(arguments.len());
-        for (argument, (_, param_ty)) in arguments.iter().zip(params.iter()) {
-            let mut value = self.expr(argument)?;
+        for (argument, (parameter, param_ty)) in arguments.iter().zip(params.iter()) {
+            let mut value = if self.gen_shared.contains(parameter) {
+                self.gen_capture_value(argument)?
+            } else {
+                self.expr(argument)?
+            };
             if self.generational && value.ty.is_heap() {
                 value = self.gen_snapshot(value);
             }
@@ -693,7 +865,7 @@ impl Emitter {
                 LType::Unit => {
                     return Err(unsupported(value_expr.span(), "a unit record field"));
                 }
-                LType::String | LType::Record(_) => {
+                LType::String | LType::Record(_) | LType::Enum | LType::Args => {
                     return Err(unsupported(
                         value_expr.span(),
                         "a record field that is itself a heap value",
@@ -796,7 +968,7 @@ impl Emitter {
                 self.emit(&format!("{widened} = load i64, ptr {raw_ptr}"));
                 self.emit(&format!("{result} = trunc i64 {widened} to i1"));
             }
-            LType::Unit | LType::String | LType::Record(_) => {
+            LType::Unit | LType::String | LType::Record(_) | LType::Enum | LType::Args => {
                 return Err(unsupported(span, "a field of an unsupported type"));
             }
         }
@@ -862,6 +1034,15 @@ impl Emitter {
                 if self.generational && value.ty == LType::Unit {
                     return Err(unsupported(*span, "a Unit local binding"));
                 }
+                let value = if self.gen_shared.contains(name) {
+                    let ty = value.ty;
+                    let record = self.gen_root();
+                    self.emit(&format!("call void @kg_root_clear(ptr {record})"));
+                    let leaf = self.gen_box_leaf(value, *span)?;
+                    self.gen_record(record, vec![("value".into(), ty, leaf)])
+                } else {
+                    value
+                };
                 let ptr = self.declare_local(name, value.ty);
                 if value.ty != LType::Unit {
                     self.emit(&format!(
@@ -882,6 +1063,16 @@ impl Emitter {
                     .lookup(name)
                     .ok_or_else(|| unsupported(*span, &format!("assignment to `{name}`")))?;
                 let value = self.expr(value)?;
+                if self.gen_shared.contains(name) {
+                    let leaf = self.gen_box_leaf(value, *span)?;
+                    let destination = self.fresh();
+                    self.emit(&format!("{destination} = load ptr, ptr {ptr}"));
+                    self.emit(&format!(
+                        "call void @kg_store_ref(ptr {destination}, i64 0, ptr {leaf})"
+                    ));
+                    self.emit(&format!("call void @kg_root_clear(ptr {leaf})"));
+                    return Ok(());
+                }
                 if value.ty != expected {
                     return Err(unsupported(*span, "assignment changing a type"));
                 }
@@ -998,8 +1189,8 @@ impl Emitter {
                         value.operand
                     )),
                     LType::Unit => return Err(unsupported(expr.span(), "printing unit")),
-                    LType::Record(_) => {
-                        return Err(unsupported(expr.span(), "printing a record"));
+                    LType::Record(_) | LType::Enum | LType::Args => {
+                        return Err(unsupported(expr.span(), "printing this heap value"));
                     }
                 }
                 if self.generational && value.ty != LType::String {
@@ -1046,8 +1237,8 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
             let Some(annotation) = annotation else {
                 return Err(unsupported(*span, "an unannotated function parameter"));
             };
-            let ty = if emitter.generational && annotation.text.trim() == "Float" {
-                LType::F32
+            let ty = if emitter.generational {
+                emitter.gen_annotation(&annotation.text, *span)?
             } else {
                 ltype_from_annotation(&annotation.text, *span)?
             };
@@ -1063,13 +1254,18 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) -> Result<(), Diagnosti
                     "a Unit function parameter in canonical mode",
                 ));
             }
+            let ty = if emitter.gen_shared.contains(param) {
+                LType::Record(emitter.intern_shape(vec![("value".into(), ty)]))
+            } else {
+                ty
+            };
             lowered.push((param.clone(), ty));
         }
         let Some(return_annotation) = return_annotation else {
             return Err(unsupported(*span, "a function without a return annotation"));
         };
-        let ret = if emitter.generational && return_annotation.text.trim() == "Float" {
-            LType::F32
+        let ret = if emitter.generational {
+            emitter.gen_annotation(&return_annotation.text, *span)?
         } else {
             ltype_from_annotation(&return_annotation.text, *span)?
         };
@@ -1193,7 +1389,12 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
         other => vec![other],
     };
     for statement in statements {
-        if !emitter.generational || !matches!(statement, Expr::DefDecl { .. }) {
+        if !emitter.generational
+            || !matches!(
+                statement,
+                Expr::DefDecl { .. } | Expr::EnumDeclaration { .. }
+            )
+        {
             emitter.statement(statement)?;
         }
     }
@@ -1202,10 +1403,15 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
     if emitter.generational {
         emitter.emit("call void @kg_shutdown()");
     }
-    code.push_str("define i32 @main() {\nentry:\n");
+    if emitter.generational {
+        code.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    } else {
+        code.push_str("define i32 @main() {\nentry:\n");
+    }
     code.push_str(&emitter.allocas);
     if emitter.generational {
         let c = emitter.gen_config;
+        code.push_str("  call void @kg_args_install(i32 %argc, ptr %argv)\n");
         code.push_str(&format!(
             "  call void @kg_configure(i64 {}, i64 {}, i64 {}, i64 {})\n",
             c.hard_max, c.min_heap, c.soft_max, c.flags
@@ -1216,6 +1422,11 @@ fn emit_functions_and_main(emitter: &mut Emitter, expr: &Expr) -> Result<String,
             ));
         }
         code.push_str("  call void @kg_init()\n");
+        for (id, words, references) in emitter.gen_enums.layouts() {
+            code.push_str(&format!(
+                "  call void @kg_define_word_layout(i64 {id}, i64 {words}, i64 {references})\n"
+            ));
+        }
     }
     code.push_str(&emitter.gen_prologue);
     code.push_str(&emitter.body);

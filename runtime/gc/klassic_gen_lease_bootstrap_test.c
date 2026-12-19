@@ -134,7 +134,7 @@ static void exercise_prepared_padding(KgRuntime *r){
     assert(test_quantum==65536);
     assert(gc_native_runtime_activate(&r->native)==GC_NATIVE_METADATA_OK);core_native(r,true);
     NativeAllocationRun run={0};kg_lock(r);
-    assert(gc_native_allocation_reserve_target_locked(&run,&r->native,1,4,GC_YOUNG,&r->os.metadata)==GC_POOL_OK);kg_unlock(r);
+    assert(gc_native_allocation_reserve_generation_locked(&run,&r->native,1,4,GC_YOUNG,&r->os.metadata)==GC_POOL_OK);kg_unlock(r);
     assert(gc_native_allocation_prepare_native(&run,&r->os.metadata,&r->native.context)==GC_POOL_OK);
     kg_lock(r);assert(gc_native_allocation_publish_locked(&run)==GC_POOL_OK);kg_unlock(r);
     core_native(r,false);kg_lock(r);

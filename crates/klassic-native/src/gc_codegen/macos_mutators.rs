@@ -8,6 +8,9 @@ use crate::portable_asm::{PortableAsm, Reg as P};
 #[derive(Clone, Copy)]
 pub(super) struct Mutators {
     pub spawn: Label,
+    pub attach: Label,
+    pub detach: Label,
+    take_gate: Label,
     pub join: Label,
     pub block: Label,
     pub unblock: Label,
@@ -24,10 +27,15 @@ pub(super) struct Mutators {
 
 impl Mutators {
     pub(super) fn new(a: &mut Assembler) -> Self {
+        let start = a.new_label();
+        let block = a.new_label();
         Self {
             spawn: a.new_label(),
+            attach: a.new_label(),
+            detach: a.new_label(),
+            take_gate: a.new_label(),
             join: a.new_label(),
-            block: a.new_label(),
+            block,
             unblock: a.new_label(),
             heap_write: a.new_label(),
             child: a.new_label(),
@@ -38,10 +46,12 @@ impl Mutators {
             broadcast_resume: a.new_label(),
             resume_error: a.new_label(),
             hooks: MutatorHooks {
+                block,
                 enter_gate: a.new_label(),
                 leave_gate: a.new_label(),
                 stop: a.new_label(),
-                start: a.new_label(),
+                start,
+                start_from_worker: start,
                 poll: a.new_label(),
             },
         }
@@ -60,7 +70,7 @@ impl Mutators {
 /// x0 = owner, x1 = fd. Returns x0 = errno with carry set on failure.
 pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>) {
     const CHUNK: u32 = 2048;
-    let saved = [Reg::X19, Reg::X20, Reg::X24, Reg::X25];
+    let saved = [Reg::X19, Reg::X20, Reg::X21, Reg::X24, Reg::X25];
     let chunk = a.new_label();
     let sized = a.new_label();
     let copy = a.new_label();
@@ -82,6 +92,7 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     a.add_reg_sp_imm(Reg::X0, 0);
     call(a, l.root_adopt); // [sp] = the owner's cell
     a.sub_sp_imm(CHUNK);
+    emit_pinned_regular_heap_write(a, t, l, CHUNK, chunk, done, error);
     a.bind(chunk);
     a.branch(done, BranchKind::CompareZero(Reg::X20));
     a.add_reg_sp_imm(Reg::X0, CHUNK);
@@ -134,6 +145,78 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     }
     a.cmp_imm(Reg::X0, 1);
     ret(a, &CALLER[1..]);
+}
+
+/// Pin strings for individual writes to regular files. Other
+/// descriptors use the stack buffer.
+fn emit_pinned_regular_heap_write(
+    a: &mut Assembler,
+    t: Mutators,
+    l: &Labels<Label>,
+    chunk: u32,
+    fallback: Label,
+    done: Label,
+    error: Label,
+) {
+    const SYS_FSTAT64: u64 = 339;
+    const STAT_MODE: u32 = 4;
+    const MAX_WRITE: u64 = 64 * 1024;
+    let next = a.new_label();
+    let sized = a.new_label();
+    let written = a.new_label();
+
+    a.cmp_imm(Reg::X20, chunk);
+    a.branch(fallback, BranchKind::Conditional(Cond::Cc));
+    call(a, t.block);
+    a.mov_reg(Reg::X0, Reg::X24);
+    a.add_reg_sp_imm(Reg::X1, 0);
+    a.mov_imm64(Reg::X16, SYS_FSTAT64);
+    a.svc_0x80();
+    a.cset(Reg::X7, Cond::Hs);
+    call(a, t.unblock);
+    a.branch(fallback, BranchKind::CompareNonZero(Reg::X7));
+    a.add_reg_sp_imm(Reg::X1, 0);
+    a.ldrh_imm(Reg::X0, Reg::X1, STAT_MODE);
+    a.lsr_imm(Reg::X0, Reg::X0, 12);
+    a.cmp_imm(Reg::X0, super::super::S_IFREG_SHIFTED);
+    a.branch(fallback, BranchKind::Conditional(Cond::Ne));
+
+    a.bind(next);
+    a.add_reg_sp_imm(Reg::X0, chunk);
+    a.ldr_imm(Reg::X0, Reg::X0, 0);
+    call(a, l.pin_begin);
+    a.branch(fallback, BranchKind::CompareZero(Reg::X0));
+    a.mov_reg(Reg::X21, Reg::X0);
+    call(a, t.block);
+    a.mov_reg(Reg::X0, Reg::X24);
+    a.add_reg(Reg::X1, Reg::X21, Reg::X19);
+    a.mov_imm64(Reg::X2, MAX_WRITE);
+    a.cmp_reg(Reg::X20, Reg::X2);
+    a.branch(sized, BranchKind::Conditional(Cond::Hs));
+    a.mov_reg(Reg::X2, Reg::X20);
+    a.bind(sized);
+    a.mov_imm64(Reg::X16, u64::from(super::super::SYS_WRITE));
+    a.svc_0x80();
+    a.cset(Reg::X7, Cond::Hs);
+    call(a, t.unblock);
+    a.mov_reg(Reg::X8, Reg::X0);
+    a.mov_reg(Reg::X0, Reg::X21);
+    call(a, l.pin_end);
+    a.mov_reg(Reg::X0, Reg::X8);
+    a.branch(written, BranchKind::CompareZero(Reg::X7));
+    a.cmp_imm(Reg::X0, 4); // EINTR: retry with a new pin.
+    a.branch(next, BranchKind::Conditional(Cond::Eq));
+    a.branch(error, BranchKind::Unconditional);
+    a.bind(written);
+    let advanced = a.new_label();
+    a.branch(advanced, BranchKind::CompareNonZero(Reg::X0));
+    a.mov_imm64(Reg::X0, 5); // EIO: a nonempty write made no progress.
+    a.branch(error, BranchKind::Unconditional);
+    a.bind(advanced);
+    a.add_reg(Reg::X19, Reg::X19, Reg::X0);
+    a.sub_reg(Reg::X20, Reg::X20, Reg::X0);
+    a.branch(next, BranchKind::CompareNonZero(Reg::X20));
+    a.branch(done, BranchKind::Unconditional);
 }
 
 const CALLER: [Reg; 14] = [
@@ -289,6 +372,9 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.bind(arm);
     a.mov_imm64(Reg::X0, 1);
     publish(a, Reg::X28, o.running, Reg::X0);
+    // Pair with the collector's fence between publishing its pause
+    // request and reading the running words.
+    a.atomic_fence();
     PortableAsm::atomic_load_acquire(a, P::V0, P::V2);
     a.branch(running, BranchKind::CompareZero(Reg::X0));
     a.mov_imm64(Reg::X0, 0);
@@ -330,6 +416,12 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.bind(t.hooks.enter_gate);
     push(a, &CALLER);
     call(a, t.block);
+    call(a, t.take_gate);
+    call(a, t.unblock);
+    ret(a, &CALLER);
+
+    a.bind(t.take_gate);
+    push(a, &CALLER[..5]);
     runtime(a, Reg::X3, data);
     address(a, Reg::X1, Reg::X3, o.gate_next);
     let take = a.new_label();
@@ -350,8 +442,7 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     call(a, t.yield_cpu);
     a.branch(wait, BranchKind::Unconditional);
     a.bind(taken);
-    call(a, t.unblock);
-    ret(a, &CALLER);
+    ret(a, &CALLER[..5]);
 
     a.bind(t.hooks.leave_gate);
     push(a, &CALLER[..2]);
@@ -437,6 +528,10 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     let o = thread_offsets();
     let root_bytes = (1u64 << 16) * o.cell_bytes as u64;
     let failed = a.new_label();
+    let claim = a.new_label();
+    let unavailable = a.new_label();
+    let publish_record = a.new_label();
+    let retire_record = a.new_label();
     a.bind(t.spawn);
     push(a, &SAVED);
     a.mov_reg(Reg::X24, Reg::X0);
@@ -444,51 +539,9 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.mov_reg(Reg::X26, Reg::X2);
     a.push(Reg::X3);
     call(a, t.hooks.enter_gate);
-    runtime(a, Reg::X19, data);
-    address(a, Reg::X20, Reg::X19, o.threads + o.record_bytes);
-    let find = a.new_label();
-    let found = a.new_label();
-    a.mov_imm64(Reg::X8, 1);
-    a.bind(find);
-    a.ldr_imm(Reg::X0, Reg::X20, o.state as u32);
-    a.branch(found, BranchKind::CompareZero(Reg::X0));
-    a.add_reg_imm(Reg::X20, Reg::X20, o.record_bytes as u32);
-    a.add_reg_imm(Reg::X8, Reg::X8, 1);
-    a.cmp_imm(Reg::X8, MAX_THREADS as u32);
-    a.branch(find, BranchKind::Conditional(Cond::Cc));
-    a.branch(failed, BranchKind::Unconditional);
-    a.bind(found);
-    let known = a.new_label();
-    a.add_reg_imm(Reg::X8, Reg::X8, 1);
-    load(a, Reg::X0, Reg::X19, o.high);
-    a.cmp_reg(Reg::X0, Reg::X8);
-    a.branch(known, BranchKind::Conditional(Cond::Hs));
-    address(a, Reg::X9, Reg::X19, o.high);
-    a.str_imm(Reg::X8, Reg::X9, 0);
-    a.bind(known);
+    call(a, claim);
+    a.branch(failed, BranchKind::CompareZero(Reg::X0));
     mapped(a, o.stack, 4096, l.map, failed);
-    mapped(a, o.cells, root_bytes, l.map, failed);
-    a.ldr_imm(Reg::X0, Reg::X20, o.cells as u32);
-    a.str_imm(Reg::X0, Reg::X20, o.top as u32);
-    a.mov_imm64(Reg::X1, root_bytes);
-    a.add_reg(Reg::X0, Reg::X0, Reg::X1);
-    a.str_imm(Reg::X0, Reg::X20, o.limit as u32);
-    a.mov_imm64(Reg::X0, 0);
-    a.str_imm(Reg::X0, Reg::X20, o.snap as u32);
-    a.str_imm(Reg::X0, Reg::X20, o.mark_snap as u32);
-    a.str_imm(Reg::X0, Reg::X20, o.young_mark_snap as u32);
-    // The registry gate excludes a rendezvous: the runtime's bad masks are
-    // current until the child is published. The heap base is constant;
-    // the child's load fast path reads its own copy.
-    for (field, current) in [
-        (o.load_bad, o.runtime_load_bad),
-        (o.store_bad, o.runtime_store_bad),
-        (o.field_color, o.runtime_field_color),
-        (o.heap_base, o.runtime_heap_base),
-    ] {
-        load(a, Reg::X0, Reg::X19, current);
-        a.str_imm(Reg::X0, Reg::X20, field as u32);
-    }
 
     // The child uses this private mapping for its copied frame. Its
     // machine stack is still the one owned by pthreads.
@@ -538,10 +591,26 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
         (o.arm_argc, Reg::X21),
         (o.arm_argv, Reg::X22),
         (o.arm_envp, Reg::X23),
-        (o.self_ptr, Reg::X20),
-        (o.context_id, Reg::X20),
     ] {
         a.str_imm(reg, Reg::X20, field as u32);
+    }
+    call(a, publish_record);
+    a.sub_sp_imm(16);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 0);
+    a.branch(t.child, BranchKind::Address(Reg::X2));
+    a.mov_reg(Reg::X3, Reg::X20);
+    a.call_import(ImportSymbol::PthreadCreate);
+    a.word(0x2a00_03e0); // mov w0, w0
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.pop(Reg::X0);
+    a.call_import(ImportSymbol::PthreadDetach);
+    call(a, t.hooks.leave_gate);
+    ret(a, &SAVED);
+
+    a.bind(publish_record);
+    for field in [o.self_ptr, o.context_id] {
+        a.str_imm(Reg::X20, Reg::X20, field as u32);
     }
     a.mov_imm64(Reg::X0, u64::from(crate::gc_abi::ABI_VERSION));
     a.str_imm(Reg::X0, Reg::X20, o.context_abi as u32);
@@ -553,16 +622,81 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.ldr_imm(Reg::X0, Reg::X9, 0);
     a.add_reg_imm(Reg::X0, Reg::X0, 1);
     publish(a, Reg::X9, 0, Reg::X0);
-    a.sub_sp_imm(16);
-    a.add_reg_sp_imm(Reg::X0, 0);
-    a.mov_imm64(Reg::X1, 0);
-    a.branch(t.child, BranchKind::Address(Reg::X2));
-    a.mov_reg(Reg::X3, Reg::X20);
-    a.call_import(ImportSymbol::PthreadCreate);
-    a.word(0x2a00_03e0); // mov w0, w0
-    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
-    a.pop(Reg::X0);
-    a.call_import(ImportSymbol::PthreadDetach);
+    a.ret();
+
+    // The gate is held. Return the initialized record in x20 and x0,
+    // and the runtime in x19. No record is visible until publication.
+    a.bind(claim);
+    a.push_frame_record();
+    runtime(a, Reg::X19, data);
+    address(a, Reg::X20, Reg::X19, o.threads + o.record_bytes);
+    let find = a.new_label();
+    let found = a.new_label();
+    a.mov_imm64(Reg::X8, 1);
+    a.bind(find);
+    a.ldr_imm(Reg::X0, Reg::X20, o.state as u32);
+    a.branch(found, BranchKind::CompareZero(Reg::X0));
+    a.add_reg_imm(Reg::X20, Reg::X20, o.record_bytes as u32);
+    a.add_reg_imm(Reg::X8, Reg::X8, 1);
+    a.cmp_imm(Reg::X8, MAX_THREADS as u32);
+    a.branch(find, BranchKind::Conditional(Cond::Cc));
+    a.branch(unavailable, BranchKind::Unconditional);
+    a.bind(found);
+    let known = a.new_label();
+    a.add_reg_imm(Reg::X8, Reg::X8, 1);
+    load(a, Reg::X0, Reg::X19, o.high);
+    a.cmp_reg(Reg::X0, Reg::X8);
+    a.branch(known, BranchKind::Conditional(Cond::Hs));
+    address(a, Reg::X9, Reg::X19, o.high);
+    a.str_imm(Reg::X8, Reg::X9, 0);
+    a.bind(known);
+    mapped(a, o.cells, root_bytes, l.map, unavailable);
+    a.ldr_imm(Reg::X0, Reg::X20, o.cells as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.top as u32);
+    a.mov_imm64(Reg::X1, root_bytes);
+    a.add_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.str_imm(Reg::X0, Reg::X20, o.limit as u32);
+    a.mov_imm64(Reg::X0, 0);
+    a.str_imm(Reg::X0, Reg::X20, o.snap as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.mark_snap as u32);
+    a.str_imm(Reg::X0, Reg::X20, o.young_mark_snap as u32);
+    // The registry gate excludes a rendezvous: the runtime's bad masks are
+    // current until the child is published. The heap base is constant;
+    // the child's load fast path reads its own copy.
+    for (field, current) in [
+        (o.load_bad, o.runtime_load_bad),
+        (o.store_bad, o.runtime_store_bad),
+        (o.field_color, o.runtime_field_color),
+        (o.heap_base, o.runtime_heap_base),
+        (o.page_metadata, o.runtime_page_metadata),
+    ] {
+        load(a, Reg::X0, Reg::X19, current);
+        a.str_imm(Reg::X0, Reg::X20, field as u32);
+    }
+
+    a.mov_reg(Reg::X0, Reg::X20);
+    a.pop_frame_record();
+    a.ret();
+    a.bind(unavailable);
+    a.mov_imm64(Reg::X0, 0);
+    a.pop_frame_record();
+    a.ret();
+
+    // Native caller saves its x28 and installs the returned record in
+    // x28 for runtime calls. Attach preserves the native register itself.
+    a.bind(t.attach);
+    push(a, &SAVED);
+    a.mov_reg(Reg::X24, Reg::X0); // native stack floor
+    call(a, t.take_gate);
+    call(a, claim);
+    let attached = a.new_label();
+    a.branch(attached, BranchKind::CompareZero(Reg::X0));
+    a.str_imm(Reg::X24, Reg::X20, o.floor as u32);
+    call(a, publish_record);
+    a.mov_reg(Reg::X28, Reg::X20);
+    call(a, t.unblock);
+    a.mov_reg(Reg::X0, Reg::X20);
+    a.bind(attached);
     call(a, t.hooks.leave_gate);
     ret(a, &SAVED);
 
@@ -583,9 +717,36 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     call(a, t.unblock);
     a.ldr_imm(Reg::X0, Reg::X28, o.arm_entry as u32);
     a.word(0xd63f_0000); // blr x0
+    call(a, t.detach);
+    a.mov_imm64(Reg::X0, 0);
+    ret(a, &SAVED);
+
+    // The caller restores its original x28 before returning to native code.
+    a.bind(t.detach);
+    a.push_frame_record();
     call(a, t.hooks.enter_gate);
+    call(a, retire_record);
+    call(a, t.hooks.leave_gate);
+    a.pop_frame_record();
+    a.ret();
+
+    a.bind(retire_record);
+    a.push_frame_record();
     runtime(a, Reg::X3, data);
     call(a, l.close_tlab);
+    let clear = a.new_label();
+    let cleared = a.new_label();
+    a.bind(clear);
+    a.ldr_imm(Reg::X0, Reg::X28, o.cells as u32);
+    a.ldr_imm(Reg::X1, Reg::X28, o.top as u32);
+    a.cmp_reg(Reg::X0, Reg::X1);
+    a.branch(cleared, BranchKind::Conditional(Cond::Hs));
+    call(a, l.root_pop);
+    a.branch(clear, BranchKind::Unconditional);
+    a.bind(cleared);
+    call(a, l.flush_satb);
+    call(a, l.flush_remembered);
+    runtime(a, Reg::X3, data);
     a.mov_imm64(Reg::X0, 0);
     publish(a, Reg::X28, o.state, Reg::X0);
     publish(a, Reg::X28, o.running, Reg::X0);
@@ -593,7 +754,6 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.ldr_imm(Reg::X0, Reg::X9, 0);
     a.sub_reg_imm(Reg::X0, Reg::X0, 1);
     publish(a, Reg::X9, 0, Reg::X0);
-    call(a, t.hooks.leave_gate);
-    a.mov_imm64(Reg::X0, 0);
-    ret(a, &SAVED);
+    a.pop_frame_record();
+    a.ret();
 }

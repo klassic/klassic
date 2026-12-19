@@ -1,0 +1,75 @@
+enum OldHolder { case Wide(link: String) }
+def hold(link: String): OldHolder = Wide(link)
+def kept(holder: OldHolder): String = holder match { case Wide(link) => link }
+enum SparseText { case SparseString(value: String) }
+def sparseUnwrap(item: SparseText): String = item match { case SparseString(value) => value }
+def sparseChurn(input: String, count: Int): Int = {
+  mutable i = 0
+  mutable bytes = 0
+  while (i < count) {
+    val part = input + input
+    bytes += length(part)
+    i += 1
+  }
+  bytes
+}
+def sparseAge(input: String): String = {
+  val keep = sparseUnwrap(SparseString("keep"))
+  val filler = sparseUnwrap(SparseString("@FILLER@"))
+  println(sparseChurn(input, 12000))
+  println(length(filler))
+  keep
+}
+def verifySparseOld(): Unit = {
+  val input = sparseUnwrap(SparseString("@SEED@"))
+  val holder = hold(sparseAge(input))
+  val workers = size(CommandLine#args())
+  val each = 27000 / workers
+  mutable start = false
+  mutable finish = false
+  mutable a = 0
+  mutable b = 0
+  mutable c = 0
+  mutable d = 0
+  mutable e = 0
+  mutable f = 0
+  mutable g = 0
+  mutable index = 1
+  while (index < workers) {
+    val id = index
+    thread(() => {
+      if (id == 1) { a = -1 }
+      else if (id == 2) { b = -1 }
+      else if (id == 3) { c = -1 }
+      else if (id == 4) { d = -1 }
+      else if (id == 5) { e = -1 }
+      else if (id == 6) { f = -1 }
+      else { g = -1 }
+      while (!start) { sleep(1) }
+      val bytes = sparseChurn(input, each)
+      if (id == 1) { a = bytes }
+      else if (id == 2) { b = bytes }
+      else if (id == 3) { c = bytes }
+      else if (id == 4) { d = bytes }
+      else if (id == 5) { e = bytes }
+      else if (id == 6) { f = bytes }
+      else { g = bytes }
+      while (!finish) { sleep(1) }
+      ()
+    })
+    index += 1
+  }
+  while ((workers >= 2 && a == 0) || (workers == 8 && (b == 0 || c == 0 || d == 0 || e == 0 || f == 0 || g == 0))) {
+    sleep(1)
+  }
+  start = true
+  val main = sparseChurn(input, each)
+  while ((workers >= 2 && a < 0) || (workers == 8 && (b < 0 || c < 0 || d < 0 || e < 0 || f < 0 || g < 0))) {
+    sleep(1)
+  }
+  println(main + a + b + c + d + e + f + g + length(kept(holder)))
+  println(kept(holder))
+  finish = true
+  ()
+}
+verifySparseOld()

@@ -62,6 +62,10 @@ pub(super) const STARTED: usize = offset_of!(Runtime, young_marks_started);
 pub(super) const COMPLETED: usize = offset_of!(Runtime, young_marks_completed);
 pub(super) const ABANDONED: usize = offset_of!(Runtime, young_marks_abandoned);
 pub(super) const MARKED: usize = offset_of!(Runtime, young_marked);
+const MARK_AGE_BYTES: usize = offset_of!(Runtime, young_mark_age_bytes);
+pub(super) const CUT_AGE_BYTES: usize = offset_of!(Runtime, young_cut_age_bytes);
+const MARK_START_BYTES: usize = offset_of!(Runtime, young_mark_start_bytes);
+pub(super) const CUT_ALLOCATED_BYTES: usize = offset_of!(Runtime, young_cut_allocated_bytes);
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
 /// `lit_mark` value that sends the literal cells to the Young lane.
 pub(super) const LITERALS_TO_YOUNG: u64 = 2;
@@ -99,10 +103,11 @@ pub(super) fn emit_start<E: PortableAsm>(
     l: &Labels<E::TextLabel>,
     w: &WorkerLabels<E::TextLabel>,
 ) {
-    let g = &l.geo;
     let busy = a.create_text_label();
     let release = a.create_text_label();
+    let done = a.create_text_label();
     a.bind_text_label(w.young_mark_start);
+    super::epoch_wrap::prepare_trace_bitmaps(a, l, &YOUNG, done);
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     // Parked mutators published their remembered slots; publish ours too,
@@ -117,7 +122,7 @@ pub(super) fn emit_start<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
-    super::mark_bits::advance_trace_epochs(a, g, &YOUNG);
+    super::mark_bits::advance_trace_epochs(a, l, &YOUNG);
     super::fields::flip_mark_color(a, &YOUNG);
     a.mov_imm64(R::V0, 0);
     let (cursor, end) = YOUNG
@@ -133,6 +138,11 @@ pub(super) fn emit_start<E: PortableAsm>(
     ] {
         a.store_ptr_disp32(R::V3, d(field), R::V0);
     }
+    for age in 0..=super::MAX_YOUNG_AGE {
+        a.store_ptr_disp32(R::V3, d(MARK_AGE_BYTES + 8 * age), R::V0);
+    }
+    super::threads::young_mutator_footprint(a);
+    a.store_ptr_disp32(R::V3, d(MARK_START_BYTES), R::V0);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_LEN));
     a.store_ptr_disp32(R::V3, d(end), R::V0);
     store_rt_imm(a, YOUNG.active, 1);
@@ -154,6 +164,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     super::pause::end(a, l, super::RT_PAUSE_MAX_MARK_START);
     a.bind_text_label(busy);
     super::threads::start(a, l);
+    a.bind_text_label(done);
     a.ret();
 }
 
@@ -190,7 +201,7 @@ pub(super) fn remset_roots<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V0, 0);
     super::remset::checked_entry(a, l, false);
     a.atomic_load_acquire(R::V0, R::V0);
-    super::fields::young_field_offset(a, g, R::V0, R::V2, next);
+    super::fields::young_field_offset(a, g, R::V0, R::V2, R::V6, next);
     a.call_label(mark_ref);
     a.jmp_label(next);
     a.bind_text_label(done);
@@ -228,10 +239,59 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     store_rt_imm(a, YOUNG.active, 0);
     store_rt_imm(a, YOUNG.done, 0);
     store_rt_imm(a, YOUNG.valid, 1);
+    for age in 0..=super::MAX_YOUNG_AGE {
+        a.load_ptr_disp32(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
+        a.store_ptr_disp32(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
+    }
+    if l.geo.live_limit != 0 {
+        a.mov_imm64(R::V0, 0);
+        for age in 0..=super::MAX_YOUNG_AGE {
+            a.load_ptr_disp32(R::V1, R::V3, d(CUT_AGE_BYTES + 8 * age));
+            a.add_reg_reg(R::V0, R::V1);
+        }
+        super::director::check_assumption(
+            a,
+            l.geo.live_limit,
+            super::director::ASSUMPTION_LAST_LIVE,
+        );
+    }
     bump(a, COMPLETED, R::V0);
     a.jmp_label(done);
     a.bind_text_label(abandon);
     abandon_active(a);
+    a.bind_text_label(done);
+}
+
+/// Charge a newly discovered pre-snapshot object to its source-age
+/// cohort. V2 is the preserved payload offset. The Young marker holds
+/// the collector lock; objects allocated black are not discoveries.
+pub(super) fn account_age<E: PortableAsm>(a: &mut E) {
+    use super::copy::{AGE, MARK_RECORD, PAYLOAD, footprint};
+
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.add_reg_reg(R::V1, R::V2);
+    a.load_ptr_disp32(R::V0, R::V1, MARK_RECORD);
+    a.load_ptr_disp32(R::V0, R::V0, AGE);
+    a.shl_reg_imm8(R::V0, 3);
+    a.add_reg_reg(R::V0, R::V3);
+    a.load_ptr_disp32(R::V1, R::V1, PAYLOAD);
+    footprint(a, R::V6, R::V1);
+    a.load_ptr_disp32(R::V1, R::V0, d(MARK_AGE_BYTES));
+    a.add_reg_reg(R::V1, R::V6);
+    a.store_ptr_disp32(R::V0, d(MARK_AGE_BYTES), R::V1);
+}
+
+/// Snapshot the nursery bytes allocated while marking. Called after
+/// all mutator TLABs have been closed at a Young flip.
+pub(super) fn account_post_snapshot<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.valid));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.load_ptr_disp32(R::V1, R::V3, d(MARK_START_BYTES));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.store_ptr_disp32(R::V3, d(CUT_ALLOCATED_BYTES), R::V0);
     a.bind_text_label(done);
 }
 

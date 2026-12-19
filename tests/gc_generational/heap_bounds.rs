@@ -11,18 +11,20 @@ use std::collections::HashMap;
 const HEAP_BYTES: u64 = 192 << 20;
 const PAGE_BYTES: u64 = 128 << 10;
 
-/// About 200 MB of short-lived strings (several Young flips), then a pause
-/// long enough for the reclamation worker to release what stays idle.
+/// About 200 MB of short-lived strings with idle intervals. The following
+/// bursts reuse Young space released during those intervals.
 const CHURN_THEN_IDLE: &str = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
 mutable i = 0\n\
 mutable a = 0\n\
 while (i < 3000) {\n\
+  if (i == 0 || i == 1000 || i == 2000) { sleep(500) }\n\
   val s = dbl(\"abcdefgh\", 12) + \"x#{i}\"\n\
   a = a + length(s)\n\
   i = i + 1\n\
 }\n\
 println(a)\n\
 sleep(500)\n\
+sleep(200)\n\
 println(\"idle\")\n";
 
 fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
@@ -57,7 +59,33 @@ fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<S
         "{flags:?}: {stats:?}"
     );
     assert_eq!(stats["uncommit_failures"], 0, "{flags:?}: {stats:?}");
+    assert_eq!(
+        stats["recommitted_pages"],
+        stats["young_recommitted_pages"] + stats["old_recommitted_pages"],
+        "{flags:?}: {stats:?}"
+    );
     stats
+}
+
+#[test]
+fn gc_worker_finishes_a_native_phase_during_idle() {
+    let stats = run_stats(
+        "worker_finishes_idle",
+        &["--gc-stress", "--gc-verify"],
+        r#"
+thread(() => { sleep(50) })
+mutable i = 0
+while (i < 12) {
+    val live = "live#{i}"
+    sleep(50)
+    if (length(live) < 5) { println("invalid") }
+    i += 1
+}
+println(i)
+"#,
+        "12\n",
+    );
+    assert!(stats["worker_finished_phases"] > 0, "{stats:?}");
 }
 
 #[test]
@@ -77,22 +105,29 @@ fn uncommit_returns_idle_pages_after_delay() {
         OUTPUT,
     );
     assert!(released["collections"] > 0, "{released:?}");
+    assert_eq!(
+        released["retired_phases"],
+        released["collections"] + released["old_only_collections"],
+        "{released:?}"
+    );
     assert!(
         released["committed_bytes"] <= HEAP_BYTES - (64 << 20),
         "{released:?}"
     );
-    // The min heap stops it early.
+    // Both inactive halves are available at startup. Check the exact
+    // floor while they stay idle, without a late flip recommitting pages.
     let floor = 150_000_000;
     let bounded = run_stats(
         "uncommit_floor",
         &["--gc-uncommit-delay-ms=50", "--gc-min-heap=150000000"],
-        CHURN_THEN_IDLE,
-        OUTPUT,
+        "sleep(500)\nprintln(\"idle\")\n",
+        "idle\n",
     );
+    assert_eq!(bounded["collections"], 0, "{bounded:?}");
     assert!(bounded["uncommitted_pages"] > 0, "{bounded:?}");
     assert!(bounded["committed_bytes"] >= floor, "{bounded:?}");
     assert!(
-        bounded["committed_bytes"] < floor + 8 * PAGE_BYTES,
+        bounded["committed_bytes"] < floor + PAGE_BYTES,
         "{bounded:?}"
     );
 }
@@ -110,28 +145,24 @@ fn uncommit_recommits_released_pages_before_reuse() {
         "98317890\nidle\n",
     );
     assert!(young["collections"] > 1, "{young:?}");
-    assert!(young["recommitted_pages"] > 0, "{young:?}");
+    assert!(young["young_recommitted_pages"] > 0, "{young:?}");
     assert_eq!(young["objects"], young["published"], "{young:?}");
-    let full_source = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
-                       val keep = dbl(\"0123456789abcdef\", 18)\n\
-                       mutable i = 0\n\
-                       mutable a = 0\n\
-                       while (i < 60) {\n\
-                         val s = dbl(\"abcdefgh\", 17) + \"x#{i}\"\n\
-                         a = a + length(s) + length(keep)\n\
-                         i = i + 1\n\
-                       }\n\
-                       println(a)\n\
-                       println(keep == dbl(\"0123456789abcdef\", 18))\n\
+    // Keep every prefix live until the recursion unwinds. Dead Old extents
+    // can absorb the previous fixture's short-lived large strings, so that
+    // allocation volume alone no longer forces a Full collection.
+    let full_source = "def churn(s: String, n: Int): Int =\n\
+                         if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                       sleep(500)\n\
+                       println(churn(\"\", 9300))\n\
                        sleep(200)\n";
     let full = run_stats(
         "uncommit_old_reuse",
-        &["--gc-uncommit-delay-ms=0"],
+        &["--gc-uncommit-delay-ms=0", "--gc-verify"],
         full_source,
-        "314572970\ntrue\n",
+        "18600\n",
     );
-    assert!(full["full_collections"] > 0, "{full:?}");
-    assert!(full["recommitted_pages"] > 0, "{full:?}");
+    assert!(full["full_promotion_bound"] > 0, "{full:?}");
+    assert!(full["old_recommitted_pages"] > 0, "{full:?}");
 }
 
 /// A soft max of a quarter of the hard max scales the first Young mark

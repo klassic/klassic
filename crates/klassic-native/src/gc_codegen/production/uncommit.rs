@@ -6,11 +6,11 @@
 //! collections). Each is a region of `Runtime::uncommit` with a small
 //! state machine, guarded by the collector lock:
 //!
-//! 1. a flip makes the region the allocation space again: its released
+//! 1. preparing a flip makes the region available again: its released
 //!    pages are recommitted first (Windows `VirtualAlloc(MEM_COMMIT)`;
 //!    Darwin `MADV_FREE_REUSE`; Linux needs nothing, a discarded page
 //!    reads as zero), with an honest out-of-memory exit if the OS refuses,
-//!    and the space just evacuated becomes the region, `busy`;
+//!    and the flip makes the space just evacuated the region, `busy`;
 //! 2. when that space's relocation phase finishes (`reclaim::open_job`),
 //!    the region is `armed`: its pages are garbage the reclamation job is
 //!    about to zero;
@@ -24,7 +24,9 @@
 //! A page is released only while the lock is held and the region is idle,
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
-//! work happens on the reclamation worker; no step needs a stop-the-world.
+//! release happens on the reclamation worker. Young recommit runs before
+//! requesting the rendezvous. A conservative promotion estimate also
+//! prepares Old before any flip that can need its destination.
 //! An idle Old half is zero before release (the reclamation job zeroed
 //! it, or it was never used). An idle Young semispace may still hold the
 //! payload the job left to the next bind (`Runtime::young_dirty`); the
@@ -67,6 +69,8 @@ pub(super) struct State {
     committed: u64,
     uncommitted_pages: u64,
     recommitted_pages: u64,
+    young_recommitted_pages: u64,
+    old_recommitted_pages: u64,
     failures: u64,
     regions: [Region; 2],
 }
@@ -76,6 +80,9 @@ const DUE: usize = STATE + offset_of!(State, due);
 pub(super) const COMMITTED: usize = STATE + offset_of!(State, committed);
 pub(super) const UNCOMMITTED_PAGES: usize = STATE + offset_of!(State, uncommitted_pages);
 pub(super) const RECOMMITTED_PAGES: usize = STATE + offset_of!(State, recommitted_pages);
+pub(super) const YOUNG_RECOMMITTED_PAGES: usize =
+    STATE + offset_of!(State, young_recommitted_pages);
+pub(super) const OLD_RECOMMITTED_PAGES: usize = STATE + offset_of!(State, old_recommitted_pages);
 pub(super) const FAILURES: usize = STATE + offset_of!(State, failures);
 
 fn region(index: usize, field: usize) -> i32 {
@@ -116,16 +123,39 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::store_rt_imm(a, DUE, 1);
 }
 
-/// In the Young flip, before `RT_SPACE_BASE` changes (lock held, every
-/// mutator stopped): recommit the semispace about to become to-space and
-/// make the current one the idle region. Clobbers the caller-saved
-/// registers.
+/// The registry gate excludes other collectors and new Young page binds.
+/// The stopped promotion check refines the conservative estimate here.
+pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    let u = l.uncommit.expect("an uncommit policy has its labels");
+    let young_only = a.create_text_label();
+    let suspend_old = a.create_text_label();
+    super::worker::lock(a, l);
+    recommit(a, l, YOUNG, u.recommit_oom.unwrap_or(l.fail));
+    suspend_release(a, YOUNG);
+
+    super::stall::unless_full(a, &l.geo, young_only);
+    // Old commit failure is fatal only if the stopped check really needs
+    // Full. Preserve DONE on failure so a later flip can retry.
+    recommit(a, l, OLD, suspend_old);
+    a.bind_text_label(suspend_old);
+    suspend_release(a, OLD);
+    a.bind_text_label(young_only);
+    super::worker::unlock(a, l);
+}
+
+/// Publish the new idle region while every mutator is stopped.
 pub(super) fn at_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    flip(a, l, YOUNG, |a| {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_SPACE_BASE));
-        a.add_reg_imm32(R::V0, 1);
-        a.shl_reg_imm8(R::V0, PAGE_SHIFT);
-    });
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_SPACE_BASE));
+    a.add_reg_imm32(R::V0, 1);
+    a.shl_reg_imm8(R::V0, PAGE_SHIFT);
+    a.store_ptr_disp32(R::V3, region(YOUNG, BASE), R::V0);
+    suspend_release(a, YOUNG);
 }
 
 /// In a full flip, after `RT_OLD_FROM` is set and before `RT_OLD_BASE`
@@ -134,48 +164,58 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.geo.uncommit.is_none() {
         return;
     }
-    flip(a, l, OLD, |a| {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_FROM));
-    });
+    let u = l.uncommit.expect("an uncommit policy has its labels");
+    a.load_ptr_disp32(R::V0, R::V3, region(OLD, DONE));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, u.recommit_oom.unwrap_or(l.fail));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM));
+    a.store_ptr_disp32(R::V3, region(OLD, BASE), R::V1);
+    suspend_release(a, OLD);
 }
 
-fn flip<E: PortableAsm>(
+fn recommit<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     index: usize,
-    idle_base: impl FnOnce(&mut E),
+    failed: E::TextLabel,
 ) {
-    if l.geo.uncommit.is_none() {
-        return;
-    }
     let committed = a.create_text_label();
     a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, committed);
     let u = l.uncommit.expect("an uncommit policy has its labels");
-    if let (Some(recommit), Some(exit)) = (u.recommit, u.recommit_oom) {
+    if let Some(recommit) = u.recommit {
         a.load_ptr_disp32(R::V7, R::V3, region(index, BASE));
         a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V0);
         a.shl_reg_imm8(R::V1, PAGE_SHIFT);
         a.call_label(recommit);
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::Equal, exit);
+        a.jcc_label(C::Equal, failed);
         a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RECOMMITTED_PAGES));
-    a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(RECOMMITTED_PAGES), R::V0);
+    let generation_pages = if index == YOUNG {
+        YOUNG_RECOMMITTED_PAGES
+    } else {
+        OLD_RECOMMITTED_PAGES
+    };
+    for field in [RECOMMITTED_PAGES, generation_pages] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.add_reg_reg(R::V0, R::V1);
+        a.store_ptr_disp32(R::V3, d(field), R::V0);
+    }
     a.shl_reg_imm8(R::V1, PAGE_SHIFT);
     a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
-    a.bind_text_label(committed);
-    idle_base(a);
-    a.store_ptr_disp32(R::V3, region(index, BASE), R::V0);
     a.mov_imm64(R::V0, 0);
-    for field in [DONE, DEADLINE, ARMED] {
+    a.store_ptr_disp32(R::V3, region(index, DONE), R::V0);
+    a.bind_text_label(committed);
+}
+
+fn suspend_release<E: PortableAsm>(a: &mut E, index: usize) {
+    a.mov_imm64(R::V0, 0);
+    for field in [DEADLINE, ARMED] {
         a.store_ptr_disp32(R::V3, region(index, field), R::V0);
     }
 }

@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 # Separate ASan+UBSan and TSan builds; every suite must run successfully.
 set -euo pipefail
-CC="${KLASSIC_CLANG:-clang-15}"
-command -v "$CC" >/dev/null 2>&1 || CC=cc
+if [[ -n "${KLASSIC_CLANG:-}" ]]; then
+  CC="$KLASSIC_CLANG"
+else
+  CC=clang-15
+  command -v "$CC" >/dev/null 2>&1 || CC=cc
+fi
+command -v "$CC" >/dev/null
+case "${1:-all}" in
+  all) sanitizers=(address,undefined thread) ;;
+  address,undefined|thread) sanitizers=("$1") ;;
+  *) echo "usage: $0 [all|address,undefined|thread]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -19,7 +29,7 @@ failed=0
 run_case() {
   local label="$1"
   shift
-  if ASAN_OPTIONS=detect_leaks=0 "${runner[@]}" "$@" >"$tmp/result.log" 2>&1; then
+  if ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "${runner[@]}" "$@" >"$tmp/result.log" 2>&1; then
     cat "$tmp/result.log"
     echo "PASS $label"
     passed=$((passed + 1))
@@ -30,7 +40,7 @@ run_case() {
     failed=$((failed + 1))
   fi
 }
-for sanitizer in address,undefined thread; do
+for sanitizer in "${sanitizers[@]}"; do
   for suite in gc_test gc_mt_test gc_boundary_test gc_lifecycle_test gc_heap_test gc_roots_test gc_store_test gc_timing_test; do
     sources=("$here/klassic_gc.c" "$here/$suite.c")
     # White-box boundary checks include the runtime to inspect ownership.
@@ -51,4 +61,4 @@ for sanitizer in address,undefined thread; do
   done
 done
 echo "C GC suite: $passed passed, $failed failed"
-[[ "$failed" == 0 ]]
+[[ "$failed" == 0 && "$passed" -gt 0 ]]

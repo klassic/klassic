@@ -162,7 +162,7 @@ enum Reg {
     X28 = 28,
     /// The frame pointer, as a base register for the GC's rbp-relative
     /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
-    /// the frame through the bare `FP` const and `mov_fp_sp`.
+    /// the frame through the local-slot helpers and `mov_fp_sp`.
     #[allow(dead_code)]
     X29 = 29,
 }
@@ -178,11 +178,6 @@ const ARG_REGS: [Reg; 8] = [
     Reg::X6,
     Reg::X7,
 ];
-
-/// Frame pointer register number: locals live at `[x29, #offset]` so
-/// the operand stack can move `sp` freely. Only ever a base register,
-/// so it stays out of the `Reg` enum.
-const FP: u32 = 29;
 
 /// AArch64 condition codes (B.cond / CSINC encodings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -638,7 +633,17 @@ impl Assembler {
 
     /// `add xd, xn, #imm12`
     fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
-        debug_assert!(imm < 4096);
+        // The shifted form adds a multiple of 4096 without a scratch
+        // register. Frame addresses can exceed the unshifted immediate.
+        let mut pages = imm >> 12;
+        let mut src = src;
+        while pages != 0 {
+            let chunk = pages.min(4095);
+            self.word(0x9140_0000 | (chunk << 10) | ((src as u32) << 5) | dst as u32);
+            src = dst;
+            pages -= chunk;
+        }
+        let imm = imm & 4095;
         self.word(0x9100_0000 | (imm << 10) | ((src as u32) << 5) | dst as u32);
     }
 
@@ -660,14 +665,28 @@ impl Assembler {
 
     /// `str xt, [x29, #offset]` (unsigned, 8-byte scaled)
     fn store_local(&mut self, reg: Reg, offset: u32) {
-        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
-        self.word(0xf900_0000 | ((offset / 8) << 10) | (FP << 5) | reg as u32);
+        debug_assert!(offset.is_multiple_of(8));
+        if offset / 8 < 4096 {
+            self.str_imm(reg, Reg::X29, offset);
+        } else {
+            let index = if reg == Reg::X16 { Reg::X17 } else { Reg::X16 };
+            self.push(index);
+            self.mov_imm64(index, offset.into());
+            self.str_reg_offset(reg, Reg::X29, index);
+            self.pop(index);
+        }
     }
 
     /// `ldr xt, [x29, #offset]`
     fn load_local(&mut self, reg: Reg, offset: u32) {
-        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
-        self.word(0xf940_0000 | ((offset / 8) << 10) | (FP << 5) | reg as u32);
+        debug_assert!(offset.is_multiple_of(8));
+        if offset / 8 < 4096 {
+            self.ldr_imm(reg, Reg::X29, offset);
+        } else {
+            debug_assert_ne!(reg, Reg::X29);
+            self.mov_imm64(reg, offset.into());
+            self.ldr_reg_offset(reg, Reg::X29, reg);
+        }
     }
 
     /// `ldur xt, [xn, #simm9]` — unscaled load, signed 9-bit byte offset
@@ -1231,7 +1250,8 @@ impl Assembler {
     /// done:
     /// ```
     ///
-    /// The Young test is page-granular: it also admits the first
+    /// The Young test reads the page metadata after bounding the index.
+    /// It also admits the first
     /// `HEADER` bytes of the first Young page, which hold an object
     /// header and are never a payload address (`field_store` would treat
     /// such a word as external; `--gc-verify` checks every hit exactly).
@@ -1244,7 +1264,8 @@ impl Assembler {
         store_bad: u32,
         heap_base: u32,
         field_color: u32,
-        young_pages: std::ops::Range<u32>,
+        page_metadata: u32,
+        heap_pages: u32,
         slow: Label,
         check: Option<Label>,
     ) -> std::ops::Range<usize> {
@@ -1254,7 +1275,22 @@ impl Assembler {
         let store = self.new_label();
         let done = self.new_label();
         let null_old = self.new_label();
+        let restore_miss = self.new_label();
         let page_shift = u32::from(crate::gc_abi::HEAP_PAGE_SHIFT);
+        let young = |asm: &mut Self, value: Reg, outside: Label| {
+            asm.ldr_imm(Reg::X17, Reg::X28, heap_base);
+            asm.sub_reg(Reg::X17, value, Reg::X17);
+            asm.lsr_imm(Reg::X17, Reg::X17, page_shift);
+            asm.sub_reg_imm(Reg::X17, Reg::X17, 1);
+            asm.mov_imm64(Reg::X16, u64::from(heap_pages));
+            asm.cmp_reg(Reg::X17, Reg::X16);
+            asm.branch(outside, BranchKind::Conditional(Cond::Hs));
+            asm.ldr_imm(Reg::X16, Reg::X28, page_metadata);
+            asm.lsl_imm(Reg::X17, Reg::X17, 3);
+            asm.ldr_reg_offset(Reg::X17, Reg::X16, Reg::X17);
+            asm.lsl_imm(Reg::X17, Reg::X17, 63);
+            asm.branch(outside, BranchKind::CompareNonZero(Reg::X17));
+        };
         self.ldr_imm(Reg::X16, Reg::X5, 0);
         self.ldr_imm(Reg::X17, Reg::X28, store_bad);
         self.tst_reg(Reg::X16, Reg::X17);
@@ -1262,12 +1298,9 @@ impl Assembler {
         self.branch(null_old, BranchKind::CompareZero(Reg::X16));
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(hit, BranchKind::CompareZero(Reg::X17));
-        self.ldr_imm(Reg::X17, Reg::X28, heap_base);
-        self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
-        self.lsr_imm(Reg::X17, Reg::X17, page_shift);
-        self.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
-        self.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
-        self.branch(miss, BranchKind::Conditional(Cond::Hs));
+        self.push(Reg::X16);
+        young(self, Reg::X4, restore_miss);
+        self.pop(Reg::X16);
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
         self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
         self.bind(hit);
@@ -1295,6 +1328,8 @@ impl Assembler {
         self.str_imm(Reg::X17, Reg::X5, 0);
         self.branch(done, BranchKind::Unconditional);
         let hit_range = start..self.code.len();
+        self.bind(restore_miss);
+        self.pop(Reg::X16);
         self.bind(miss);
         self.push_frame_record();
         self.branch(slow, BranchKind::Link);
@@ -1304,21 +1339,13 @@ impl Assembler {
         // with the record's field color and installed by an exclusive
         // store against null (`production/store_fast.rs`); a lost race
         // takes the slow path. Outside the hit range.
-        let young = |asm: &mut Self, value: Reg| {
-            asm.ldr_imm(Reg::X17, Reg::X28, heap_base);
-            asm.sub_reg(Reg::X17, value, Reg::X17);
-            asm.lsr_imm(Reg::X17, Reg::X17, page_shift);
-            asm.sub_reg_imm(Reg::X17, Reg::X17, young_pages.start);
-            asm.cmp_imm(Reg::X17, young_pages.end - young_pages.start);
-            asm.branch(miss, BranchKind::Conditional(Cond::Hs));
-        };
         let cas = self.new_label();
         let lost = self.new_label();
         self.bind(null_old);
-        young(self, Reg::X5);
+        young(self, Reg::X5, miss);
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(cas, BranchKind::CompareZero(Reg::X17));
-        young(self, Reg::X4);
+        young(self, Reg::X4, miss);
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
         self.sub_reg(Reg::X17, Reg::X4, Reg::X17);
         self.lsl_imm(Reg::X17, Reg::X17, 16);
@@ -5472,10 +5499,7 @@ impl Emitter {
             return;
         }
         let o = crate::gc_codegen::production::thread_offsets();
-        let young = self.gc_geometry.young_payloads();
-        let shift = crate::gc_abi::HEAP_PAGE_SHIFT;
-        let pages = (young.start >> shift) as u32..(young.end >> shift) as u32;
-        debug_assert_eq!(young.end & ((1 << shift) - 1), 0);
+        let heap_pages = (self.gc_geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
         let check = self
             .gen_labels()
             .verify_heap
@@ -5484,7 +5508,8 @@ impl Emitter {
             o.store_bad as u32,
             o.heap_base as u32,
             o.field_color as u32,
-            pages,
+            o.page_metadata as u32,
+            heap_pages,
             slow,
             check,
         );
@@ -9672,6 +9697,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 self.asm.branch(wait, BranchKind::Unconditional);
                 self.asm.bind(done);
                 self.asm.pop(Reg::X1); // deadline, discarded
+                self.emit_gen_finish_ready();
                 self.asm.mov_imm64(Reg::X0, 0); // Unit
                 Ok(Some(ValueType::Unit))
             }
@@ -15182,7 +15208,8 @@ pub(super) fn gc_store_fast_test_code(
     store_bad: u32,
     heap_base: u32,
     field_color: u32,
-    young_pages: std::ops::Range<u32>,
+    page_metadata: u32,
+    heap_pages: u32,
     verify: bool,
 ) -> (Vec<u8>, std::ops::Range<usize>, usize, usize) {
     let mut asm = Assembler::default();
@@ -15192,7 +15219,8 @@ pub(super) fn gc_store_fast_test_code(
         store_bad,
         heap_base,
         field_color,
-        young_pages,
+        page_metadata,
+        heap_pages,
         slow,
         verify.then_some(check),
     );

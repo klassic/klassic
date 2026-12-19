@@ -212,6 +212,57 @@ impl<'a> Alpha<'a> {
                     .collect::<Result<_, _>>()?,
                 span,
             },
+            Expr::Match {
+                scrutinee,
+                mut arms,
+                span,
+            } => {
+                let scrutinee = Box::new(self.expression(*scrutinee, scope, out)?);
+                for arm in &mut arms {
+                    let mut inner = scope.clone();
+                    crate::generational_enums::rename_pattern_bindings(
+                        &mut arm.pattern,
+                        &mut |name| {
+                            let symbol = self.fresh("value");
+                            inner.insert(name.to_owned(), Binding::Value(symbol.clone()));
+                            symbol
+                        },
+                    );
+                    arm.guard = arm
+                        .guard
+                        .take()
+                        .map(|guard| self.expression(guard, &mut inner, out))
+                        .transpose()?;
+                    arm.body = self.expression(arm.body.clone(), &mut inner, out)?;
+                }
+                Expr::Match {
+                    scrutinee,
+                    arms,
+                    span,
+                }
+            }
+            Expr::Lambda {
+                params,
+                param_annotations,
+                body,
+                span,
+            } => {
+                let mut inner = scope.clone();
+                let params = params
+                    .into_iter()
+                    .map(|name| {
+                        let symbol = self.fresh("value");
+                        inner.insert(name, Binding::Value(symbol.clone()));
+                        symbol
+                    })
+                    .collect();
+                Expr::Lambda {
+                    params,
+                    param_annotations,
+                    body: Box::new(self.expression(*body, &mut inner, out)?),
+                    span,
+                }
+            }
             Expr::RecordLiteral { fields, span } => Expr::RecordLiteral {
                 fields: fields
                     .into_iter()

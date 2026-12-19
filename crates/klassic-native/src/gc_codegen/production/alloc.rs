@@ -3,6 +3,10 @@
 //! honest OOM.
 use super::*;
 
+pub(super) const LARGE_TRACE_RETRY: i8 = 1;
+const LARGE_SPARSE_RETRY: i8 = 2;
+const LARGE_FULL_RETRY: i8 = 3;
+
 pub(super) fn emit_alloc<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -261,6 +265,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.call_label(l.close_tlab);
     let have_page = a.create_text_label();
     if l.worker.is_some() {
+        if !stress {
+            super::director::maybe_collect(a, l);
+        }
         // The worker takes pages from the top: claim next_page by a CAS on
         // the packed bounds (next_page | copy_low << 32).
         let retry = a.create_text_label();
@@ -313,10 +320,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, attempt);
-    // Survivors still fill Young: one full collection makes both
-    // generations destinations before the honest out-of-memory error.
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
+    // Survivors still fill Young. Retry with all survivors promoted when
+    // Old can reserve room for them.
+    super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
     a.call_label(l.collect);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
@@ -324,14 +330,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, l.oom);
     a.jmp_label(attempt);
     a.bind_text_label(have_page);
-    // page = pages + index * 112 (= index*128 - index*16).
-    a.mov_reg_reg(R::V6, R::V0);
-    a.shl_reg_imm8(R::V6, 7);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shl_reg_imm8(R::V1, 4);
-    a.sub_reg_reg(R::V6, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAGES));
-    a.add_reg_reg(R::V6, R::V1);
+    super::scan::page_ptr(a, R::V6, R::V0, R::V1);
     // The claim made the page ours: zero the payload its last reclamation
     // left (`reclaim::emit_clean_young_page`) before any object lands.
     a.push_reg(R::V0);
@@ -486,7 +485,8 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     mark::latch_old_pressure(a, l);
     decode(a, R::V0, R::V1);
     a.ret();
-    // Old is full: force one full collection, then the object must fit.
+    // Old is full. Finish an Old trace and try its prepared relocation
+    // before falling back to one Full collection.
     a.bind_text_label(collect);
     // Finish reclamation before forcing a flip. A prepared extent may
     // satisfy the request itself or extend the bump room at the tail.
@@ -497,11 +497,59 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, attempt);
     super::threads::LARGE_RETRY.load(a, R::V0);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.old_full);
-    a.mov_imm64(R::V0, 1);
+    a.cmp_reg_imm8(R::V0, LARGE_FULL_RETRY);
+    a.jcc_label(C::Equal, l.old_full);
+    if let Some(w) = &l.worker {
+        let full = a.create_text_label();
+        let mark = a.create_text_label();
+        let finish = a.create_text_label();
+        a.cmp_reg_imm8(R::V0, LARGE_SPARSE_RETRY);
+        a.jcc_label(C::Equal, full);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, mark);
+        a.mov_imm64(R::V0, LARGE_SPARSE_RETRY as u64);
+        super::threads::LARGE_RETRY.store(a, R::V0);
+        a.call_label(l.collect_old);
+        a.jmp_label(attempt);
+
+        a.bind_text_label(mark);
+        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+        a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
+        a.jcc_label(C::Equal, finish);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+        a.test_reg_reg(R::V0, R::V0);
+        let active = a.create_text_label();
+        a.jcc_label(C::NotEqual, active);
+        super::threads::LARGE_RETRY.load(a, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, full);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_VALID));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, full);
+        a.mov_imm64(R::V0, LARGE_TRACE_RETRY as u64);
+        super::threads::LARGE_RETRY.store(a, R::V0);
+        super::store_rt_imm(a, mark::OLD_START_PENDING, 1);
+        a.call_label(w.mark_start);
+        a.jmp_label(attempt);
+
+        a.bind_text_label(active);
+        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, finish);
+        a.mov_imm64(R::V0, LARGE_TRACE_RETRY as u64);
+        super::threads::LARGE_RETRY.store(a, R::V0);
+        a.jmp_label(wait);
+        a.bind_text_label(finish);
+        a.mov_imm64(R::V0, LARGE_TRACE_RETRY as u64);
+        super::threads::LARGE_RETRY.store(a, R::V0);
+        a.call_label(w.mark_finish);
+        a.jmp_label(attempt);
+        a.bind_text_label(full);
+    }
+    a.mov_imm64(R::V0, LARGE_FULL_RETRY as u64);
     super::threads::LARGE_RETRY.store(a, R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_FORCE_FULL), R::V0);
+    super::store_rt_imm(a, RT_FORCE_FULL, 1);
     a.call_label(l.collect);
     a.jmp_label(attempt);
 }

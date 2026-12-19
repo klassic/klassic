@@ -30,6 +30,7 @@ bool kg_try_thread_attach(void){
 #endif
     BarrierEntry *rings=kg_unattached_map(r,2*r->journal_capacity*sizeof(BarrierEntry),&m->rings);
     m->context->abi_version=GC_ABI_VERSION;
+    atomic_init(&m->root_audit_assist,false);
     atomic_init(&m->context->state,GC_RUNNING);atomic_init(&m->context->adopted_phase,0);
     atomic_init(&m->context->access_epoch,0);atomic_init(&m->context->root_revision,0);atomic_init(&m->context->private_producers,0);
     atomic_init(&m->context->satb.published,0);atomic_init(&m->context->satb.consumed,0);

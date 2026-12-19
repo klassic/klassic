@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 typedef SRWLOCK KgMutex;
@@ -30,6 +31,14 @@ typedef pthread_mutex_t KgMutex;
 typedef pthread_cond_t KgCondition;
 typedef pthread_t KgOwnerId;
 #endif
+static inline void kg_pressure_pause(void){
+#ifdef _WIN32
+    Sleep(1);
+#else
+    const struct timespec delay={0,1000000};
+    nanosleep(&delay,NULL);
+#endif
+}
 _Noreturn void kg_fail(const char *operation,uint64_t status);
 typedef struct KgRun {
     NativeAllocationRun native; /* first; NativeRuntimeOwner.allocations links these */
@@ -62,6 +71,7 @@ typedef struct KgMutator {
     KgRootBlock local_initial_roots,*initial_roots,*root_blocks;
     RootCell *store_observed;
     uint64_t state,pins,initializing,bootstrap,root_revision_seen,publications;
+    _Atomic bool root_audit_assist;
 } KgMutator;
 #define KG_LOG_TEXT UINT64_C(2)
 #define KG_LOG_JSON UINT64_C(8)
@@ -83,6 +93,8 @@ typedef struct KgRuntime {
     KgRun *current;
     KgRootBlock initial_roots,*root_blocks,*allocation_roots;
     uint64_t hard_max,min_heap,soft_max,flags,initialized,closing;
+    uint64_t metadata_pressure_at,heap_pressure_at;
+    bool allocation_pressure_pending;
     uint64_t uncommit_delay_ns;
     uint64_t root_capacity,journal_capacity,initializing;
     void *driver;
@@ -121,6 +133,7 @@ void kg_lease_dispose_native(KgRuntime *,const MutatorContext *);
 enum { KG_PIN_SELECTED=0,KG_PIN_SKIP=1,KG_PIN_FULL=2,KG_PIN_INVALID=3 };
 uint64_t kg_pin_select_locked(KgRuntime *,KgRun *);
 bool kg_pin_page_active_locked(KgRuntime *,KgRun *);
+uint64_t kg_pin_source_token_locked(KgRuntime *,KgRun *);
 uint64_t kg_pin_source_seal_locked(KgRuntime *,KgRun *,uint64_t);
 bool kg_pin_source_selected_locked(KgRuntime *,KgRun *);
 bool kg_pin_source_retire_locked(KgRuntime *,KgRun *);
@@ -130,7 +143,7 @@ void kg_pin_dispose_native(KgRuntime *,const MutatorContext *);
 bool kg_managed_callback_active(void);
 void kg_threads_shutdown_native(KgRuntime *);
 void kg_threads_shutdown_request_locked(KgRuntime *);
-enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE_STRESS=4 };
+enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE_STRESS=4,KG_PRESSURE_SOFT_HEAP=5 };
 /* Driver entries are invoked without the shared mutex and without a raw
  * guard. step drives bounded shared leaves and retains no raw guard on return.
  * Transport/assistance can span multiple leaves. reference must complete canonical mark handoff for
@@ -140,6 +153,7 @@ enum { KG_PRESSURE_HEAP=1,KG_PRESSURE_ROOTS=2,KG_PRESSURE_METADATA=3,KG_PRESSURE
 void kg_driver_start(KgRuntime *runtime);
 void kg_driver_verify(KgRuntime *runtime);
 void kg_driver_step(KgRuntime *runtime);
+void kg_driver_poll(KgRuntime *runtime);
 void kg_driver_pressure(KgRuntime *runtime,uint64_t reason);
 void kg_driver_reference(KgRuntime *runtime,uint64_t reference,uint64_t phase);
 void kg_driver_stop(KgRuntime *runtime);
@@ -184,14 +198,14 @@ static inline DescriptorRegistry *kg_descriptors(KgRuntime *r){
 /* Facade services usable by the collector. Caller holds no mutex/guard.
  * Root journals remain leased through driver_reference. Native boundaries close
  * the real current TLAB; the next allocation obtains a new actual run. */
-void kg_drain_journals(KgRuntime *runtime);
+bool kg_drain_journals(KgRuntime *runtime);
 void kg_enter_native(KgRuntime *runtime);
 void kg_leave_native(KgRuntime *runtime);
 void kg_close_tlab_locked(KgRuntime *runtime);
 RootRequest kg_root_request_locked(KgRuntime *runtime,const RootCell *root);
-KgRun *kg_reserve_run(KgRuntime *runtime,uint64_t pages,uint64_t generation);
+KgRun *kg_reserve_run(KgRuntime *runtime,uint64_t pages,uint64_t first_bytes,uint64_t generation);
 void kg_release_run_control(KgRuntime *runtime,KgRun *run);
-KgRun *kg_try_reserve_run_native(KgRuntime *runtime,uint64_t pages,uint64_t generation,
+KgRun *kg_try_reserve_run_native(KgRuntime *runtime,uint64_t pages,uint64_t first_bytes,uint64_t generation,
     const MutatorContext *actor,uint64_t *status);
 void kg_release_run_control_native(KgRuntime *runtime,KgRun *run,const MutatorContext *actor);
 /* Stable retirement storage must be outside the mapping it disposes. */

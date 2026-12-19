@@ -44,6 +44,9 @@ pub struct ExecutionConfig {
     pub gc_generational: bool,
     /// Whether the user requires the generational collector.
     pub gc_generational_explicit: bool,
+    pub gc_live_limit: u64,
+    pub gc_young_rate_limit: u64,
+    pub gc_allocation_rate_limit: u64,
     pub canonical_gc_options: Option<GenerationalBackendConfig>,
 }
 
@@ -67,6 +70,9 @@ impl ExecutionConfig {
             gc_poison: false,
             gc_generational: false,
             gc_generational_explicit: false,
+            gc_live_limit: 0,
+            gc_young_rate_limit: 0,
+            gc_allocation_rate_limit: 0,
             canonical_gc_options: None,
         }
     }
@@ -135,6 +141,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_poison = false;
     let mut gc_mode = None;
     let mut canonical_gc_options = None;
+    let mut gc_live_limit = 0;
+    let mut gc_young_rate_limit = 0;
+    let mut gc_allocation_rate_limit = 0;
     let mut others = Vec::new();
     let mut script_args = Vec::new();
     let mut seen_separator = false;
@@ -214,6 +223,22 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
+            flag if flag.starts_with("--gc-assume-live-bytes=")
+                || flag.starts_with("--gc-assume-young-bytes-per-ms=")
+                || flag.starts_with("--gc-assume-allocation-bytes-per-ms=") =>
+            {
+                let (name, value) = flag.split_once('=').expect("GC assumption with value");
+                let value = value
+                    .parse::<u64>()
+                    .map_err(|_| CommandLineError::InvalidGcOption(flag.to_owned()))?;
+                match name {
+                    "--gc-assume-live-bytes" => gc_live_limit = value,
+                    "--gc-assume-young-bytes-per-ms" => gc_young_rate_limit = value,
+                    "--gc-assume-allocation-bytes-per-ms" => gc_allocation_rate_limit = value,
+                    _ => unreachable!("recognized GC assumption"),
+                }
+                index += 1;
+            }
             flag if flag.starts_with("--gc-hard-max=")
                 || flag.starts_with("--gc-soft-max=")
                 || flag.starts_with("--gc-min-heap=")
@@ -286,6 +311,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_epoch_stress = gc_epoch_stress;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
+    config.gc_live_limit = gc_live_limit;
+    config.gc_young_rate_limit = gc_young_rate_limit;
+    config.gc_allocation_rate_limit = gc_allocation_rate_limit;
     config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
@@ -339,6 +367,7 @@ pub fn usage() -> String {
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
        --gc-log-format=text|json : enable GC logging (JSON requires generational GC)\n\
        --gc-verify        : validate generational heap invariants\n\
+       --gc-poison        : force slow field barriers in a direct generational build\n\
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
        --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
@@ -347,6 +376,9 @@ pub fn usage() -> String {
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
        --gc-min-heap=<bytes> : committed heap that uncommit keeps (at most the soft max)\n\
+       --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
+       --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
+       --gc-assume-allocation-bytes-per-ms=<rate> : report when total heap allocation exceeds this rate\n\
        <fileName>         : read a program from <fileName> and execute it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\
