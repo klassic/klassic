@@ -62,9 +62,15 @@ The Young page pool and exit verifier fix are combined in `b7b026f3` on
 `origin/codex/gc-page-pool-integration`. All 125 Linux barrier tests and all
 129 Linux GC integration tests passed locally on that revision, including
 the native 1/2/8-mutator acceptance test and the Old extent reuse test.
-GitHub Actions is running the [platform matrix][ci-pool-integration] and a
-[separate dispatch][ci-pool-dispatch] for Linux C/LLVM acceptance and the
-macOS performance comparison against `9edcb3ad`.
+The [platform matrix][ci-pool-integration] runs separately from the
+[Linux C/LLVM acceptance and macOS comparison][ci-pool-dispatch].
+The latter passed. On the same hosted Apple Silicon runner, `9edcb3ad`
+and `b7b026f3` yielded 48,523 and 42,583 samples respectively. Global
+stopped p99.9 was 40.292 and 40.000 us. Maximum time to safepoint fell
+from 21.442 to 10.056 ms while maximum allocation stall rose from 88.885
+to 159.240 ms. Each revision ran once. The separate macOS native test
+and long performance sweep were cancelled and retried on December 19.
+
 The Linux C/LLVM acceptance job passed all six backend and mutator-count
 combinations. Each executable run emitted the expected checksums, recorded
 18 Young and six Old collection completions, and recorded six Young
