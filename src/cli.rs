@@ -86,6 +86,7 @@ pub enum RunAction {
     AddGit { url: String, requirement: String },
     FetchLocked,
     Outdated,
+    ApiDiff { previous: PathBuf, check: bool },
     UpdateGit(String, Option<String>),
     Vendor,
     Lock { check: bool },
@@ -101,6 +102,7 @@ pub enum RunAction {
     ListTargets,
     Doc(Option<String>),
     ShowVersion,
+    ShowHelp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +354,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         [command] if command == "lock" => RunAction::Lock { check: false },
         [command, flag] if command == "fetch" && flag == "--locked" => RunAction::FetchLocked,
         [command] if command == "outdated" => RunAction::Outdated,
+        [command, mode, previous]
+            if command == "api" && matches!(mode.as_str(), "diff" | "check") =>
+        {
+            RunAction::ApiDiff {
+                previous: previous.into(),
+                check: mode == "check",
+            }
+        }
         [command, name] if command == "update" => RunAction::UpdateGit(name.clone(), None),
         [command, name, flag, version] if command == "update" && flag == "--version" => {
             RunAction::UpdateGit(name.clone(), Some(version.clone()))
@@ -375,6 +385,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         [command, name] if command == "doc" => RunAction::Doc(Some(name.clone())),
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
+        [flag] if flag == "--help" || flag == "-h" => RunAction::ShowHelp,
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -415,7 +426,25 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | targets) [-- <script args>...]\n\
-     Projects: klassic new [--lib] <directory> | add <path> | add --git <url> --version <range> | outdated | update <name> [--version <range>] | fetch --locked | remove <name> | vendor | lock [--check] | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
+     \nProjects\n\
+     \x20 klassic new [--lib] <directory>       Create an application or library\n\
+     \x20 klassic run [-- <args>...]            Run the application\n\
+     \x20 klassic check [file.kl]               Type-check without running user code\n\
+     \x20 klassic build [-o <output>]           Build a native executable\n\
+     \x20 klassic test [--native]               Run tests under tests/\n\
+     \x20 klassic doc [module]                  Browse library declarations\n\
+     \nDependencies\n\
+     \x20 klassic add <path>                    Add a local package\n\
+     \x20 klassic add --git <url> --version <range>\n\
+     \x20 klassic remove <name>                 Remove a dependency\n\
+     \x20 klassic lock [--check]                Record or verify dependencies\n\
+     \x20 klassic fetch --locked                Restore pinned Git packages\n\
+     \x20 klassic vendor                        Copy dependencies into vendor/\n\
+     \nVersions and releases\n\
+     \x20 klassic outdated                      Compare current, allowed and latest versions\n\
+     \x20 klassic update <name> [--version <range>]\n\
+     \x20 klassic api diff <previous-dir>       Compare library declarations\n\
+     \x20 klassic api check <previous-dir>      Verify the release version bump\n\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\

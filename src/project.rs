@@ -199,7 +199,7 @@ pub fn module_file(roots: &[PathBuf], name: &str) -> Result<Option<PathBuf>, Str
     Ok(found.pop_first())
 }
 
-fn discover(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn discover(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for item in fs::read_dir(dir)? {
         let entry = item?;
         let ty = entry.file_type()?;

@@ -145,6 +145,7 @@ dependencies = [
  "klassic-runtime",
  "klassic-span",
  "klassic-syntax",
+ "klassic-types",
  "semver",
  "sha2",
  "tempfile",

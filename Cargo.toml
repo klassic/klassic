@@ -29,6 +29,7 @@ default-members = [
 resolver = "2"
 
 [dependencies]
+klassic-types = { path = "crates/klassic-types" }
 semver = "1"
 tempfile = "3"
 sha2 = "0.10"

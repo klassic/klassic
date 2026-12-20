@@ -5255,6 +5255,20 @@ fn imported_module_member_type(path: &str, name: &str, ty: &Type) -> Type {
     }
 }
 
+/// Render the static types registered by a successful module check. Tooling
+/// selects declarations from the source AST to exclude imported bindings.
+pub fn module_binding_types(path: &str) -> HashMap<String, String> {
+    USER_MODULE_TYPES.with(|modules| {
+        modules
+            .borrow()
+            .get(path)
+            .into_iter()
+            .flat_map(|exports| exports.iter())
+            .map(|(name, binding)| (name.clone(), display_type(&binding.ty)))
+            .collect()
+    })
+}
+
 fn resolve_user_module_types(path: &str) -> Option<ModuleTypeExports> {
     USER_MODULE_TYPES.with(|modules| {
         let modules = modules.borrow();

@@ -114,6 +114,11 @@ The selected release is copied into `packages/` for offline builds.
 Run `klassic lock` and commit the manifest and lockfile. Restore with
 `klassic fetch --locked`, inspect releases with `klassic outdated`, and
 upgrade a single dependency with `klassic update <name>`.
+
+Library authors can compare module signatures with
+`klassic api diff ../previous-release`. Use `klassic api check ../previous-release`
+in release CI to check the version bump against the detected changes.
+
 To share the application without sibling directories, run `klassic vendor`
 and `klassic lock`. Commit `vendor/`, `klassic.toml` and `klassic.lock`,
 then run `klassic lock --check` before tests in CI.

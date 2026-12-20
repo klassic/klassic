@@ -146,6 +146,67 @@ Transitive packages ship inside the selected Git tree and update with
 it. Update Git dependencies before running `vendor`, which replaces
 the package paths with copies under `vendor/`.
 
+## Check a library release before tagging it
+
+Keep a checkout of the previous release in a sibling directory. Both
+checkouts must have the same package name and their dependencies available.
+From the new checkout, compare the declarations first:
+
+```sh
+klassic api diff ../previous-release
+```
+
+Suppose `math.twice` used to return an integer and now returns a string.
+Even if neither function declared its return type, the checker reports:
+
+```text
+changed math.twice: def (Int) => Int -> def (Int) => String
+API: breaking
+```
+
+`api diff` reports changes without requiring a version. For a release
+gate, set a stable version in the existing `[package]` table in each
+checkout. For example, if the previous version was `1.2.3`, the change
+above requires at least `2.0.0`:
+
+```toml
+[package]
+name = "calc"
+version = "2.0.0"
+```
+
+```sh
+klassic api check ../previous-release
+klassic test
+klassic test --native
+```
+
+`api check` exits unsuccessfully for an insufficient bump. The policy
+follows the compatibility boundaries of caret requirements:
+
+| Previous version | Same signatures | Additions only | Removals or changed signatures |
+| --- | --- | --- | --- |
+| 1.2.3 | 1.2.4 | 1.3.0 | 2.0.0 |
+| 0.2.3 | 0.2.4 | 0.2.4 | 0.3.0 |
+| 0.0.3 | 0.0.4 | 0.0.4 | 0.0.4 |
+
+These are minimum versions. Changing only build metadata does not
+increase precedence. Use `api diff` for prereleases.
+
+The comparison covers declarations in the package's own `src/` modules,
+including functions, values, records, enums, type classes, instance heads
+and explicitly typed extension methods. Paths must match module names.
+A headerless `src/main.kl` is skipped. Each module is checked with its
+imports, without running user initializers. Imported bindings alone do
+not count as declarations. Proof and PEG declarations and extension
+methods lacking type annotations are unsupported.
+
+The check is conservative. Adding an enum case changes the enum signature
+because callers can match exhaustively. Equivalent spelling changes to
+generic parameters can also be reported. An unchanged signature cannot
+guarantee the same behavior, runtime values or binary compatibility.
+Keep tests for the behavior callers rely on.
+
 ## Share an application with its dependencies
 
 With `my-tools` still listed in the application's manifest, run these

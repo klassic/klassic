@@ -65,6 +65,108 @@ fn new_run_test_build() {
     assert_eq!(t.ok("demo", &["run"]), "42\n");
 }
 #[test]
+fn help_lists_release_commands_outside_a_project() {
+    let t = Sandbox::new();
+    let help = t.ok(".", &["--help"]);
+    assert_eq!(help, t.ok(".", &["-h"]));
+    for command in [
+        "api check",
+        "api diff",
+        "fetch --locked",
+        "outdated",
+        "update <name>",
+    ] {
+        assert!(help.contains(command));
+    }
+}
+
+#[test]
+fn api_check_uses_inferred_types_without_executing_initializers() {
+    let t = Sandbox::new();
+    let version = |dir: &str, v: &str| {
+        t.write(
+            &format!("{dir}/klassic.toml"),
+            &format!("[package]\nname = \"calc\"\nversion = \"{v}\"\n"),
+        )
+    };
+    version("old", "1.2.3");
+    version("new", "1.2.4");
+    for dir in ["old", "new"] {
+        t.write(
+            &format!("{dir}/src/base.kl"),
+            "module base\ndef twice(x: Int) = x * 2\nassert(false)",
+        );
+    }
+    t.write(
+        "old/src/lib/utils.kl",
+        "module lib.utils\nimport base.{twice}\ndef scale(x: Int) = twice(x)\nval unit = 42",
+    );
+    t.write("new/src/lib/utils.kl","module lib.utils\nimport base.{twice}\n// comment\ndef scale(y: Int) = twice(y) + 1\nval unit = 8");
+    let check = ["api", "check", "../old"];
+    assert!(t.ok("new", &check).contains("API: unchanged"));
+    t.write(
+        "new/src/lib/utils.kl",
+        "module lib.utils\ndef scale(x: Int) = x\nval unit = 0\ndef extra() = true",
+    );
+    let error = t.cli("new", &check);
+    assert!(
+        !error.status.success() && String::from_utf8_lossy(&error.stderr).contains("minor"),
+        "{error:?}"
+    );
+    version("new", "1.3.0");
+    assert!(t.ok("new", &check).contains("added lib.utils.extra"));
+    t.write(
+        "new/src/lib/utils.kl",
+        "module lib.utils\ndef scale(x: Int) = \"changed\"",
+    );
+    let diff = t.ok("new", &["api", "diff", "../old"]);
+    assert!(
+        diff.contains("changed lib.utils.scale: def (Int) => Int -> def (Int) => String")
+            && diff.contains("removed lib.utils.unit"),
+        "{diff}"
+    );
+    let error = t.cli("new", &check);
+    assert!(!error.status.success() && String::from_utf8_lossy(&error.stderr).contains("major"));
+    version("new", "2.0.0");
+    t.ok("new", &check);
+    version("old", "0.2.3");
+    version("new", "0.2.4");
+    assert!(!t.cli("new", &check).status.success());
+    version("new", "0.3.0");
+    t.ok("new", &check);
+    version("new", "0.3.0-beta.1");
+    assert!(!t.cli("new", &check).status.success());
+}
+
+#[test]
+fn api_diff_detects_data_shape_and_isolates_old_module_types() {
+    let t = Sandbox::new();
+    for dir in ["old", "new"] {
+        t.package(dir, "");
+    }
+    t.write("new/klassic.toml", "[package]\nname = \"old\"");
+    t.write(
+        "old/src/model.kl",
+        "module model\nrecord User {\nname: String\n}\nenum Mode {\ncase Basic\n}",
+    );
+    t.write(
+        "new/src/model.kl",
+        "module model\nrecord User {\nname: Int\n}\nenum Mode {\ncase Basic\ncase Pro\n}",
+    );
+    let diff = ["api", "diff", "../old"];
+    let result = t.ok("new", &diff);
+    assert!(
+        result.contains("changed model.User") && result.contains("changed model.Mode"),
+        "{result}"
+    );
+    t.write("new/src/model.kl", "module model\ndef make() = Basic");
+    assert!(!t.cli("new", &diff).status.success());
+    t.write("new/klassic.toml", "[package]\nname = \"other\"");
+    t.write("new/src/model.kl", "module model\nval value = true");
+    assert!(!t.cli("new", &diff).status.success());
+}
+
+#[test]
 fn git_release_resolution_pins_a_portable_offline_graph() {
     let t = Sandbox::new();
     t.package("repo", "base = \"vendor/base\"");
