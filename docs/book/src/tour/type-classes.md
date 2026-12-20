@@ -5,7 +5,7 @@ type checker. Higher-kinded examples work too.
 
 ## Defining a class
 
-```kl
+```klassic
 typeclass Show<'a> where {
   show: ('a) => String
 }
@@ -16,7 +16,7 @@ the given signature.
 
 ## Implementing instances
 
-```kl
+```klassic
 instance Show<Int> where {
   def show(x: Int): String = "Int: " + x
 }
@@ -33,14 +33,14 @@ the same thing.
 
 ### Inline shorthand (preferred when single-class)
 
-```kl
+```klassic,norun
 def display<Show 'a>(x: 'a): String = show(x)
 ```
 
 `<Show 'a>` declares the type variable `'a` and adds a `Show<'a>`
 constraint in one go. Multiple constraints stack naturally:
 
-```kl
+```klassic,norun
 typeclass Eq<'a> where {
   equals: ('a, 'a) => Boolean
 }
@@ -56,7 +56,7 @@ def show_equal<Show 'a, Eq 'a>(x: 'a, y: 'a): String =
 
 Different type variables can carry their own constraints:
 
-```kl
+```klassic,norun
 def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String =
   show(x) + " / " + show(y)
 ```
@@ -66,14 +66,14 @@ def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String =
 The longer form is still accepted (and required for multi-argument
 class constraints):
 
-```kl
+```klassic,norun
 def display<'a>(x: 'a): String where Show<'a> = show(x)
 ```
 
 Both forms compose — you can mix inline shorthand with extra `where`
 constraints if that reads better:
 
-```kl
+```klassic,norun
 def both<Show 'a>(x: 'a, y: 'a): String where Eq<'a> =
   if (equals(x, y)) show(x) else show(y)
 ```
@@ -85,7 +85,7 @@ the available instances and inlines the right `show` implementation.
 
 Type variables of kind `* -> *` work too:
 
-```kl
+```klassic
 typeclass Functor<'f> where {
   fmap: ('a) => ('b) => ('f<'a>) => 'f<'b>
 }
@@ -103,7 +103,7 @@ get the same overloading for free — no `instance` declarations needed.
 therefore infers a *polymorphic* signature instead of being pinned to
 `Int`:
 
-```kl
+```klassic
 def add(x, y) = x + y     // (a, a) -> a  where Plus<a>
 println(add(1, 2))        // 3
 println(add(1.0, 2.0))    // 3.0
@@ -116,7 +116,7 @@ println(diff(10, 3))      // 7
 An operand the class doesn't cover is a compile-time error, exactly like
 a missing user instance:
 
-```kl
+```klassic,norun
 def add(x, y) = x + y
 add(true, false)          // missing instance for Plus<Boolean>
 

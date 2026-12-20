@@ -5,7 +5,8 @@
 //! blocks were once missing the `import` line they needed, which nothing
 //! caught because nothing ran them.
 //!
-//! A block whose info string is ```klassic,norun is extracted but not run --
+//! Blocks tagged ```klassic or ```kl are run. A block whose info string is
+//! ```klassic,norun or ```kl,norun is extracted but not run --
 //! for programs that need arguments or stdin to mean anything. Every other
 //! block must build natively and exit zero.
 //!
@@ -56,7 +57,8 @@ struct Block {
     source: String,
 }
 
-/// Fenced blocks whose info string starts with `klassic`.
+/// Fenced blocks whose info string is `klassic` or `kl`, optionally with a
+/// comma modifier such as `,norun`.
 fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = text.lines();
@@ -66,7 +68,9 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
             continue;
         };
         let info = info.trim();
-        if info != "klassic" && !info.starts_with("klassic,") {
+        let is_klassic = info == "klassic" || info.starts_with("klassic,");
+        let is_kl = info == "kl" || info.starts_with("kl,");
+        if !is_klassic && !is_kl {
             continue;
         }
         let mut source = String::new();
@@ -99,7 +103,16 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#14",
     "reference/stdlib-modules.md#19",
     "reference/stdlib-modules.md#20",
-    "tour/strings.md#0",
+    "introduction.md#0",
+    "reference/pending-builtins.md#0",
+    "reference/pending-builtins.md#1",
+    "tour/collections.md#6",
+    "tour/collections.md#8",
+    "tour/strings.md#4",
+    "tour/strings.md#5",
+    "tour/strings.md#6",
+    "tour/strings.md#7",
+    "tour/strings.md#8",
 ];
 
 /// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
