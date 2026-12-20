@@ -34,10 +34,6 @@ fn stdlib_completeness_round_two() {
 /// past `i64::MAX`, so the sign has to reach the range check -- and a larger
 /// magnitude has to stay rejected under either sign.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: printing the most negative Int"
-)]
 fn most_negative_int_literal_round_trips() {
     let output = Command::new(klassic_bin())
         .args([
