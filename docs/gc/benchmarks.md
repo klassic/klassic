@@ -1,7 +1,7 @@
 # GC timing evidence and remaining performance gates
 
-The full performance contract is in `klassic-generational-zgc-instructions.md`
-section 11. No dedicated-machine, three-platform generational latency result
+The full performance contract is section 11 of the original G01-G15
+specification (see [README.md](README.md)). No dedicated-machine, three-platform generational latency result
 is available. Direct ELF, PE and Mach-O builds default to the generational
 collector. Use `--gc=legacy` for the legacy baseline.
 

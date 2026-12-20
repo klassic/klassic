@@ -12,8 +12,14 @@ The generational collector has Young and Old generations, runs managed
 code on several OS threads, marks concurrently, can reclaim Young objects
 while an Old mark is running, and can evacuate sparse Old pages while
 mutators allocate. Full collections can still occur under allocation
-pressure. None of the fifteen G01-G15 capabilities in
-`klassic-generational-zgc-instructions.md` is certified complete yet.
+pressure. None of the fifteen G01-G15 capabilities is certified complete
+yet.
+
+The original G01-G15 specification, `klassic-generational-zgc-instructions.md`,
+was removed from the tree on 2026-12-21. When a document here cites "the
+spec" or "section 11" (latency matrix) or "section 12" (completion report),
+it means that file; read it from history with
+`git show 7277165:klassic-generational-zgc-instructions.md`.
 
 Useful flags: `--gc-log` / `--gc-log-format=json`, `--gc-verify`,
 `--gc-pause-samples`, `--gc-hard-max=<bytes>`, `--gc-soft-max=<bytes>`.
@@ -35,11 +41,5 @@ The full list is in the usage text (`usage()` in `src/cli.rs`).
 | [canonical-cli-source.md](canonical-cli-source.md), [canonical-c-emitter.md](canonical-c-emitter.md), [canonical-llvm-emitter.md](canonical-llvm-emitter.md), [canonical-linker.md](canonical-linker.md) | The generational C and LLVM paths. |
 
 `repro/` holds the workloads and scripts that CI and the reports above run.
-
-Other collectors:
-
-- [../zgc-plan.md](../zgc-plan.md) designs the legacy direct collector.
-- [../true-zgc-plan.md](../true-zgc-plan.md) designs the C collector in
-  `runtime/gc/` used by the LLVM backend.
 
 The Klassic Book's GC chapter is the user-facing description.

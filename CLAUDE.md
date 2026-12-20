@@ -112,11 +112,11 @@ Do not confuse these implementations:
   generations, N managed mutator threads, concurrent marking, Young collection
   during Old marking, concurrent evacuation. Emitted from `gc_codegen/`
   (`production/` is the live path) with the C side in `runtime/gc/`. Status per
-  capability (G01-G15, spec in `klassic-generational-zgc-instructions.md`) is in
-  `docs/gc/g01-g15-status.md`; start from `docs/gc/README.md`.
+  capability (G01-G15) is in `docs/gc/g01-g15-status.md`; start from
+  `docs/gc/README.md`.
 - **Legacy hand-emitted ZGC-style collector** (`--gc=legacy`; `portable_asm.rs`,
-  ELF/PE/Mach-O adapters). Design in `docs/zgc-plan.md`. Object header is 16 bytes `[size | low-bit flags][type_tag]`;
-  bit 0 denotes forwarding and bits 1/2 are alternating mark bits.
+  ELF/PE/Mach-O adapters). Object header is 16 bytes
+  `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits 1/2 are alternating mark bits.
   pointers are *colored* (bits 60-62) and non-canonical until stripped by the
   load barrier. The adapters in `lib.rs` and `aarch64.rs` call shared routines in
   `portable_asm.rs` to emit this collector.
@@ -125,7 +125,7 @@ Do not confuse these implementations:
   `_read`/`_collect`/`shadow_push`/`shadow_pop_n`, the inline load-barrier fast
   path, and a `safepoint`/`handshake` protocol for the concurrent, N-mutator
   design). Its own C tests are `gc_test.c` / `gc_mt_test.c` (multi-thread) run by
-  `runtime/gc/run_tests.sh`. Design in `docs/true-zgc-plan.md`.
+  `runtime/gc/run_tests.sh`.
 
 ### Tests
 
@@ -151,8 +151,6 @@ Do not confuse these implementations:
   paths (append one or two sentences per native change).
 - `docs/native-coverage.md`, `docs/native-backend-strategy.md` — native scope.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
-- `docs/zgc-plan.md` — design of the legacy single-generation collector.
-- `docs/true-zgc-plan.md` — design of the concurrent/N-mutator C GC.
 - `docs/llvm-backend-plan.md` — the LLVM backend migration plan.
 - `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
   direction. Read it before touching the native target abstraction, the stdlib

@@ -1,9 +1,8 @@
 /* klassic_gc.h -- the klassic garbage collector, in C.
  *
  * A C re-implementation of the ZGC-style region-based collector that the
- * hand-emitted x86_64 backend carries as machine code (see
- * docs/zgc-plan.md and the GC section of docs/architecture-rust.md, which
- * are the spec). The LLVM backend calls these functions instead of
+ * hand-emitted x86_64 backend carries as machine code (see the GC section
+ * of docs/architecture-rust.md, which is the spec). The LLVM backend calls these functions instead of
  * emitting the collector inline; being C, the GC is debuggable with
  * ASan/UBSan/Valgrind/gdb -- the point of the migration.
  *
@@ -32,7 +31,7 @@
  * during Idle. A fully-evacuated "ghost" region is freed at the next
  * MarkEnd, once marking has remapped every live pointer off it. The shared
  * header operations are atomic (CAS forwarding install, atomic mark set)
- * so a background GC thread (docs/true-zgc-plan.md M4) can run concurrently
+ * so a background GC thread can run concurrently
  * with the mutators; the driver is still single-threaded until then.
  */
 #ifndef KLASSIC_GC_H

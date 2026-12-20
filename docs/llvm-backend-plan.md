@@ -3,8 +3,9 @@
 Move the klassic native backend from ~44k lines of hand-emitted x86_64
 machine code to an LLVM-based backend, and re-implement the garbage
 collector in C (clang-compiled). This is the M0 survey + complete plan;
-it contains no implementation code and plays the same role
-`docs/zgc-plan.md` played for the GC work.
+it contains no implementation code. It cites `docs/zgc-plan.md`, the
+legacy collector's plan, which was removed on 2026-12-21; read it with
+`git show 7277165:docs/zgc-plan.md`.
 
 ## Progress
 

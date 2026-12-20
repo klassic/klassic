@@ -1239,12 +1239,11 @@ cargo run -- -e "1 + 2"
   nothing Windows-specific to gate there.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
-  region-based, moving collector (see `docs/zgc-plan.md` for the
-  milestone history; the earlier stop-the-world segment/free-list
+  region-based, moving collector (the earlier stop-the-world segment/free-list
   collector was rewritten milestone by milestone). It is single-mutator
   today, but every single-thread simplification is localized to a named
-  routine with a documented multi-thread upgrade path (the plan's
-  thread-readiness table) rather than baked into the codegen.
+  routine with a documented multi-thread upgrade path rather than baked into
+  the codegen.
 
   Both hand-emitted backends now run it. The aarch64/Mach-O backend
   reuses the same collector through the `PortableAsm` trait: after the

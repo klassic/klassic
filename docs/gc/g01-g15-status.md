@@ -5,7 +5,8 @@ Date: 2026-10-23; pause-latency update 2026-12-06 (see
 and weak handles 2026-12-07. The production path is selected by
 `--gc=generational` and is the default for direct Linux x86-64, Windows x86-64,
 and Apple Silicon builds. The spec is
-`klassic-generational-zgc-instructions.md` section 1. A capability is marked
+section 1 of the original G01-G15 specification (removed from the tree; see
+[README.md](README.md)). A capability is marked
 **met** only if the production path implements it and a named test passes;
 **partial** if a real but narrower form runs; **open** otherwise. Component
 work under `gc_codegen/` and `runtime/gc/` that no ordinary program reaches

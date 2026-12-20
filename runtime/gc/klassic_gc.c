@@ -938,8 +938,7 @@ static void gc_sweep(void) {
  * the from-space stays linearly walkable; the fully-evacuated from-set
  * regions become ghosts, freed at the next MarkEnd once marking has remapped
  * every live pointer off them. The header operations are atomic (M2); a
- * background GC thread that drives this concurrently is M4
- * (docs/true-zgc-plan.md). */
+ * background GC thread drives this concurrently. */
 
 /* Acquire a fresh zeroed region for the to-space bump (free pool first,
  * then a committed tail region), without disturbing the mutator's current

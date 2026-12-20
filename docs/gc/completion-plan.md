@@ -4,7 +4,7 @@
 
 `main` (`ccde96c`) runs parallel mutators with a generational, concurrent,
 moving collector on the direct ELF/PE/Mach-O backends. All fifteen
-capabilities of `klassic-generational-zgc-instructions.md` section 1 are
+capabilities of the G01-G15 specification (see [README.md](README.md)) are
 still "partial" (`docs/gc/g01-g15-status.md`). The owner asked for a plan
 that can actually be executed to completion. The draft
 `docs/gc/completion-plan.md` (uncommitted) listed goals only. This plan
