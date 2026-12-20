@@ -9,17 +9,9 @@ pub struct ExecutionConfig {
     pub deny_trust: bool,
     pub warn_trust: bool,
     pub native_target: NativeTarget,
-    /// `--backend c`: `build` emits a portable C translation unit at
-    /// the output path instead of a direct ELF executable.
-    pub c_backend: bool,
-    /// `--backend llvm`: `build` emits LLVM IR and compiles it with
-    /// clang (migration plan `docs/llvm-backend-plan.md`). An output
-    /// ending in `.ll` writes the IR instead of an executable.
-    pub llvm_backend: bool,
-    /// True when `--target` was given on the command line. Hosts with
-    /// no direct native backend route a target-less
-    /// `build` through the portable C backend instead of silently
-    /// cross-building for the default Linux target.
+    /// True when `--target` was given on the command line. On a host
+    /// with no native backend a target-less `build` is an error rather
+    /// than a silent cross-build for the default Linux target.
     pub explicit_target: bool,
     /// `--gc-log`: emitted programs print GC statistics to stderr at
     /// exit.
@@ -47,7 +39,7 @@ pub struct ExecutionConfig {
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
     pub gc_allocation_rate_limit: u64,
-    pub canonical_gc_options: Option<GenerationalBackendConfig>,
+    pub gc_heap_options: Option<GenerationalBackendConfig>,
 }
 
 impl ExecutionConfig {
@@ -56,8 +48,6 @@ impl ExecutionConfig {
             deny_trust,
             warn_trust,
             native_target,
-            c_backend: false,
-            llvm_backend: false,
             explicit_target: false,
             gc_log: false,
             gc_log_json: false,
@@ -73,7 +63,7 @@ impl ExecutionConfig {
             gc_live_limit: 0,
             gc_young_rate_limit: 0,
             gc_allocation_rate_limit: 0,
-            canonical_gc_options: None,
+            gc_heap_options: None,
         }
     }
 }
@@ -106,8 +96,9 @@ pub enum CommandLineError {
     Usage,
     /// `--target` was given without a value.
     MissingTargetArgument,
-    /// `--backend` was given without a value or with an unknown one.
-    UnknownBackend(String),
+    /// `--backend` was given. Klassic only builds through its own native
+    /// backends; the C and LLVM backends were removed.
+    RemovedBackendOption,
     /// `--target X` named a target the compiler knows about but doesn't
     /// have a backend for yet.
     PlannedTarget {
@@ -125,8 +116,6 @@ pub enum CommandLineError {
 
 pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineError> {
     let mut deny_trust = false;
-    let mut c_backend = false;
-    let mut llvm_backend = false;
     let mut warn_trust = false;
     let mut native_target = NativeTarget::default();
     let mut explicit_target = false;
@@ -140,7 +129,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_large_pages = GcLargePages::Off;
     let mut gc_poison = false;
     let mut gc_mode = None;
-    let mut canonical_gc_options = None;
+    let mut gc_heap_options = None;
     let mut gc_live_limit = 0;
     let mut gc_young_rate_limit = 0;
     let mut gc_allocation_rate_limit = 0;
@@ -247,8 +236,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 let (name, value) = flag.split_once('=').expect("GC option with value");
                 let invalid = || CommandLineError::InvalidGcOption(flag.to_owned());
                 let value = value.parse::<u64>().map_err(|_| invalid())?;
-                let config =
-                    canonical_gc_options.get_or_insert_with(GenerationalBackendConfig::default);
+                let config = gc_heap_options.get_or_insert_with(GenerationalBackendConfig::default);
                 match name {
                     "--gc-hard-max" => config.hard_max = value,
                     "--gc-soft-max" => config.soft_max = value,
@@ -261,17 +249,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
-            "--backend" => {
-                let Some(backend) = args.get(index + 1) else {
-                    return Err(CommandLineError::UnknownBackend(String::new()));
-                };
-                match backend.as_str() {
-                    "c" => c_backend = true,
-                    "llvm" => llvm_backend = true,
-                    _ => return Err(CommandLineError::UnknownBackend(backend.clone())),
-                }
-                index += 2;
-            }
+            "--backend" => return Err(CommandLineError::RemovedBackendOption),
             "--target" => {
                 let Some(target_name) = args.get(index + 1) else {
                     return Err(CommandLineError::MissingTargetArgument);
@@ -299,8 +277,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     }
 
     let mut config = ExecutionConfig::new(deny_trust, warn_trust, native_target);
-    config.c_backend = c_backend;
-    config.llvm_backend = llvm_backend;
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
     config.gc_log_json = gc_log_json;
@@ -314,7 +290,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_live_limit = gc_live_limit;
     config.gc_young_rate_limit = gc_young_rate_limit;
     config.gc_allocation_rate_limit = gc_allocation_rate_limit;
-    config.canonical_gc_options = canonical_gc_options;
+    config.gc_heap_options = gc_heap_options;
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
@@ -337,8 +313,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     };
     config.gc_generational = gc_mode.unwrap_or(
         matches!(action, RunAction::BuildFile { .. })
-            && !c_backend
-            && !llvm_backend
             && !gc_poison
             && (explicit_target || NativeTarget::host().is_some()),
     );
@@ -360,8 +334,6 @@ pub fn usage() -> String {
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
        --target <target>  : native build target (supported: {})\n\
-       --backend c        : `build` emits a portable C translation unit instead of an ELF executable\n\
-       --backend llvm     : `build` emits LLVM IR and compiles it with clang (>= 15); an .ll output writes the IR\n\
        --gc=<mode>        : legacy or generational (default for direct native builds)\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\
@@ -383,8 +355,8 @@ pub fn usage() -> String {
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
        -e <expression>    : evaluate <expression>\n\
        build <fileName> -o <output>: compile <fileName> to a native executable \
-for the detected host (or for an explicit --target); the portable C backend \
-covers hosts and constructs the direct backends do not handle yet\n\
+for the detected host (or for an explicit --target), written directly by \
+klassic with no external compiler, assembler, or linker\n\
        targets            : list known native targets and their support status\n\
        --                 : separates klassic flags from arguments visible to \
 the user script via CommandLine#args()\n",
@@ -400,12 +372,10 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
         CommandLineError::MissingTargetArgument => {
             format!("error: --target requires an argument\n{}", usage())
         }
-        CommandLineError::UnknownBackend(argument) if argument.is_empty() => {
-            format!("error: --backend requires an argument\n{}", usage())
-        }
-        CommandLineError::UnknownBackend(argument) => format!(
-            "error: unknown backend '{argument}'\n  help: supported backends: c (and the default direct ELF backend)\n"
-        ),
+        CommandLineError::RemovedBackendOption => "error: --backend is no longer supported\n  \
+             help: klassic builds executables with its own native backends only; \
+             drop --backend and use --target to pick a platform\n"
+            .to_owned(),
         CommandLineError::PlannedTarget { argument, planned } => format!(
             "error: target {} is recognized but not implemented yet\n  \
              help: tier {} target via the {} backend producing a {}\n  \

@@ -20,7 +20,7 @@ def source_files():
     roots = (
         ('crates/klassic-native/src', {'.rs'}),
         ('crates/klassic-runtime/src', {'.rs'}),
-        ('runtime/gc', {'.c', '.h'}),
+        ('crates/klassic-native/tests/gc_reference', {'.c', '.h'}),
     )
     return sorted(str(path.relative_to(ROOT))
                   for directory, suffixes in roots

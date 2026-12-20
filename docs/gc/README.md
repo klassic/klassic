@@ -5,8 +5,7 @@
 Direct native builds (ELF on Linux x86-64, PE on Windows x86-64, Mach-O on
 macOS ARM64) use the generational collector by default. `--gc=legacy`
 selects the older single-generation ZGC-style collector, and
-`--gc=generational` selects the generational one explicitly (also for the
-canonical `--backend c` / `--backend llvm` subsets on Linux x86-64).
+`--gc=generational` selects the generational one explicitly.
 
 The generational collector has Young and Old generations, runs managed
 code on several OS threads, marks concurrently, can reclaim Young objects
@@ -38,7 +37,6 @@ The full list is in the usage text (`usage()` in `src/cli.rs`).
 | [baseline-2026-12.md](baseline-2026-12.md) | Reference numbers later steps compare against. |
 | [shared-pool-plan.md](shared-pool-plan.md) | Plan for a page pool shared by Young and Old. |
 | [access-inventory.md](access-inventory.md) | How to regenerate and check the GC memory-access index. |
-| [canonical-cli-source.md](canonical-cli-source.md), [canonical-c-emitter.md](canonical-c-emitter.md), [canonical-llvm-emitter.md](canonical-llvm-emitter.md), [canonical-linker.md](canonical-linker.md) | The generational C and LLVM paths. |
 
 `repro/` holds the workloads and scripts that CI and the reports above run.
 

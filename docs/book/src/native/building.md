@@ -16,9 +16,8 @@ A target-less `build` compiles for the **detected host**:
 | Host | Backend | Output |
 | --- | --- | --- |
 | Linux x86_64 | direct ELF writer (most complete) | ELF64 talking to the kernel via raw syscalls |
-| macOS arm64 | direct Mach-O writer, portable-C fallback | ad-hoc-signed Mach-O arm64 via `svc #0x80` |
+| macOS arm64 | direct Mach-O writer | ad-hoc-signed Mach-O arm64 via `svc #0x80` |
 | Windows x86_64 | direct PE64 writer | PE64 talking to the kernel via Win64 `kernel32.dll` import calls |
-| other hosts | portable C backend | executable linked with the system `cc` |
 
 To pick a target explicitly, pass `--target` with a canonical name or
 triple — `linux-x86_64` / `x86_64-unknown-linux-gnu`,
@@ -29,11 +28,10 @@ cross-build from any host (the Mach-O writer embeds the code signature
 itself; the PE64 writer needs no signature at all).
 `klassic targets` prints the full matrix alongside planned targets.
 
-On Apple Silicon, programs outside the Mach-O backend's growing subset
-fall back transparently to the portable C backend (`--backend c`),
-which links against the bundled `libklassic_runtime.a` — a
-host-default `build` therefore succeeds for strictly more programs
-than either backend alone.
+Klassic has no C or LLVM backend: every executable is written by
+Klassic's own backends. On a host without one (for example an Intel
+Mac), a target-less `build` is an error; pass `--target` to
+cross-build for one of the implemented targets.
 
 That's the whole flow. The compiler runs the same parse → rewrite →
 type-check → proof-check pipeline as the evaluator, then lowers a
@@ -56,8 +54,8 @@ language:
 On macOS arm64, the younger direct backend covers Int/Bool/String
 expressions, locals, `if` / `while`, annotated functions with
 recursion, the string builtins, monomorphic enums and `match`, cons
-lists, and records — and the portable C backend catches what it
-cannot.
+lists, and records. A construct outside that subset is reported at
+build time.
 
 On Windows x86_64, the direct PE64 backend reuses the entire Linux
 x86_64 codegen (the generated machine code is already Win64-ABI

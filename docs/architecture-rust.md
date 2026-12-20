@@ -5,9 +5,10 @@
 Klassic is a Rust workspace with small crates for the language pipeline. The
 root package builds the native `klassic` binary.
 The native backend direction is tracked in
-[`docs/native-backend-strategy.md`](native-backend-strategy.md): keep the direct
-backend as the bootstrap path, while preserving a target/backend boundary for a
-future optional LLVM backend.
+[`docs/native-backend-strategy.md`](native-backend-strategy.md): every executable
+is written by Klassic's own direct backends, with no C or LLVM backend and no
+external toolchain. Entries below that mention the C/LLVM backends or the C
+collector describe code that has since been removed.
 
 ```bash
 cargo build
@@ -3306,3 +3307,5 @@ The generational page walk turns runs of Old pages without a marked header into 
 The reclamation job after a standalone Old mark finish now also rebuilds the extent pool, so it forms dead Old runs. A Young flip whose promotions do not fit above the Old frontier stays a Young flip when a run-derived extent covers the shortfall: the window opens in the collection decision and every copier promotes into it first (`old_window_full_averted` in `--gc-log`).
 
 The Old pressure mark trigger counts the bytes promoted into dead-run windows since the last full collection as Old usage, and the Old page walk charges its reclamation budget per header it neutralizes and per run page it retires.
+
+The portable C backend (`cbackend.rs`), the LLVM backend (`llvm.rs`), their generational C/LLVM emitters and linker driver, the `klassic_rt_*` C-ABI shim in `klassic-runtime`, and the C garbage collector runtime under `runtime/gc/` are deleted. `--backend` is now rejected with a message, a host with no direct backend reports an error instead of building through C, and the AArch64 backend no longer declines run-time Double printing in favour of a C fallback. The C headers the GC conformance harnesses use as a reference model moved to `crates/klassic-native/tests/gc_reference/`; they are test-only.
