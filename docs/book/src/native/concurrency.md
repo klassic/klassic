@@ -19,7 +19,7 @@ bodies and lambda values; future iterations will widen what can be
 launched from inside a thread.
 
 With `--gc=generational` on Linux x86-64 the body runs on a real OS
-thread instead (its own stack, its own GC roots), as in the evaluator:
+thread instead (its own stack, its own GC roots):
 
 ```kl
 mutable count = 1
@@ -34,9 +34,7 @@ println("main #{count}")    // main 11
 - One thread runs Klassic code at a time. A thread gives the others a
   turn where it sleeps or ends, and the main program when it has finished
   (it then waits for every thread). There is no preemption, so a thread
-  that never sleeps runs to its end first; the evaluator's threads run in
-  parallel, and a program whose output depends on that order may print
-  its lines in a different order.
+  that never sleeps runs to its end first.
 - Variables a thread captures are shared with the code that started it,
   in both directions, including through nested threads. A thread started
   inside a function keeps sharing that function's variables until the
@@ -49,8 +47,7 @@ println("main #{count}")    // main 11
 - At most 63 threads exist at a time besides the main program
   (`klassic: too many threads`). Deep recursion on a thread's 8 MiB stack
   is reported as `klassic: stack overflow`.
-- A runtime error on a thread ends the program (the evaluator only ends
-  that thread).
+- A runtime error on a thread ends the program.
 
 You can also pass a saved lambda value:
 

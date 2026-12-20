@@ -1,4 +1,4 @@
-//! Shared proof / trust analysis used by `klassic-eval` and `klassic-native`.
+//! Proof / trust analysis used by `klassic-native`.
 //!
 //! The analysis itself (collecting `theorem` and `axiom` declarations,
 //! computing transitive trust levels, and either warning or denying when

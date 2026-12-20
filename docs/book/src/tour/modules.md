@@ -13,8 +13,7 @@ def triple(x) = x * 3
 
 Save that as `math/demo.kl` next to your program: imports resolve
 modules from neighboring files, mapping `math.demo` to
-`math/demo.kl` (or `math.demo.kl`). Both the evaluator and native
-builds do this resolution.
+`math/demo.kl` (or `math.demo.kl`).
 
 ```kl
 import math.demo.{double, triple}
@@ -37,8 +36,7 @@ println(double(10))   // 20
 
 Bind the whole module to a shorter name. Members are reachable with a
 dot or with `#` (the same accessor the builtin objects like
-`CommandLine#args` use) — both forms work in the evaluator and in
-native builds:
+`CommandLine#args` use):
 
 ```kl
 import math.demo as M

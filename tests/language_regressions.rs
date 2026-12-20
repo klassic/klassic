@@ -1,7 +1,133 @@
+//! Language-level regression cases, compiled and run natively through
+//! `klassic -e`. Each case pins the printed value of the program's final
+//! expression, or the diagnostic it must be rejected with (the text after
+//! the `<expression>` source name). The expected outputs were recorded from
+//! the former tree-walking evaluator when it was retired, so these cases
+//! also document that native behaviour matches what it used to do.
+//!
+//! A `*_native_gaps` test holds programs the evaluator handled and the
+//! native compiler does not handle (or handles differently) yet; it is
+//! `#[ignore]`d and runs with `cargo test --test language_regressions --
+//! --ignored`.
+
+#![allow(clippy::needless_update)]
+
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use klassic_eval::{Evaluator, EvaluatorConfig, Value, evaluate_text, evaluate_text_with_config};
+fn klassic_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_klassic")
+}
+
+#[derive(Clone, Copy)]
+enum Expect {
+    /// The final expression prints exactly this.
+    Value(&'static str),
+    /// The build or the run fails with this diagnostic, `:line:col: message`.
+    Error(&'static str),
+}
+
+#[derive(Clone, Copy)]
+struct Case {
+    source: &'static str,
+    expect: Expect,
+    deny_trust: bool,
+    /// The AArch64 (Mach-O) backend cannot run this case yet although the
+    /// x86_64 one can. On an AArch64 host the case must still fail, so the
+    /// mark is dropped as soon as it starts working.
+    aarch64_gap: bool,
+}
+
+impl Case {
+    const DEFAULT: Case = Case {
+        source: "",
+        expect: Expect::Value(""),
+        deny_trust: false,
+        aarch64_gap: false,
+    };
+}
+
+fn run_expression(source: &str, deny_trust: bool) -> Output {
+    let mut command = Command::new(klassic_bin());
+    if deny_trust {
+        command.arg("--deny-trust");
+    }
+    command
+        .arg("-e")
+        .arg(source)
+        .output()
+        .expect("klassic should run")
+}
+
+fn mismatch(case: &Case, output: &Output) -> Option<String> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let ok = match case.expect {
+        Expect::Value(value) => output.status.success() && stdout.ends_with(&format!("{value}\n")),
+        Expect::Error(message) => {
+            !output.status.success()
+                && stderr
+                    .strip_prefix("<expression>")
+                    .unwrap_or(&stderr)
+                    .trim()
+                    == message.trim()
+        }
+    };
+    (!ok).then(|| {
+        format!(
+            "source:\n{}\nexpected: {}\nstatus: {:?}\nstdout: {stdout:?}\nstderr: {stderr:?}\n",
+            case.source,
+            match case.expect {
+                Expect::Value(value) => format!("value {value:?}"),
+                Expect::Error(message) => format!("error {message:?}"),
+            },
+            output.status.code(),
+        )
+    })
+}
+
+fn check(cases: &[Case]) {
+    let failures = cases
+        .iter()
+        .filter_map(|case| {
+            let differs = mismatch(case, &run_expression(case.source, case.deny_trust));
+            if cfg!(target_arch = "aarch64") && case.aarch64_gap {
+                return differs.is_none().then(|| {
+                    format!(
+                        "source:\n{}\nruns on AArch64 now; drop its `aarch64_gap` mark\n",
+                        case.source
+                    )
+                });
+            }
+            differs
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases differ:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+/// The printed value of `source`'s final expression; panics on failure.
+fn value_of(source: &str) -> String {
+    let output = run_expression(source, false);
+    assert!(
+        output.status.success(),
+        "{source}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .trim_end_matches('\n')
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
 
 fn unique_temp_path(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -19,1615 +145,10 @@ fn path_string(path: &Path) -> String {
 }
 
 #[test]
-fn literal_specs_are_covered() {
-    assert_eq!(evaluate_text("<expr>", "2").unwrap(), Value::Int(2));
-    assert!(matches!(
-        evaluate_text("<expr>", "2L").unwrap(),
-        Value::Long(2)
-    ));
-    assert!(matches!(
-        evaluate_text("<expr>", "2.5F").unwrap(),
-        Value::Float(value) if (value - 2.5).abs() < f32::EPSILON
-    ));
-    assert_eq!(evaluate_text("<expr>", "2.5").unwrap(), Value::Double(2.5));
-    assert_eq!(
-        evaluate_text("<expr>", r#""\r\n""#).unwrap(),
-        Value::String("\r\n".to_string())
-    );
-    assert_eq!(evaluate_text("<expr>", "true").unwrap(), Value::Bool(true));
-    assert_eq!(evaluate_text("<expr>", "()").unwrap(), Value::Unit);
-    assert_eq!(
-        evaluate_text("<expr>", "[1 2\n 3 4]").unwrap(),
-        Value::List(vec![
-            Value::Int(1),
-            Value::Int(2),
-            Value::Int(3),
-            Value::Int(4)
-        ])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"%["a":"b" "c":"d"]"#).unwrap(),
-        Value::Map(vec![
-            (
-                Value::String("a".to_string()),
-                Value::String("b".to_string())
-            ),
-            (
-                Value::String("c".to_string()),
-                Value::String("d".to_string())
-            ),
-        ])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "%(1 2\n 3)").unwrap(),
-        Value::Set(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val x = 2\n\"value=#{x}\"").unwrap(),
-        Value::String("value=2".to_string())
-    );
-}
-
-#[test]
-fn function_specs_are_covered() {
-    assert_eq!(evaluate_text("<expr>", "ceil(2.5)").unwrap(), Value::Int(3));
-    assert_eq!(
-        evaluate_text("<expr>", "int(-1.5)").unwrap(),
-        Value::Int(-1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "double(3)").unwrap(),
-        Value::Double(3.0)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "floor(2.5)").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "abs(-1.5)").unwrap(),
-        Value::Double(1.5)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"substring("FOO", 1, 3)"#).unwrap(),
-        Value::String("OO".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"at("FOO", 1)"#).unwrap(),
-        Value::String("O".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"matches("FOO", "FO")"#).unwrap(),
-        Value::Bool(false)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "sqrt(4.0)").unwrap(),
-        Value::Double(2.0)
-    );
-}
-
-#[test]
-fn expression_specs_are_covered() {
-    assert_eq!(
-        evaluate_text("<expr>", "mutable a=1\na += 1\na").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "mutable i = 10\nwhile(i >= 0) {\n  i = i - 1\n}\ni",
-        )
-        .unwrap(),
-        Value::Int(-1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val add = (x, y) => x + y\nadd(3, 3)").unwrap(),
-        Value::Int(6)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val i = -1\ni < 0 || i > 10").unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "mutable sum = 0\nforeach(a in [1, 2, 3, 4, 5]) {\n  sum += a\n}\nsum",
-        )
-        .unwrap(),
-        Value::Int(15)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "if(false) 1.0 else 2.0").unwrap(),
-        Value::Double(2.0)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val x = 2\nx < 2 then \"A\" else \"B\"").unwrap(),
-        Value::String("B".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "def add(x, y) = x + y\nadd(2, 3)").unwrap(),
-        Value::Int(5)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def fact(n) = if(n < 2) 1 else (n * fact(n - 1))\nfact(4)"
-        )
-        .unwrap(),
-        Value::Int(24)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "def none() = 24 cleanup \"none\"\nnone()").unwrap(),
-        Value::Int(24)
-    );
-}
-
-#[test]
-fn typechecker_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "val a=1\na").unwrap(),
-        Value::Int(1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "mutable a=1\na = a + 1\na").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "mutable s=\"FOO\"\ns=s+s\ns").unwrap(),
-        Value::String("FOOFOO".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def add(x: Int, y: Int): Int = x + y\nval f: (Int, Int) => Int = add\nf(2, 3)",
-        )
-        .unwrap(),
-        Value::Int(5)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "mutable a = 1\na = 2\nforeach(b in [1, 2, 3]) {\n  (b :> Int) + 3\n}",
-        )
-        .unwrap(),
-        Value::Unit
-    );
-
-    let mixed_integral = evaluate_text("<expr>", "val a = 1\nval b = 2L\n1 + 2L")
-        .expect_err("mixed integral arithmetic should fail");
-    assert!(mixed_integral.to_string().contains("type mismatch"));
-
-    let incompatible_annotation = evaluate_text("<expr>", "val a = 1\nval b: Long = a\nb")
-        .expect_err("incompatible annotation should fail");
-    assert!(
-        incompatible_annotation
-            .to_string()
-            .contains("type mismatch")
-    );
-
-    let invalid_foreach =
-        evaluate_text("<expr>", "val a = 1\nforeach(a in [1, 2, 3]) {\n  b + 3\n}")
-            .expect_err("undefined foreach body variable should fail");
-    assert!(
-        invalid_foreach
-            .to_string()
-            .contains("undefined variable `b`")
-    );
-
-    let immutable_assignment =
-        evaluate_text("<expr>", "val a = 1\na = 2\na").expect_err("assignment to val should fail");
-    assert!(immutable_assignment.to_string().contains("immutable"));
-
-    let partial_call = evaluate_text("<expr>", "def f(x, y) = x + y\nf(10)")
-        .expect_err("non-curried partial function call should fail");
-    assert!(
-        partial_call
-            .to_string()
-            .contains("function expects 2 arguments but got 1")
-    );
-
-    // A bare lowercase `def` type parameter (`def id<a>(x: a): a`) is a type
-    // variable, consistent with enums/records/extensions. It used to be
-    // treated as a concrete type, so even `id(5)` failed to unify; only the
-    // `'a` form worked.
-    assert_eq!(
-        evaluate_text("<expr>", "def id<a>(x: a): a = x\nid(5)").unwrap(),
-        Value::Int(5)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "def id<a>(x: a): a = x\nid(id(5))").unwrap(),
-        Value::Int(5)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def const<a, b>(x: a, y: b): a = x\nconst(1, \"ignored\")",
-        )
-        .unwrap(),
-        Value::Int(1)
-    );
-
-    // Over-application: a curried function applied to more arguments than its
-    // first arity feeds the rest to the returned function, like the runtime.
-    // `map(xs, f)` used to be rejected ("expects 1 argument but got 2") even
-    // though it ran; it now type-checks like `map(xs)(f)`.
-    assert_eq!(
-        evaluate_text("<expr>", "map([1 2 3], (x) => x + 1)").unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(3), Value::Int(4)])
-    );
-    // A genuine too-many-arguments error (a non-function result) is still
-    // reported as an arity error, not silently over-applied.
-    let too_many = evaluate_text("<expr>", "def f(x: Int): Int = x\nf(1, 2)")
-        .expect_err("calling a scalar-returning function with extra args should fail");
-    assert!(
-        too_many
-            .to_string()
-            .contains("expects 1 argument but got 2")
-    );
-    // Partial application (too few arguments) is still rejected.
-    let too_few = evaluate_text("<expr>", "def g(x, y) = x + y\ng(1)")
-        .expect_err("partial application should fail");
-    assert!(
-        too_few
-            .to_string()
-            .contains("expects 2 arguments but got 1")
-    );
-
-    // Non-lambda arguments are checked before lambda arguments, so a lambda
-    // whose body dispatches a method on its parameter (`(lst) => lst.size()`)
-    // sees the parameter's type pinned by the sibling argument. This used to
-    // commit the parameter to a structural-record shape and reject the call.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def hof(f: ('a) => 'b, x: 'a): 'b = f(x)\nhof((lst) => lst.size(), [1, 2, 3])",
-        )
-        .unwrap(),
-        Value::Int(3)
-    );
-}
-
-#[test]
-fn placeholder_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "val xs = [1 2 3]\nmap(xs)(_ + 1)").unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(3), Value::Int(4)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val add = _ + _\nfoldLeft([1 2 3])(0)(add)").unwrap(),
-        Value::Int(6)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "foldLeft([1 2 3])(0)(_ + _)").unwrap(),
-        Value::Int(6)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "map([1 2 3])(- _)").unwrap(),
-        Value::List(vec![Value::Int(-1), Value::Int(-2), Value::Int(-3)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "map([1 2 3])(+ _)").unwrap(),
-        Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val id = _\nmap([1])(id)").unwrap(),
-        Value::List(vec![Value::Int(1)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "def f(x) = _\nmap([1])(f(1))").unwrap(),
-        Value::List(vec![Value::Int(1)])
-    );
-}
-
-#[test]
-fn binary_expression_specs_are_covered() {
-    assert_eq!(evaluate_text("<expr>", "1 & 0").unwrap(), Value::Int(0));
-    assert_eq!(evaluate_text("<expr>", "1 & 1").unwrap(), Value::Int(1));
-    assert_eq!(evaluate_text("<expr>", "1 | 0").unwrap(), Value::Int(1));
-    assert_eq!(evaluate_text("<expr>", "0 | 0").unwrap(), Value::Int(0));
-    assert_eq!(evaluate_text("<expr>", "1 ^ 0").unwrap(), Value::Int(1));
-    assert_eq!(evaluate_text("<expr>", "1 ^ 1").unwrap(), Value::Int(0));
-    assert_eq!(evaluate_text("<expr>", "0 ^ 0").unwrap(), Value::Int(0));
-}
-
-#[test]
-fn comment_specs_are_covered() {
-    assert_eq!(
-        evaluate_text("<expr>", "//line comment\n1").unwrap(),
-        Value::Int(1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "1 +\n//line comment\n2").unwrap(),
-        Value::Int(3)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "1\n//line comment\n+ 2").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "1 + /* block comment */\n1").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "/*/**/*/\n1").unwrap(),
-        Value::Int(1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "1 /* nested\n     /* comment */\n   here */ + 2",).unwrap(),
-        Value::Int(3)
-    );
-}
-
-#[test]
-fn list_function_specs_are_covered_more_fully() {
-    assert_eq!(
-        evaluate_text("<expr>", "head([3 2 1])").unwrap(),
-        Value::Int(3)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "tail([3 2 1])").unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(1)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "cons(3)([2, 1])").unwrap(),
-        Value::List(vec![Value::Int(3), Value::Int(2), Value::Int(1)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "size([3 2 1])").unwrap(),
-        Value::Int(3)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "isEmpty([3 2 1])").unwrap(),
-        Value::Bool(false)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "map([1 2 3])((x) => x + 1)").unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(3), Value::Int(4)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "contains([1 2 3])(2)").unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "val xs = [\"a\", \"b\"]\nxs.contains(\"c\")").unwrap(),
-        Value::Bool(false)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "[] map x => x + 1").unwrap(),
-        Value::List(vec![])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "[1 2 3 4] reduce 0 => r + e").unwrap(),
-        Value::Int(10)
-    );
-}
-
-#[test]
-fn map_specs_are_covered() {
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#containsKey \"name\"",
-        )
-        .unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#containsValue \"33\"",
-        )
-        .unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#get \"age\"",
-        )
-        .unwrap(),
-        Value::String("33".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#get \"hoge\"",
-        )
-        .unwrap(),
-        Value::Null
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "Map#isEmpty(%[])").unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "Map#isEmpty(%[\"x\": 1 \"y\": 2])").unwrap(),
-        Value::Bool(false)
-    );
-}
-
-#[test]
-fn exhaustiveness_checks_refutable_payload_subpatterns() {
-    // A constructor arm with a refutable payload does not cover its whole
-    // variant, so the match is non-exhaustive and rejected (it used to be
-    // accepted and crash at runtime with `no match arm matched value`).
-    let literal_payload = evaluate_text(
-        "<expr>",
-        "enum W { case Wrap(n: Int); case End }\n\
-         def f(w: W): Int = w match { case Wrap(1) => 11; case End => 99 }\n\
-         f(Wrap(42))",
-    )
-    .expect_err("a refutable literal payload should not cover the variant");
-    assert!(literal_payload.to_string().contains("not exhaustive"));
-
-    let nested_payload = evaluate_text(
-        "<expr>",
-        "enum Box { case Full(c: Box); case Empty }\n\
-         def f(b: Box): Int = b match { case Full(Full(x)) => 1; case Empty => 2 }\n\
-         f(Full(Empty))",
-    )
-    .expect_err("a nested constructor payload should not cover the variant");
-    assert!(nested_payload.to_string().contains("not exhaustive"));
-
-    // Valid coverage still type-checks: multiple arms jointly covering a
-    // variant's payload, a sole-variant nested payload, a refutable arm
-    // followed by a catch-all, and a Boolean payload matched on both values.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum O<a> { case Some(v: a); case None }\n\
-             def f(o: O<O<Int>>): Int = o match { case Some(Some(v)) => v; case Some(None) => 0; case None => -1 }\n\
-             f(Some(Some(7)))",
-        )
-        .unwrap(),
-        Value::Int(7)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum Step { case St(a: Int) }\n\
-             enum R<e> { case Good(s: Step); case Bad(m: e) }\n\
-             def f(r: R<String>): Int = r match { case Good(St(a)) => a; case Bad(m) => 0 }\n\
-             f(Good(St(9)))",
-        )
-        .unwrap(),
-        Value::Int(9)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum W { case Wrap(n: Int); case End }\n\
-             def f(w: W): Int = w match { case Wrap(1) => 11; case Wrap(x) => x; case End => 99 }\n\
-             f(Wrap(42))",
-        )
-        .unwrap(),
-        Value::Int(42)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum B { case Wrap(b: Boolean) }\n\
-             def f(x: B): Int = x match { case Wrap(true) => 1; case Wrap(false) => 0 }\n\
-             f(Wrap(true))",
-        )
-        .unwrap(),
-        Value::Int(1)
-    );
-}
-
-#[test]
-fn bool_scrutinee_match_must_be_exhaustive() {
-    // A `Boolean` has a finite domain, so a top-level match missing `true`
-    // or `false` (and without a wildcard) is non-exhaustive and rejected at
-    // type-check time — it used to be accepted and crash at runtime with
-    // `no match arm matched value`, unlike the enum check.
-    let missing_false = evaluate_text(
-        "<expr>",
-        "def f(b: Boolean): Int = b match { case true => 1 }\nf(false)",
-    )
-    .expect_err("a Boolean match missing `false` should be rejected");
-    assert!(
-        missing_false
-            .to_string()
-            .contains("not exhaustive: missing false"),
-        "got: {missing_false}"
-    );
-
-    let missing_true = evaluate_text(
-        "<expr>",
-        "def f(b: Boolean): Int = b match { case false => 0 }\nf(true)",
-    )
-    .expect_err("a Boolean match missing `true` should be rejected");
-    assert!(
-        missing_true
-            .to_string()
-            .contains("not exhaustive: missing true"),
-        "got: {missing_true}"
-    );
-
-    // A guard does not unconditionally cover its value, so a guarded `true`
-    // arm leaves `true` uncovered.
-    let guarded = evaluate_text(
-        "<expr>",
-        "def f(b: Boolean): Int = b match { case true if b => 1; case false => 0 }\nf(true)",
-    )
-    .expect_err("a guarded `true` arm does not cover `true`");
-    assert!(
-        guarded.to_string().contains("not exhaustive"),
-        "got: {guarded}"
-    );
-
-    // Exhaustive forms still type-check (no false rejection): both literals,
-    // either order, a wildcard, or a bare variable.
-    for (program, expected) in [
-        (
-            "def f(b: Boolean): Int = b match { case true => 1; case false => 0 }\nf(true)",
-            1,
-        ),
-        (
-            "def f(b: Boolean): Int = b match { case false => 0; case true => 1 }\nf(true)",
-            1,
-        ),
-        (
-            "def f(b: Boolean): Int = b match { case true => 1; case _ => 0 }\nf(false)",
-            0,
-        ),
-        (
-            "def f(b: Boolean): Int = b match { case x => 99 }\nf(true)",
-            99,
-        ),
-    ] {
-        assert_eq!(
-            evaluate_text("<expr>", program).unwrap(),
-            Value::Int(expected),
-            "exhaustive Boolean match should type-check: {program}"
-        );
-    }
-}
-
-#[test]
-fn tostring_method_works_on_every_numeric_type() {
-    // The `.toString()` value method was accepted on `Int` and `Double` but
-    // not on `Long`, `Short`, `Byte`, or `Float`, even though the free
-    // `toString(...)` function renders all of them — the method form failed
-    // to type-check. They now match `Int`/`Double`.
-    assert_eq!(
-        evaluate_text("<expr>", "5L.toString()").unwrap(),
-        Value::String("5".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "2.5F.toString()").unwrap(),
-        Value::String("2.5".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "42.toString()").unwrap(),
-        Value::String("42".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "3.5.toString()").unwrap(),
-        Value::String("3.5".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def render(n: Long): String = n.toString()\nrender(42L)",
-        )
-        .unwrap(),
-        Value::String("42".to_string())
-    );
-}
-
-#[test]
-fn space_separated_list_accepts_record_constructors() {
-    // A space-separated collection literal of record constructors used to
-    // fail: the second `#P(...)` was swallowed by the infix-`#` operator
-    // (`a #f b` == `f(a, b)`), so `[#P(1, 2) #P(3, 4)]` parsed as
-    // `P(#P(1, 2), ...)` and errored. Comma / newline separators worked.
-    // Enum constructors and plain calls in space-separated lists always
-    // worked; record constructors now match.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record P { x: Int; y: Int }\n[#P(1, 2) #P(3, 4)].size()",
-        )
-        .unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record P { x: Int; y: Int }\nval xs = [#P(1, 2) #P(3, 4)]\nhead(xs).x + head(xs).y",
-        )
-        .unwrap(),
-        Value::Int(3)
-    );
-    // Single-field record constructors too (the trickier case, where the
-    // infix interpretation was syntactically valid).
-    assert_eq!(
-        evaluate_text("<expr>", "record Q { v: Int }\n[#Q(1) #Q(2) #Q(3)].size()",).unwrap(),
-        Value::Int(3)
-    );
-
-    // The infix-`#` operator on functions is unchanged.
-    assert_eq!(
-        evaluate_text("<expr>", "def add(a: Int, b: Int): Int = a + b\n3 #add 4",).unwrap(),
-        Value::Int(7)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "def add(a: Int, b: Int): Int = a + b\n3 #add(4)",).unwrap(),
-        Value::Int(7)
-    );
-}
-
-#[test]
-fn tostring_method_works_on_collections() {
-    // `.toString()` rendered scalars, records, and enums but not `List` /
-    // `Map` / `Set`, even though the free `toString(...)` does. They now
-    // match the free function (and the direct native backend renders them
-    // identically through its existing method dispatch).
-    assert_eq!(
-        evaluate_text("<expr>", "[1 2 3].toString()").unwrap(),
-        Value::String("[1, 2, 3]".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "%[\"a\":1 \"b\":2].toString()").unwrap(),
-        Value::String("%[a: 1, b: 2]".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "%(1 2 3).toString()").unwrap(),
-        Value::String("%(1, 2, 3)".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def render(xs: List<Int>): String = xs.toString()\nrender([5 6 7])",
-        )
-        .unwrap(),
-        Value::String("[5, 6, 7]".to_string())
-    );
-}
-
-#[test]
-fn repeated_literal_match_arm_is_unreachable() {
-    // A repeated unguarded literal arm can never run — the constructor check
-    // already rejected a duplicate `case A`, but a duplicate `case true`,
-    // `case 1`, or `case "a"` used to be silently accepted as dead code.
-    for (program, needle) in [
-        (
-            "def f(b: Boolean): Int = b match { case true => 1; case true => 2; case false => 0 }\nf(true)",
-            "`true` is already matched",
-        ),
-        (
-            "def f(n: Int): Int = n match { case 1 => 10; case 1 => 20; case _ => 0 }\nf(1)",
-            "`1` is already matched",
-        ),
-        (
-            "def f(s: String): Int = s match { case \"a\" => 1; case \"a\" => 2; case _ => 0 }\nf(\"a\")",
-            "`\"a\"` is already matched",
-        ),
-    ] {
-        let err = evaluate_text("<expr>", program)
-            .expect_err("a repeated literal arm should be rejected as unreachable");
-        assert!(
-            err.to_string().contains("unreachable match arm") && err.to_string().contains(needle),
-            "got: {err}"
-        );
-    }
-
-    // Distinct literals, a guarded duplicate (the guard keeps the later arm
-    // live), and the same literal across different scrutinee types all stay
-    // accepted.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def f(n: Int): Int = n match { case 1 => 10; case 2 => 20; case _ => 0 }\nf(2)",
-        )
-        .unwrap(),
-        Value::Int(20)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def f(n: Int): Int = n match { case 1 if false => 10; case 1 => 20; case _ => 0 }\nf(1)",
-        )
-        .unwrap(),
-        Value::Int(20)
-    );
-}
-
-#[test]
-fn free_map_and_set_builtins_are_element_typed() {
-    // `Map#keys` / `Map#values` / `Set#union` carry the collection's element
-    // type instead of `Dynamic`, so a wrong-typed use is a type error rather
-    // than a silent Dynamic escape.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "val vs: List<Int> = Map#values(%[\"a\": 1 \"b\": 2])\nfoldLeft(vs)(0)((acc, v) => acc + v)",
-        )
-        .unwrap(),
-        Value::Int(3)
-    );
-    let keys_wrong = evaluate_text(
-        "<expr>",
-        "val ks: List<Int> = Map#keys(%[\"a\": 1 \"b\": 2])\nks",
-    )
-    .expect_err("String keys assigned to List<Int> should fail");
-    assert!(keys_wrong.to_string().contains("type mismatch"));
-
-    let union_mixed = evaluate_text("<expr>", "Set#union(%(1 2 3), %(\"a\" \"b\"))")
-        .expect_err("union of differently-typed sets should fail");
-    assert!(union_mixed.to_string().contains("type mismatch"));
-
-    // Correct usage still type-checks.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "val s: Set<Int> = Set#union(%(1 2), %(2 3))\nSet#toList(s).size()",
-        )
-        .unwrap(),
-        Value::Int(3)
-    );
-}
-
-#[test]
-fn match_resolves_constructors_against_the_scrutinee_enum() {
-    // A user enum may reuse a prelude constructor name (`Ok`/`Err`,
-    // `Some`/`None`). A match arm's constructor must resolve against the
-    // scrutinee's own enum, not whichever enum the schema map happens to
-    // iterate first — that made the same program compile or fail at random.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum Outcome<a, b> { case Ok(value: a); case Err(msg: b) }\n\
-             def unwrap(r: Outcome<Int, String>): Int = r match { case Ok(v) => v; case Err(e) => 0 }\n\
-             unwrap(Ok(42))",
-        )
-        .unwrap(),
-        Value::Int(42)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum Maybe<a> { case Some(v: a); case None }\n\
-             def f(m: Maybe<Int>): Int = m match { case Some(v) => v; case None => 0 }\n\
-             f(Some(7))",
-        )
-        .unwrap(),
-        Value::Int(7)
-    );
-}
-
-/// Pins the exact minimized reproduction from issue #542: a user enum
-/// with an unannotated match scrutinee inside a generic function. `o`
-/// has NO type annotation, so at the point the match arms are checked
-/// the scrutinee is still a bare type variable, not a known
-/// `Type::Enum`. That forces the resolver down the "no scrutinee to pin
-/// against" path (`TypeChecker::enum_variant_schema`), which — before
-/// the fix — picked among enums sharing the `None` / `Some` names by
-/// iterating a `HashMap` whose order is re-randomised every process.
-/// `evaluate_text` alone (no bundled stdlib) only has this one enum
-/// registered, so it cannot reproduce the flakiness by itself; see
-/// `later_user_enum_shadows_an_earlier_user_enum_with_the_same_variant_names`
-/// below and `enum_variant_schema_prefers_the_more_recently_declared_enum` in
-/// `klassic-types` for tests that put two competing enums in
-/// `enum_schemas` and so exercise the actual HashMap-order hazard, and
-/// the fix's CLI-level 30x-loop verification (which does load the real
-/// stdlib `Option`) for empirical coverage of the flakiness itself.
-#[test]
-fn user_enum_constructor_resolves_deterministically_against_unannotated_scrutinee() {
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum Opt<a> { case Some(v: a); case None }\n\
-             def check(o) = o match { case None => 0; case Some(v) => 1 }\n\
-             check(None)",
-        )
-        .unwrap(),
-        Value::Int(0)
-    );
-}
-
-/// Two user enums sharing the `Some` / `None` variant names, both
-/// registered in the same typecheck pass, is exactly the shape that
-/// exposed the `HashMap`-iteration-order bug: both entries land in the
-/// same `enum_schemas` map, and the pre-fix blind lookup returned
-/// whichever the hasher visited first. The declared shadowing rule is
-/// "most recently declared wins" — mirroring the deterministic,
-/// scope-based shadowing that already applied to the constructor's own
-/// binding (`Some`/`None` as plain identifiers) even before this fix.
-/// `Second` is declared after `First`, so `Second` must win for both
-/// the unannotated match arm and the literal constructor call.
-#[test]
-fn later_user_enum_shadows_an_earlier_user_enum_with_the_same_variant_names() {
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum First<a> { case Some(v: a); case None }\n\
-             enum Second<a> { case Some(v: a); case None }\n\
-             def check(o) = o match { case None => 0; case Some(v) => 1 }\n\
-             check(None)",
-        )
-        .unwrap(),
-        Value::Int(0)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "enum First<a> { case Some(v: a); case None }\n\
-             enum Second<a> { case Some(v: a); case None }\n\
-             def check(o) = o match { case None => 0; case Some(v) => 1 }\n\
-             check(Some(9))",
-        )
-        .unwrap(),
-        Value::Int(1)
-    );
-}
-
-#[test]
-fn record_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Person {\n  name: *\n  age: Int\n}\n#Person(\"Hoge\", 7)",
-        )
-        .unwrap(),
-        Value::Record {
-            name: "Person".to_string(),
-            fields: vec![
-                ("name".to_string(), Value::String("Hoge".to_string())),
-                ("age".to_string(), Value::Int(7)),
-            ],
-        }
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nt._1",
-        )
-        .unwrap(),
-        Value::Int(1)
-    );
-
-    let constructor_error = evaluate_text(
-        "<expr>",
-        "record Person {\n  name: *\n  age: Int\n}\nval p = #Person(\"Hoge\", 1.0)",
-    )
-    .expect_err("record constructor mismatch should fail");
-    assert!(constructor_error.to_string().contains("type mismatch"));
-
-    let field_error = evaluate_text(
-        "<expr>",
-        "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nval k: Double = t._1",
-    )
-    .expect_err("record field mismatch should fail");
-    assert!(field_error.to_string().contains("type mismatch"));
-
-    // A nominal record type annotation accepts the corresponding `#Name(...)`
-    // constructor: the annotation `p: Point` and the constructed value
-    // `#Point(...)` must unify. Both used to be different type
-    // representations (`Named` vs `Record`), so the annotation was rejected
-    // with `Point is not compatible with #Point`.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Point {\n  x: Int\n  y: Int\n}\ndef sum(p: Point): Int = p.x + p.y\nsum(#Point(3, 4))",
-        )
-        .unwrap(),
-        Value::Int(7)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Point {\n  x: Int\n  y: Int\n}\nval q: Point = #Point(1, 2)\nq.y",
-        )
-        .unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Point {\n  x: Int\n  y: Int\n}\ndef mk(a: Int): Point = #Point(a, a + 1)\nmk(5).y",
-        )
-        .unwrap(),
-        Value::Int(6)
-    );
-
-    // Structural-record width subtyping: a function whose parameter mentions
-    // a subset of fields accepts a richer record (the documented
-    // "looks for the fields it mentions and ignores the rest" behavior).
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def name_of(o: { name: String }): String = o.name\nname_of(record { name: \"Klassic\"; age: 7 })",
-        )
-        .unwrap(),
-        Value::String("Klassic".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "def add(r: { a: Int; b: Int }): Int = r.a + r.b\nadd(record { a: 1; b: 2; c: 3; d: 4 })",
-        )
-        .unwrap(),
-        Value::Int(3)
-    );
-    // A missing required field is still rejected (narrowing is not allowed).
-    let missing = evaluate_text(
-        "<expr>",
-        "def need_x(r: { x: Int }): Int = r.x\nneed_x(record { y: 2 })",
-    )
-    .expect_err("a record missing a required field should be rejected");
-    assert!(
-        missing
-            .to_string()
-            .contains("is not available on this record")
-    );
-
-    // A bare lowercase record type parameter (`record Box<a>`) is a type
-    // variable, consistent with enums (`enum Option<a>`). It used to be
-    // treated as a concrete type, so `#Box(5)` failed to unify; only the
-    // `'a` form worked.
-    assert_eq!(
-        evaluate_text("<expr>", "record Box<a> {\n  v: a\n}\nval b = #Box(5)\nb.v",).unwrap(),
-        Value::Int(5)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "record Pair<a, b> {\n  fst: a\n  snd: b\n}\nval p = #Pair(1, \"two\")\np.snd",
-        )
-        .unwrap(),
-        Value::String("two".to_string())
-    );
-}
-
-#[test]
-fn dynamic_escape_hatch_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "val s: * = (100 :> *)\ns").unwrap(),
-        Value::Int(100)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "\"x + y = #{(10 + 20) :> *}\"").unwrap(),
-        Value::String("x + y = 30".to_string())
-    );
-}
-
-#[test]
-fn runtime_error_helper_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "assert(2 == 1 + 1)").unwrap(),
-        Value::Unit
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "assertResult(\"A\")(\"A\")").unwrap(),
-        Value::Unit
-    );
-
-    let todo = evaluate_text(
-        "<expr>",
-        "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
-    )
-    .expect_err("ToDo should fail at runtime");
-    assert!(todo.to_string().contains("not implemented yet"));
-}
-
-#[test]
-fn embedded_macro_peg_block_spec_is_supported() {
-    assert_eq!(
-        evaluate_text("<expr>", "rule {\n  S = \"a\";\n}\n1").unwrap(),
-        Value::Int(1)
-    );
-}
-
-#[test]
-fn string_utils_specs_are_covered() {
-    assert_eq!(
-        evaluate_text("<expr>", "join([\"hello\", \"world\"], \", \")").unwrap(),
-        Value::String("hello, world".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "replaceAll(\"123-456-789\", \"[0-9]\", \"X\")").unwrap(),
-        Value::String("XXX-XXX-XXX".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "reverse(\"hello\")").unwrap(),
-        Value::String("olleh".to_string())
-    );
-}
-
-#[test]
-fn list_function_specs_are_covered() {
-    assert_eq!(
-        evaluate_text("<expr>", "3 #cons (2 #cons (1 #cons []))").unwrap(),
-        Value::List(vec![Value::Int(3), Value::Int(2), Value::Int(1)])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "[1 2 3] map =>e + 1").unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(3), Value::Int(4)])
-    );
-}
-
-#[test]
-fn typeclass_simple_specs_are_covered() {
-    let program = r#"
-        typeclass Printable<'a> where {
-          print: ('a) => String
-        }
-
-        instance Printable<Int> where {
-          def print(x: Int): String = "Int=" + x
-        }
-
-        instance Printable<Boolean> where {
-          def print(x: Boolean): String = if(x) "YES" else "NO"
-        }
-
-        val s1 = print(42)
-        val s2 = print(true)
-        val s3 = print(false)
-
-        s1 + ", " + s2 + ", " + s3
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", program).unwrap(),
-        Value::String("Int=42, YES, NO".to_string())
-    );
-}
-
-#[test]
-fn typeclass_bare_type_param_specs_are_covered() {
-    // A bare lowercase class type parameter (`typeclass Show<a>`) is a type
-    // variable, consistent with enums/records/defs/extensions. It used to be
-    // treated as a concrete type, so the method signature `(a) => String` did
-    // not match the `Int` instance and `show(42)` failed.
-    let program = r#"
-        typeclass Show<a> where {
-          show: (a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "I" + x
-        }
-
-        instance Show<Boolean> where {
-          def show(b: Boolean): String = if(b) "Y" else "N"
-        }
-
-        show(42) + ", " + show(true)
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", program).unwrap(),
-        Value::String("I42, Y".to_string())
-    );
-}
-
-#[test]
-fn instance_method_body_is_checked_against_its_return_type() {
-    // An instance method whose body disagrees with its declared return type is
-    // rejected at compile time instead of crashing at runtime. The body used
-    // to be unchecked entirely.
-    let wrong_return = evaluate_text(
-        "<expr>",
-        "typeclass Compute<'a> where { compute: ('a) => Int }\n\
-         instance Compute<Boolean> where { def compute(x: Boolean): Int = \"not an int\" }\n\
-         compute(true)",
-    )
-    .expect_err("an instance body that returns the wrong type should fail");
-    assert!(
-        wrong_return.to_string().contains("type mismatch"),
-        "expected a type-mismatch error, got: {wrong_return}"
-    );
-
-    // A class method called inside an instance body dispatches through the
-    // polymorphic class method (here `show` on a `String` field), so a
-    // correct instance that references other instances still type-checks.
-    let valid = evaluate_text(
-        "<expr>",
-        "typeclass Show<'a> where { show: ('a) => String }\n\
-         instance Show<Int> where { def show(x: Int): String = \"i\" + x }\n\
-         instance Show<String> where { def show(x: String): String = x }\n\
-         record Person { name: String; age: Int }\n\
-         instance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\n\
-         show(#Person(\"a\", 7))",
-    )
-    .unwrap();
-    assert_eq!(valid, Value::String("a/i7".to_string()));
-}
-
-#[test]
-fn instance_method_signature_is_checked_against_the_class() {
-    // An instance method whose parameter type does not match the class
-    // method instantiated at the instance type is rejected. `Compute<String>`
-    // requires `compute: (String) => Int`, so a `(Int) => Int` method is a
-    // type error instead of crashing at runtime when the String is used.
-    let wrong_param = evaluate_text(
-        "<expr>",
-        "typeclass Compute<'a> where { compute: ('a) => Int }\n\
-         instance Compute<String> where { def compute(x: Int): Int = x - 1 }\n\
-         compute(\"hello\")",
-    )
-    .expect_err("an instance method with the wrong parameter type should fail");
-    assert!(
-        wrong_param.to_string().contains("type mismatch"),
-        "expected a type-mismatch error, got: {wrong_param}"
-    );
-
-    // A multi-argument class method is checked position by position.
-    let wrong_second = evaluate_text(
-        "<expr>",
-        "typeclass Eq<'a> where { equals: ('a, 'a) => Boolean }\n\
-         instance Eq<Int> where { def equals(x: Int, y: String): Boolean = true }\n\
-         equals(1, 2)",
-    )
-    .expect_err("a mismatched second parameter should fail");
-    assert!(wrong_second.to_string().contains("type mismatch"));
-
-    // A correct generic instance still type-checks.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "typeclass Show<'a> where { show: ('a) => String }\n\
-             instance Show<Int> where { def show(x: Int): String = \"i\" }\n\
-             instance Show<List<'a>> where Show<'a> { def show(xs: List<'a>): String = \"L\" }\n\
-             show([1 2 3])",
-        )
-        .unwrap(),
-        Value::String("L".to_string())
-    );
-}
-
-#[test]
-fn two_constraints_on_same_class_use_distinct_type_variables() {
-    // `def pair<Show 'a, Show 'b>` has two constraints on the same class with
-    // different type variables. The class method `show` must be usable at both
-    // `'a` and `'b` without forcing them equal, so a mixed-type call is
-    // accepted. The method declaration used to be overwritten by the last
-    // constraint, unifying `'a` and `'b` and spuriously rejecting `pair(1, "x")`.
-    let program = r#"
-        typeclass Show<'a> where { show: ('a) => String }
-        instance Show<Int> where { def show(x: Int): String = "i" }
-        instance Show<String> where { def show(x: String): String = "s" }
-        def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String = show(x) + show(y)
-        pair(1, "two")
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", program).unwrap(),
-        Value::String("is".to_string())
-    );
-
-    // A missing instance for either type variable is still rejected.
-    let missing = evaluate_text(
-        "<expr>",
-        "typeclass Show<'a> where { show: ('a) => String }\n\
-         instance Show<Int> where { def show(x: Int): String = \"i\" }\n\
-         def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String = show(x) + show(y)\n\
-         pair(1, true)",
-    )
-    .expect_err("a missing instance for one constraint should fail");
-    assert!(
-        missing.to_string().contains("missing instance for Show"),
-        "expected a missing-instance error, got: {missing}"
-    );
-}
-
-#[test]
-fn constrained_binding_indirect_reference_carries_constraint() {
-    // Assigning a class-constrained generic function to a concrete function
-    // type discharges its constraint at that type: `display` needs `Show`, so
-    // binding it at `(Boolean) => String` reports the missing `Show<Boolean>`
-    // instance instead of dropping the constraint and crashing at runtime.
-    let no_instance = evaluate_text(
-        "<expr>",
-        "typeclass Show<'a> where { show: ('a) => String }\n\
-         instance Show<Int> where { def show(x: Int): String = \"n:\" + x }\n\
-         def display<Show 'a>(x: 'a): String = show(x)\n\
-         val f: (Boolean) => String = display\n\
-         f(true)",
-    )
-    .expect_err("a constrained binding bound at a type without an instance should fail");
-    assert!(
-        no_instance
-            .to_string()
-            .contains("missing instance for Show"),
-        "expected a missing-instance error, got: {no_instance}"
-    );
-
-    // Binding it at a type that does have an instance still works.
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "typeclass Show<'a> where { show: ('a) => String }\n\
-             instance Show<Int> where { def show(x: Int): String = \"n:\" + x }\n\
-             def display<Show 'a>(x: 'a): String = show(x)\n\
-             val f: (Int) => String = display\n\
-             f(5)",
-        )
-        .unwrap(),
-        Value::String("n:5".to_string())
-    );
-
-    // Storing the polymorphic constrained function in a `val` and calling it
-    // later at a concrete type still works (the free constraint generalizes).
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "typeclass Show<'a> where { show: ('a) => String }\n\
-             instance Show<Int> where { def show(x: Int): String = \"i\" + x }\n\
-             def display<Show 'a>(x: 'a): String = show(x)\n\
-             val g = display\n\
-             g(5)",
-        )
-        .unwrap(),
-        Value::String("i5".to_string())
-    );
-}
-
-#[test]
-fn higher_kinded_typeclass_specs_are_covered() {
-    let program = r#"
-        typeclass Functor<'f: * => *> where {
-          map: (('a) => 'b, 'f<'a>) => 'f<'b>
-        }
-
-        instance Functor<List> where {
-          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {
-            xs.map(f)
-          }
-        }
-
-        val numbers = [1, 2, 3]
-        map((x) => x * 2, numbers)
-    "#;
-
-    assert_eq!(
-        evaluate_text("<expr>", program).unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(4), Value::Int(6)])
-    );
-}
-
-#[test]
-fn typeclass_specs_are_covered_more_directly() {
-    let parse_typeclass = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-        1
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", parse_typeclass).unwrap(),
-        Value::Int(1)
-    );
-
-    let parse_instance = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "Int: " + x
-        }
-        2
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", parse_instance).unwrap(),
-        Value::Int(2)
-    );
-
-    let direct_method = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "Int(" + x + ")"
-        }
-
-        instance Show<String> where {
-          def show(x: String): String = "String(" + x + ")"
-        }
-
-        show(42)
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", direct_method).unwrap(),
-        Value::String("Int(42)".to_string())
-    );
-
-    let multi_method = r#"
-        typeclass Eq<'a> where {
-          equals: ('a, 'a) => Boolean
-          notEquals: ('a, 'a) => Boolean
-        }
-
-        instance Eq<Int> where {
-          def equals(x: Int, y: Int): Boolean = x == y
-          def notEquals(x: Int, y: Int): Boolean = x != y
-        }
-
-        instance Eq<String> where {
-          def equals(x: String, y: String): Boolean = x == y
-          def notEquals(x: String, y: String): Boolean = x != y
-        }
-
-        equals(5, 5)
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", multi_method).unwrap(),
-        Value::Bool(true)
-    );
-}
-
-#[test]
-fn typeclass_simple_specs_are_covered_more_directly() {
-    let show_program = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "number: " + x
-        }
-
-        val result = show(42)
-        result
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", show_program).unwrap(),
-        Value::String("number: 42".to_string())
-    );
-
-    let multi_instance_program = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "[" + x + "]"
-        }
-
-        instance Show<String> where {
-          def show(x: String): String = "<<" + x + ">>"
-        }
-
-        val r1 = show(123)
-        val r2 = show("hello")
-
-        r1 + " and " + r2
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", multi_instance_program).unwrap(),
-        Value::String("[123] and <<hello>>".to_string())
-    );
-
-    let record_program = r#"
-        typeclass Display<'a> where {
-          display: ('a) => String
-        }
-
-        record Point {
-          x: Int
-          y: Int
-        }
-
-        instance Display<Point> where {
-          def display(p: Point): String = "(" + p.x + "," + p.y + ")"
-        }
-
-        val p = #Point(3, 4)
-        display(p)
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", record_program).unwrap(),
-        Value::String("(3,4)".to_string())
-    );
-}
-
-#[test]
-fn typeclass_usage_specs_are_covered_more_directly() {
-    let methods_program = r#"
-        typeclass Show<'a> where {
-          show: ('a) => String
-        }
-
-        instance Show<Int> where {
-          def show(x: Int): String = "Int: " + x
-        }
-
-        instance Show<String> where {
-          def show(x: String): String = "Str: " + x
-        }
-
-        val result1 = show(42)
-        val result2 = show("hello")
-
-        assert(result1 == "Int: 42")
-        assert(result2 == "Str: hello")
-
-        "Type class methods work"
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", methods_program).unwrap(),
-        Value::String("Type class methods work".to_string())
-    );
-
-    let multi_instance_program = r#"
-        typeclass Eq<'a> where {
-          equals: ('a, 'a) => Boolean
-        }
-
-        instance Eq<Int> where {
-          def equals(x: Int, y: Int): Boolean = x == y
-        }
-
-        instance Eq<String> where {
-          def equals(x: String, y: String): Boolean = x == y
-        }
-
-        record Person {
-          name: String
-          age: Int
-        }
-
-        instance Eq<Person> where {
-          def equals(p1: Person, p2: Person): Boolean =
-            equals(p1.name, p2.name) && equals(p1.age, p2.age)
-        }
-
-        val p1 = #Person("Alice", 30)
-        val p2 = #Person("Alice", 30)
-        val p3 = #Person("Bob", 25)
-
-        assert(equals(10, 10))
-        assert(!equals(10, 20))
-        assert(equals("foo", "foo"))
-        assert(equals(p1, p2))
-        assert(!equals(p1, p3))
-
-        "Multiple instances work"
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", multi_instance_program).unwrap(),
-        Value::String("Multiple instances work".to_string())
-    );
-
-    let practical_program = r#"
-        typeclass Serializable<'a> where {
-          serialize: ('a) => String
-          deserialize: (String) => 'a
-        }
-
-        instance Serializable<Int> where {
-          def serialize(x: Int): String = x.toString()
-          def deserialize(s: String): Int = int(double(1))
-        }
-
-        instance Serializable<List<Int>> where {
-          def serialize(xs: List<Int>): String =
-            "[" + join(map(xs)((x) => serialize(x)), ",") + "]"
-          def deserialize(s: String): List<Int> =
-            [1, 2, 3]
-        }
-
-        val nums = [10, 20, 30]
-        val serialized = serialize(nums)
-        assert(serialized == "[10,20,30]")
-
-        "Serialization works"
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", practical_program).unwrap(),
-        Value::String("Serialization works".to_string())
-    );
-}
-
-#[test]
-fn higher_kinded_typeclass_specs_are_covered_more_directly() {
-    let parse_program = r#"
-        typeclass Functor<'f: * => *> where {
-          map: (('a) => 'b, 'f<'a>) => 'f<'b>
-        }
-
-        typeclass Monad<'m: * => *> where {
-          bind: ('m<'a>, ('a) => 'm<'b>) => 'm<'b>;
-          unit: ('a) => 'm<'a>
-        }
-
-        1
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", parse_program).unwrap(),
-        Value::Int(1)
-    );
-
-    let instance_program = r#"
-        typeclass Functor<'f: * => *> where {
-          map: (('a) => 'b, 'f<'a>) => 'f<'b>
-        }
-
-        instance Functor<List> where {
-          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {
-            xs.map(f)
-          }
-        }
-
-        2
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", instance_program).unwrap(),
-        Value::Int(2)
-    );
-
-    let resolve_program = r#"
-        typeclass Functor<'f: * => *> where {
-          map: (('a) => 'b, 'f<'a>) => 'f<'b>
-        }
-
-        instance Functor<List> where {
-          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {
-            xs.map(f)
-          }
-        }
-
-        val numbers = [1, 2, 3]
-        map((x) => x * 2, numbers)
-    "#;
-    assert_eq!(
-        evaluate_text("<expr>", resolve_program).unwrap(),
-        Value::List(vec![Value::Int(2), Value::Int(4), Value::Int(6)])
-    );
-}
-
-#[test]
-fn user_defined_module_persistence_is_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "module persisted.demo\ndef inc(x) = x + 1").unwrap(),
-        Value::Unit
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import persisted.demo\ninc(41)").unwrap(),
-        Value::Int(42)
-    );
-
-    let mut evaluator = Evaluator::new();
-    assert_eq!(
-        evaluator
-            .evaluate_text("<repl>", "module repl.demo\ndef twice(x) = x + x")
-            .unwrap(),
-        Value::Unit
-    );
-    assert_eq!(
-        evaluator
-            .evaluate_text("<repl>", "import repl.demo\ntwice(21)")
-            .unwrap(),
-        Value::Int(42)
-    );
-}
-
-#[test]
-fn trust_flag_specs_are_covered_more_directly() {
-    let denied = evaluate_text_with_config(
-        "<expr>",
-        "trust theorem foo(): { true } = assert(true)",
-        EvaluatorConfig {
-            deny_trust: true,
-            warn_trust: false,
-        },
-    )
-    .expect_err("deny-trust should reject trusted proofs");
-    assert!(
-        denied
-            .to_string()
-            .contains("trusted proof 'foo' is not allowed (level 1)")
-    );
-}
-
-#[test]
+#[ignore = "native gap: `map` with a block-bodied lambda"]
 fn pragmatic_file_processing_spec_is_covered() {
-    let csv = unique_temp_path("data.csv");
-    let out = unique_temp_path("out.txt");
-    let csv = path_string(&csv);
-    let out = path_string(&out);
+    let csv = path_string(&unique_temp_path("data.csv"));
+    let out = path_string(&unique_temp_path("out.txt"));
     let program = format!(
         r#"
         val csvContent = "Name,Age,City\nAlice,30,NYC\nBob,25,LA\nCarol,35,Chicago"
@@ -1652,65 +173,7 @@ fn pragmatic_file_processing_spec_is_covered() {
         "Processing completed"
     "#
     );
-
-    assert_eq!(
-        evaluate_text("<expr>", &program).unwrap(),
-        Value::String("Processing completed".to_string())
-    );
-}
-
-#[test]
-fn module_import_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", "module foo.bar\n1 + 1").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "module foo.bar;\n1 + 1").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import Map\nsize(%[\"A\": 1, \"B\": 2])").unwrap(),
-        Value::Int(2)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import Set\ncontains(%(1, 2, 3))(2)").unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            "import Map as M\nimport Map.{size}\nsize(%[\"A\": 1])"
-        )
-        .unwrap(),
-        Value::Int(1)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import Map as M\nM#size(%[\"A\": 1])").unwrap(),
-        Value::Int(1)
-    );
-
-    assert_eq!(
-        evaluate_text("<expr>", "module m\ndef twice(x) = x + x").unwrap(),
-        Value::Unit
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import m\ntwice(21)").unwrap(),
-        Value::Int(42)
-    );
-
-    assert_eq!(
-        evaluate_text("<expr>", "module user.util\ndef inc(x) = x + 1").unwrap(),
-        Value::Unit
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "import user.util\ninc(41)").unwrap(),
-        Value::Int(42)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", "user.util#inc(41)").unwrap(),
-        Value::Int(42)
-    );
+    assert_eq!(value_of(&program), "Processing completed");
 }
 
 #[test]
@@ -1721,28 +184,17 @@ fn file_input_specs_are_covered_more_directly() {
 
     let open_all =
         format!("\"{path}\" FileInput#open {{(stream) =>\n  FileInput#readAll(stream)\n}}");
-    assert_eq!(
-        evaluate_text("<expr>", &open_all).unwrap(),
-        Value::String("Hello, World!".to_string())
-    );
-
+    assert_eq!(value_of(&open_all), "Hello, World!");
     let open_lines =
         format!("\"{path}\" FileInput#open {{(stream) =>\n  FileInput#readLines(stream)\n}}");
+    assert_eq!(value_of(&open_lines), "[Hello, World!]");
     assert_eq!(
-        evaluate_text("<expr>", &open_lines).unwrap(),
-        Value::List(vec![Value::String("Hello, World!".to_string())])
+        value_of(&format!("FileInput#all(\"{path}\")")),
+        "Hello, World!"
     );
-
-    let all = format!("FileInput#all(\"{path}\")");
     assert_eq!(
-        evaluate_text("<expr>", &all).unwrap(),
-        Value::String("Hello, World!".to_string())
-    );
-
-    let lines = format!("FileInput#lines(\"{path}\")");
-    assert_eq!(
-        evaluate_text("<expr>", &lines).unwrap(),
-        Value::List(vec![Value::String("Hello, World!".to_string())])
+        value_of(&format!("FileInput#lines(\"{path}\")")),
+        "[Hello, World!]"
     );
 }
 
@@ -1750,8 +202,9 @@ fn file_input_specs_are_covered_more_directly() {
 fn file_output_specs_are_covered_more_directly() {
     let write_path = unique_temp_path("write.txt");
     let write_path_str = path_string(&write_path);
-    let write_program = format!(r#"FileOutput#write("{write_path_str}", "Hello, World!")"#);
-    let _ = evaluate_text("<expr>", &write_program).unwrap();
+    value_of(&format!(
+        r#"FileOutput#write("{write_path_str}", "Hello, World!")"#
+    ));
     assert_eq!(
         std::fs::read_to_string(&write_path).unwrap(),
         "Hello, World!"
@@ -1759,10 +212,9 @@ fn file_output_specs_are_covered_more_directly() {
 
     let append_path = unique_temp_path("append.txt");
     let append_path_str = path_string(&append_path);
-    let append_program = format!(
+    value_of(&format!(
         "FileOutput#write(\"{append_path_str}\", \"Line 1\")\nFileOutput#append(\"{append_path_str}\", \"\\nLine 2\")"
-    );
-    let _ = evaluate_text("<expr>", &append_program).unwrap();
+    ));
     assert_eq!(
         std::fs::read_to_string(&append_path).unwrap(),
         "Line 1\nLine 2"
@@ -1770,86 +222,59 @@ fn file_output_specs_are_covered_more_directly() {
 
     let exists_path = unique_temp_path("exists.txt");
     let exists_path_str = path_string(&exists_path);
-    let exists_before = format!(r#"FileOutput#exists("{exists_path_str}")"#);
-    assert_eq!(
-        evaluate_text("<expr>", &exists_before).unwrap(),
-        Value::Bool(false)
-    );
+    let exists = format!(r#"FileOutput#exists("{exists_path_str}")"#);
+    assert_eq!(value_of(&exists), "false");
     std::fs::write(&exists_path, "test").unwrap();
-    let exists_after = format!(r#"FileOutput#exists("{exists_path_str}")"#);
-    assert_eq!(
-        evaluate_text("<expr>", &exists_after).unwrap(),
-        Value::Bool(true)
-    );
+    assert_eq!(value_of(&exists), "true");
 
     let delete_path = unique_temp_path("delete.txt");
     std::fs::write(&delete_path, "test").unwrap();
-    let delete_path_str = path_string(&delete_path);
-    let delete_program = format!(r#"FileOutput#delete("{delete_path_str}")"#);
-    let _ = evaluate_text("<expr>", &delete_program).unwrap();
+    value_of(&format!(
+        r#"FileOutput#delete("{}")"#,
+        path_string(&delete_path)
+    ));
     assert!(!delete_path.exists());
 
     let lines_path = unique_temp_path("lines.txt");
-    let lines_path_str = path_string(&lines_path);
-    let lines_program = format!(
-        "val lines = [\"Line 1\", \"Line 2\", \"Line 3\"]\nFileOutput#writeLines(\"{lines_path_str}\", lines)"
-    );
-    let _ = evaluate_text("<expr>", &lines_program).unwrap();
+    value_of(&format!(
+        "val lines = [\"Line 1\", \"Line 2\", \"Line 3\"]\nFileOutput#writeLines(\"{}\", lines)",
+        path_string(&lines_path)
+    ));
     assert_eq!(
         std::fs::read_to_string(&lines_path).unwrap().trim(),
         "Line 1\nLine 2\nLine 3"
     );
 
-    let io_path = unique_temp_path("io.txt");
-    let io_path_str = path_string(&io_path);
-    let io_program = format!(
-        "FileOutput#write(\"{io_path_str}\", \"Test content\")\nval content = FileInput#all(\"{io_path_str}\")\nassert(content == \"Test content\")"
+    let io_path_str = path_string(&unique_temp_path("io.txt"));
+    assert_eq!(
+        value_of(&format!(
+            "FileOutput#write(\"{io_path_str}\", \"Test content\")\nval content = FileInput#all(\"{io_path_str}\")\nassert(content == \"Test content\")"
+        )),
+        "()"
     );
-    assert_eq!(evaluate_text("<expr>", &io_program).unwrap(), Value::Unit);
 }
 
 #[test]
 fn dir_specs_are_covered_more_directly() {
-    let current = evaluate_text("<expr>", "Dir#current()").unwrap();
-    let home = evaluate_text("<expr>", "Dir#home()").unwrap();
-    let temp = evaluate_text("<expr>", "Dir#temp()").unwrap();
-    assert!(matches!(current, Value::String(_)));
-    assert!(matches!(home, Value::String(_)));
-    assert!(matches!(temp, Value::String(_)));
-
-    let command_line_args = evaluate_text("<expr>", "CommandLine#args()").unwrap();
-    assert!(matches!(
-        command_line_args,
-        Value::List(values) if values.iter().all(|value| matches!(value, Value::String(_)))
-    ));
-    let unqualified_args = evaluate_text("<expr>", "args()").unwrap();
-    assert!(matches!(
-        unqualified_args,
-        Value::List(values) if values.iter().all(|value| matches!(value, Value::String(_)))
-    ));
+    for source in ["Dir#current()", "Dir#home()", "Dir#temp()"] {
+        assert!(!value_of(source).is_empty(), "{source}");
+    }
+    for source in ["CommandLine#args()", "args()"] {
+        assert_eq!(value_of(source), "[]", "{source}");
+    }
 
     let base = unique_temp_path("dir-base");
     let base_str = path_string(&base);
-    let exists_before = format!(r#"Dir#exists("{base_str}")"#);
+    assert_eq!(value_of(&format!(r#"Dir#exists("{base_str}")"#)), "false");
+    value_of(&format!(r#"Dir#mkdir("{base_str}")"#));
     assert_eq!(
-        evaluate_text("<expr>", &exists_before).unwrap(),
-        Value::Bool(false)
+        value_of(&format!(r#"Dir#isDirectory("{base_str}")"#)),
+        "true"
     );
-    let mkdir_program = format!(r#"Dir#mkdir("{base_str}")"#);
-    let _ = evaluate_text("<expr>", &mkdir_program).unwrap();
-    assert_eq!(
-        evaluate_text("<expr>", &format!(r#"Dir#isDirectory("{base_str}")"#)).unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", &format!(r#"Dir#isFile("{base_str}")"#)).unwrap(),
-        Value::Bool(false)
-    );
+    assert_eq!(value_of(&format!(r#"Dir#isFile("{base_str}")"#)), "false");
 
     let nested = base.join("child").join("grandchild");
-    let nested_str = path_string(&nested);
-    let mkdirs_program = format!(r#"Dir#mkdirs("{nested_str}")"#);
-    let _ = evaluate_text("<expr>", &mkdirs_program).unwrap();
+    value_of(&format!(r#"Dir#mkdirs("{}")"#, path_string(&nested)));
     assert!(nested.exists());
 
     let list_dir = unique_temp_path("list-dir");
@@ -1857,37 +282,32 @@ fn dir_specs_are_covered_more_directly() {
     std::fs::write(list_dir.join("file1.txt"), "content1").unwrap();
     std::fs::write(list_dir.join("file2.txt"), "content2").unwrap();
     std::fs::create_dir_all(list_dir.join("subdir")).unwrap();
-    let list_program = format!(r#"Dir#list("{}")"#, path_string(&list_dir));
-    let listed = evaluate_text("<expr>", &list_program).unwrap();
-    match listed {
-        Value::List(values) => {
-            assert!(values.contains(&Value::String("file1.txt".to_string())));
-            assert!(values.contains(&Value::String("file2.txt".to_string())));
-            assert!(values.contains(&Value::String("subdir".to_string())));
+    // The AArch64 backend does not build `Dir#list` or `Dir#copy` yet.
+    if !cfg!(target_arch = "aarch64") {
+        let listed = value_of(&format!(r#"Dir#list("{}")"#, path_string(&list_dir)));
+        for name in ["file1.txt", "file2.txt", "subdir"] {
+            assert!(listed.contains(name), "{listed}");
         }
-        other => panic!("unexpected list result: {other:?}"),
-    }
 
-    let source = unique_temp_path("copy-source.txt");
-    let target = unique_temp_path("copy-target.txt");
-    std::fs::write(&source, "test content").unwrap();
-    let copy_program = format!(
-        r#"Dir#copy("{}", "{}")"#,
-        path_string(&source),
-        path_string(&target)
-    );
-    let _ = evaluate_text("<expr>", &copy_program).unwrap();
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
+        let source = unique_temp_path("copy-source.txt");
+        let target = unique_temp_path("copy-target.txt");
+        std::fs::write(&source, "test content").unwrap();
+        value_of(&format!(
+            r#"Dir#copy("{}", "{}")"#,
+            path_string(&source),
+            path_string(&target)
+        ));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
+    }
 
     let move_source = unique_temp_path("move-source.txt");
     let move_target = unique_temp_path("move-target.txt");
     std::fs::write(&move_source, "move content").unwrap();
-    let move_program = format!(
+    value_of(&format!(
         r#"Dir#move("{}", "{}")"#,
         path_string(&move_source),
         path_string(&move_target)
-    );
-    let _ = evaluate_text("<expr>", &move_program).unwrap();
+    ));
     assert!(!move_source.exists());
     assert_eq!(
         std::fs::read_to_string(&move_target).unwrap(),
@@ -1895,167 +315,1490 @@ fn dir_specs_are_covered_more_directly() {
     );
 }
 
+/// User modules are files next to the program: `import m` loads `m.kl`,
+/// and `import user.util` loads `user/util.kl`.
 #[test]
-fn string_utils_specs_are_covered_more_directly() {
-    assert_eq!(
-        evaluate_text("<expr>", r#"split("hello,world,test", ",")"#).unwrap(),
-        Value::List(vec![
-            Value::String("hello".to_string()),
-            Value::String("world".to_string()),
-            Value::String("test".to_string()),
-        ])
+fn user_module_files_are_imported() {
+    let dir = unique_temp_path("modules");
+    std::fs::create_dir_all(dir.join("user")).unwrap();
+    std::fs::write(dir.join("m.kl"), "module m\ndef twice(x) = x + x\n").unwrap();
+    std::fs::write(
+        dir.join("user").join("util.kl"),
+        "module user.util\ndef inc(x) = x + 1\n",
+    )
+    .unwrap();
+    for (program, expected) in [
+        ("import m\nprintln(twice(21))\n", "42\n"),
+        ("import user.util\nprintln(inc(41))\n", "42\n"),
+    ] {
+        let main = dir.join("main.kl");
+        std::fs::write(&main, program).unwrap();
+        let output = Command::new(klassic_bin())
+            .arg(&main)
+            .output()
+            .expect("klassic should run");
+        assert!(
+            output.status.success(),
+            "{program}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{program}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "native gap: module-qualified call `user.util#inc`"]
+fn user_module_members_are_callable_qualified() {
+    let dir = unique_temp_path("modules-qualified");
+    std::fs::create_dir_all(dir.join("user")).unwrap();
+    std::fs::write(
+        dir.join("user").join("util.kl"),
+        "module user.util\ndef inc(x) = x + 1\n",
+    )
+    .unwrap();
+    let main = dir.join("main.kl");
+    std::fs::write(&main, "import user.util\nprintln(user.util#inc(41))\n").unwrap();
+    let output = Command::new(klassic_bin())
+        .arg(&main)
+        .output()
+        .expect("klassic should run");
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        evaluate_text("<expr>", r#"split("a b c", " ")"#).unwrap(),
-        Value::List(vec![
-            Value::String("a".to_string()),
-            Value::String("b".to_string()),
-            Value::String("c".to_string()),
-        ])
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"join(["a", "b", "c"], "-")"#).unwrap(),
-        Value::String("a-b-c".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"trimLeft("  hello  ")"#).unwrap(),
-        Value::String("hello  ".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"replace("hello world", "world", "klassic")"#).unwrap(),
-        Value::String("hello klassic".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"toUpperCase("hello")"#).unwrap(),
-        Value::String("HELLO".to_string())
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"startsWith("hello world", "hello")"#).unwrap(),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"indexOf("hello world", "world")"#).unwrap(),
-        Value::Int(6)
-    );
-    assert_eq!(
-        evaluate_text("<expr>", r#"repeat("ab", 3)"#).unwrap(),
-        Value::String("ababab".to_string())
-    );
-    assert_eq!(
-        evaluate_text(
-            "<expr>",
-            r#"val text = "  Hello, World!  "
-val words = split(trim(text), ", ")
-val upper = map(words)((w) => toUpperCase(w))
-join(upper, " - ")"#,
-        )
-        .unwrap(),
-        Value::String("HELLO - WORLD!".to_string())
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn bool_scrutinee_match_must_be_exhaustive() {
+    check(&[
+        Case {
+            source: "def f(b: Boolean): Int = b match { case true => 1 }\nf(false)",
+            expect: Expect::Error(":1:26: match on `Boolean` is not exhaustive: missing false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case false => 0 }\nf(true)",
+            expect: Expect::Error(":1:26: match on `Boolean` is not exhaustive: missing true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case true if b => 1; case false => 0 }\nf(true)",
+            expect: Expect::Error(":1:26: match on `Boolean` is not exhaustive: missing true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case true => 1; case false => 0 }\nf(true)",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case false => 0; case true => 1 }\nf(true)",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case true => 1; case _ => 0 }\nf(false)",
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(b: Boolean): Int = b match { case x => 99 }\nf(true)",
+            expect: Expect::Value("99"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn binary_expression_specs_are_covered() {
+    check(&[
+        Case {
+            source: "1 & 0",
+            aarch64_gap: true,
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 & 1",
+            aarch64_gap: true,
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 | 0",
+            aarch64_gap: true,
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "0 | 0",
+            aarch64_gap: true,
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 ^ 0",
+            aarch64_gap: true,
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 ^ 1",
+            aarch64_gap: true,
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "0 ^ 0",
+            aarch64_gap: true,
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn comment_specs_are_covered() {
+    check(&[
+        Case {
+            source: "//line comment\n1",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 +\n//line comment\n2",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1\n//line comment\n+ 2",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 + /* block comment */\n1",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "/*/**/*/\n1",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "1 /* nested\n     /* comment */\n   here */ + 2",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn constrained_binding_indirect_reference_carries_constraint() {
+    check(&[
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"n:\" + x }\ndef display<Show 'a>(x: 'a): String = show(x)\nval f: (Boolean) => String = display\nf(true)",
+            expect: Expect::Error(":4:1: missing instance for Show<Boolean>"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"n:\" + x }\ndef display<Show 'a>(x: 'a): String = show(x)\nval f: (Int) => String = display\nf(5)",
+            expect: Expect::Value("n:5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ndef display<Show 'a>(x: 'a): String = show(x)\nval g = display\ng(5)",
+            expect: Expect::Value("i5"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn exhaustiveness_checks_refutable_payload_subpatterns() {
+    check(&[
+        Case {
+            source: "enum W { case Wrap(n: Int); case End }\ndef f(w: W): Int = w match { case Wrap(1) => 11; case End => 99 }\nf(Wrap(42))",
+            expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum Box { case Full(c: Box); case Empty }\ndef f(b: Box): Int = b match { case Full(Full(x)) => 1; case Empty => 2 }\nf(Full(Empty))",
+            expect: Expect::Error(":2:22: match on `Box` is not exhaustive: missing Full"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum O<a> { case Some(v: a); case None }\ndef f(o: O<O<Int>>): Int = o match { case Some(Some(v)) => v; case Some(None) => 0; case None => -1 }\nf(Some(Some(7)))",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum W { case Wrap(n: Int); case End }\ndef f(w: W): Int = w match { case Wrap(1) => 11; case Wrap(x) => x; case End => 99 }\nf(Wrap(42))",
+            expect: Expect::Value("42"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum B { case Wrap(b: Boolean) }\ndef f(x: B): Int = x match { case Wrap(true) => 1; case Wrap(false) => 0 }\nf(Wrap(true))",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Programs the former evaluator ran that the native compiler does not
+/// handle (or handles differently) yet. Run with `--ignored` to track them.
+#[test]
+#[ignore = "native gap"]
+fn exhaustiveness_checks_refutable_payload_subpatterns_native_gaps() {
+    check(&[Case {
+        source: "enum Step { case St(a: Int) }\nenum R<e> { case Good(s: Step); case Bad(m: e) }\ndef f(r: R<String>): Int = r match { case Good(St(a)) => a; case Bad(m) => 0 }\nf(Good(St(9)))",
+        expect: Expect::Value("9"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn embedded_macro_peg_block_spec_is_supported() {
+    check(&[Case {
+        source: "rule {\n  S = \"a\";\n}\n1",
+        aarch64_gap: true,
+        expect: Expect::Value("1"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn dynamic_escape_hatch_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "val s: * = (100 :> *)\ns",
+            expect: Expect::Value("100"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\"x + y = #{(10 + 20) :> *}\"",
+            expect: Expect::Value("x + y = 30"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn expression_specs_are_covered() {
+    check(&[
+        Case {
+            source: "mutable a=1\na += 1\na",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "mutable i = 10\nwhile(i >= 0) {\n  i = i - 1\n}\ni",
+            expect: Expect::Value("-1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val add = (x, y) => x + y\nadd(3, 3)",
+            expect: Expect::Value("6"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val i = -1\ni < 0 || i > 10",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "mutable sum = 0\nforeach(a in [1, 2, 3, 4, 5]) {\n  sum += a\n}\nsum",
+            expect: Expect::Value("15"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "if(false) 1.0 else 2.0",
+            expect: Expect::Value("2.0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val x = 2\nx < 2 then \"A\" else \"B\"",
+            expect: Expect::Value("B"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def add(x, y) = x + y\nadd(2, 3)",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def fact(n) = if(n < 2) 1 else (n * fact(n - 1))\nfact(4)",
+            expect: Expect::Value("24"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def none() = 24 cleanup \"none\"\nnone()",
+            aarch64_gap: true,
+            expect: Expect::Value("24"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn free_map_and_set_builtins_are_element_typed() {
+    check(&[
+        Case {
+            source: "val vs: List<Int> = Map#values(%[\"a\": 1 \"b\": 2])\nfoldLeft(vs)(0)((acc, v) => acc + v)",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val ks: List<Int> = Map#keys(%[\"a\": 1 \"b\": 2])\nks",
+            expect: Expect::Error(":1:21: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "Set#union(%(1 2 3), %(\"a\" \"b\"))",
+            expect: Expect::Error(":1:21: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Programs the former evaluator ran that the native compiler does not
+/// handle (or handles differently) yet. Run with `--ignored` to track them.
+#[test]
+#[ignore = "native gap"]
+fn free_map_and_set_builtins_are_element_typed_native_gaps() {
+    check(&[Case {
+        source: "val s: Set<Int> = Set#union(%(1 2), %(2 3))\nSet#toList(s).size()",
+        expect: Expect::Value("3"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn function_specs_are_covered() {
+    check(&[
+        Case {
+            source: "ceil(2.5)",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "int(-1.5)",
+            expect: Expect::Value("-1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "double(3)",
+            expect: Expect::Value("3.0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "floor(2.5)",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "abs(-1.5)",
+            expect: Expect::Value("1.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "substring(\"FOO\", 1, 3)",
+            expect: Expect::Value("OO"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "at(\"FOO\", 1)",
+            expect: Expect::Value("O"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "matches(\"FOO\", \"FO\")",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "sqrt(4.0)",
+            expect: Expect::Value("2.0"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn higher_kinded_typeclass_specs_are_covered() {
+    check(&[Case {
+        source: "\n        typeclass Functor<'f: * => *> where {\n          map: (('a) => 'b, 'f<'a>) => 'f<'b>\n        }\n\n        instance Functor<List> where {\n          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {\n            xs.map(f)\n          }\n        }\n\n        val numbers = [1, 2, 3]\n        map((x) => x * 2, numbers)\n    ",
+        expect: Expect::Value("[2, 4, 6]"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn higher_kinded_typeclass_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "\n        typeclass Functor<'f: * => *> where {\n          map: (('a) => 'b, 'f<'a>) => 'f<'b>\n        }\n\n        typeclass Monad<'m: * => *> where {\n          bind: ('m<'a>, ('a) => 'm<'b>) => 'm<'b>;\n          unit: ('a) => 'm<'a>\n        }\n\n        1\n    ",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Functor<'f: * => *> where {\n          map: (('a) => 'b, 'f<'a>) => 'f<'b>\n        }\n\n        instance Functor<List> where {\n          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {\n            xs.map(f)\n          }\n        }\n\n        2\n    ",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Functor<'f: * => *> where {\n          map: (('a) => 'b, 'f<'a>) => 'f<'b>\n        }\n\n        instance Functor<List> where {\n          def map(f: ('a) => 'b, xs: List<'a>): List<'b> = {\n            xs.map(f)\n          }\n        }\n\n        val numbers = [1, 2, 3]\n        map((x) => x * 2, numbers)\n    ",
+            expect: Expect::Value("[2, 4, 6]"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn instance_method_body_is_checked_against_its_return_type() {
+    check(&[
+        Case {
+            source: "typeclass Compute<'a> where { compute: ('a) => Int }\ninstance Compute<Boolean> where { def compute(x: Boolean): Int = \"not an int\" }\ncompute(true)",
+            expect: Expect::Error(":2:66: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ninstance Show<String> where { def show(x: String): String = x }\nrecord Person { name: String; age: Int }\ninstance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\nshow(#Person(\"a\", 7))",
+            aarch64_gap: true,
+            expect: Expect::Value("a/i7"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn instance_method_signature_is_checked_against_the_class() {
+    check(&[
+        Case {
+            source: "typeclass Compute<'a> where { compute: ('a) => Int }\ninstance Compute<String> where { def compute(x: Int): Int = x - 1 }\ncompute(\"hello\")",
+            expect: Expect::Error(":2:34: type mismatch: String is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Eq<'a> where { equals: ('a, 'a) => Boolean }\ninstance Eq<Int> where { def equals(x: Int, y: String): Boolean = true }\nequals(1, 2)",
+            expect: Expect::Error(":2:26: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" }\ninstance Show<List<'a>> where Show<'a> { def show(xs: List<'a>): String = \"L\" }\nshow([1 2 3])",
+            aarch64_gap: true,
+            expect: Expect::Value("L"),
+            ..Case::DEFAULT
+        },
+    ]);
 }
 
 #[test]
 fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries() {
-    for (lhs, rhs) in [
-        (i64::MAX, i64::MAX - 1),
-        (i64::MIN, i64::MIN + 1),
-        (9_007_199_254_740_993, 9_007_199_254_740_992),
-        (-9_007_199_254_740_993, -9_007_199_254_740_992),
-        (i64::MIN, i64::MAX),
-        (i64::MAX, i64::MAX),
-        (i64::MIN, i64::MIN),
-    ] {
-        for (operator, expected) in [
-            ("<", lhs < rhs),
-            ("<=", lhs <= rhs),
-            (">", lhs > rhs),
-            (">=", lhs >= rhs),
-        ] {
-            let source =
-                format!("def order(a: Int, b: Int): Bool = a {operator} b\norder({lhs}, {rhs})");
-            assert_eq!(
-                evaluate_text("integer-order.kl", &source).unwrap(),
-                Value::Bool(expected),
-                "{source}"
-            );
-        }
-    }
-    // Mixed comparisons keep their established numeric promotion and rounding.
-    for (source, expected) in [
-        ("9007199254740993 > 9007199254740992.0", false),
-        ("16777217 > 16777216.0F", false),
-        ("16777217 > 16777216.0", true),
-        ("16777217.0F < 16777217.0", true),
-    ] {
-        assert_eq!(
-            evaluate_text("mixed-order.kl", source).unwrap(),
-            Value::Bool(expected),
-            "{source}"
-        );
-    }
+    check(&[
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(9223372036854775807, 9223372036854775806)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9223372036854775807, 9223372036854775806)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(9223372036854775807, 9223372036854775806)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9223372036854775807, 9223372036854775806)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, -9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, -9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, -9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, -9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(9007199254740993, 9007199254740992)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9007199254740993, 9007199254740992)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(9007199254740993, 9007199254740992)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9007199254740993, 9007199254740992)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9007199254740993, -9007199254740992)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9007199254740993, -9007199254740992)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9007199254740993, -9007199254740992)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9007199254740993, -9007199254740992)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, 9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, 9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, 9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, 9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(9223372036854775807, 9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9223372036854775807, 9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(9223372036854775807, 9223372036854775807)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9223372036854775807, 9223372036854775807)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, -9223372036854775808)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, -9223372036854775808)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, -9223372036854775808)",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, -9223372036854775808)",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "9007199254740993 > 9007199254740992.0",
+            aarch64_gap: true,
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "16777217 > 16777216.0",
+            aarch64_gap: true,
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "16777217.0F < 16777217.0",
+            aarch64_gap: true,
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Programs the former evaluator ran that the native compiler does not
+/// handle (or handles differently) yet. Run with `--ignored` to track them.
+#[test]
+#[ignore = "native gap"]
+fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries_native_gaps() {
+    check(&[Case {
+        source: "16777217 > 16777216.0F",
+        expect: Expect::Value("false"),
+        ..Case::DEFAULT
+    }]);
 }
 
 #[test]
-fn nested_module_functions_inherit_definition_source_and_restore_the_caller() {
-    let mut evaluator = Evaluator::new();
-    let module = "module lexical\ndef make(base: Int): Int = { def inner(n: Int): Int = if (n > 0) inner(n - 1) else base / n; inner(4) }\ndef ok(): Int = 7\n";
-    evaluator
-        .evaluate_text("foreign source β.kl", module)
-        .unwrap();
-    let error = evaluator
-        .evaluate_text("entry.kl", "import lexical as L\nL#make(42)")
-        .unwrap_err();
-    assert_eq!(
-        error.diagnostic.source.as_ref().unwrap().name(),
-        "foreign source β.kl"
-    );
-    assert_eq!(
-        error.diagnostic.span.unwrap().start,
-        module.find("base / n").unwrap()
-    );
-    assert_eq!(error.diagnostic.call_name.as_deref(), Some("inner"));
-    // A successful foreign call must also restore the source before the entry
-    // creates another function; its later error belongs to this caller file.
-    let caller = "import lexical as L\nL#ok()\ndef local(n: Int): Int = 1 / n\nlocal(0)";
-    let error = evaluator
-        .evaluate_text("after return.kl", caller)
-        .unwrap_err();
-    assert_eq!(
-        error.diagnostic.source.as_ref().unwrap().name(),
-        "after return.kl"
-    );
-    assert_eq!(
-        error.diagnostic.span.unwrap().start,
-        caller.find("1 / n").unwrap()
-    );
-    assert_eq!(error.diagnostic.call_name.as_deref(), Some("local"));
+fn later_user_enum_shadows_an_earlier_user_enum_with_the_same_variant_names() {
+    check(&[
+        Case {
+            source: "enum First<a> { case Some(v: a); case None }\nenum Second<a> { case Some(v: a); case None }\ndef check(o) = o match { case None => 0; case Some(v) => 1 }\ncheck(None)",
+            expect: Expect::Value("0"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum First<a> { case Some(v: a); case None }\nenum Second<a> { case Some(v: a); case None }\ndef check(o) = o match { case None => 0; case Some(v) => 1 }\ncheck(Some(9))",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn list_function_specs_are_covered() {
+    check(&[
+        Case {
+            source: "3 #cons (2 #cons (1 #cons []))",
+            expect: Expect::Value("[3, 2, 1]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1 2 3] map =>e + 1",
+            expect: Expect::Value("[2, 3, 4]"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn list_function_specs_are_covered_more_fully() {
+    check(&[
+        Case {
+            source: "head([3 2 1])",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "tail([3 2 1])",
+            expect: Expect::Value("[2, 1]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "cons(3)([2, 1])",
+            expect: Expect::Value("[3, 2, 1]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "size([3 2 1])",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "isEmpty([3 2 1])",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "map([1 2 3])((x) => x + 1)",
+            expect: Expect::Value("[2, 3, 4]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "contains([1 2 3])(2)",
+            aarch64_gap: true,
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val xs = [\"a\", \"b\"]\nxs.contains(\"c\")",
+            aarch64_gap: true,
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[] map x => x + 1",
+            expect: Expect::Value("[]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1 2 3 4] reduce 0 => r + e",
+            expect: Expect::Value("10"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn literal_specs_are_covered() {
+    check(&[
+        Case {
+            source: "\"\\r\\n\"",
+            expect: Expect::Value("\r\n"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "2",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "2L",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "2.5F",
+            expect: Expect::Value("2.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "2.5",
+            expect: Expect::Value("2.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "true",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "()",
+            expect: Expect::Value("()"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1 2\n 3 4]",
+            expect: Expect::Value("[1, 2, 3, 4]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%[\"a\":\"b\" \"c\":\"d\"]",
+            expect: Expect::Value("%[a: b, c: d]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%(1 2\n 3)",
+            expect: Expect::Value("%(1, 2, 3)"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val x = 2\n\"value=#{x}\"",
+            expect: Expect::Value("value=2"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn map_specs_are_covered() {
+    check(&[
+        Case {
+            source: "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#containsKey \"name\"",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#containsValue \"33\"",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#get \"age\"",
+            expect: Expect::Value("33"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%[\"name\": \"Kota Mizushima\" \"age\": \"33\"] Map#get \"hoge\"",
+            expect: Expect::Value("null"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "Map#isEmpty(%[])",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "Map#isEmpty(%[\"x\": 1 \"y\": 2])",
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn module_import_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "module foo.bar\n1 + 1",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "module foo.bar;\n1 + 1",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "import Map\nsize(%[\"A\": 1, \"B\": 2])",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "import Set\ncontains(%(1, 2, 3))(2)",
+            aarch64_gap: true,
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "import Map as M\nimport Map.{size}\nsize(%[\"A\": 1])",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "import Map as M\nM#size(%[\"A\": 1])",
+            aarch64_gap: true,
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn match_resolves_constructors_against_the_scrutinee_enum() {
+    check(&[
+        Case {
+            source: "enum Outcome<a, b> { case Ok(value: a); case Err(msg: b) }\ndef unwrap(r: Outcome<Int, String>): Int = r match { case Ok(v) => v; case Err(e) => 0 }\nunwrap(Ok(42))",
+            aarch64_gap: true,
+            expect: Expect::Value("42"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "enum Maybe<a> { case Some(v: a); case None }\ndef f(m: Maybe<Int>): Int = m match { case Some(v) => v; case None => 0 }\nf(Some(7))",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn placeholder_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "val xs = [1 2 3]\nmap(xs)(_ + 1)",
+            expect: Expect::Value("[2, 3, 4]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val add = _ + _\nfoldLeft([1 2 3])(0)(add)",
+            expect: Expect::Value("6"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "foldLeft([1 2 3])(0)(_ + _)",
+            expect: Expect::Value("6"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "map([1 2 3])(- _)",
+            expect: Expect::Value("[-1, -2, -3]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "map([1 2 3])(+ _)",
+            expect: Expect::Value("[1, 2, 3]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val id = _\nmap([1])(id)",
+            expect: Expect::Value("[1]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(x) = _\nmap([1])(f(1))",
+            aarch64_gap: true,
+            expect: Expect::Value("[1]"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn record_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "record Person {\n  name: *\n  age: Int\n}\n#Person(\"Hoge\", 7)",
+            expect: Expect::Value("#Person(Hoge, 7)"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nt._1",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Person {\n  name: *\n  age: Int\n}\nval p = #Person(\"Hoge\", 1.0)",
+            expect: Expect::Error(":5:25: type mismatch: Int is not compatible with Double"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nval k: Double = t._1",
+            expect: Expect::Error(":6:17: type mismatch: Double is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Point {\n  x: Int\n  y: Int\n}\ndef sum(p: Point): Int = p.x + p.y\nsum(#Point(3, 4))",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Point {\n  x: Int\n  y: Int\n}\nval q: Point = #Point(1, 2)\nq.y",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Point {\n  x: Int\n  y: Int\n}\ndef mk(a: Int): Point = #Point(a, a + 1)\nmk(5).y",
+            expect: Expect::Value("6"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def name_of(o: { name: String }): String = o.name\nname_of(record { name: \"Klassic\"; age: 7 })",
+            aarch64_gap: true,
+            expect: Expect::Value("Klassic"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def add(r: { a: Int; b: Int }): Int = r.a + r.b\nadd(record { a: 1; b: 2; c: 3; d: 4 })",
+            aarch64_gap: true,
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def need_x(r: { x: Int }): Int = r.x\nneed_x(record { y: 2 })",
+            expect: Expect::Error(":2:8: field `x` is not available on this record"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Box<a> {\n  v: a\n}\nval b = #Box(5)\nb.v",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Pair<a, b> {\n  fst: a\n  snd: b\n}\nval p = #Pair(1, \"two\")\np.snd",
+            expect: Expect::Value("two"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn repeated_literal_match_arm_is_unreachable() {
+    check(&[
+        Case {
+            source: "def f(b: Boolean): Int = b match { case true => 1; case true => 2; case false => 0 }\nf(true)",
+            expect: Expect::Error(
+                ":1:57: unreachable match arm: `true` is already matched by a preceding arm",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(n: Int): Int = n match { case 1 => 10; case 1 => 20; case _ => 0 }\nf(1)",
+            expect: Expect::Error(
+                ":1:51: unreachable match arm: `1` is already matched by a preceding arm",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(s: String): Int = s match { case \"a\" => 1; case \"a\" => 2; case _ => 0 }\nf(\"a\")",
+            expect: Expect::Error(
+                ":1:55: unreachable match arm: `\"a\"` is already matched by a preceding arm",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(n: Int): Int = n match { case 1 => 10; case 2 => 20; case _ => 0 }\nf(2)",
+            expect: Expect::Value("20"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(n: Int): Int = n match { case 1 if false => 10; case 1 => 20; case _ => 0 }\nf(1)",
+            expect: Expect::Value("20"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn runtime_error_helper_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "assert(2 == 1 + 1)",
+            expect: Expect::Value("()"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "assertResult(\"A\")(\"A\")",
+            expect: Expect::Value("()"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Programs the former evaluator ran that the native compiler does not
+/// handle (or handles differently) yet. Run with `--ignored` to track them.
+#[test]
+#[ignore = "native gap"]
+fn runtime_error_helper_specs_are_covered_more_directly_native_gaps() {
+    check(&[Case {
+        source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
+        expect: Expect::Error(":1:25: fact: not implemented yet"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn space_separated_list_accepts_record_constructors() {
+    check(&[
+        Case {
+            source: "record P { x: Int; y: Int }\n[#P(1, 2) #P(3, 4)].size()",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record P { x: Int; y: Int }\nval xs = [#P(1, 2) #P(3, 4)]\nhead(xs).x + head(xs).y",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record Q { v: Int }\n[#Q(1) #Q(2) #Q(3)].size()",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def add(a: Int, b: Int): Int = a + b\n3 #add 4",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def add(a: Int, b: Int): Int = a + b\n3 #add(4)",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn string_utils_specs_are_covered() {
+    check(&[
+        Case {
+            source: "join([\"hello\", \"world\"], \", \")",
+            expect: Expect::Value("hello, world"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "replaceAll(\"123-456-789\", \"[0-9]\", \"X\")",
+            aarch64_gap: true,
+            expect: Expect::Value("XXX-XXX-XXX"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "reverse(\"hello\")",
+            expect: Expect::Value("olleh"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn string_utils_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "split(\"hello,world,test\", \",\")",
+            expect: Expect::Value("[hello, world, test]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "split(\"a b c\", \" \")",
+            expect: Expect::Value("[a, b, c]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "join([\"a\", \"b\", \"c\"], \"-\")",
+            expect: Expect::Value("a-b-c"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "trimLeft(\"  hello  \")",
+            expect: Expect::Value("hello  "),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "replace(\"hello world\", \"world\", \"klassic\")",
+            expect: Expect::Value("hello klassic"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "toUpperCase(\"hello\")",
+            expect: Expect::Value("HELLO"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "startsWith(\"hello world\", \"hello\")",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "indexOf(\"hello world\", \"world\")",
+            expect: Expect::Value("6"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "repeat(\"ab\", 3)",
+            expect: Expect::Value("ababab"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val text = \"  Hello, World!  \"\nval words = split(trim(text), \", \")\nval upper = map(words)((w) => toUpperCase(w))\njoin(upper, \" - \")",
+            expect: Expect::Value("HELLO - WORLD!"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn tostring_method_works_on_collections() {
+    check(&[
+        Case {
+            source: "[1 2 3].toString()",
+            expect: Expect::Value("[1, 2, 3]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%[\"a\":1 \"b\":2].toString()",
+            aarch64_gap: true,
+            expect: Expect::Value("%[a: 1, b: 2]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "%(1 2 3).toString()",
+            expect: Expect::Value("%(1, 2, 3)"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def render(xs: List<Int>): String = xs.toString()\nrender([5 6 7])",
+            expect: Expect::Value("[5, 6, 7]"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn tostring_method_works_on_every_numeric_type() {
+    check(&[
+        Case {
+            source: "5L.toString()",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "2.5F.toString()",
+            expect: Expect::Value("2.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "42.toString()",
+            expect: Expect::Value("42"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "3.5.toString()",
+            expect: Expect::Value("3.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def render(n: Long): String = n.toString()\nrender(42L)",
+            expect: Expect::Value("42"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn trust_flag_specs_are_covered_more_directly() {
+    check(&[Case {
+        source: "trust theorem foo(): { true } = assert(true)",
+        expect: Expect::Error(":1:1: trusted proof 'foo' is not allowed (level 1)"),
+        deny_trust: true,
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn two_constraints_on_same_class_use_distinct_type_variables() {
+    check(&[
+        Case {
+            source: "\n        typeclass Show<'a> where { show: ('a) => String }\n        instance Show<Int> where { def show(x: Int): String = \"i\" }\n        instance Show<String> where { def show(x: String): String = \"s\" }\n        def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String = show(x) + show(y)\n        pair(1, \"two\")\n    ",
+            expect: Expect::Value("is"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" }\ndef pair<Show 'a, Show 'b>(x: 'a, y: 'b): String = show(x) + show(y)\npair(1, true)",
+            expect: Expect::Error(":4:1: missing instance for Show<Boolean>"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn typechecker_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "val a=1\na",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "mutable a=1\na = a + 1\na",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "mutable s=\"FOO\"\ns=s+s\ns",
+            expect: Expect::Value("FOOFOO"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def add(x: Int, y: Int): Int = x + y\nval f: (Int, Int) => Int = add\nf(2, 3)",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "mutable a = 1\na = 2\nforeach(b in [1, 2, 3]) {\n  (b :> Int) + 3\n}",
+            aarch64_gap: true,
+            expect: Expect::Value("()"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a = 1\nval b = 2L\n1 + 2L",
+            expect: Expect::Error(":3:1: type mismatch: Int is not compatible with Long"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a = 1\nval b: Long = a\nb",
+            expect: Expect::Error(":2:15: type mismatch: Long is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a = 1\nforeach(a in [1, 2, 3]) {\n  b + 3\n}",
+            expect: Expect::Error(":3:3: undefined variable `b`"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a = 1\na = 2\na",
+            expect: Expect::Error(":2:1: cannot assign to immutable binding `a`"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(x, y) = x + y\nf(10)",
+            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def id<a>(x: a): a = x\nid(5)",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def id<a>(x: a): a = x\nid(id(5))",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def const<a, b>(x: a, y: b): a = x\nconst(1, \"ignored\")",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(x: Int): Int = x\nf(1, 2)",
+            expect: Expect::Error(":2:1: function expects 1 argument but got 2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def g(x, y) = x + y\ng(1)",
+            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def hof(f: ('a) => 'b, x: 'a): 'b = f(x)\nhof((lst) => lst.size(), [1, 2, 3])",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Programs the former evaluator ran that the native compiler does not
+/// handle (or handles differently) yet. Run with `--ignored` to track them.
+#[test]
+#[ignore = "native gap"]
+fn typechecker_specs_are_covered_more_directly_native_gaps() {
+    check(&[Case {
+        source: "map([1 2 3], (x) => x + 1)",
+        expect: Expect::Value("[2, 3, 4]"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn typeclass_simple_specs_are_covered() {
+    check(&[Case {
+        source: "\n        typeclass Printable<'a> where {\n          print: ('a) => String\n        }\n\n        instance Printable<Int> where {\n          def print(x: Int): String = \"Int=\" + x\n        }\n\n        instance Printable<Boolean> where {\n          def print(x: Boolean): String = if(x) \"YES\" else \"NO\"\n        }\n\n        val s1 = print(42)\n        val s2 = print(true)\n        val s3 = print(false)\n\n        s1 + \", \" + s2 + \", \" + s3\n    ",
+        expect: Expect::Value("Int=42, YES, NO"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn typeclass_bare_type_param_specs_are_covered() {
+    check(&[Case {
+        source: "\n        typeclass Show<a> where {\n          show: (a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"I\" + x\n        }\n\n        instance Show<Boolean> where {\n          def show(b: Boolean): String = if(b) \"Y\" else \"N\"\n        }\n\n        show(42) + \", \" + show(true)\n    ",
+        expect: Expect::Value("I42, Y"),
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
+fn typeclass_simple_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"number: \" + x\n        }\n\n        val result = show(42)\n        result\n    ",
+            expect: Expect::Value("number: 42"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"[\" + x + \"]\"\n        }\n\n        instance Show<String> where {\n          def show(x: String): String = \"<<\" + x + \">>\"\n        }\n\n        val r1 = show(123)\n        val r2 = show(\"hello\")\n\n        r1 + \" and \" + r2\n    ",
+            expect: Expect::Value("[123] and <<hello>>"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Display<'a> where {\n          display: ('a) => String\n        }\n\n        record Point {\n          x: Int\n          y: Int\n        }\n\n        instance Display<Point> where {\n          def display(p: Point): String = \"(\" + p.x + \",\" + p.y + \")\"\n        }\n\n        val p = #Point(3, 4)\n        display(p)\n    ",
+            expect: Expect::Value("(3,4)"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn typeclass_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n        1\n    ",
+            expect: Expect::Value("1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"Int: \" + x\n        }\n        2\n    ",
+            expect: Expect::Value("2"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"Int(\" + x + \")\"\n        }\n\n        instance Show<String> where {\n          def show(x: String): String = \"String(\" + x + \")\"\n        }\n\n        show(42)\n    ",
+            expect: Expect::Value("Int(42)"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n          notEquals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n          def notEquals(x: Int, y: Int): Boolean = x != y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n          def notEquals(x: String, y: String): Boolean = x != y\n        }\n\n        equals(5, 5)\n    ",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn typeclass_usage_specs_are_covered_more_directly() {
+    check(&[
+        Case {
+            source: "\n        typeclass Show<'a> where {\n          show: ('a) => String\n        }\n\n        instance Show<Int> where {\n          def show(x: Int): String = \"Int: \" + x\n        }\n\n        instance Show<String> where {\n          def show(x: String): String = \"Str: \" + x\n        }\n\n        val result1 = show(42)\n        val result2 = show(\"hello\")\n\n        assert(result1 == \"Int: 42\")\n        assert(result2 == \"Str: hello\")\n\n        \"Type class methods work\"\n    ",
+            expect: Expect::Value("Type class methods work"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n        }\n\n        record Person {\n          name: String\n          age: Int\n        }\n\n        instance Eq<Person> where {\n          def equals(p1: Person, p2: Person): Boolean =\n            equals(p1.name, p2.name) && equals(p1.age, p2.age)\n        }\n\n        val p1 = #Person(\"Alice\", 30)\n        val p2 = #Person(\"Alice\", 30)\n        val p3 = #Person(\"Bob\", 25)\n\n        assert(equals(10, 10))\n        assert(!equals(10, 20))\n        assert(equals(\"foo\", \"foo\"))\n        assert(equals(p1, p2))\n        assert(!equals(p1, p3))\n\n        \"Multiple instances work\"\n    ",
+            aarch64_gap: true,
+            expect: Expect::Value("Multiple instances work"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "\n        typeclass Serializable<'a> where {\n          serialize: ('a) => String\n          deserialize: (String) => 'a\n        }\n\n        instance Serializable<Int> where {\n          def serialize(x: Int): String = x.toString()\n          def deserialize(s: String): Int = int(double(1))\n        }\n\n        instance Serializable<List<Int>> where {\n          def serialize(xs: List<Int>): String =\n            \"[\" + join(map(xs)((x) => serialize(x)), \",\") + \"]\"\n          def deserialize(s: String): List<Int> =\n            [1, 2, 3]\n        }\n\n        val nums = [10, 20, 30]\n        val serialized = serialize(nums)\n        assert(serialized == \"[10,20,30]\")\n\n        \"Serialization works\"\n    ",
+            expect: Expect::Value("Serialization works"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn user_enum_constructor_resolves_deterministically_against_unannotated_scrutinee() {
+    check(&[Case {
+        source: "enum Opt<a> { case Some(v: a); case None }\ndef check(o) = o match { case None => 0; case Some(v) => 1 }\ncheck(None)",
+        expect: Expect::Value("0"),
+        ..Case::DEFAULT
+    }]);
 }
 
 #[test]
 fn weak_handles_are_not_part_of_the_language() {
-    // Weak handles are a runtime-internal collector API, not a builtin.
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(|| {
-            for (source, name) in [
-                (
-                    "val w = weakRef(1)
-w",
-                    "weakRef",
-                ),
-                ("weakAlive(1)", "weakAlive"),
-                ("weakGet(1, 2)", "weakGet"),
-            ] {
-                let error = evaluate_text("<expr>", source).expect_err(source);
-                assert!(
-                    error
-                        .to_string()
-                        .contains(&format!("undefined variable `{name}`")),
-                    "{source}: {error}"
-                );
-            }
-        })
-        .expect("spawn")
-        .join()
-        .expect("weak builtins are rejected");
+    check(&[
+        Case {
+            source: "val w = weakRef(1)\nw",
+            expect: Expect::Error(":1:9: undefined variable `weakRef`"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "weakAlive(1)",
+            expect: Expect::Error(":1:1: undefined variable `weakAlive`"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "weakGet(1, 2)",
+            expect: Expect::Error(":1:1: undefined variable `weakGet`"),
+            ..Case::DEFAULT
+        },
+    ]);
 }

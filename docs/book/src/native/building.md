@@ -34,8 +34,10 @@ Mac), a target-less `build` is an error; pass `--target` to
 cross-build for one of the implemented targets.
 
 That's the whole flow. The compiler runs the same parse → rewrite →
-type-check → proof-check pipeline as the evaluator, then lowers a
+type-check → proof-check pipeline for every command, then lowers a
 supported subset to machine code and writes the executable.
+`klassic file.kl` and `klassic -e` do the same for the host and run the
+result immediately.
 
 ## What gets compiled
 
@@ -73,9 +75,9 @@ the exhaustive matrix.
 ## Unsupported constructs
 
 If you hit something the native compilers do not yet handle, the build
-emits a source-located diagnostic and exits non-zero. There is no
-fallback to the evaluator at runtime — production binaries always run
-through native code.
+emits a source-located diagnostic and exits non-zero. Klassic has no
+interpreter, so the same applies to `klassic file.kl`, `-e`, and the
+REPL.
 
 ```bash
 klassic build unsupported.kl -o out
@@ -85,8 +87,7 @@ klassic build unsupported.kl -o out
 Workarounds:
 
 1. Re-shape the program to avoid the unsupported feature.
-2. Run through the evaluator (`klassic <path>`) for one-off use.
-3. Open an issue on GitHub if you think the feature should be added.
+2. Open an issue on GitHub if you think the feature should be added.
 
 ## Trust diagnostics
 

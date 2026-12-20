@@ -78,6 +78,15 @@ pub enum RunAction {
     ShowVersion,
 }
 
+impl RunAction {
+    /// Every action except `targets` / `--version` compiles the program
+    /// natively: `build` writes the executable, the others build a
+    /// temporary one and run it.
+    pub fn compiles_natively(&self) -> bool {
+        !matches!(self, RunAction::ListTargets | RunAction::ShowVersion)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedCommand {
     pub action: RunAction,
@@ -312,7 +321,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         _ => return Err(CommandLineError::Usage),
     };
     config.gc_generational = gc_mode.unwrap_or(
-        matches!(action, RunAction::BuildFile { .. })
+        action.compiles_natively()
             && !gc_poison
             && (explicit_target || NativeTarget::host().is_some()),
     );
@@ -351,9 +360,9 @@ pub fn usage() -> String {
        --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
        --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
        --gc-assume-allocation-bytes-per-ms=<rate> : report when total heap allocation exceeds this rate\n\
-       <fileName>         : read a program from <fileName> and execute it\n\
+       <fileName>         : compile <fileName> natively for this host and run it\n\
        run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
-       -e <expression>    : evaluate <expression>\n\
+       -e <expression>    : compile and run <expression>, printing its value\n\
        build <fileName> -o <output>: compile <fileName> to a native executable \
 for the detected host (or for an explicit --target), written directly by \
 klassic with no external compiler, assembler, or linker\n\

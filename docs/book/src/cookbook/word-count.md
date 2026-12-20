@@ -3,9 +3,8 @@
 Read a file, count how many times each word appears, print the
 result. Demonstrates file I/O, string splitting, and `Map<String,
 Int>` from `std.map` — Klassic's automatic GC means none of this
-touches a heap pointer directly. Runs under the evaluator
-(`klassic wc.kl -- <path>`) and builds to a native executable on every
-target.
+touches a heap pointer directly. Run it with `klassic wc.kl -- <path>`
+or build a native executable for any target.
 
 ```kl
 val args = CommandLine#args()

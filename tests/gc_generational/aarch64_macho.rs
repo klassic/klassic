@@ -282,8 +282,9 @@ println(deep({depth}, Text("t")))
 #[test]
 fn aarch64_deep_recursion_temporaries_are_root_cells() {
     let source = deep_temporaries_program(500, 20);
-    let expected = evaluate("a64_deep_temps_eval", &source);
-    assert_eq!(expected, "1101\n");
+    // The x86_64 backend does not build this program, so the expected
+    // output is fixed rather than taken from a host run.
+    let expected = "1101\n";
     let Some(run) = build_and_emulate(
         "a64_deep_temps",
         &["--gc-stress", "--gc-verify", "--gc-log-format=json"],

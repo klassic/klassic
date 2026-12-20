@@ -9,10 +9,10 @@ use std::process::ExitCode;
 use cli::{
     ExecutionConfig, ParsedCommand, RunAction, parse_command_line, render_command_line_error,
 };
-use klassic_eval::{Evaluator, EvaluatorConfig, set_script_args};
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, UserModuleSource,
     compile_source_with_prelude_and_modules_for_target,
+    compile_source_with_prelude_and_modules_typed,
 };
 use std::path::Path;
 
@@ -34,7 +34,6 @@ fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
 /// SourceFile — line numbers in diagnostics and runtime error messages
 /// stay 1-based for the user's view of their .kl file.
 const STDLIB_PRELUDE: &str = include_str!("../stdlib/prelude.kl");
-const STDLIB_PRELUDE_NAME: &str = "<stdlib>";
 
 /// If the source begins with a `#!` shebang line, replace the leading
 /// `#!` bytes with `//` so the rest of the line is read as a normal
@@ -60,8 +59,6 @@ fn main() -> ExitCode {
         }
     };
 
-    set_script_args(command.script_args.clone());
-
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
@@ -69,7 +66,9 @@ fn main() -> ExitCode {
 }
 
 fn run(command: ParsedCommand) -> Result<(), u8> {
-    let build = matches!(command.action, RunAction::BuildFile { .. });
+    // Every action but `targets` / `--version` compiles natively; the GC
+    // options below apply to all of them.
+    let build = command.action.compiles_natively();
     let direct_target = if command.config.explicit_target {
         Some(command.config.native_target)
     } else {
@@ -133,15 +132,33 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC heap bounds and delayed uncommit require a generational build");
         return Err(1);
     }
+    let native_config = |target: NativeTarget| NativeCompilerConfig {
+        target,
+        deny_trust: command.config.deny_trust,
+        warn_trust: command.config.warn_trust,
+        gc_log: command.config.gc_log,
+        gc_log_json: command.config.gc_log_json,
+        gc_verify: command.config.gc_verify,
+        gc_pause_samples: command.config.gc_pause_samples,
+        gc_discard_retired: discards_retired_pages,
+        gc_stress: command.config.gc_stress,
+        gc_pre_touch: command.config.gc_pre_touch,
+        gc_epoch_stress: command.config.gc_epoch_stress,
+        gc_hard_max: direct_hard_max,
+        gc_soft_max: direct_heap_options.soft_max,
+        gc_live_limit: command.config.gc_live_limit,
+        gc_young_rate_limit: command.config.gc_young_rate_limit,
+        gc_allocation_rate_limit: command.config.gc_allocation_rate_limit,
+        gc_min_heap: direct_heap_options.min_heap,
+        gc_uncommit_delay_ns: direct_heap_options.uncommit_delay_ns,
+        gc_large_pages: command.config.gc_large_pages,
+        gc_poison: command.config.gc_poison,
+        gc_generational: command.config.gc_generational,
+        print_final_value: false,
+    };
     match command.action {
         RunAction::BuildFile { input, output } => {
-            let text = match fs::read_to_string(&input) {
-                Ok(text) => strip_shebang(text),
-                Err(error) => {
-                    eprintln!("{}: {error}", input.display());
-                    return Err(1);
-                }
-            };
+            let text = read_program(&input)?;
             // The default target is the detected host (macOS arm64 ->
             // the direct Mach-O backend, Linux x86_64 -> direct ELF);
             // an explicit --target selects a cross build.
@@ -152,36 +169,13 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 );
                 return Err(1);
             };
-            let config = NativeCompilerConfig {
-                target,
-                deny_trust: command.config.deny_trust,
-                warn_trust: command.config.warn_trust,
-                gc_log: command.config.gc_log,
-                gc_log_json: command.config.gc_log_json,
-                gc_verify: command.config.gc_verify,
-                gc_pause_samples: command.config.gc_pause_samples,
-                gc_discard_retired: discards_retired_pages,
-                gc_stress: command.config.gc_stress,
-                gc_pre_touch: command.config.gc_pre_touch,
-                gc_epoch_stress: command.config.gc_epoch_stress,
-                gc_hard_max: direct_hard_max,
-                gc_soft_max: direct_heap_options.soft_max,
-                gc_live_limit: command.config.gc_live_limit,
-                gc_young_rate_limit: command.config.gc_young_rate_limit,
-                gc_allocation_rate_limit: command.config.gc_allocation_rate_limit,
-                gc_min_heap: direct_heap_options.min_heap,
-                gc_uncommit_delay_ns: direct_heap_options.uncommit_delay_ns,
-                gc_large_pages: command.config.gc_large_pages,
-                gc_poison: command.config.gc_poison,
-                gc_generational: command.config.gc_generational,
-            };
             let user_modules = user_modules_for(&input, &text)?;
             let bytes = match compile_source_with_prelude_and_modules_for_target(
                 &input.display().to_string(),
                 STDLIB_PRELUDE,
                 &text,
                 &user_modules,
-                config,
+                native_config(target),
             ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -192,49 +186,29 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             write_executable_output(&output, &bytes)
         }
         RunAction::EvaluateExpression(expression) => {
-            let mut evaluator = prepare_evaluator(EvaluatorConfig {
-                deny_trust: command.config.deny_trust,
-                warn_trust: command.config.warn_trust,
-            })?;
-            match evaluator.evaluate_text("<expression>", &expression) {
-                Ok(value) => {
-                    println!("{value}");
-                    Ok(())
-                }
-                Err(error) => {
-                    eprintln!("{error}");
-                    Err(1)
-                }
-            }
+            let target = run_target(&command.config)?;
+            let config = NativeCompilerConfig {
+                print_final_value: true,
+                ..native_config(target)
+            };
+            let bytes = compile_and_report("<expression>", &expression, &[], config)?;
+            run_executable(&bytes, &command.script_args, false).and_then(exit_status)
         }
         RunAction::EvaluateFile(path) => {
-            let text = match fs::read_to_string(&path) {
-                Ok(text) => strip_shebang(text),
-                Err(error) => {
-                    eprintln!("{}: {error}", path.display());
-                    return Err(1);
-                }
-            };
-            let mut evaluator = prepare_evaluator(EvaluatorConfig {
-                deny_trust: command.config.deny_trust,
-                warn_trust: command.config.warn_trust,
-            })?;
-            for module in user_modules_for(&path, &text)? {
-                if let Err(error) = evaluator.evaluate_text(&module.path, &module.source) {
-                    eprintln!("{error}");
-                    return Err(1);
-                }
-            }
-            match evaluator.evaluate_text(&path.display().to_string(), &text) {
-                Ok(_) => Ok(()),
-                Err(error) => {
-                    eprintln!("{error}");
-                    Err(1)
-                }
-            }
+            let target = run_target(&command.config)?;
+            let text = read_program(&path)?;
+            let user_modules = user_modules_for(&path, &text)?;
+            let bytes = compile_and_report(
+                &path.display().to_string(),
+                &text,
+                &user_modules,
+                native_config(target),
+            )?;
+            run_executable(&bytes, &command.script_args, false).and_then(exit_status)
         }
         RunAction::StartRepl => {
-            start_repl(command.config);
+            let target = run_target(&command.config)?;
+            start_repl(native_config(target), &command.script_args);
             Ok(())
         }
         RunAction::ListTargets => {
@@ -326,37 +300,236 @@ fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8
     Ok(modules)
 }
 
-fn prepare_evaluator(config: EvaluatorConfig) -> Result<Evaluator, u8> {
-    let mut evaluator = Evaluator::with_config(config);
-    if let Err(error) = evaluator.evaluate_text(STDLIB_PRELUDE_NAME, STDLIB_PRELUDE) {
-        eprintln!("{error}");
-        return Err(1);
-    }
-    for module in klassic_runtime::STDLIB_MODULES {
-        if let Err(error) = evaluator.evaluate_text(module.diagnostic_name, module.source) {
-            eprintln!("{error}");
-            return Err(1);
+fn read_program(path: &Path) -> Result<String, u8> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(strip_shebang(text)),
+        Err(error) => {
+            eprintln!("{}: {error}", path.display());
+            Err(1)
         }
     }
-    Ok(evaluator)
+}
+
+/// `klassic file.kl`, `-e` and the REPL build for the host and run the
+/// result right away, so they need a native backend for this machine.
+fn run_target(config: &ExecutionConfig) -> Result<NativeTarget, u8> {
+    let Some(host) = NativeTarget::host() else {
+        eprintln!(
+            "error: no native backend for this host, so programs cannot run here\n  \
+             help: use `klassic --target <target> build` to cross-build (see `klassic targets`)"
+        );
+        return Err(1);
+    };
+    if config.explicit_target && config.native_target != host {
+        eprintln!(
+            "error: --target only applies to `build`; a program that runs here is built for this host"
+        );
+        return Err(1);
+    }
+    Ok(host)
+}
+
+fn compile_and_report(
+    name: &str,
+    text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<Vec<u8>, u8> {
+    compile_source_with_prelude_and_modules_for_target(
+        name,
+        STDLIB_PRELUDE,
+        text,
+        user_modules,
+        config,
+    )
+    .map_err(|error| {
+        eprintln!("{error}");
+        1
+    })
+}
+
+/// Distinguishes temporary executables written by this process.
+static RUN_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Removes the temporary executable however the run ends.
+struct TemporaryExecutable(std::path::PathBuf);
+
+impl Drop for TemporaryExecutable {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Write `bytes` to a temporary executable and run it with `args`,
+/// inheriting stdin and stderr. With `capture_stdout` the child's stdout
+/// is returned instead of passed through.
+fn run_executable(
+    bytes: &[u8],
+    args: &[String],
+    capture_stdout: bool,
+) -> Result<std::process::Output, u8> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let sequence = RUN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "klassic-run-{}-{stamp}-{sequence}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    write_executable_output(&path, bytes)?;
+    let executable = TemporaryExecutable(path);
+    let mut command = std::process::Command::new(&executable.0);
+    command.args(args).stdin(std::process::Stdio::inherit());
+    command.stderr(std::process::Stdio::inherit());
+    if capture_stdout {
+        command.stdout(std::process::Stdio::piped());
+    } else {
+        command.stdout(std::process::Stdio::inherit());
+    }
+    command.output().map_err(|error| {
+        eprintln!("error: failed to run the compiled program: {error}");
+        1
+    })
+}
+
+/// Turn the program's exit status into the driver's.
+fn exit_status(output: std::process::Output) -> Result<(), u8> {
+    if output.status.success() {
+        return Ok(());
+    }
+    if let Some(code) = output.status.code() {
+        return Err(u8::try_from(code & 0xff).unwrap_or(1).max(1));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = output.status.signal() {
+            return Err(u8::try_from(128 + signal).unwrap_or(1));
+        }
+    }
+    Err(1)
 }
 
 const REPL_HELP: &str = ":help          show this help\n\
                         :quit | :exit  leave the REPL\n\
                         :history       print previously evaluated input\n\
-                        :load <path>   evaluate <path> in the current session\n\
-                        :reset         reload the stdlib prelude and modules\n";
+                        :load <path>   add the definitions in <path> to the session\n\
+                        :reset         forget every definition in the session\n";
 
-fn start_repl(config: ExecutionConfig) {
+/// Printed between the replayed session and the new entry, so the REPL
+/// shows only what the new entry prints.
+const REPL_MARKER: &str = "<<klassic-repl-output>>";
+
+/// The REPL compiles each entry natively together with the definitions
+/// accepted so far, runs it, and prints the entry's value and type.
+struct ReplSession {
+    config: NativeCompilerConfig,
+    args: Vec<String>,
+    /// Accepted entries whose last top-level item declares something;
+    /// they are replayed (silently) in front of every new entry.
+    definitions: Vec<String>,
+}
+
+impl ReplSession {
+    fn program_with(&self, entry: &str) -> String {
+        let mut program = String::new();
+        for definition in &self.definitions {
+            program.push_str(definition);
+            program.push('\n');
+        }
+        program.push_str(&format!("println(\"{REPL_MARKER}\")\n"));
+        program.push_str(entry);
+        program
+    }
+
+    /// Evaluate `entry`; on success print what it printed plus
+    /// `value: Type` and remember it if it declares something.
+    fn evaluate(&mut self, entry: &str) -> Result<(), String> {
+        let program = self.program_with(entry);
+        let config = NativeCompilerConfig {
+            print_final_value: true,
+            ..self.config
+        };
+        let (bytes, ty) = compile_source_with_prelude_and_modules_typed(
+            "<repl>",
+            STDLIB_PRELUDE,
+            &program,
+            &[],
+            config,
+        )
+        .map_err(|error| error.to_string())?;
+        let output = run_executable(&bytes, &self.args, true).map_err(|_| String::new())?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let shown = stdout
+            .split_once(&format!("{REPL_MARKER}\n"))
+            .map_or(stdout.as_ref(), |(_, after)| after);
+        // The value line is the last line the program printed.
+        let shown = shown.strip_suffix('\n').unwrap_or(shown);
+        let (printed, value) = shown.rsplit_once('\n').unwrap_or(("", shown));
+        if !printed.is_empty() {
+            println!("{printed}");
+        }
+        if !output.status.success() {
+            return Err(format!("program exited with {}", output.status));
+        }
+        println!("{value}: {ty}");
+        if ty == "Unit" && value == "()" {
+            self.definitions.push(entry.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Check that `text` compiles as a definition block before keeping it.
+    fn load(&mut self, text: &str) -> Result<(), String> {
+        let program = self.program_with(text);
+        compile_source_with_prelude_and_modules_for_target(
+            "<repl>",
+            STDLIB_PRELUDE,
+            &program,
+            &[],
+            self.config,
+        )
+        .map_err(|error| error.to_string())?;
+        self.definitions.push(text.to_owned());
+        Ok(())
+    }
+}
+
+/// Whether the buffered input could still be completed by more lines:
+/// unbalanced brackets or an unterminated string.
+fn input_is_incomplete(buffer: &str) -> bool {
+    let mut depth = 0i64;
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in buffer.chars() {
+        if in_string {
+            match (escaped, ch) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    in_string || depth > 0
+}
+
+fn start_repl(config: NativeCompilerConfig, args: &[String]) {
     let mut history = Vec::<String>::new();
     let mut buffer = String::new();
-    let evaluator_config = EvaluatorConfig {
-        deny_trust: config.deny_trust,
-        warn_trust: config.warn_trust,
-    };
-    let mut evaluator = match prepare_evaluator(evaluator_config) {
-        Ok(evaluator) => evaluator,
-        Err(_) => return,
+    let mut session = ReplSession {
+        config,
+        args: args.to_vec(),
+        definitions: Vec::new(),
     };
 
     loop {
@@ -385,24 +558,18 @@ fn start_repl(config: ExecutionConfig) {
                 continue;
             }
             if trimmed == ":reset" {
-                evaluator = match prepare_evaluator(evaluator_config) {
-                    Ok(evaluator) => evaluator,
-                    Err(_) => return,
-                };
-                println!("(stdlib reloaded)");
+                session.definitions.clear();
+                println!("(session reset)");
                 continue;
             }
             if let Some(path) = trimmed.strip_prefix(":load ").map(str::trim)
                 && !path.is_empty()
             {
                 match fs::read_to_string(path) {
-                    Ok(text) => {
-                        let text = strip_shebang(text);
-                        match evaluator.evaluate_text(path, &text) {
-                            Ok(value) => println!("loaded {path} = {value}"),
-                            Err(error) => println!("Error: {error}"),
-                        }
-                    }
+                    Ok(text) => match session.load(&strip_shebang(text)) {
+                        Ok(()) => println!("loaded {path}"),
+                        Err(error) => println!("Error: {error}"),
+                    },
                     Err(error) => println!("{path}: {error}"),
                 }
                 continue;
@@ -411,18 +578,19 @@ fn start_repl(config: ExecutionConfig) {
 
         buffer.push_str(trimmed);
         buffer.push('\n');
+        if input_is_incomplete(&buffer) {
+            continue;
+        }
 
-        match evaluator.evaluate_text_typed("<repl>", &buffer) {
-            Ok((value, ty)) => {
-                println!("{value}: {ty}");
-                history.push(buffer.trim_end().to_string());
-                buffer.clear();
-            }
-            Err(error) if error.is_incomplete() => {}
-            Err(error) => {
-                println!("Error: {error}");
-                buffer.clear();
-            }
+        let entry = buffer.trim_end().to_string();
+        buffer.clear();
+        if entry.is_empty() {
+            continue;
+        }
+        match session.evaluate(&entry) {
+            Ok(()) => history.push(entry),
+            Err(error) if error.is_empty() => {}
+            Err(error) => println!("Error: {error}"),
         }
     }
 }

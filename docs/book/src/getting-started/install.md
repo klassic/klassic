@@ -56,19 +56,21 @@ klassic -e "1 + 2"
 ```
 
 Windows x86_64 is a tier-0 target with its own direct PE64 backend —
-no Visual Studio, MSVC toolchain, or WSL required to run the evaluator,
+no Visual Studio, MSVC toolchain, or WSL required to run programs, the
 REPL, or `klassic build`. The Windows release zip ships `klassic.exe`
 alone.
 
 ## What works where
 
-| | Evaluator / REPL | `klassic build` |
+`klassic file.kl`, `klassic -e`, and the REPL compile for the host and
+run the result, so they work wherever a host backend exists.
+
+| | Run / `-e` / REPL | `klassic build` |
 | --- | --- | --- |
 | Linux x86_64 | ✅ | ✅ direct ELF64 (most complete) |
 | macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O |
-| macOS x86_64 | ✅ | — (cross-build with `--target`; no Intel Mach-O backend yet) |
+| macOS x86_64 | — | cross-build only (`--target`; no Intel Mach-O backend yet) |
 | Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage; ANSI-only paths/env) |
-| anywhere Rust runs | ✅ | — |
 
 ## Build from source
 

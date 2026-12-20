@@ -74,7 +74,6 @@ per instantiation, with payload shapes tracked through bindings,
 control-flow joins, and annotated function boundaries — so recursive
 functions over `Option<Int>`-style annotations work, and the checker
 also diagnoses match exhaustiveness and unreachable arms ahead of
-codegen. Enum values compare structurally with `==` / `!=`, matching the
-evaluator. The remaining native gaps — such as a `List<SomeEnum>`
+codegen. Enum values compare structurally with `==` / `!=`. The remaining native gaps — such as a `List<SomeEnum>`
 payload field — fail at build time with a source-located diagnostic,
 never with wrong code.
