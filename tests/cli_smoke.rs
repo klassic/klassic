@@ -717,6 +717,22 @@ fn field_access_error_names_the_member() {
     );
 }
 
+/// Calling a stdlib *free function* with method syntax says it is a function,
+/// rather than implying a method exists if the import is added.
+#[test]
+fn method_call_on_stdlib_free_function_says_so() {
+    let output = Command::new(klassic_bin())
+        .args(["-e", "[1 2 3].take(2)"])
+        .output()
+        .expect("binary should run");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("defines a function `take`, not a method"),
+        "unexpected diagnostic:\n{stderr}"
+    );
+}
+
 /// Arithmetic operators introduce built-in type-class constraints
 /// (`Plus` for `+`, `Num` for `-` / `*` / `/` and unary minus), so an
 /// unannotated `def add(x, y) = x + y` generalizes polymorphically and
