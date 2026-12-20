@@ -123,10 +123,6 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#31",
 ];
 
-/// Further gaps of the Linux ELF output that the Windows PE output (same
-/// x86_64 code generator, different OS layer) already builds.
-const LINUX_ONLY_NATIVE_GAPS: &[&str] = &["tour/strings.md#5"];
-
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
 const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
@@ -150,7 +146,6 @@ fn is_known_native_gap(id: &str) -> bool {
     KNOWN_NATIVE_GAPS.contains(&id)
         || (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
         || (cfg!(target_arch = "aarch64") && AARCH64_ONLY_NATIVE_GAPS.contains(&id))
-        || (cfg!(target_os = "linux") && LINUX_ONLY_NATIVE_GAPS.contains(&id))
 }
 
 #[test]
