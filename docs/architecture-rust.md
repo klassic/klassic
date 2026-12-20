@@ -1240,12 +1240,11 @@ cargo run -- -e "1 + 2"
   nothing Windows-specific to gate there.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
-  region-based, moving collector (see `docs/zgc-plan.md` for the
-  milestone history; the earlier stop-the-world segment/free-list
+  region-based, moving collector (the earlier stop-the-world segment/free-list
   collector was rewritten milestone by milestone). It is single-mutator
   today, but every single-thread simplification is localized to a named
-  routine with a documented multi-thread upgrade path (the plan's
-  thread-readiness table) rather than baked into the codegen.
+  routine with a documented multi-thread upgrade path rather than baked into
+  the codegen.
 
   Both hand-emitted backends now run it. The aarch64/Mach-O backend
   reuses the same collector through the `PortableAsm` trait: after the
@@ -2306,8 +2305,8 @@ Production guard coverage and phase adoption remain unfinished.
 Published-page retirement, production phase/barrier integration and remembered-set
 consumers remain separate work.
 C sanitizers, emitted x86 execution and ARM instruction replay validate these
-components. Normal programs still use the legacy collector. Production integration and
-remaining acceptance gates are tracked in [GC capabilities](gc/capabilities.md).
+components. Normal programs still use the legacy collector. Current
+acceptance gates are tracked in [G01-G15 status](gc/g01-g15-status.md).
 
 1. Keep Rust tests aligned with newly promoted `.kl` examples.
 2. Move shared runtime code from `klassic-eval` into `klassic-runtime` when it
@@ -2687,8 +2686,7 @@ not yet complete.
 
 Native x86 scope exit now removes shadow roots before releasing their stack
 storage, so the retirement call's return address cannot overwrite a registered
-slot. A generated-code observer regression covers 1/2/8 roots; generational
-RootHandle lowering remains tracked in `docs/gc/compiler-migration.md`.
+slot. A generated-code observer regression covers 1/2/8 roots.
 
 The generational conformance runtime now shares Select-to-RelocateStart-to-
 ConcurrentRelocate adoption in C and direct x86-64/AArch64 emission. Two worker
@@ -2696,7 +2694,7 @@ rendezvous keep relocation admission closed until the new remap snapshot is
 adopted, including counted private-producer and address-guard gates. The graph
 owner uses this boundary before selected-survivor placement; ordinary native
 programs still use the legacy collector, and Retire/Idle cycle completion remains
-open (see `docs/gc/compiler-migration.md`).
+open.
 
 The shared generational phase coordinator also admits ConcurrentRelocate-to-
 Retire only after move admission is closed and drained. Actor adoption completes
@@ -3043,7 +3041,7 @@ and stores go through root READ_RAW/STORE, and printing copies heap bytes to a
 native buffer before `write`. M-G1 never collects: exhausting the 64 MiB of
 Young pages is an honest OOM, objects larger than one 128 KiB page are a
 run-time error, and enums are declined at build time. The default collector is
-unchanged and byte-identical; see `docs/gc/production-integration-plan.md`.
+unchanged and byte-identical.
 
 M-G2: `--gc=generational` now collects. The Young pages are two semispaces;
 exhausting one triggers a stop-the-world evacuation of every RootCell referent

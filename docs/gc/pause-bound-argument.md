@@ -1,8 +1,7 @@
 # Direct generational GC pause bounds
 
 This is the source audit for Step 8b of the [completion plan](completion-plan.md).
-Its scope is the direct native collector. The C and LLVM runtime paths need
-their own audit.
+Its scope is the direct native collector, the only one Klassic ships.
 
 The interval after the last acknowledgement and before release is the
 stopped interval. Time to reach the safepoint is measured separately.
