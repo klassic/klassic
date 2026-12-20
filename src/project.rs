@@ -11,6 +11,7 @@ use crate::cli::{ExecutionConfig, ParsedCommand, RunAction};
 use klassic_native::NativeTarget;
 
 const MANIFEST: &str = "klassic.toml";
+pub mod snapshot;
 
 fn valid_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -357,18 +358,23 @@ pub fn edit_dependency(argument: &str, remove: bool) -> Result<(), String> {
         }
         deps.insert(&key, value(argument));
     }
-    let tmp = format!(".klassic.toml.{}.tmp", std::process::id());
+    save(file, &doc.to_string())?;
+    println!("{} {key}", if remove { "Removed" } else { "Added" });
+    Ok(())
+}
+
+fn save(file: &Path, contents: &str) -> Result<(), String> {
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     let mut out = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let save = || -> std::io::Result<()> {
-        out.write_all(doc.to_string().as_bytes())?;
+        out.write_all(contents.as_bytes())?;
         out.sync_all()?;
         drop(out);
         fs::rename(&tmp, file)
     };
     if let Err(e) = save() {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("{MANIFEST}: {e}"));
+        return Err(format!("{}: {e}", file.display()));
     }
-    println!("{} {key}", if remove { "Removed" } else { "Added" });
     Ok(())
 }

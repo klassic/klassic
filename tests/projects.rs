@@ -65,6 +65,85 @@ fn new_run_test_build() {
     assert_eq!(t.ok("demo", &["run"]), "42\n");
 }
 #[test]
+fn vendored_graph_runs_without_originals_and_preserves_lock() {
+    let t = Sandbox::new();
+    t.package("app", "middle = \"../middle\" # direct");
+    t.package("middle", "base = \"../base\"");
+    t.package("base", "");
+    t.write(
+        "base/src/lib/base.kl",
+        "module lib.base\ndef twice(x: Int): Int = x * 2\n",
+    );
+    t.write("base/LICENSE.md", "example license");
+    t.write("base/src/private.txt", "not source");
+    t.write(
+        "middle/src/answer.kl",
+        "module answer\nimport lib.base.{twice}\ndef answerOf(n: Int): Int = twice(n)",
+    );
+    t.write(
+        "app/src/main.kl",
+        "import answer.{answerOf}\nprintln(answerOf(21))",
+    );
+    assert!(!t.cli("app", &["lock", "--check"]).status.success());
+    t.ok("app", &["lock"]);
+    let lock = fs::read_to_string(t.0.join("app/klassic.lock")).unwrap();
+    assert!(lock.contains("[packages.base]"));
+    assert!(!lock.contains("../"));
+    t.ok("app", &["vendor"]);
+    assert!(
+        fs::read_to_string(t.0.join("app/klassic.toml"))
+            .unwrap()
+            .contains("# direct")
+    );
+    assert!(t.0.join("app/vendor/base/LICENSE.md").is_file());
+    assert!(!t.0.join("app/vendor/base/src/private.txt").exists());
+    fs::rename(t.0.join("middle"), t.0.join("gone-middle")).unwrap();
+    fs::rename(t.0.join("base"), t.0.join("gone-base")).unwrap();
+    t.ok("app", &["lock", "--check"]);
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["build", "-o", "result.exe"]);
+    assert_eq!(
+        Command::new(t.0.join("app/result.exe"))
+            .output()
+            .unwrap()
+            .stdout,
+        b"42\n"
+    );
+    t.write(
+        "app/vendor/base/src/lib/base.kl",
+        "module lib.base\r\ndef twice(x: Int): Int = x * 2\r\n",
+    );
+    t.write("app/src/main.kl", "println(12)");
+    t.ok("app", &["lock", "--check"]);
+    t.write("app/vendor/base/src/new.kl", "module newModule");
+    assert!(!t.cli("app", &["lock", "--check"]).status.success());
+    assert_eq!(
+        fs::read_to_string(t.0.join("app/klassic.lock")).unwrap(),
+        lock
+    );
+    t.ok("app", &["lock"]);
+    t.ok("app", &["lock", "--check"]);
+    t.write("app/vendor/base/src/new.kl", "module changed");
+    assert!(!t.cli("app", &["lock", "--check"]).status.success());
+}
+
+#[test]
+fn vendor_never_replaces_an_existing_directory() {
+    let t = Sandbox::new();
+    t.package("app", "tools = \"../tools\"");
+    t.package("tools", "");
+    t.write("app/vendor/tools/src/test.kl", "existing");
+    let manifest = t.0.join("app/klassic.toml");
+    let before = fs::read(&manifest).unwrap();
+    assert!(!t.cli("app", &["vendor"]).status.success());
+    assert_eq!(fs::read(manifest).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(t.0.join("app/vendor/tools/src/test.kl")).unwrap(),
+        "existing"
+    );
+}
+
+#[test]
 fn transitive_local_dependencies_work_from_tests_and_native() {
     let t = Sandbox::new();
     t.package("app", "middle = \"../middle\"");

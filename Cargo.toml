@@ -29,6 +29,7 @@ default-members = [
 resolver = "2"
 
 [dependencies]
+sha2 = "0.10"
 klassic-span = { path = "crates/klassic-span" }
 klassic-syntax = { path = "crates/klassic-syntax" }
 klassic-eval = { path = "crates/klassic-eval" }

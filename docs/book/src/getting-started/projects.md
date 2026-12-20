@@ -61,13 +61,49 @@ not packages. You can add `src/finance/tax.kl` declaring
   package name mismatches and dependency cycles are errors. A shared
   dependency reached along two paths loads once.
 - Local packages are read from disk at each invocation. No registry,
-  network download, version resolution or lockfile is involved.
+  network download or version resolution is involved.
   Only run code from dependencies you trust.
 - A standalone file outside a project keeps its neighboring module
   lookup. For a file inside a project the closest ancestor manifest
   determines the source roots. Keep imports on separate lines.
 - Project module loading is intended for the evaluator and direct
   native backends. Portable backends have their own coverage limits.
+
+## Share an application with its dependencies
+
+With `my-tools` still listed in the application's manifest, run these
+commands from `demo/`:
+
+```sh
+klassic lock
+klassic vendor
+klassic lock --check
+klassic test
+```
+
+`vendor` creates `vendor/my-tools/` and rewrites the dependency path in
+`klassic.toml`. Transitive packages are copied alongside it, once per
+package. Commit the manifest, `vendor/` and `klassic.lock`. A fresh
+checkout then works without the original sibling directory. Changes in
+that sibling no longer reach the application.
+
+The snapshot includes package manifests, regular `.kl` files under
+`src/` and top-level license and notice files. Check redistribution
+terms and supply runtime assets separately. Source symlinks are rejected.
+The command refuses to overwrite an existing `vendor/`. To refresh,
+keep a backup, restore the original dependency paths and move the old
+directory aside first. If copying fails, the original manifest remains
+in place and a partial directory may need to be moved aside.
+
+Run `klassic lock --check` before building or testing in CI. It fails if
+the lock is missing or the dependency graph or source fingerprints
+changed. Review the diff before running `klassic lock` to accept updates.
+Verification is explicit. Ordinary builds read the current source files.
+
+You can also use the lock with sibling packages alone. It records package
+names, dependency edges and SHA-256 hashes of module paths and UTF-8
+contents, normalizing CRLF to LF. It excludes checkout locations, the
+application's own sources, runtime data and the compiler version.
 
 ## Look up a library
 

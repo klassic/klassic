@@ -83,6 +83,8 @@ pub enum RunAction {
     NewProject { path: PathBuf, library: bool },
     TestProject { native: bool },
     AddDependency(String),
+    Vendor,
+    Lock { check: bool },
     RemoveDependency(String),
     RunProject,
     CheckProject,
@@ -334,6 +336,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             library: true,
         },
         [command, path] if command == "add" => RunAction::AddDependency(path.clone()),
+        [command] if command == "vendor" => RunAction::Vendor,
+        [command] if command == "lock" => RunAction::Lock { check: false },
+        [command, flag] if command == "lock" && flag == "--check" => {
+            RunAction::Lock { check: true }
+        }
         [command, name] if command == "remove" => RunAction::RemoveDependency(name.clone()),
         [command] if command == "test" => RunAction::TestProject { native: false },
         [command, flag] if command == "test" && flag == "--native" => {
@@ -390,7 +397,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | targets) [-- <script args>...]\n\
-     Projects: klassic new [--lib] <directory> | add <path> | remove <name> | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
+     Projects: klassic new [--lib] <directory> | add <path> | remove <name> | vendor | lock [--check] | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\

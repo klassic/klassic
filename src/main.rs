@@ -436,6 +436,8 @@ fn run(mut command: ParsedCommand) -> Result<(), u8> {
         RunAction::AddDependency(path) => {
             project::edit_dependency(&path, false).map_err(project_error)
         }
+        RunAction::Vendor => project::snapshot::vendor().map_err(project_error),
+        RunAction::Lock { check } => project::snapshot::lock(check).map_err(project_error),
         RunAction::RemoveDependency(name) => {
             project::edit_dependency(&name, true).map_err(project_error)
         }

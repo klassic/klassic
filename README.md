@@ -109,6 +109,9 @@ klassic build
 
 Use `klassic new --lib my-tools` to start a library and
 `klassic add ../my-tools` from a sibling application to use it.
+To share the application without sibling directories, run `klassic vendor`
+and `klassic lock`. Commit `vendor/`, `klassic.toml` and `klassic.lock`,
+then run `klassic lock --check` before tests in CI.
 See [Applications and libraries](docs/book/src/getting-started/projects.md)
 and the [CSV report example](examples/csv-report).
 
