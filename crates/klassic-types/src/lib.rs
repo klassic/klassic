@@ -5553,6 +5553,19 @@ fn parse_type_annotation_with_named_vars(
             if let Some(ty) = named.get(other) {
                 return ty.clone();
             }
+            // Convention: a bare lowercase identifier in an annotation
+            // is an implicit type variable — user-defined types always
+            // start with uppercase. Auto-register it so every
+            // occurrence of the same name within this annotation shares
+            // one unification variable, matching the behaviour of an
+            // explicit `def f<a>(x: a): a` declaration.
+            if other.starts_with(|c: char| c.is_lowercase()) {
+                let id = *next_var;
+                *next_var += 1;
+                let ty = Type::Var(id);
+                named.insert(other.to_string(), ty.clone());
+                return ty;
+            }
             Type::Named(other.to_string())
         }
     }
