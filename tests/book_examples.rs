@@ -111,9 +111,23 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#31",
 ];
 
+/// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
+/// already builds.
+const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
+    "reference/stdlib-modules.md#9",
+    "reference/stdlib-modules.md#10",
+    "reference/stdlib-modules.md#11",
+    "reference/stdlib-modules.md#15",
+    "reference/stdlib-modules.md#21",
+    "reference/stdlib-modules.md#22",
+    "reference/stdlib-modules.md#23",
+    "reference/stdlib-modules.md#24",
+];
+
 fn is_known_native_gap(id: &str) -> bool {
     KNOWN_NATIVE_GAPS.contains(&id)
         || (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
+        || (cfg!(target_arch = "aarch64") && AARCH64_ONLY_NATIVE_GAPS.contains(&id))
 }
 
 #[test]
