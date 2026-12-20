@@ -5,14 +5,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 Klassic is a statically typed object-functional programming language implemented
-as a Rust 2024 Cargo workspace (crate version 0.9.0). The `klassic` executable is
-both an evaluator/REPL and a native compiler that writes executables **byte by
+as a Rust 2024 Cargo workspace (crate version 0.10.0). The `klassic` executable is
+a native compiler that writes executables **byte by
 byte** — ELF64 on Linux x86_64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
 language has Hindley-Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes (incl. higher-kinded), a standard
 library written in Klassic itself, a precise/moving garbage collector inside
-every native binary, and a lightweight theorem / trust / axiom surface.
+every native binary, and a lightweight theorem / trust / axiom surface. There is
+no interpreter: `klassic file.kl`, `klassic -e`, and the REPL compile natively
+for the host and run the result.
 
 ## Common Commands
 
@@ -24,9 +26,9 @@ cargo test --test cli_smoke <test_name>              # one integration test in a
 cargo test -p klassic-macro-peg                      # a single crate's tests
 cargo fmt --check                                    # formatting gate
 cargo clippy --all-targets --all-features -- -D warnings   # lint gate (warnings are errors)
-cargo run -- -e "1 + 2"                              # evaluate an expression
-cargo run -- path/to/program.kl                      # evaluate a file (also: -f path)
-cargo run                                            # REPL (`:history`, `:exit`)
+cargo run -- -e "1 + 2"                              # compile + run an expression, print its value
+cargo run -- path/to/program.kl                      # compile + run a file (also: -f path)
+cargo run                                            # REPL (`:history`, `:exit`), native per entry
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
@@ -55,16 +57,16 @@ compiler: the C code is test-only.
 3. `klassic-syntax`: lexer, parser, untyped AST
 4. `klassic-rewrite`: placeholder desugaring and syntax normalization
 5. `klassic-types`: HM inference, record typing, typeclass constraints, proof checks
-6. `klassic-eval`: evaluator, runtime builtins, modules, REPL/session state
-7. `klassic-native`: native code generation (multiple backends — see below)
-8. Root `src/`: CLI argument handling (`src/cli.rs`) and diagnostic presentation
+6. `klassic-native`: native code generation (multiple backends — see below)
+7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
+   executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`)
 
-The evaluator (`klassic-eval`) is the **reference implementation** and semantic
-oracle. Every native backend reuses parse → rewrite → typecheck → proof analysis
-and lowers a *subset* of programs. When a construct is not yet supported by a
-backend, it fails at build time with a source-located `Diagnostic` — there is no
-fallback to the evaluator and never wrong code. Differential testing
-(`eval == native`) is the correctness backstop.
+Every native backend reuses parse → rewrite → typecheck → proof analysis and
+lowers a *subset* of programs. When a construct is not yet supported by a
+backend, it fails at build time with a source-located `Diagnostic` — never wrong
+code. There is no interpreter to fall back to (the former evaluator,
+`klassic-eval`, was removed). Tests pin expected output directly; differential
+checks compare the backends with each other (x86_64 vs AArch64).
 
 ### Crates
 
@@ -72,7 +74,6 @@ fallback to the evaluator and never wrong code. Differential testing
 - `crates/klassic-syntax` — parser + AST
 - `crates/klassic-rewrite` — rewrite passes
 - `crates/klassic-types` — static checking
-- `crates/klassic-eval` — evaluator + builtins + REPL state (the oracle)
 - `crates/klassic-native` — all native code generation (see backends below)
 - `crates/klassic-runtime` — shared runtime crate scaffold
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
@@ -114,9 +115,12 @@ the conformance tests; they are never linked into a Klassic program.
   - `tests/cli_smoke.rs` — CLI + hand-emitted native build behavior (largest; one
     test per scenario, usually a temp `.kl` source compiled to an executable whose
     stdout/stderr/exit code is asserted). Use temp paths keyed on `SystemTime`.
-  - `tests/sample_programs.rs` — runs every program in `test-programs/` through
-    both the evaluator and the native compiler on Linux x86_64.
-  - `tests/language_regressions.rs` — language-level regression suite.
+  - `tests/sample_programs.rs` — builds and runs every program in
+    `test-programs/` against its expected output.
+  - `tests/language_regressions.rs` — language-level cases run through
+    `klassic -e`, with the expected value or diagnostic pinned. `*_native_gaps`
+    tests are `#[ignore]`d lists of programs the native compiler does not handle
+    yet; making one pass means moving its case into the main test.
   - `tests/cross-exec/` — cross-target execution fixtures.
 - Klassic sample programs live under `test-programs/` and `examples/`.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os
@@ -162,19 +166,17 @@ When adding syntax or semantics:
 1. Update `klassic-syntax` for parsing and AST shape.
 2. Add or adjust rewrite behavior in `klassic-rewrite` when needed.
 3. Extend `klassic-types` for static behavior.
-4. Extend `klassic-eval` for evaluator behavior (the oracle moves first).
-5. Extend the native backends for codegen (or leave unsupported with a clear
+4. Extend the native backends for codegen (or leave unsupported with a clear
    diagnostic).
-6. Add focused tests in the relevant crate plus integration tests where the
-   user-visible surface changes.
-7. `cargo fmt --check && cargo test`.
+5. Add focused tests in the relevant crate plus integration tests where the
+   user-visible surface changes, with expected output written out.
+6. `cargo fmt --check && cargo test`.
 
 ## Conventions
 
 - Rust 2024 edition. Avoid `unsafe` unless documented.
 - Keep diagnostics source-span aware end-to-end.
-- Tests must be hermetic; use temp directories for filesystem behavior. Do not
-  hardcode sample outputs in the evaluator.
+- Tests must be hermetic; use temp directories for filesystem behavior.
 - Default to ASCII in source and docs unless the file already justifies Unicode.
 - Prefer `rg` for source search.
 - The default build and runtime path is native Rust — keep it that way.

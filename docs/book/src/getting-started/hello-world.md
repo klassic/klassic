@@ -8,25 +8,27 @@ println("Hello, World!")
 
 You can run it three ways.
 
-## Evaluate from the command line
+## Run an expression from the command line
 
 ```bash
 klassic -e 'println("Hello, World!")'
 # Hello, World!
+# ()
 ```
 
-`-e` evaluates a single expression without ever touching the
-filesystem.
+`-e` compiles the expression natively, runs it, and prints the value
+of its last expression (here `()`, the value of `println`).
 
-## Run the file through the evaluator
+## Run the file
 
 ```bash
 klassic hello.kl
 # Hello, World!
 ```
 
-`klassic <path>` and `klassic -f <path>` are equivalent — both run
-the program through the evaluator.
+`klassic <path>` and `klassic -f <path>` are equivalent — both compile
+the program for this machine and run it right away, without keeping
+the executable.
 
 ## Compile to a native executable
 
@@ -55,11 +57,10 @@ ls -lh hello
 # -rwxr-xr-x 1 you you ~10K hello
 ```
 
-## When does the evaluator beat the compiler?
+## What the compiler does not handle yet
 
-The native compiler only supports a slice of the language — see
+The native compiler does not support every construct yet — see
 [Native Compiler Coverage](../reference/native-coverage.md) for the
-full matrix. If you reach for a feature it doesn't yet handle, the
-build emits a source-located diagnostic and exits non-zero. There is
-no silent fallback to the evaluator. For exploratory work, run
-through the evaluator (`klassic <path>`) or the [REPL](./repl.md).
+full matrix. If you reach for a feature it doesn't handle, the build
+emits a source-located diagnostic and exits non-zero, whichever
+command you used.

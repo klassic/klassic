@@ -12,7 +12,6 @@ members = [
   "crates/klassic-types",
   "crates/klassic-runtime",
   "crates/klassic-native",
-  "crates/klassic-eval",
   "crates/klassic-macro-peg",
 ]
 default-members = [
@@ -23,15 +22,12 @@ default-members = [
   "crates/klassic-types",
   "crates/klassic-runtime",
   "crates/klassic-native",
-  "crates/klassic-eval",
   "crates/klassic-macro-peg",
 ]
 resolver = "2"
 
 [dependencies]
-klassic-eval = { path = "crates/klassic-eval" }
 klassic-native = { path = "crates/klassic-native" }
-klassic-runtime = { path = "crates/klassic-runtime" }
 
 [[bin]]
 name = "klassic"

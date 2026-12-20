@@ -215,7 +215,7 @@ fn evaluate(tag: &str, source: &str) -> String {
     let _ = fs::remove_file(&source_path);
     assert!(
         result.status.success(),
-        "evaluator should accept the program\nstderr:\n{}",
+        "the host build should run the program\nstderr:\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8_lossy(&result.stdout).into_owned()
