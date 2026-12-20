@@ -76,7 +76,9 @@ pub struct Project {
 impl Project {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let mut roots = vec![];
-        let name = visit(dir, &mut vec![], &mut roots, &mut BTreeMap::new())?;
+        let mut packages = BTreeMap::new();
+        let name = visit(dir, &mut vec![], &mut roots, &mut packages)?;
+        snapshot::validate_requirements(&name, &packages)?;
         Ok(Self { name, roots })
     }
 }
@@ -143,6 +145,11 @@ fn visit_under(
                 .as_table()
                 .ok_or_else(|| format!("{}: expected [dependencies]", file.display()))?
             {
+                // A library's generated choices belong to its own checkout.
+                // The consuming root solves the library's requirements anew.
+                if (boundary.is_some() || active.len() > 1) && snapshot::managed(value) {
+                    continue;
+                }
                 let path = value
                     .as_str()
                     .or_else(|| value.as_inline_table()?.get("path")?.as_str())
@@ -380,6 +387,16 @@ pub fn edit_dependency(argument: &str, remove: bool) -> Result<(), String> {
         .as_table_mut()
         .ok_or("expected [dependencies]")?;
     if remove {
+        if deps
+            .get(&key)
+            .and_then(|item| item.get("resolved"))
+            .and_then(Item::as_bool)
+            == Some(true)
+        {
+            return Err(format!(
+                "{key} is managed by klassic resolve; edit [requires] and run klassic resolve"
+            ));
+        }
         deps.remove(&key)
             .ok_or_else(|| format!("no dependency named {key}"))?;
     } else {

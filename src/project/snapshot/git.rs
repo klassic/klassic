@@ -3,6 +3,8 @@ use super::{copy_package, load_graph, redirect};
 use semver::{Version, VersionReq};
 use std::{fs, path::Path, process::Command};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
+mod solver;
+pub use solver::{managed, resolve_packages, strip_choices, validate_requirements};
 
 fn read(path: &Path) -> Result<DocumentMut, String> {
     fs::read_to_string(path)
@@ -167,6 +169,15 @@ pub fn outdated() -> Result<(), String> {
 }
 
 fn download(url: &str, requirement: &str, pinned: Option<(&str, &str)>) -> Result<Release, String> {
+    download_with_tags(url, requirement, pinned, None)
+}
+
+fn download_with_tags(
+    url: &str,
+    requirement: &str,
+    pinned: Option<(&str, &str)>,
+    tags: Option<&str>,
+) -> Result<Release, String> {
     let req =
         VersionReq::parse(requirement).map_err(|e| format!("invalid version requirement: {e}"))?;
     let path = source_path(url)?;
@@ -197,8 +208,14 @@ fn download(url: &str, requirement: &str, pinned: Option<(&str, &str)>) -> Resul
         )?;
         (v, oid.to_owned())
     } else {
-        let tags = git(tmp.path(), &["ls-remote", "--tags", "--refs", "--", source])?;
-        let (version, tag, oid) = resolve(&tags, &req)?;
+        let fetched;
+        let tags = if let Some(tags) = tags {
+            tags
+        } else {
+            fetched = git(tmp.path(), &["ls-remote", "--tags", "--refs", "--", source])?;
+            &fetched
+        };
+        let (version, tag, oid) = resolve(tags, &req)?;
         git(
             &repo,
             &[
@@ -424,6 +441,11 @@ pub fn update(name: &str, requested: Option<&str>) -> Result<(), String> {
         .and_then(|d| d.get(name))
         .filter(|d| d.is_inline_table())
         .ok_or_else(|| format!("no direct Git dependency named {name}"))?;
+    if dep.get("resolved").and_then(Item::as_bool) == Some(true) {
+        return Err(format!(
+            "{name} is managed by klassic resolve; edit [requires] and run klassic resolve"
+        ));
+    }
     let url = field(dep, "git")?;
     let req = requested.unwrap_or(field(dep, "version")?);
     let old_path = Path::new(field(dep, "path")?);

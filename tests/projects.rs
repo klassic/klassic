@@ -6,6 +6,37 @@ use std::{
 };
 struct Sandbox(PathBuf);
 impl Sandbox {
+    fn git(&self, dir: &str, args: &[&str]) -> String {
+        let result = Command::new("git")
+            .current_dir(self.0.join(dir))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    }
+
+    fn release(&self, name: &str, version: &str, requirements: &str, body: &str) {
+        self.write(&format!("{name}/klassic.toml"),&format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n[requires]\n{requirements}\n"));
+        self.write(
+            &format!("{name}/src/{name}.kl"),
+            &format!("module {name}\n{body}\n"),
+        );
+        self.git(name, &["init", "-q"]);
+        self.git(name, &["add", "."]);
+        self.git(name, &["commit", "-qm", version]);
+        self.git(name, &["tag", version]);
+    }
     fn new() -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -167,6 +198,169 @@ fn api_diff_detects_data_shape_and_isolates_old_module_types() {
 }
 
 #[test]
+fn resolution_uses_only_root_sources_and_rejects_cycles() {
+    let t = Sandbox::new();
+    t.release(
+        "alpha",
+        "1.0.0",
+        "beta = \"^1\"\n[sources]\nbeta = \"../beta\"",
+        "val a = 1",
+    );
+    t.release("beta", "1.0.0", "alpha = \"^1\"", "val b = 2");
+    let manifest =
+        "[package]\nname = \"demo\"\n[requires]\nalpha = \"*\"\n[sources]\nalpha = \"../alpha\"\n";
+    t.write("demo/src/main.kl", "println(1)");
+    t.write("demo/klassic.toml", manifest);
+    let missing = t.cli("demo", &["resolve"]);
+    assert!(
+        !missing.status.success()
+            && String::from_utf8_lossy(&missing.stderr)
+                .contains("missing [sources] entry for beta"),
+        "{missing:?}"
+    );
+    t.write(
+        "demo/klassic.toml",
+        &format!("{manifest}beta = \"../beta\"\n"),
+    );
+    let cycle = t.cli("demo", &["resolve"]);
+    assert!(
+        !cycle.status.success()
+            && String::from_utf8_lossy(&cycle.stderr).contains("alpha -> beta -> alpha"),
+        "{cycle:?}"
+    );
+    assert!(!t.0.join("demo/klassic.lock").exists());
+    assert!(!t.0.join("demo/packages").exists());
+}
+
+#[test]
+fn local_version_can_satisfy_shared_ranges_without_git() {
+    let t = Sandbox::new();
+    t.package(
+        "tool",
+        "shared = \"../shared\"\n[requires]\nshared = \"~0.2\"",
+    );
+    t.write(
+        "tool/src/main.kl",
+        "import shared.{number}\nprintln(number)",
+    );
+    t.write("shared/src/shared.kl", "module shared\nval number = 42");
+    let version = |v: &str| {
+        t.write(
+            "shared/klassic.toml",
+            &format!("[package]\nname = \"shared\"\nversion = \"{v}\""),
+        )
+    };
+    version("0.2.1");
+    t.ok("tool", &["resolve"]);
+    assert_eq!(t.ok("tool", &["run"]), "42\n");
+    version("0.2.2");
+    assert!(!t.cli("tool", &["lock", "--check"]).status.success());
+    version("0.3.0");
+    let err = t.cli("tool", &["resolve"]);
+    assert!(
+        !err.status.success()
+            && String::from_utf8_lossy(&err.stderr).contains("tool requires shared ~0.2"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn shared_requirements_backtrack_restore_and_report_conflicting_parents() {
+    let t = Sandbox::new();
+    for (v, n) in [("1.1.0", 10), ("1.3.0", 21), ("2.0.0", 30)] {
+        t.release("shared", v, "", &format!("def getValue() = {n}"));
+    }
+    let left = "import shared.{getValue}\ndef fromLeft() = getValue()";
+    // The library's own generated choices are intentionally absent at
+    // publication. Only its requirements should reach the application.
+    t.release("left", "1.0.0", "shared = \"^1.2\"\n[dependencies]\nshared = { git = \"../other\", version = \"^1.2\", path = \"packages/missing/shared\", resolved = true }", left);
+    t.release("left", "1.1.0", "shared = \"^2\"", left);
+    t.release(
+        "right",
+        "1.0.0",
+        "shared = \"~1.3\"",
+        "import shared.{getValue}\ndef fromRight() = getValue()",
+    );
+    let manifest = r#"[package]
+name = "app"
+[sources]
+left = "../left"
+right = "../right"
+shared = "../shared"
+[requires]
+left = "^1"
+right = "^1"
+"#;
+    let app = "import left.{fromLeft}\nimport right.{fromRight}\nprintln(fromLeft() + fromRight())";
+    t.write("app/klassic.toml", manifest);
+    t.write("app/src/main.kl", app);
+    assert!(!t.cli("app", &["run"]).status.success());
+    let output = t.ok("app", &["resolve"]);
+    assert!(
+        output.contains("Selected left 1.0.0") && output.contains("Selected shared 1.3.0"),
+        "{output}"
+    );
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["lock", "--check"]);
+    let read = |name: &str| fs::read_to_string(t.0.join("app").join(name)).unwrap();
+    let locked = read("klassic.lock");
+    let resolved = read("klassic.toml");
+    assert_eq!(locked.matches("[packages.shared]").count(), 1);
+    t.ok("app", &["resolve"]);
+    assert_eq!(read("klassic.lock"), locked);
+    assert_eq!(read("klassic.toml"), resolved);
+    assert!(!t.cli("app", &["remove", "shared"]).status.success());
+    assert!(!t.cli("app", &["update", "shared"]).status.success());
+    let conflict = resolved.replace("left = \"^1\"", "left = \"=1.1.0\"");
+    t.write("app/klassic.toml", &conflict);
+    assert!(!t.cli("app", &["check"]).status.success());
+    let error = t.cli("app", &["resolve"]);
+    let diagnostic = String::from_utf8_lossy(&error.stderr);
+    assert!(
+        !error.status.success()
+            && diagnostic.contains("left@1.1.0 requires shared ^2")
+            && diagnostic.contains("right@1.0.0 requires shared ~1.3"),
+        "{error:?}"
+    );
+    assert_eq!(read("klassic.lock"), locked);
+    assert_eq!(read("klassic.toml"), conflict);
+    t.write("fresh/klassic.toml", &resolved);
+    t.write("fresh/klassic.lock", &locked);
+    t.write("fresh/src/main.kl", app);
+    t.ok("fresh", &["fetch", "--locked"]);
+    t.ok("fresh", &["build", "-o", "answer.exe"]);
+    assert_eq!(
+        Command::new(t.0.join("fresh/answer.exe"))
+            .output()
+            .unwrap()
+            .stdout,
+        b"42\n"
+    );
+    t.ok("fresh", &["vendor"]);
+    t.ok("fresh", &["lock", "--check"]);
+    assert_eq!(t.ok("fresh", &["run"]), "42\n");
+    t.write(
+        "app/klassic.toml",
+        &resolved.replace("right = \"^1\"", "right = \"^1\"\nshared = \"*\""),
+    );
+    t.ok("app", &["resolve"]);
+    t.ok("app", &["lock", "--check"]);
+    t.write("app/klassic.toml", &resolved);
+    t.write("app/klassic.lock", &locked);
+    t.git("shared", &["checkout", "-q", "--detach", "1.3.0"]);
+    t.write("shared/src/shared.kl", "module shared\ndef getValue() = 99");
+    t.git("shared", &["commit", "-qam", "replace release"]);
+    t.git("shared", &["tag", "-f", "1.3.0", "HEAD"]);
+    let moved = t.cli("app", &["resolve"]);
+    assert!(
+        !moved.status.success()
+            && String::from_utf8_lossy(&moved.stderr).contains("moved to a different commit"),
+        "{moved:?}"
+    );
+    assert_eq!(read("klassic.lock"), locked);
+}
+
+#[test]
 fn git_release_resolution_pins_a_portable_offline_graph() {
     let t = Sandbox::new();
     t.package("repo", "base = \"vendor/base\"");
@@ -183,25 +377,7 @@ fn git_release_resolution_pins_a_portable_offline_graph() {
         "app/src/main.kl",
         "import answer.{answerOf}\nprintln(answerOf())",
     );
-    let git = |args: &[&str]| {
-        let result = Command::new("git")
-            .current_dir(t.0.join("repo"))
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.org",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "tag.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-        String::from_utf8(result.stdout).unwrap().trim().to_owned()
-    };
+    let git = |args: &[&str]| t.git("repo", args);
     git(&["init", "-q"]);
     let mut expected = String::new();
     for (tag, n) in [

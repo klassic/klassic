@@ -87,7 +87,7 @@ The highest matching semantic version wins. Both `v1.2.0` and `1.2.0`
 are valid tags. Use `"=1.2.0"` for an exact release. A stable requirement
 skips prereleases. The library needs a root `klassic.toml` and a `src/`
 directory. If present, `package.version` must match the tag without the
-`v` prefix. Every dependency must be inside the same repository, using
+`v` prefix. Explicit path dependencies must be inside the same repository, using
 relative paths with forward slashes. Run `klassic vendor` in the library
 before tagging it if it depends on sibling packages. Symlinks and Git
 submodules anywhere in the tagged tree are unsupported.
@@ -142,9 +142,78 @@ regenerates the lock. Review both diffs and run your tests. A tag moved
 to another commit at the currently installed version is rejected.
 Earlier snapshots stay on disk. A modified snapshot will not be
 overwritten. A project can have only one source tree per package name.
-Transitive packages ship inside the selected Git tree and update with
-it. Update Git dependencies before running `vendor`, which replaces
+Bundled path dependencies ship inside the selected Git tree and update with
+it. Use shared requirements below for independently released dependencies.
+Update Git dependencies before running `vendor`, which replaces
 the package paths with copies under `vendor/`.
+
+## Resolve a dependency shared by multiple libraries
+
+Suppose two libraries, `left` and `right`, import the same `shared` module.
+Each library can specify its own acceptable range in its `klassic.toml`.
+For example, the release of `right` below requires a 1.3.x release:
+
+```toml
+[package]
+name = "right"
+version = "1.0.0"
+
+[requires]
+shared = "~1.3"
+```
+
+In the application, declare the two libraries you need. Map each package
+name, including indirect ones, to a local Git repository or an HTTPS URL.
+Only the application's source map controls where packages are fetched.
+
+```toml
+[package]
+name = "app"
+
+[requires]
+left = "^1"
+right = "^1"
+
+[sources]
+left = "../left"
+right = "../right"
+shared = "../shared"
+```
+
+```sh
+klassic resolve
+klassic lock --check
+klassic test
+```
+
+The resolver tries packages in name order and matching tags from newest
+to oldest. It returns the first complete solution. For example:
+
+| Release | Requires | Result |
+| --- | --- | --- |
+| left 1.1.0 | shared ^2 | Conflicts with right |
+| left 1.0.0 | shared ^1.2 | Selected |
+| right 1.0.0 | shared ~1.3 | Selected |
+
+With shared 1.1.0, 1.3.0 and 2.0.0 available, the application gets a
+single copy of 1.3.0. Pinning left to `=1.1.0` makes a solution impossible.
+The diagnostic includes both parents and their requirements. A failed
+search leaves the manifest and lock unchanged. A failed Git operation
+stops resolution rather than silently choosing an older version.
+
+- Review and commit both `klassic.toml` and `klassic.lock`. Generated
+  entries in `[dependencies]` carry `resolved = true`. Edit `[requires]`
+  and run `klassic resolve` again to upgrade or remove them. This may
+  change several releases together. Use `klassic fetch --locked` in CI
+  to restore the recorded choices without selecting newer tags.
+- A library's generated entries belong to its own checkout. The consuming
+  application solves the original requirements again. An explicitly added
+  local dependency can supply a required package if its `package.version`
+  satisfies everyone. Its version stays fixed during resolution.
+- Ordinary builds check installed versions without contacting Git.
+  A dependency cycle, missing source, or incompatible local version is
+  an error. Packages cannot use multiple versions of the same module
+  side by side.
 
 ## Check a library release before tagging it
 

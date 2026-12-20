@@ -86,6 +86,7 @@ pub enum RunAction {
     AddGit { url: String, requirement: String },
     FetchLocked,
     Outdated,
+    ResolvePackages,
     ApiDiff { previous: PathBuf, check: bool },
     UpdateGit(String, Option<String>),
     Vendor,
@@ -354,6 +355,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         [command] if command == "lock" => RunAction::Lock { check: false },
         [command, flag] if command == "fetch" && flag == "--locked" => RunAction::FetchLocked,
         [command] if command == "outdated" => RunAction::Outdated,
+        [command] if command == "resolve" => RunAction::ResolvePackages,
         [command, mode, previous]
             if command == "api" && matches!(mode.as_str(), "diff" | "check") =>
         {
@@ -442,6 +444,7 @@ pub fn usage() -> String {
      \x20 klassic vendor                        Copy dependencies into vendor/\n\
      \nVersions and releases\n\
      \x20 klassic outdated                      Compare current, allowed and latest versions\n\
+     \x20 klassic resolve                       Solve shared version requirements\n\
      \x20 klassic update <name> [--version <range>]\n\
      \x20 klassic api diff <previous-dir>       Compare library declarations\n\
      \x20 klassic api check <previous-dir>      Verify the release version bump\n\n\

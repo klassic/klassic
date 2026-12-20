@@ -444,6 +444,7 @@ fn run(mut command: ParsedCommand) -> Result<(), u8> {
         RunAction::Lock { check } => project::snapshot::lock(check).map_err(project_error),
         RunAction::FetchLocked => project::snapshot::fetch_locked().map_err(project_error),
         RunAction::Outdated => project::snapshot::outdated().map_err(project_error),
+        RunAction::ResolvePackages => project::snapshot::resolve_packages().map_err(project_error),
         RunAction::ApiDiff { previous, check } => {
             api::compare(&previous, check).map_err(project_error)
         }

@@ -2,14 +2,16 @@
 //! from the lock so a checkout can move or be vendored without relocking.
 use super::{MANIFEST, save};
 mod git;
+pub use git::managed;
 pub use git::{add_git, fetch_locked, outdated, update, validate_spec};
+pub use git::{resolve_packages, validate_requirements};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, value};
+use toml_edit::{DocumentMut, Item, value};
 
 struct Package {
     base: PathBuf,
@@ -63,10 +65,13 @@ fn load_graph(
         if name != root || boundary.is_some() {
             collect(&base, &base.join("src"), &mut files).map_err(|e| format!("{name}: {e}"))?;
         }
-        let manifest = fs::read_to_string(base.join(MANIFEST))
+        let mut manifest = fs::read_to_string(base.join(MANIFEST))
             .map_err(|e| e.to_string())?
             .parse::<DocumentMut>()
             .map_err(|e| e.to_string())?;
+        if name != root || boundary.is_some() {
+            git::strip_choices(&mut manifest);
+        }
         packages.insert(
             name,
             Package {
@@ -94,6 +99,14 @@ fn fingerprint(root: &str, packages: &BTreeMap<String, Package>) -> Result<Strin
             "\n[packages.{name}]\ndependencies = [{}]\n",
             edges.join(", ")
         ));
+        if let Some(requires) = package.manifest.get("requires").and_then(Item::as_table) {
+            let mut constraints = requires
+                .iter()
+                .map(|(k, v)| format!("{k} = {}", value(v.as_str().unwrap_or_default())))
+                .collect::<Vec<_>>();
+            constraints.sort();
+            output.push_str(&format!("requires = {{ {} }}\n", constraints.join(", ")));
+        }
         if name != root {
             if let Some(spec) = packages[root]
                 .manifest
@@ -118,6 +131,11 @@ fn fingerprint(root: &str, packages: &BTreeMap<String, Package>) -> Result<Strin
                         .ok_or_else(|| format!("missing klassic-git.{key} in {name}"))?;
                     output.push_str(&format!("{key} = {}\n", value(field)));
                 }
+            } else if let Some(v) = package.manifest["package"]
+                .get("version")
+                .and_then(Item::as_str)
+            {
+                output.push_str(&format!("version = {}\n", value(v)));
             }
             output.push_str(&format!("sha256 = \"{}\"\n", source_hash(package)?));
         }
@@ -139,6 +157,7 @@ fn source_hash(package: &Package) -> Result<String, String> {
 }
 
 pub fn lock(check: bool) -> Result<(), String> {
+    super::Project::load(Path::new("."))?;
     let (root, packages) = graph()?;
     let expected = fingerprint(&root, &packages)?;
     let file = Path::new("klassic.lock");
@@ -202,6 +221,7 @@ fn redirect(package: &mut Package, prefix: &str) {
 }
 
 pub fn vendor() -> Result<(), String> {
+    super::Project::load(Path::new("."))?;
     let (root, mut packages) = graph()?;
     if packages.len() == 1 {
         return Err("no dependencies to vendor".into());

@@ -35,6 +35,8 @@ package manager resolves local source trees and Git release tags, can vendor tra
 dependencies and verifies source snapshots with `klassic lock --check`.
 Git packages support pinned restoration, version previews and explicit
 upgrades or rollbacks of direct dependencies.
+The shared dependency resolver backtracks over tagged releases, checks
+local package versions and reports incompatible parent constraints.
 Library authors can compare source APIs between checkouts and enforce a
 minimum stable release version with `klassic api check`.
 

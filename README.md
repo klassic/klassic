@@ -115,6 +115,11 @@ Run `klassic lock` and commit the manifest and lockfile. Restore with
 `klassic fetch --locked`, inspect releases with `klassic outdated`, and
 upgrade a single dependency with `klassic update <name>`.
 
+If multiple libraries share a dependency, declare their version ranges
+under `[requires]` and list Git repositories under `[sources]` in the
+application. Run `klassic resolve` to select one compatible release per
+package and write the lockfile.
+
 Library authors can compare module signatures with
 `klassic api diff ../previous-release`. Use `klassic api check ../previous-release`
 in release CI to check the version bump against the detected changes.
