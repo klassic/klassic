@@ -30091,6 +30091,78 @@ println(label(build(2)))
     let _ = fs::remove_file(&source_path);
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn long_ordering_exact_above_two_pow_53() {
+    // 2^53 + 1 and 2^53 differ by 1 but round to the same f64 (9007199254740992.0).
+    // The native backend used to fold constant Long comparisons through f64,
+    // producing false for adjacent pairs.  Test all four orderings plus the
+    // i64 extremes through three code paths: literal expressions (folded at
+    // compile time), immutable bindings, and mutable bindings.
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let source = r#"
+val a = 9007199254740993L
+val b = 9007199254740992L
+mutable c = 9007199254740993L
+mutable d = 9007199254740992L
+println(9007199254740993L > 9007199254740992L)
+println(9007199254740992L < 9007199254740993L)
+println(9007199254740993L >= 9007199254740993L)
+println(9007199254740992L <= 9007199254740992L)
+println(a > b)
+println(b < a)
+println(a >= a)
+println(b <= b)
+println(c > d)
+println(d < c)
+println(c >= c)
+println(d <= d)
+println(9223372036854775807L > 9223372036854775806L)
+println((-9223372036854775808L) < (-9223372036854775807L))
+"#;
+    let source_path = std::env::temp_dir().join(format!(
+        "klassic-long-ord-{}-{unique}.kl",
+        std::process::id()
+    ));
+    let output_path =
+        std::env::temp_dir().join(format!("klassic-long-ord-{}-{unique}", std::process::id()));
+    fs::write(&source_path, source).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_string_lossy().as_ref(),
+            "-o",
+            output_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output_path)
+        .output()
+        .expect("generated executable should run");
+    let _ = fs::remove_file(&output_path);
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        run.status.success(),
+        "run failed\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // All 14 comparisons should print "true"
+    let expected = "true\n".repeat(14);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "Long ordering above 2^53 should use exact i64 comparison"
+    );
+}
+
 /// `.toIntOr()` on `String` must work natively.  The extension method in
 /// `std.string` previously delegated to `String#parseIntOr`, which has no
 /// native implementation; the fix routes it through the native-compatible
