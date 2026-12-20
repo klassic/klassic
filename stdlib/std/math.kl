@@ -4,7 +4,7 @@ module std.math
 // (`abs`, `floor`, `ceil`, `sqrt`, `Math#powInt`, ...) stay accessible
 // directly without going through this module.
 
-def mod(n: Int, m: Int): Int = n - (n / m) * m
+def mod(n: Int, m: Int): Int = if((m == -1)) 0 else n - (n / m) * m
 
 def min(a: Int, b: Int): Int = if((a <= b)) a else b
 
