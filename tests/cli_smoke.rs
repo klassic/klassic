@@ -30004,3 +30004,29 @@ println(label(build(2)))
     }
     let _ = fs::remove_file(&source_path);
 }
+
+/// `.toIntOr()` on `String` must work natively.  The extension method in
+/// `std.string` previously delegated to `String#parseIntOr`, which has no
+/// native implementation; the fix routes it through the native-compatible
+/// `parseIntOr` free function instead.
+#[test]
+fn to_int_or_extension_method_works_natively() {
+    let snippet = "import std.string\n\
+                   println(\"42\".toIntOr(0))\n\
+                   println(\"oops\".toIntOr(-1))\n\
+                   println(\"  9  \".toIntOr(0))\n";
+    let output = Command::new(klassic_bin())
+        .args(["-e", snippet])
+        .output()
+        .expect("klassic -e should run");
+    assert!(
+        output.status.success(),
+        ".toIntOr() should not crash\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "42\n-1\n9\n()\n",
+        ".toIntOr() output"
+    );
+}
