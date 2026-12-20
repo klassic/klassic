@@ -544,10 +544,10 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
-#[allow(clippy::result_large_err)]
 mod builtin_helpers;
 mod gc_layout;
 mod gc_shape;
+#[allow(clippy::result_large_err)]
 mod map_chain;
 
 #[allow(clippy::result_large_err)]
