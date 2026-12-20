@@ -8,18 +8,15 @@ primitives. They are deliberately small — the goal is to cover the
 
 ```kl
 thread(() => {
-  println("from a queued thread")
+  println("from a thread")
 })
 println("from the main thread")
 ```
 
-`thread(() => { ... })` queues the body to run after the main expression
-finishes. The current native sample surface focuses on literal
-bodies and lambda values; future iterations will widen what can be
-launched from inside a thread.
-
-With `--gc=generational` on Linux x86-64 the body runs on a real OS
-thread instead (its own stack, its own GC roots):
+`thread(() => { ... })` starts the body on its own OS thread, with its
+own stack and GC roots, and the main program carries on at once. Threads
+run in parallel with the main program and with each other. When the main
+program reaches its end it waits for every thread.
 
 ```kl
 mutable count = 1
@@ -31,10 +28,6 @@ sleep(200)                  // the thread runs while the main program sleeps
 println("main #{count}")    // main 11
 ```
 
-- One thread runs Klassic code at a time. A thread gives the others a
-  turn where it sleeps or ends, and the main program when it has finished
-  (it then waits for every thread). There is no preemption, so a thread
-  that never sleeps runs to its end first.
 - Variables a thread captures are shared with the code that started it,
   in both directions, including through nested threads. A thread started
   inside a function keeps sharing that function's variables until the
@@ -48,6 +41,9 @@ println("main #{count}")    // main 11
   (`klassic: too many threads`). Deep recursion on a thread's 8 MiB stack
   is reported as `klassic: stack overflow`.
 - A runtime error on a thread ends the program.
+
+With `--gc=legacy` there are no OS threads: each body is queued and runs
+after the main program finishes.
 
 You can also pass a saved lambda value:
 

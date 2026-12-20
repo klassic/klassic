@@ -1240,12 +1240,11 @@ cargo run -- -e "1 + 2"
   nothing Windows-specific to gate there.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
-  region-based, moving collector (see `docs/zgc-plan.md` for the
-  milestone history; the earlier stop-the-world segment/free-list
+  region-based, moving collector (the earlier stop-the-world segment/free-list
   collector was rewritten milestone by milestone). It is single-mutator
   today, but every single-thread simplification is localized to a named
-  routine with a documented multi-thread upgrade path (the plan's
-  thread-readiness table) rather than baked into the codegen.
+  routine with a documented multi-thread upgrade path rather than baked into
+  the codegen.
 
   Both hand-emitted backends now run it. The aarch64/Mach-O backend
   reuses the same collector through the `PortableAsm` trait: after the
@@ -2306,8 +2305,8 @@ Production guard coverage and phase adoption remain unfinished.
 Published-page retirement, production phase/barrier integration and remembered-set
 consumers remain separate work.
 C sanitizers, emitted x86 execution and ARM instruction replay validate these
-components. Normal programs still use the legacy collector. Production integration and
-remaining acceptance gates are tracked in [GC capabilities](gc/capabilities.md).
+components. Normal programs still use the legacy collector. Current
+acceptance gates are tracked in [G01-G15 status](gc/g01-g15-status.md).
 
 1. Keep Rust tests aligned with newly promoted `.kl` examples.
 2. Move shared runtime code from `klassic-eval` into `klassic-runtime` when it
@@ -2687,8 +2686,7 @@ not yet complete.
 
 Native x86 scope exit now removes shadow roots before releasing their stack
 storage, so the retirement call's return address cannot overwrite a registered
-slot. A generated-code observer regression covers 1/2/8 roots; generational
-RootHandle lowering remains tracked in `docs/gc/compiler-migration.md`.
+slot. A generated-code observer regression covers 1/2/8 roots.
 
 The generational conformance runtime now shares Select-to-RelocateStart-to-
 ConcurrentRelocate adoption in C and direct x86-64/AArch64 emission. Two worker
@@ -2696,7 +2694,7 @@ rendezvous keep relocation admission closed until the new remap snapshot is
 adopted, including counted private-producer and address-guard gates. The graph
 owner uses this boundary before selected-survivor placement; ordinary native
 programs still use the legacy collector, and Retire/Idle cycle completion remains
-open (see `docs/gc/compiler-migration.md`).
+open.
 
 The shared generational phase coordinator also admits ConcurrentRelocate-to-
 Retire only after move admission is closed and drained. Actor adoption completes
@@ -3043,7 +3041,7 @@ and stores go through root READ_RAW/STORE, and printing copies heap bytes to a
 native buffer before `write`. M-G1 never collects: exhausting the 64 MiB of
 Young pages is an honest OOM, objects larger than one 128 KiB page are a
 run-time error, and enums are declined at build time. The default collector is
-unchanged and byte-identical; see `docs/gc/production-integration-plan.md`.
+unchanged and byte-identical.
 
 M-G2: `--gc=generational` now collects. The Young pages are two semispaces;
 exhausting one triggers a stop-the-world evacuation of every RootCell referent
@@ -3315,5 +3313,9 @@ The portable C backend (`cbackend.rs`), the LLVM backend (`llvm.rs`), their gene
 The tree-walking evaluator (`klassic-eval`) is deleted. `klassic file.kl` and `klassic -e` now build an executable for the host, write it to a temporary file and run it (stdin, stderr and the script's arguments pass through; the exit status is the program's). `NativeCompilerConfig::print_final_value` wraps the user's final top-level expression in `println` (a final declaration prints `()`), which gives `-e` its value line, and `compile_source_with_prelude_and_modules_typed` also returns that expression's type for the REPL. The REPL keeps every accepted entry whose value is `()` and replays it in front of each new entry, printing only the output after a marker line. `tests/language_regressions.rs` pins the outputs the evaluator produced; programs the native compiler cannot build yet are `#[ignore]`d `*_native_gaps` tests, and the CLI and Book tests list theirs the same way.
 
 The AArch64 integer printers (`emit_int_digits`, `emit_signed_digits_backwards`) now divide the magnitude with `udiv`, so `i64::MIN` (whose negation only fits unsigned) prints as `-9223372036854775808` instead of garbage digits.
+
+`enum Option<a>` (`Some` / `None`) lives in the bundled prelude, so the constructors resolve without an import on every native backend; `std.option` keeps only the helpers and extension methods. The "native call target" diagnostic names the unresolved callee (for example `String#parseIntOr`).
+
+`padStart`, `padEnd`, `format` and `String#parseIntOr` (also as String methods, so `std.string`'s `toIntOr` builds) compile on every backend through Klassic helpers prepended to the bundled prelude (`builtin_helpers.rs`): after type checking, `lower_builtin_helpers` rewrites each call of those builtins into a call of its helper, so x86-64 and AArch64 share one implementation. The helpers use `while` over `Int` / `String` only, which both backends keep at run time.
 
 Recursive functions the x86_64 backend used to reject because they would need call-site expansion (generic, or an unannotated parameter or result) are now specialized before codegen: `klassic_types::typecheck_program_function_uses` reports the concrete function type at every reference, and `monomorphize.rs` gives each distinct concrete use its own copy with those types as annotations and its recursion renamed (a few rounds, so copies that call other such functions are covered too). Bodies that can yield `null` are skipped, and a specialization that does not type-check falls back to the original program. Lists and closures still cannot be passed to a real function on x86_64, so this does not yet cover `List<'a>` recursion over run-time data.

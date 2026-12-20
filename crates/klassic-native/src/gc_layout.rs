@@ -5,9 +5,9 @@
 //! numeric layout conventions, not instruction sequences.
 //!
 //! The generational ABI in `gc_abi.rs` uses a separate 32-byte header and
-//! offset/metadata references. Its conformance helpers do not yet replace the
-//! legacy ABI used by ordinary direct compiler output. Migration status and
-//! remaining activation gates are recorded in `docs/gc/capabilities.md`.
+//! offset/metadata references. Direct native builds use the generational
+//! collector by default; `--gc=legacy` selects the collector described here.
+//! Per-capability status is recorded in `docs/gc/g01-g15-status.md`.
 //!
 //! ## Object header layout
 //!
