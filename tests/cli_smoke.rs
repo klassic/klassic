@@ -1493,7 +1493,7 @@ fn user_enum_shadows_implicit_stdlib_option_for_unannotated_match() {
 }
 
 /// Task 4c companion to the shadowing test above: when there is no
-/// conflicting user enum, `std.option`'s own `Some` / `None` must keep
+/// conflicting user enum, the prelude's `Some` / `None` must keep
 /// resolving correctly through the very same unannotated-match code
 /// path — the shadowing fix must not regress the ordinary case where
 /// there is nothing to shadow.
@@ -1502,8 +1502,7 @@ fn stdlib_option_still_resolves_through_unannotated_match_without_a_conflicting_
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option.{Some, None}\n\
-             def unwrap(o) = o match { case None => -1; case Some(v) => v }\n\
+            "def unwrap(o) = o match { case None => -1; case Some(v) => v }\n\
              println(unwrap(Some(42)))\n\
              println(unwrap(None))",
         ])
@@ -1515,6 +1514,75 @@ fn stdlib_option_still_resolves_through_unannotated_match_without_a_conflicting_
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n-1\n()\n");
+}
+
+/// `enum Option` lives in the prelude, so `Some` / `None` are in scope with
+/// no import at all, and an aliased `import std.option as O` (which brings
+/// no bare names of its own) still sees them. The evaluator used to reject
+/// both while the native build accepted the aliased form; the two must agree.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn prelude_option_needs_no_import_in_eval_and_native() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-prelude-option-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be creatable");
+    let cases = [
+        (
+            "bare",
+            "def unwrap(o) = o match { case None => -1; case Some(v) => v }\nprintln(Some(1))\nprintln(unwrap(Some(42)))\nprintln(unwrap(None))\n",
+            "Some(1)\n42\n-1\n",
+        ),
+        (
+            "aliased",
+            "import std.option as O\nprintln(Some(1).getOrElse(0))\nprintln(O.getOrElse(None, 7))\n",
+            "1\n7\n",
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let source_path = dir.join(format!("{name}.kl"));
+        let bin_path = dir.join(name);
+        fs::write(&source_path, source).expect("source should be writable");
+        let eval = Command::new(klassic_bin())
+            .arg(&source_path)
+            .output()
+            .expect("binary should run");
+        assert!(
+            eval.status.success(),
+            "{name}: evaluator should accept prelude Option\nstderr:\n{}",
+            String::from_utf8_lossy(&eval.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&eval.stdout),
+            expected,
+            "{name}: eval"
+        );
+        let build = Command::new(klassic_bin())
+            .args([
+                "build",
+                source_path.to_str().expect("path should be utf-8"),
+                "-o",
+                bin_path.to_str().expect("path should be utf-8"),
+            ])
+            .output()
+            .expect("binary should run");
+        assert!(
+            build.status.success(),
+            "{name}: native build should accept prelude Option\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin_path)
+            .output()
+            .expect("generated program should run");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: native"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A match arm whose constructor an earlier unguarded, irrefutably-bound
@@ -20281,13 +20349,16 @@ fn native_build_rejects_nonexistent_selective_import_member() {
         String::from_utf8_lossy(&bad_build.stderr)
     );
 
-    // A val (`none`), an enum constructor (`Some`), and a free def
-    // (`getOrElse`) are all real members and still build + run.
+    // A val (`none`), an enum constructor (`Ok`), and a free def
+    // (`getOrElse`, `unwrapOr`) are all real members and still build + run.
+    // (`Some` itself is a prelude constructor, not a `std.option` member.)
     fs::write(
         &good_path,
-        "import std.option.{Some, none, getOrElse}\n\
+        "import std.option.{none, getOrElse}\n\
+         import std.result.{Ok, unwrapOr}\n\
          println(getOrElse(Some(7), 0))\n\
-         println(getOrElse(none, 42))\n",
+         println(getOrElse(none, 42))\n\
+         println(unwrapOr(Ok(3), 0))\n",
     )
     .expect("temp source should write");
     let good_build = Command::new(klassic_bin())
@@ -20312,7 +20383,7 @@ fn native_build_rejects_nonexistent_selective_import_member() {
     let _ = fs::remove_file(&good_path);
     let _ = fs::remove_file(&output_path);
 
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "7\n42\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "7\n42\n3\n");
 }
 
 /// A generic-enum value freshly built on each arm of a `match` (so its

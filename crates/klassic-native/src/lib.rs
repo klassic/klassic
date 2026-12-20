@@ -9178,7 +9178,7 @@ impl NativeCodeGenerator {
                 if let Some(value) = self.static_instance_method_call_value(name, arguments) {
                     Ok(self.emit_static_value(&value))
                 } else {
-                    Err(unsupported(span, "native call target"))
+                    Err(unsupported(span, &format!("native call target `{name}`")))
                 }
             }
         }
