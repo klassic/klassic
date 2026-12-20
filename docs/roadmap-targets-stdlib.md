@@ -7,22 +7,23 @@ up to date as work lands.
 
 ## Mission
 
-Klassic should be pleasant as a small interpreter / scripting language,
-and the same source plus the same standard library should be able to
-target one or more native backends when a user wants a binary. To make
-that work we need:
+Klassic should be pleasant as a scripting language and compile every
+program natively with its own backends: `klassic file.kl` builds for the
+host and runs the result, and `klassic build` keeps the executable or
+cross-builds it. (The tree-walking evaluator that used to run scripts
+was removed; there is one implementation of the language.) To make that
+work we need:
 
-1. A single, shared standard library used by both the evaluator and the
-   native compiler. The evaluator is the semantic oracle; the native
-   compiler is an optimised executor, not an alternative language.
+1. A single standard library, written in Klassic, compiled into every
+   native build.
 2. A native compiler architecture that is target-extensible without
    sprinkling `if linux && x86_64` branches across the codebase.
 3. A runtime layer that grows incrementally — direct Linux syscalls
    today, portable runtime calls tomorrow — without breaking the
    existing direct ELF path.
 4. Builtin definitions (name / arity / type / effects / native support)
-   that live in one place and are consumed by the evaluator, the type
-   checker, the native compiler, and the docs.
+   that live in one place and are consumed by the type checker, the
+   native compiler, and the docs.
 
 ## Phased Milestones
 
@@ -121,8 +122,8 @@ plumbing and a new container writer.
 
 ## Runtime Sharing Strategy
 
-`klassic-runtime` is the eventual home for everything the evaluator and
-the native compiler genuinely share:
+`klassic-runtime` holds what the compiler front end and the native
+compiler share:
 
 - value display and equality
 - a single `RuntimeError` type with source-span fidelity
@@ -144,39 +145,33 @@ the emitted program:
    embedded code signature (Apple Silicon), so each target's writer
    handles its own OS-specific obligation instead of sharing one.
 
-The evaluator should converge on the runtime crate's primitives over
-time, so evaluator and native always agree on display, equality, and
-error model.
-
 ## Builtin Manifest Motivation
 
 Today builtin information is scattered across:
 
-- the evaluator's builtin registry
 - the type checker's polymorphic declarations
 - the native compiler's dispatch chain and unsupported-fallback lists
 - `docs/native-coverage.md`
 - stdlib reference docs
 
-Adding a builtin currently means touching five places and keeping them
+Adding a builtin currently means touching four places and keeping them
 in sync by hand. The manifest unifies this. A `BuiltinDescriptor`
 captures canonical name, module path, aliases, arity, signature,
-purity, effects, error model, evaluator implementation key, native
-support level, and short doc. The evaluator registry derives from the
-manifest; the type checker installs signatures from it; the native
+purity, effects, error model, native support level, and short doc. The
+type checker installs signatures from it; the native
 compiler reads `NativeSupport` to choose between direct lowering,
 compile-time folding, runtime call, or a source-located unsupported
 diagnostic; the docs generator (eventually) produces the coverage
 tables from it.
 
-This work lands in PR 4 and is the prerequisite for keeping evaluator
-and native in lockstep as the stdlib grows.
+This work lands in PR 4 and keeps the checker and the backends in
+lockstep as the stdlib grows.
 
 ## Prelude Compatibility And Deprecated Alias Policy
 
 `stdlib/prelude.kl` is bundled into the binary and parsed as a separate
-translation unit before user code (the evaluator and the native
-compiler use the same prelude through `compile_source_with_prelude_*`).
+translation unit before user code (through
+`compile_source_with_prelude_*`).
 Existing public names — `stdlibRange`, `stdlibFilter`, etc. — are
 considered the v0.1 surface and stay supported.
 
@@ -197,9 +192,9 @@ Migration policy:
   v0.1 prelude counterpart, the v0.1 alias is removed in the same PR
   rather than left to confuse callers. Renames without semantic change
   keep the alias.
-- `klassic-eval` and `klassic-native` must reach the same answer for
-  every prelude / stdlib function. Diverging implementations are a
-  release blocker, not a TODO.
+- The x86_64 and AArch64 backends must reach the same answer for every
+  prelude / stdlib function. Diverging implementations are a release
+  blocker, not a TODO.
 
 The release process records prelude-surface changes in
 `docs/native-coverage.md` (and, once docs generation lands, in

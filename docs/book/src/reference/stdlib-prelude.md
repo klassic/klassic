@@ -12,8 +12,8 @@ user code. Once a real `import stdlib.{...}` story lands, the
 prefix will move into a proper `stdlib.*` namespace.
 
 The prelude is implemented in plain Klassic — no `__gc_*` builtins,
-no native-only escape hatches — so every helper works identically
-under the evaluator and the native compiler.
+no native-only escape hatches — and is compiled into every native
+build.
 
 ## Numeric helpers
 
@@ -120,14 +120,14 @@ println(stdlibLast([10, 20, 30]))
 A full smoke test that exercises every helper in the prelude lives
 at
 [`test-programs/stdlib_prelude.kl`](https://github.com/klassic/klassic/blob/main/test-programs/stdlib_prelude.kl)
-— the sample harness runs it through the evaluator and the native
-compiler, so any regression in either path trips a CI failure.
+— the sample harness builds and runs it natively against its expected
+output, so any regression trips a CI failure.
 
 ## How the prelude is loaded
 
 The compiler bundles `stdlib/prelude.kl` via Rust's `include_str!`
-and feeds it to the evaluator (or native compiler) as a *separate*
-translation unit, then evaluates the user file. User-facing line
+and compiles it as a *separate* translation unit in front of the user
+file. User-facing line
 numbers stay 1-based: a runtime error on user line 2 still reports
 `<file>:2:1:`, not a prelude-shifted line. See
 [`src/main.rs`](https://github.com/klassic/klassic/blob/main/src/main.rs)

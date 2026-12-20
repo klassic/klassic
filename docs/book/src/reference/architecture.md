@@ -17,9 +17,10 @@ klassic-rewrite    (placeholder desugaring + normalization)
    ↓
 klassic-types      (Hindley-Milner inference + records + type classes + proofs)
    ↓
-klassic-eval       (evaluator + builtins + REPL)
-   ↓ (only for `klassic build`)
-klassic-native     (x86_64 codegen + ELF64 / Mach-O arm64 / PE64 writers)
+klassic-native     (x86_64 / arm64 codegen + ELF64 / Mach-O arm64 / PE64 writers)
+   ↓
+executable         (`klassic build` keeps it; `klassic file.kl`, `-e` and
+                    the REPL run it right away)
 ```
 
 ## Crates
@@ -30,7 +31,6 @@ klassic-native     (x86_64 codegen + ELF64 / Mach-O arm64 / PE64 writers)
 | `klassic-syntax` | Lexer, parser, AST. |
 | `klassic-rewrite` | Placeholder desugaring and normalization. |
 | `klassic-types` | Type checking, type classes, proof checks. |
-| `klassic-eval` | Evaluator, runtime builtins, REPL state. |
 | `klassic-native` | x86_64/arm64 codegen and the ELF64, Mach-O arm64, and PE64 writers. |
 | `klassic-runtime` | Shared runtime crate scaffold (work in progress). |
 | `klassic-macro-peg` | Standalone Rust macro PEG implementation. |
@@ -52,5 +52,5 @@ to machine code:
   enum) normalizing onto the GC heap.
 
 When the native compiler hits an unsupported construct it emits a
-source-located diagnostic and exits non-zero. There is no runtime
-fallback to the evaluator.
+source-located diagnostic and exits non-zero. There is no interpreter
+to fall back to.

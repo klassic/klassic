@@ -1,10 +1,11 @@
-# Evaluator Builtins
+# Pending Builtins
 
-A handful of builtins are available under the evaluator but not yet in
-the native backend. Using them in a `klassic build` fails with the
-source-located `native call target is not supported by the native
-compiler yet` diagnostic; under `klassic`, `klassic -e`, and the REPL
-they work as shown below.
+A handful of builtins type-check but are not implemented by the native
+backend yet. They worked under the former evaluator; today any program
+that uses them (through `klassic build`, `klassic file.kl`, `klassic -e`,
+or the REPL) fails with the source-located `native call target is not
+supported by the native compiler yet` diagnostic. They are listed here
+with their intended behaviour until the native compiler supports them.
 
 ## Floating-point math
 
@@ -36,11 +37,11 @@ native-supported `String#parseInt`.
 ## Formatting and padding
 
 `format`, `padStart`, and `padEnd` are covered on the
-[Strings](../tour/strings.md) tour page — they are evaluator-only too.
+[Strings](../tour/strings.md) tour page; they are pending too.
 
 ## Recoverable parsing
 
-The non-aborting parse builtins also live in the evaluator only:
+The non-aborting parse builtins are pending as well:
 
 ```kl
 println("42".toIntOr(0))      // 42

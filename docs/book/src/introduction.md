@@ -41,8 +41,9 @@ writer on Linux x86_64, a direct Mach-O arm64 writer (including the
 embedded ad-hoc code signature Apple Silicon requires) on macOS, a
 direct PE64 writer on Windows x86_64 — and `--target` cross-builds any
 of the three from any machine, as the transcript above shows, with no
-C compiler, assembler, or linker involved. Everything also runs through
-the evaluator for instant iteration.
+C compiler, assembler, or linker involved. `klassic file.kl`,
+`klassic -e`, and the REPL use the same compiler and run the result
+right away.
 
 ## Why Klassic?
 
@@ -83,8 +84,8 @@ the evaluator for instant iteration.
     <h3>A standard library in Klassic</h3>
     <p><code>std.list</code>, <code>std.string</code>, <code>std.option</code>,
     <code>std.result</code>, <code>std.json</code>, <code>std.time</code>
-    and more — written in the language itself and shared between the
-    evaluator and native builds.</p>
+    and more — written in the language itself and compiled into every
+    native build.</p>
   </div>
   <div class="kl-card">
     <span class="kl-card-glyph">proofs</span>
@@ -139,9 +140,8 @@ Klassic is alive and shipping features in small commits. Three direct
 native backends are implemented — Linux x86_64 (the most complete),
 Windows x86_64 (sharing the same codegen, down to file, directory,
 environment, and stdin support), and Apple Silicon macOS (growing
-fast, with a portable-C fallback) — and anything the native compilers
-cannot lower fails with a source-located diagnostic instead of
-silently falling back to the evaluator. Releases ship as static
+fast) — and anything the native compilers cannot lower fails with a
+source-located diagnostic instead of producing wrong code. Releases ship as static
 binaries for Linux, both macOS architectures, and Windows; the
 installer verifies itself by running a Klassic program on your
 machine.

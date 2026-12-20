@@ -23,6 +23,8 @@ Hindley–Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes, a standard library
 written in Klassic itself, a generational, concurrent, moving garbage
 collector inside every native binary, managed threads, and a typed REPL.
+Every program, from a one-liner to a script, runs as native code that
+Klassic writes itself.
 
 📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
 documentation: installation, a full language tour, native compilation,
@@ -84,9 +86,9 @@ cleanup clauses, and the `axiom`/`theorem` trust surface.
 ## CLI
 
 ```bash
-klassic program.kl                 # run through the evaluator
-klassic -e '1 + 2'                 # evaluate an expression
-klassic                            # typed REPL (3: Int)
+klassic program.kl                 # build natively for this host and run
+klassic -e '1 + 2'                 # build and run an expression, print 3
+klassic                            # typed REPL (3: Int), native per entry
 klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
 klassic targets                    # target matrix
@@ -115,5 +117,5 @@ cargo test
 ```
 
 Crates live under `crates/` (`klassic-syntax`, `klassic-types`,
-`klassic-eval`, `klassic-native`, …); sample programs under
+`klassic-native`, …); sample programs under
 `test-programs/`; the book source under `docs/book/`.

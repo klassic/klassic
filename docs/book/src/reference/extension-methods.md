@@ -65,8 +65,7 @@ receiver.
 Native build (`klassic build file.kl`) supports extension methods. Each
 method desugars into an ordinary function whose first parameter is the
 receiver, so `"hi".shout()` compiles to the same code as `shout("hi")`
-and produces identical output under the evaluator and a native
-executable.
+and produces identical output.
 
 ## Stdlib usage
 

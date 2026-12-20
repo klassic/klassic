@@ -285,6 +285,13 @@ pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
     typecheck_program(expr)
 }
 
+/// Like `typecheck_program_isolated`, but returns the displayed type of the
+/// program's final expression (the REPL prints `value: Type`).
+pub fn typecheck_program_isolated_typed(expr: &Expr) -> Result<String, Diagnostic> {
+    let _scope = isolated::UserTypesGuard::enter();
+    typecheck_program_with_bindings_typed(expr, std::iter::empty::<(String, KnownType)>())
+}
+
 /// Check an ordered static module bundle with one temporary registry. Module
 /// exports are visible to later units; the caller's session is restored even
 /// when a later unit fails or checking unwinds.
@@ -3581,9 +3588,7 @@ impl TypeChecker {
                 // not inlined by the current backend (e.g. `std.json` natively).
                 format!(
                     "module `{path}` is part of the standard library but is not yet \
-                     available in native builds. Run the program with the evaluator \
-                     (klassic file.kl) or wait for the native stdlib module loader \
-                     described in docs/roadmap-targets-stdlib.md."
+                     available in native builds (see docs/roadmap-targets-stdlib.md)."
                 )
             } else {
                 format!("unknown module `{path}`")

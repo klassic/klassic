@@ -345,9 +345,9 @@ println(m.filterKeys((k) => k != "b").containsKey("a")) // true
 ```
 
 These `Map#put`-based transforms (`mapValues` / `filterValues` /
-`filterKeys` / `merge` / `mapKeys`) run under the evaluator; native
-builds reject them with a source-located diagnostic until the native
-map-transform path lands.
+`filterKeys` / `merge` / `mapKeys`) are not supported by the native
+compiler yet: a program that uses them is rejected with a
+source-located diagnostic until the native map-transform path lands.
 
 Sets carry the algebra builtins `Set#union` / `Set#intersect` /
 `Set#subtract` (plus `Set#add` / `Set#remove` / `Set#fromList` /
@@ -575,8 +575,8 @@ Nearly every stdlib module compiles natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
 `std.math`, `std.option`, `std.result`, `std.time`, and the rest run
-in `klassic build` output just like in the evaluator. The one current
-exception is `std.json`, whose `List<Json>` payload fields the native
-enum lowering does not support yet — importing it in a native build
-keeps the source-located "not yet available in native builds"
-diagnostic and runs fine under the evaluator.
+natively. The one current exception is `std.json`, whose `List<Json>`
+payload fields the native enum lowering does not support yet —
+importing it keeps the source-located "not yet available in native
+builds" diagnostic. Some examples on this page use functions the native
+compiler cannot build yet; the test suite tracks them as known gaps.

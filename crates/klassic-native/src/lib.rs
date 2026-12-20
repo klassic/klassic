@@ -24,7 +24,7 @@ use klassic_syntax::{
     StringPart, TypeAnnotation, TypeClassConstraint, UnaryOp, parse_source,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
-use klassic_types::typecheck_program;
+use klassic_types::{typecheck_program, typecheck_program_isolated_typed};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeCompilerConfig {
@@ -76,6 +76,10 @@ pub struct NativeCompilerConfig {
     pub gc_poison: bool,
     /// `--gc=generational`: select the opt-in generational collector.
     pub gc_generational: bool,
+    /// Print the value of the user's final top-level expression, the way
+    /// `klassic -e` and the REPL show a result. A final declaration prints
+    /// `()`.
+    pub print_final_value: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -569,7 +573,7 @@ pub fn compile_source_for_target(
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
     let source = SourceFile::new(name, text);
-    compile_internal(source, None, &[], config)
+    compile_internal(source, None, &[], config).map(|(bytes, _)| bytes)
 }
 
 /// Compile `user_text` as if `prelude_text` were prepended in front of it.
@@ -636,7 +640,96 @@ pub fn compile_source_with_prelude_and_modules_for_target(
         source: SourceFile::new(name, user_text),
         prelude_byte_offset,
     };
+    compile_internal(source, Some(user_view), user_modules, config).map(|(bytes, _)| bytes)
+}
+
+/// Like `compile_source_with_prelude_and_modules_for_target`, but also
+/// returns the displayed static type of the user's final top-level
+/// expression (`()` style `Unit` for a declaration). The REPL prints it
+/// next to the value; set `config.print_final_value` to have the
+/// executable print that value.
+#[allow(clippy::result_large_err)]
+pub fn compile_source_with_prelude_and_modules_typed(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<(Vec<u8>, String), NativeCompileError> {
+    let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
+    bundled.push_str(prelude_text);
+    if map_chain::program_creates_runtime_map(user_text) {
+        bundled.push_str(map_chain::HELPERS);
+    }
+    if !prelude_text.ends_with('\n') {
+        bundled.push('\n');
+    }
+    let prelude_byte_offset = bundled.len();
+    bundled.push_str(user_text);
+    let source = SourceFile::new("<bundled>", bundled);
+    let user_view = UserSourceView {
+        source: SourceFile::new(name, user_text),
+        prelude_byte_offset,
+    };
     compile_internal(source, Some(user_view), user_modules, config)
+        .map(|(bytes, ty)| (bytes, ty.unwrap_or_else(|| "Unit".to_owned())))
+}
+
+/// Whether a top-level expression only declares something, so printing
+/// "its value" means printing `()`.
+fn is_top_level_declaration(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::VarDecl { .. }
+            | Expr::DefDecl { .. }
+            | Expr::ModuleHeader { .. }
+            | Expr::Import { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::InstanceDeclaration { .. }
+            | Expr::TheoremDeclaration { .. }
+            | Expr::AxiomDeclaration { .. }
+            | Expr::ExtensionDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::PegRuleBlock { .. }
+    )
+}
+
+fn println_call(argument: Expr, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Identifier {
+            name: "println".to_owned(),
+            span,
+        }),
+        arguments: vec![argument],
+        span,
+    }
+}
+
+/// Wrap the user's final top-level expression in `println(...)`; a final
+/// declaration (or an empty program) gets a trailing `println(())`.
+/// Expressions that start before `user_offset` belong to the prelude.
+fn print_final_value(expr: Expr, user_offset: usize) -> Expr {
+    let (mut expressions, span) = match expr {
+        Expr::Block { expressions, span } => (expressions, span),
+        other => {
+            let span = other.span();
+            (vec![other], span)
+        }
+    };
+    let end = Span::new(span.end, span.end);
+    match expressions.pop() {
+        Some(last) if last.span().start >= user_offset && !is_top_level_declaration(&last) => {
+            let span = last.span();
+            expressions.push(println_call(last, span));
+        }
+        Some(last) => {
+            expressions.push(last);
+            expressions.push(println_call(Expr::Unit { span: end }, end));
+        }
+        None => expressions.push(println_call(Expr::Unit { span: end }, end)),
+    }
+    Expr::Block { expressions, span }
 }
 
 #[allow(clippy::result_large_err)]
@@ -645,7 +738,7 @@ fn compile_internal(
     user_view: Option<UserSourceView>,
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
-) -> Result<Vec<u8>, NativeCompileError> {
+) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
     {
@@ -700,6 +793,17 @@ fn compile_internal(
     let expr = inline_module_imports(expr, prelude_offset, user_modules).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    let mut final_type = None;
+    let expr = if config.print_final_value {
+        final_type = Some(
+            typecheck_program_isolated_typed(&expr).map_err(|diagnostic| {
+                NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
+            })?,
+        );
+        print_final_value(expr, prelude_offset)
+    } else {
+        expr
+    };
     typecheck_program(&expr).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -746,7 +850,7 @@ fn compile_internal(
     .map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    match config.target.backend() {
+    let bytes = match config.target.backend() {
         NativeBackend::DirectX86_64 => {
             let target = NativeTargetContext::for_target(config.target);
             let mut generator =
@@ -771,7 +875,7 @@ fn compile_internal(
             let object = generator.compile(&expr).map_err(|diagnostic| {
                 NativeCompileError::with_view(source, user_view, diagnostic)
             })?;
-            Ok(write_executable_for_target(target, object))
+            write_executable_for_target(target, object)
         }
         NativeBackend::DirectAarch64 => aarch64::emit_macho_program(
             &expr,
@@ -783,8 +887,9 @@ fn compile_internal(
             ),
             config,
         )
-        .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic)),
-    }
+        .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?,
+    };
+    Ok((bytes, final_type))
 }
 
 /// Rewrite every `Expr::ExtensionDeclaration` into a `Expr::Block` of
@@ -1834,15 +1939,13 @@ fn native_enum_unsupported_message(name: &str, type_params: &[String]) -> String
     if !type_params.is_empty() {
         return format!(
             "native build does not support generic enum `{name}`; only monomorphic enums \
-             (no type parameters) compile to native. Run it with the evaluator or see \
-             docs/roadmap-targets-stdlib.md"
+             (no type parameters) compile to native yet (see docs/roadmap-targets-stdlib.md)"
         );
     }
     format!(
         "native build does not support enum `{name}`; native enums must be monomorphic with \
          only integer (Int/Long/Short/Byte), boolean, string, or nested monomorphic-enum \
-         payloads and distinct variant names. Run it with the evaluator or see \
-         docs/roadmap-targets-stdlib.md"
+         payloads and distinct variant names (see docs/roadmap-targets-stdlib.md)"
     )
 }
 
@@ -24858,6 +24961,10 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         let target = self.compile_expr(target)?;
+        let is_record = matches!(
+            target,
+            NativeValue::StaticRecord { .. } | NativeValue::RuntimeRecord { .. }
+        );
         let value = match target {
             NativeValue::StaticRecord { label } => self
                 .static_record_field(label, field)
@@ -24865,9 +24972,14 @@ impl NativeCodeGenerator {
             NativeValue::RuntimeRecord { label } => self.runtime_record_field(label, field),
             _ => None,
         };
-        match value
-            .ok_or_else(|| Diagnostic::compile(span, format!("record has no field `{field}`")))?
-        {
+        match value.ok_or_else(|| {
+            let message = if is_record {
+                format!("record has no field `{field}`")
+            } else {
+                format!("no field `{field}` here; if `{field}` is a method, call it as `{field}()`")
+            };
+            Diagnostic::compile(span, message)
+        })? {
             RuntimeRecordField::Static(value) => Ok(self.emit_static_value(&value)),
             RuntimeRecordField::Runtime(value) => Ok(value),
             RuntimeRecordField::Scalar { value, slot } => {
@@ -28425,7 +28537,7 @@ impl NativeCodeGenerator {
 
     /// Like `static_non_negative_int_argument_preserving_effects`, but
     /// negatives clamp to 0 — the contract of the string slicers
-    /// (`substring` / `at`), shared with the evaluator
+    /// (`substring` / `at`)
     /// (issue #434).
     fn static_clamped_index_argument_preserving_effects(
         &mut self,

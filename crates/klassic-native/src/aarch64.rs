@@ -541,6 +541,11 @@ impl Assembler {
         self.word(0x9ac0_0c00 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
     }
 
+    /// `udiv xd, xn, xm`
+    fn udiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.word(0x9ac0_0800 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
+    }
+
     /// `msub xd, xn, xm, xa` — xd = xa - xn * xm (remainder helper).
     fn msub_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg, acc: Reg) {
         self.word(
@@ -856,8 +861,9 @@ impl Assembler {
         // Digit loop: do { x4 = x0 / 10; digit = x0 - x4*10; } while x0.
         let digit_loop = self.new_label();
         self.bind(digit_loop);
+        // Unsigned: |i64::MIN| only fits as an unsigned magnitude.
         self.mov_imm64(Reg::X3, 10);
-        self.sdiv_reg(Reg::X4, Reg::X0, Reg::X3);
+        self.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
         self.msub_reg(Reg::X2, Reg::X4, Reg::X3, Reg::X0);
         self.add_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
         self.store_byte_pre_decrement(Reg::X2, Reg::X1);
@@ -7363,7 +7369,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         let digit_loop = self.asm.new_label();
         self.asm.bind(digit_loop);
         self.asm.mov_imm64(Reg::X3, 10);
-        self.asm.sdiv_reg(Reg::X4, Reg::X0, Reg::X3);
+        self.asm.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
         self.asm.msub_reg(Reg::X2, Reg::X4, Reg::X3, Reg::X0);
         self.asm.add_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
         self.asm.store_byte_pre_decrement(Reg::X2, cursor);
@@ -15361,6 +15367,7 @@ mod tests {
         asm.sub_reg(Reg::X2, Reg::X3, Reg::X4);
         asm.mul_reg(Reg::X0, Reg::X0, Reg::X1);
         asm.sdiv_reg(Reg::X0, Reg::X0, Reg::X1);
+        asm.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
         asm.cmp_reg(Reg::X0, Reg::X1);
         asm.cset(Reg::X0, Cond::Lt);
         asm.mov_reg(Reg::X1, Reg::X0);
@@ -15379,6 +15386,7 @@ mod tests {
                 0xcb04_0062, // sub x2, x3, x4
                 0x9b01_7c00, // mul x0, x0, x1
                 0x9ac1_0c00, // sdiv x0, x0, x1
+                0x9ac3_0804, // udiv x4, x0, x3
                 0xeb01_001f, // cmp x0, x1
                 0x9a9f_a7e0, // cset x0, lt
                 0xaa00_03e1, // mov x1, x0
