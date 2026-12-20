@@ -548,6 +548,7 @@ mod gc_layout;
 mod gc_shape;
 #[allow(clippy::result_large_err)]
 mod map_chain;
+mod monomorphize;
 
 #[allow(clippy::result_large_err)]
 mod aarch64;
@@ -807,6 +808,9 @@ fn compile_internal(
     typecheck_program(&expr).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    // Recursive generic functions get one monomorphic copy per concrete use;
+    // the backends cannot expand them at each call site.
+    let expr = monomorphize::specialize_recursive_functions(expr);
     // Map every enum variant name to its owning enum — captured before
     // `desugar_enums` erases the monomorphic declarations — so codegen can
     // name the enum behind a receiver's tracked shape when dispatching an

@@ -181,7 +181,16 @@ struct TypeChecker {
     /// vars that never become generalizable.
     inferred_constraints: Vec<Constraint>,
     inferred_locals: Option<Vec<(String, Span, Type)>>,
+    /// When set, every reference to a bound name records its instantiated
+    /// type here (with the top-level `def` it appears in), for
+    /// `typecheck_program_function_uses`.
+    function_uses: Option<Vec<RecordedUse>>,
+    /// The top-level `def` whose body is being inferred, if any.
+    current_top_level_def: Option<String>,
 }
+
+/// (enclosing top-level def, name, span, instantiated type).
+type RecordedUse = (Option<String>, String, Span, Type);
 
 #[derive(Clone, Debug)]
 struct StoredType {
@@ -283,6 +292,88 @@ mod isolated;
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
     let _scope = isolated::UserTypesGuard::enter();
     typecheck_program(expr)
+}
+
+/// The concrete type a function-typed name has at one reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionUse {
+    /// The top-level `def` whose body contains the reference, if any.
+    pub enclosing_def: Option<String>,
+    pub name: String,
+    pub span: Span,
+    /// Parameter and result types, spelled as type annotations.
+    pub params: Vec<String>,
+    pub result: String,
+}
+
+/// Check a standalone program like `typecheck_program_isolated` and report,
+/// for every reference to a function-typed name whose type at that point
+/// is fully concrete, the parameter and result types it was used at. The
+/// native compiler uses this to specialize recursive generic functions.
+pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, Diagnostic> {
+    let _scope = isolated::UserTypesGuard::enter();
+    let mut checker = TypeChecker {
+        function_uses: Some(Vec::new()),
+        ..TypeChecker::default()
+    };
+    checker.push_scope();
+    checker.install_builtins();
+    checker.infer_program(expr)?;
+    let uses = checker.function_uses.take().unwrap_or_default();
+    Ok(uses
+        .into_iter()
+        .filter_map(|(enclosing_def, name, span, ty)| {
+            let Type::Function(params, result) = checker.resolve(&ty) else {
+                return None;
+            };
+            Some(FunctionUse {
+                enclosing_def,
+                name,
+                span,
+                params: params
+                    .iter()
+                    .map(concrete_annotation)
+                    .collect::<Option<Vec<_>>>()?,
+                result: concrete_annotation(&result)?,
+            })
+        })
+        .collect())
+}
+
+/// `ty` spelled as a type annotation, when it has no type variables and
+/// only uses forms an annotation can name back exactly.
+fn concrete_annotation(ty: &Type) -> Option<String> {
+    let list = |items: &[Type]| {
+        items
+            .iter()
+            .map(concrete_annotation)
+            .collect::<Option<Vec<_>>>()
+            .map(|items| items.join(", "))
+    };
+    Some(match ty {
+        Type::Byte => "Byte".to_string(),
+        Type::Short => "Short".to_string(),
+        Type::Int => "Int".to_string(),
+        Type::Long => "Long".to_string(),
+        Type::Float => "Float".to_string(),
+        Type::Double => "Double".to_string(),
+        Type::Bool => "Boolean".to_string(),
+        Type::String => "String".to_string(),
+        Type::Unit => "Unit".to_string(),
+        Type::List(inner) => format!("List<{}>", concrete_annotation(inner)?),
+        Type::Set(inner) => format!("Set<{}>", concrete_annotation(inner)?),
+        Type::Map(key, value) => format!(
+            "Map<{}, {}>",
+            concrete_annotation(key)?,
+            concrete_annotation(value)?
+        ),
+        Type::Function(params, result) => {
+            format!("({}) => {}", list(params)?, concrete_annotation(result)?)
+        }
+        Type::Enum(name, args) if args.is_empty() => name.clone(),
+        Type::Enum(name, args) => format!("{name}<{}>", list(args)?),
+        _ => return None,
+    })
 }
 
 /// Like `typecheck_program_isolated`, but returns the displayed type of the
@@ -1444,8 +1535,13 @@ impl TypeChecker {
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
                 for expression in expressions {
+                    self.current_top_level_def = match expression {
+                        Expr::DefDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    };
                     last = self.infer_expr(expression)?;
                 }
+                self.current_top_level_def = None;
                 self.settle_inferred_constraints(*span)?;
                 Ok(last)
             }
@@ -1564,6 +1660,40 @@ impl TypeChecker {
         }
     }
 
+    fn infer_identifier(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
+        if let Some(binding) = self.lookup(name).cloned() {
+            if !binding.constraints.is_empty() {
+                // Referencing a constrained binding indirectly (a val,
+                // a higher-order argument, ...) must carry its
+                // constraints, or a bad instantiation would type-check
+                // and crash at run time. Instantiate type + constraints
+                // with shared fresh variables and record them so the
+                // enclosing generalization (or the program-end settle)
+                // checks them — e.g. `val f: (Boolean) => String =
+                // display` (where `display` needs `Show`) now reports
+                // the missing `Show<Boolean>` instance instead of
+                // dropping the constraint and failing at runtime. A
+                // still-free constraint variable is generalized rather
+                // than rejected, so storing a polymorphic constrained
+                // function in a `val` and calling it later still works.
+                let (ty, constraints) = self.instantiate_binding_signature(&binding);
+                for constraint in constraints {
+                    if !self.inferred_constraints.contains(&constraint) {
+                        self.inferred_constraints.push(constraint);
+                    }
+                }
+                Ok(ty)
+            } else {
+                Ok(self.instantiate(&binding))
+            }
+        } else if let Some(stored) = resolve_module_selector_type(name) {
+            let adopted = self.adopt_stored_type(&stored);
+            Ok(self.instantiate_stored_type(&adopted))
+        } else {
+            Err(type_error(span, format!("undefined variable `{name}`")))
+        }
+    }
+
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         match expr {
             Expr::Int { kind, .. } => Ok(match kind {
@@ -1592,37 +1722,18 @@ impl TypeChecker {
             Expr::Null { .. } => Ok(Type::Null),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Identifier { name, span } => {
-                if let Some(binding) = self.lookup(name).cloned() {
-                    if !binding.constraints.is_empty() {
-                        // Referencing a constrained binding indirectly (a val,
-                        // a higher-order argument, ...) must carry its
-                        // constraints, or a bad instantiation would type-check
-                        // and crash at run time. Instantiate type + constraints
-                        // with shared fresh variables and record them so the
-                        // enclosing generalization (or the program-end settle)
-                        // checks them — e.g. `val f: (Boolean) => String =
-                        // display` (where `display` needs `Show`) now reports
-                        // the missing `Show<Boolean>` instance instead of
-                        // dropping the constraint and failing at runtime. A
-                        // still-free constraint variable is generalized rather
-                        // than rejected, so storing a polymorphic constrained
-                        // function in a `val` and calling it later still works.
-                        let (ty, constraints) = self.instantiate_binding_signature(&binding);
-                        for constraint in constraints {
-                            if !self.inferred_constraints.contains(&constraint) {
-                                self.inferred_constraints.push(constraint);
-                            }
-                        }
-                        Ok(ty)
-                    } else {
-                        Ok(self.instantiate(&binding))
-                    }
-                } else if let Some(stored) = resolve_module_selector_type(name) {
-                    let adopted = self.adopt_stored_type(&stored);
-                    Ok(self.instantiate_stored_type(&adopted))
-                } else {
-                    Err(type_error(*span, format!("undefined variable `{name}`")))
+                let ty = self.infer_identifier(name, *span)?;
+                if let Some(uses) = &mut self.function_uses
+                    && matches!(ty, Type::Function(_, _))
+                {
+                    uses.push((
+                        self.current_top_level_def.clone(),
+                        name.clone(),
+                        *span,
+                        ty.clone(),
+                    ));
                 }
+                Ok(ty)
             }
             Expr::ModuleHeader { name, .. } => {
                 self.current_module = Some(name.clone());
