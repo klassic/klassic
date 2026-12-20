@@ -1,0 +1,6 @@
+{
+  "server": {
+    "host": "localhost",
+    "ports": [8080, 8443]
+  }
+}

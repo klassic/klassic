@@ -1,0 +1,61 @@
+module std.builder
+
+// Keep recent fragments first. Each older chunk is at least twice the
+// size of its successor, so finishing from the small end copies only a
+// geometric series. No call frame or history list per append survives.
+enum TextChunks {
+  case NoText
+  case TextChunk(text: String, width: Int, rest: TextChunks)
+}
+
+def emptyChunks(): TextChunks = NoText
+
+def pushText(chunks: TextChunks, s: String): TextChunks = {
+  mutable older = chunks
+  mutable part = s
+  mutable width = length(s)
+  mutable merging = width > 0
+  while (merging) {
+    older match {
+      case NoText => { merging = false }
+      case TextChunk(previous, n, tail) => {
+        if (n / 2 >= width) { merging = false }
+        else {
+          part = previous + part
+          width += n
+          older = tail
+        }
+      }
+    }
+  }
+  if (width == 0) chunks else TextChunk(part, width, older)
+}
+
+def finishText(chunks: TextChunks): String = {
+  mutable remaining = chunks
+  mutable text = ""
+  mutable more = true
+  while (more) {
+    remaining match {
+      case NoText => { more = false }
+      case TextChunk(part, n, tail) => {
+        text = part + text
+        remaining = tail
+      }
+    }
+  }
+  text
+}
+
+// build() snapshots the text without consuming it. clear() resets the
+// builder, leaving previously returned strings intact.
+def stringBuilder() = {
+  mutable chunks: TextChunks = NoText
+  mutable count = 0
+  record {
+    append: (s: String) => { chunks = pushText(chunks, s); count += length(s); () },
+    length: () => count,
+    build: () => finishText(chunks),
+    clear: () => { chunks = emptyChunks(); count = 0; () }
+  }
+}

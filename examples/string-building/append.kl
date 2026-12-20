@@ -1,0 +1,14 @@
+import std.file.{readAll}
+import std.builder.{stringBuilder}
+
+val input = readAll("input.json")
+val n = length(input)
+mutable i = 0
+val buffer = stringBuilder()
+while (i < n) {
+  buffer.append(substring(input, i, i + 1))
+  i += 1
+}
+val text = buffer.build()
+assert(text == input)
+println(length(text))

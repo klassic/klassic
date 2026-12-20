@@ -1,0 +1,12 @@
+import settings.{endpoint}
+import std.test.{expectEqualsString}
+
+def result(text: String): String = endpoint(text) match {
+  case Ok(address) => address
+  case Err(message) => message
+}
+
+expectEqualsString("first port", "dev:80", result("{\"server\":{\"host\":\"dev\",\"ports\":[80,443]}}"))
+expectEqualsString("no host", "missing key at /server/host", result("{\"server\":{}}"))
+expectEqualsString("wrong type", "expected string at /server/host", result("{\"server\":{\"host\":42}}"))
+expectEqualsString("bad port", "port out of range", result("{\"server\":{\"host\":\"dev\",\"ports\":[0]}}"))

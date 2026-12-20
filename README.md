@@ -134,7 +134,12 @@ To share the application without sibling directories, run `klassic vendor`
 and `klassic lock`. Commit `vendor/`, `klassic.toml` and `klassic.lock`,
 then run `klassic lock --check` before tests in CI.
 See [Applications and libraries](docs/book/src/getting-started/projects.md)
-and the [CSV report example](examples/csv-report).
+and the [CSV report](examples/csv-report) and
+[JSON configuration](examples/json-config) examples.
+
+For repeated string appends, import `std.builder.{stringBuilder}`.
+The [string building benchmark](examples/string-building) compares
+allocation counts for concatenation, buffered appends and JSON handling.
 
 ## Going deeper
 

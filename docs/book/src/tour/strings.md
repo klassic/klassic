@@ -142,12 +142,31 @@ The same operations are available as free functions under
 
 ## Building strings at runtime
 
-Growing a string in a loop needs no special API — `+` and
-interpolation both work on a `mutable` binding, and the GC manages
-the result exactly like any other value:
+For a few pieces, use `+` or interpolation:
 
 ```kl
 mutable greeting = "Hello"
 greeting = greeting + ", world!"
 println(greeting)   // Hello, world!
 ```
+
+For many pieces, use a mutable builder. Each `+` on an immutable string
+can copy the whole prefix. In a recursive function those older prefixes
+can also remain reachable through the arguments of suspended calls.
+
+```klassic
+import std.builder.{stringBuilder}
+
+val text = stringBuilder()
+text.append("Hello")
+val first = text.build()
+text.append(", world!")
+println(text.build())   // Hello, world!
+text.clear()
+println(text.length())  // 0
+println(first)          // Hello
+```
+
+The `val` binding stays fixed while the builder's contents change.
+Call `build()` when you need an immutable snapshot. Taking a new snapshot
+after every append can reintroduce repeated copying.

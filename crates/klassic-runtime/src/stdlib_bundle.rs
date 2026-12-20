@@ -76,6 +76,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         source: STD_RESULT_SOURCE,
     },
     EmbeddedModule {
+        path: "std.builder",
+        diagnostic_name: "<stdlib std.builder>",
+        source: include_str!("../../../stdlib/std/builder.kl"),
+    },
+    EmbeddedModule {
         path: "std.json",
         diagnostic_name: "<stdlib std.json>",
         source: STD_JSON_SOURCE,

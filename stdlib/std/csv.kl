@@ -1,6 +1,7 @@
 module std.csv
 
 import std.result.{ok, err}
+import std.builder.{stringBuilder}
 
 enum CsvFields {
   case CsvNoFields
@@ -49,21 +50,23 @@ def parseCsv(text: String): Result<CsvRows, String> = {
   while (i < n && problem == "") {
     mutable field = ""
     if (substring(text, i, i + 1) == "\"") {
+      val quoted = stringBuilder()
       i += 1
       mutable first = i
       mutable closed = false
       while (i < n && !closed) {
         if (substring(text, i, i + 1) == "\"") {
-          field = field + substring(text, first, i)
+          quoted.append(substring(text, first, i))
           i += 1
           if (i < n && substring(text, i, i + 1) == "\"") {
-            field = field + "\""
+            quoted.append("\"")
             i += 1
             first = i
           } else { closed = true }
         } else { i += 1 }
       }
       if (!closed) { problem = "unterminated quoted field" }
+      field = quoted.build()
     } else {
       val start = i
       mutable scanning = true
@@ -107,35 +110,36 @@ def csvField(s: String): String = {
 
 def csvRow(fields: CsvFields): String = {
   mutable remaining = fields
-  mutable line = ""
+  val line = stringBuilder()
   mutable more = true
   while (more) {
     remaining match {
       case CsvNoFields => { more = false }
       case CsvField(h, t) => {
-        if (line != "") { line = line + "," }
-        line = line + csvField(h)
+        if (line.length() > 0) { line.append(",") }
+        line.append(csvField(h))
         remaining = t
       }
     }
   }
-  line
+  line.build()
 }
 
 def writeCsv(rows: CsvRows): String = {
   mutable remaining = rows
-  mutable text = ""
+  val text = stringBuilder()
   mutable more = true
   while (more) {
     remaining match {
       case CsvNoRows => { more = false }
       case CsvRow(h, t) => {
-        text = text + csvRow(h) + "\r\n"
+        text.append(csvRow(h))
+        text.append("\r\n")
         remaining = t
       }
     }
   }
-  text
+  text.build()
 }
 
 // Coordinates start at zero. An existing empty cell is Ok("").

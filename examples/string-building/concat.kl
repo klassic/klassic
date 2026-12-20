@@ -1,0 +1,12 @@
+import std.file.{readAll}
+
+val input = readAll("input.json")
+val n = length(input)
+mutable i = 0
+mutable text = ""
+while (i < n) {
+  text = text + substring(input, i, i + 1)
+  i += 1
+}
+assert(text == input)
+println(length(text))

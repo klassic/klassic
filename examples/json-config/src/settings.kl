@@ -1,0 +1,18 @@
+module settings
+
+import std.json.{parse, jsonStringAt, jsonIntAt}
+import std.result.{ok, err}
+
+def endpoint(text: String): Result<String, String> = parse(text) match {
+  case Err(message) => err(message)
+  case Ok(doc) => jsonStringAt(doc, "/server/host") match {
+    case Err(message) => err(message)
+    case Ok(host) => jsonIntAt(doc, "/server/ports/0") match {
+      case Err(message) => err(message)
+      case Ok(port) => {
+        if (port < 1 || port > 65535) err("port out of range")
+        else ok(host + ":" + toString(port))
+      }
+    }
+  }
+}

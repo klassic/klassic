@@ -1,0 +1,7 @@
+import std.file.{readAll}
+import std.json.{parse, stringify}
+
+parse(readAll("input.json")) match {
+  case Ok(doc) => println(stringify(doc))
+  case Err(message) => { printlnError(message); assert(false) }
+}

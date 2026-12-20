@@ -517,6 +517,23 @@ A passing check prints `[ OK ] <name>` on stdout; a failing one
 prints `[FAIL] <name>: <reason>` on stderr without aborting, so a
 script can run a whole suite and aggregate results.
 
+## std.builder
+
+`import std.builder.{stringBuilder}` creates access to a mutable text
+builder. Each call to `stringBuilder()` starts with independent state.
+
+| Method | Result |
+| --- | --- |
+| `b.append(text)` | Appends a string and returns `Unit` |
+| `b.length()` | Character count using the same units as `length(text)` |
+| `b.build()` | Immutable string snapshot, retaining the contents |
+| `b.clear()` | Drops the contents and resets the length to zero |
+
+The builder merges chunks by size. It stores a logarithmic number of
+chunks and builds a snapshot in linear time. Repeated single-character
+appends copy O(n log n) characters in total. Use larger pieces when
+available. Keep each builder local to one thread.
+
 ## std.json
 
 JSON parsing and rendering, written in pure Klassic on top of the ADT
@@ -538,21 +555,32 @@ parse("[1, 2") match {
 }
 ```
 
-The value ADT:
+Read nested configuration with JSON Pointer paths:
 
 ```klassic
-enum Json {
-  case JNull
-  case JBool(b: Bool)
-  case JNum(n: Int)
-  case JStr(s: String)
-  case JArr(items: List<Json>)
-  case JObj(entries: List<JsonMember>)
+import std.json.{parse, jsonIntAt}
+
+parse("{\"server\":{\"ports\":[8080,8443]}}") match {
+  case Err(message) => printlnError(message)
+  case Ok(doc) => jsonIntAt(doc, "/server/ports/0") match {
+    case Ok(port) => println(port) // 8080
+    case Err(message) => printlnError(message)
+  }
 }
 ```
 
-v1 boundaries: numbers are integers, and `\uXXXX` escapes report an
-error rather than decoding.
+`jsonAt(doc, path)` returns `Result<Json, String>`. The empty path selects
+the document. A slash separates tokens, with `~0` for a literal tilde and
+`~1` for a slash. Array indexes start at zero and cannot have leading
+zeros. An existing null gives `Ok(JNull)`. Missing or duplicate keys,
+invalid paths and out-of-range indexes give `Err`.
+
+`jsonStringAt`, `jsonIntAt`, `jsonBoolAt` and `jsonArraySizeAt` also
+check the selected value's type. There is no implicit conversion.
+Arrays use `JArr(JsonValues)` and objects use `JObj(JsonMembers)`.
+Numbers must be signed 64-bit integers. Fractions, exponents and
+`\uXXXX` escapes are unsupported. The parser walks sibling elements
+iteratively but still recurses for nested containers.
 
 ## std.time
 
@@ -632,8 +660,5 @@ Nearly every stdlib module compiles natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
 `std.math`, `std.option`, `std.result`, `std.time`, and the rest run
-in `klassic build` output just like in the evaluator. The one current
-exception is `std.json`, whose `List<Json>` payload fields the native
-enum lowering does not support yet — importing it in a native build
-keeps the source-located "not yet available in native builds"
-diagnostic and runs fine under the evaluator.
+in `klassic build` output just like in the evaluator. The direct backends
+also support `std.json` and `std.builder`.

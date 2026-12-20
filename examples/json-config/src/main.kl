@@ -1,0 +1,9 @@
+import settings.{endpoint}
+import std.file.{readAll}
+import std.cli.{optionOr}
+
+val file = optionOr(CommandLine#args(), "--config", "config.json")
+endpoint(readAll(file)) match {
+  case Ok(address) => println(address)
+  case Err(message) => { printlnError(message); assert(false) }
+}
