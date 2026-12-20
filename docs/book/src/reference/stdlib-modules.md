@@ -154,8 +154,10 @@ The helper is called `fileExtension` rather than `extension` because
 
 ## std.option
 
-ADT-based Option/Maybe with both function-style helpers and
-extension methods on `Option<a>`:
+The `Option<a>` enum itself (`Some` / `None`) is declared in the
+prelude, so the constructors are in scope without any import. This
+module adds function-style helpers and extension methods on
+`Option<a>`:
 
 ```klassic
 import std.option.{some, none, getOrElse}
@@ -261,9 +263,6 @@ println(ok(5).exists((x) => x > 3))    // true
 println(ok(5).contains(5))             // true
 println(err("e").contains(5))          // false
 ```
-
-(`std.result` imports `std.option`, so a native build of result code
-needs `std.option` co-imported alongside it.)
 
 The chaining surface is `map(r, f)` / `flatMap(r, f)` / `andThen(r, f)`,
 `mapErr(r, g)`, `orElse(r, h)`, `filter(r, p, errVal)`,
