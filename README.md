@@ -120,6 +120,12 @@ under `[requires]` and list Git repositories under `[sources]` in the
 application. Run `klassic resolve` to select one compatible release per
 package and write the lockfile.
 
+Teams can share a Git-backed package index. Run
+`klassic registry sync <index-repository>`, then `klassic search <text>`
+and `klassic add <name> --version "^1.2"`. See the
+[registry guide](docs/book/src/getting-started/projects.md#share-a-package-registry)
+for setup, updates and release withdrawal.
+
 Library authors can compare module signatures with
 `klassic api diff ../previous-release`. Use `klassic api check ../previous-release`
 in release CI to check the version bump against the detected changes.

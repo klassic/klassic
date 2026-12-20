@@ -363,6 +363,9 @@ pub fn edit_dependency(argument: &str, remove: bool) -> Result<(), String> {
     let mut doc = original
         .parse::<DocumentMut>()
         .map_err(|e| format!("{MANIFEST}: {e}"))?;
+    if remove && doc.get("requires").and_then(|r| r.get(argument)).is_some() {
+        return snapshot::remove_named(argument, doc);
+    }
     let key = if remove {
         argument.to_owned()
     } else {

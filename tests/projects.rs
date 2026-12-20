@@ -198,6 +198,173 @@ fn api_diff_detects_data_shape_and_isolates_old_module_types() {
 }
 
 #[test]
+fn named_edits_keep_unrelated_pins_and_support_explicit_rollbacks() {
+    let t = Sandbox::new();
+    t.package("app", "");
+    t.release("calc", "1.0.0", "", "def answer() = 41");
+    let first = t.git("calc", &["rev-parse", "HEAD"]);
+    t.release("label", "1.0.0", "", "val title = \"tag\"");
+    let label = t.git("label", &["rev-parse", "HEAD"]);
+    let index = format!(
+        r#"format = 1
+[packages.label]
+git = "../label"
+[packages.label.releases]
+"1.0.0" = "{label}"
+[packages.calc]
+git = "../calc"
+[packages.calc.releases]
+"1.0.0" = "{first}"
+"#
+    );
+    t.write("app/src/main.kl", "import calc.{answer}\nprintln(answer())");
+    t.write("app/klassic.registry.toml", &index);
+    t.ok("app", &["add", "calc", "--version", "^1"]);
+    t.release("calc", "1.1.0", "", "def answer() = 42");
+    let next = t.git("calc", &["rev-parse", "HEAD"]);
+    t.write(
+        "app/klassic.registry.toml",
+        &format!("{index}\"1.1.0\" = \"{next}\"\n"),
+    );
+    t.ok("app", &["add", "label", "--version", "*"]);
+    assert_eq!(t.ok("app", &["run"]), "41\n");
+    t.ok("app", &["remove", "label"]);
+    assert_eq!(t.ok("app", &["run"]), "41\n");
+    t.ok("app", &["update", "calc"]);
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["update", "calc", "--version", "=1.0.0"]);
+    assert_eq!(t.ok("app", &["run"]), "41\n");
+    t.ok("app", &["lock", "--check"]);
+}
+
+#[test]
+fn registry_releases_resolve_by_name_and_restore_without_the_index() {
+    let t = Sandbox::new();
+    t.package("app", "");
+    t.release("corelib", "1.2.0", "", "def baseValue() = 21");
+    let base = t.git("corelib", &["rev-parse", "HEAD"]);
+    t.release(
+        "report",
+        "1.0.0",
+        "corelib = \"^1\"",
+        "import corelib.{baseValue}\ndef reportValue() = baseValue() * 2",
+    );
+    let report = t.git("report", &["rev-parse", "HEAD"]);
+    let generated = t.ok("app", &["registry", "entry", "../report", "1.0.0"]);
+    assert!(
+        generated.contains(&report) && generated.contains("[packages.report.releases]"),
+        "{generated}"
+    );
+    t.write("app/klassic.registry.toml", &generated);
+    t.ok("app", &["registry", "check"]);
+    let before = fs::read(t.0.join("app/klassic.toml")).unwrap();
+    let missing = t.cli("app", &["add", "report", "--version", "^1"]);
+    assert!(
+        !missing.status.success() && String::from_utf8_lossy(&missing.stderr).contains("corelib"),
+        "{missing:?}"
+    );
+    assert_eq!(before, fs::read(t.0.join("app/klassic.toml")).unwrap());
+    fs::rename(
+        t.0.join("app/klassic.registry.toml"),
+        t.0.join("handwritten.toml"),
+    )
+    .unwrap();
+    let catalog = format!(
+        r#"format = 1
+[packages.corelib]
+git = "../corelib"
+[packages.corelib.releases]
+"1.2.0" = "{base}"
+[packages.report]
+git = "../report"
+description = "Calculate customer totals"
+[packages.report.releases]
+"1.0.0" = "{report}"
+"2.0.0-beta.1" = "{report}"
+"#
+    );
+    t.write("catalog/klassic.registry.toml", &catalog);
+    t.git("catalog", &["init", "-q"]);
+    t.git("catalog", &["add", "."]);
+    t.git("catalog", &["commit", "-qm", "initial catalog"]);
+    let sync = ["registry", "sync", "../catalog"];
+    t.ok("app", &sync);
+    assert!(
+        t.ok("app", &["registry", "check"])
+            .contains("2 packages, 3 releases")
+    );
+    assert_eq!(
+        t.ok("app", &["search", "CUSTOMER"]).trim(),
+        "report\t1.0.0\tCalculate customer totals"
+    );
+    assert!(t.ok("app", &["info", "report"]).contains(&report));
+    t.release("corelib", "1.9.0", "", "def baseValue() = 999");
+    t.write(
+        "app/src/main.kl",
+        "import report.{reportValue}\nprintln(reportValue())",
+    );
+    t.ok("app", &["add", "report", "--version", "^1"]);
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    assert!(
+        t.ok("app", &["outdated"])
+            .contains("corelib\t1.2.0\t1.2.0\t1.2.0")
+    );
+    assert!(
+        !t.cli("app", &["add", "report", "--version", "^1"])
+            .status
+            .success()
+    );
+    let snapshot = fs::read(t.0.join("app/klassic.registry.toml")).unwrap();
+    t.write(
+        "catalog/klassic.registry.toml",
+        &catalog.replace(&base, &report),
+    );
+    t.git("catalog", &["commit", "-qam", "rewrite"]);
+    let changed = t.cli("app", &sync);
+    assert!(
+        !changed.status.success()
+            && String::from_utf8_lossy(&changed.stderr).contains("changed commits"),
+        "{changed:?}"
+    );
+    assert_eq!(
+        snapshot,
+        fs::read(t.0.join("app/klassic.registry.toml")).unwrap()
+    );
+    t.write(
+        "catalog/klassic.registry.toml",
+        &catalog.replace(
+            "[packages.corelib]",
+            "[packages.corelib]\nyanked = [\"1.2.0\"]",
+        ),
+    );
+    t.git("catalog", &["commit", "-qam", "yank broken release"]);
+    t.ok("app", &sync);
+    assert!(t.ok("app", &["info", "corelib"]).contains("yanked"));
+    assert!(t.ok("app", &["search", "corelib"]).is_empty());
+    assert!(!t.cli("app", &["resolve"]).status.success());
+    t.ok("app", &["lock", "--check"]);
+    let local_edit =
+        fs::read_to_string(t.0.join("app/klassic.registry.toml")).unwrap() + "\n# local change\n";
+    t.write("app/klassic.registry.toml", &local_edit);
+    assert!(!t.cli("app", &sync).status.success());
+    assert_eq!(
+        fs::read_to_string(t.0.join("app/klassic.registry.toml")).unwrap(),
+        local_edit
+    );
+    for file in ["klassic.toml", "klassic.lock", "src/main.kl"] {
+        t.write(
+            &format!("fresh/{file}"),
+            &fs::read_to_string(t.0.join("app").join(file)).unwrap(),
+        );
+    }
+    t.ok("fresh", &["fetch", "--locked"]);
+    assert_eq!(t.ok("fresh", &["run"]), "42\n");
+    t.ok("app", &["remove", "report"]);
+    let lock = fs::read_to_string(t.0.join("app/klassic.lock")).unwrap();
+    assert!(!lock.contains("packages.report") && !lock.contains("packages.corelib"));
+}
+
+#[test]
 fn resolution_uses_only_root_sources_and_rejects_cycles() {
     let t = Sandbox::new();
     t.release(

@@ -3,6 +3,7 @@ mod canonical_backend;
 mod cli;
 mod docs;
 mod project;
+use project::snapshot::registry;
 
 use std::fs;
 use std::io::{self, Write};
@@ -445,6 +446,16 @@ fn run(mut command: ParsedCommand) -> Result<(), u8> {
         RunAction::FetchLocked => project::snapshot::fetch_locked().map_err(project_error),
         RunAction::Outdated => project::snapshot::outdated().map_err(project_error),
         RunAction::ResolvePackages => project::snapshot::resolve_packages().map_err(project_error),
+        RunAction::RegistrySync(url) => registry::sync(&url).map_err(project_error),
+        RunAction::RegistryCheck => registry::check().map_err(project_error),
+        RunAction::RegistryEntry(url, version) => {
+            registry::entry(&url, &version).map_err(project_error)
+        }
+        RunAction::Search(query) => registry::search(&query).map_err(project_error),
+        RunAction::Info(name) => registry::info(&name).map_err(project_error),
+        RunAction::AddNamed(name, req) => {
+            project::snapshot::add_named(&name, &req).map_err(project_error)
+        }
         RunAction::ApiDiff { previous, check } => {
             api::compare(&previous, check).map_err(project_error)
         }

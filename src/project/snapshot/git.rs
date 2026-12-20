@@ -3,7 +3,9 @@ use super::{copy_package, load_graph, redirect};
 use semver::{Version, VersionReq};
 use std::{fs, path::Path, process::Command};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
+pub mod registry;
 mod solver;
+pub use solver::{add_named, remove_named};
 pub use solver::{managed, resolve_packages, strip_choices, validate_requirements};
 
 fn read(path: &Path) -> Result<DocumentMut, String> {
@@ -146,11 +148,25 @@ pub fn outdated() -> Result<(), String> {
             if !item.is_inline_table() {
                 continue;
             }
-            let source = source_path(field(item, "git")?)?;
-            let tags = git(
-                Path::new("."),
-                &["ls-remote", "--tags", "--refs", "--", &source],
-            )?;
+            let tags = if item.get("registry").and_then(Item::as_bool) == Some(true) {
+                let index = registry::load()?;
+                let package = index
+                    .get(name)
+                    .ok_or_else(|| format!("{name} is missing from the index"))?;
+                if package.git != field(item, "git")? {
+                    return Err(format!("registry source changed for {name}"));
+                }
+                package
+                    .available()
+                    .map(|v| format!("{}\trefs/tags/{v}\n", package.releases[v]))
+                    .collect()
+            } else {
+                let source = source_path(field(item, "git")?)?;
+                git(
+                    Path::new("."),
+                    &["ls-remote", "--tags", "--refs", "--", &source],
+                )?
+            };
             let req = VersionReq::parse(field(item, "version")?).map_err(|e| e.to_string())?;
             let current = field(&lock["packages"][name], "version")?;
             let best = |constraint| {
@@ -441,16 +457,14 @@ pub fn update(name: &str, requested: Option<&str>) -> Result<(), String> {
         .and_then(|d| d.get(name))
         .filter(|d| d.is_inline_table())
         .ok_or_else(|| format!("no direct Git dependency named {name}"))?;
-    if dep.get("resolved").and_then(Item::as_bool) == Some(true) {
-        return Err(format!(
-            "{name} is managed by klassic resolve; edit [requires] and run klassic resolve"
-        ));
-    }
     let url = field(dep, "git")?;
     let req = requested.unwrap_or(field(dep, "version")?);
     let old_path = Path::new(field(dep, "path")?);
     if !old_path.starts_with("packages") {
         return Err("cannot update a vendored package in place".into());
+    }
+    if managed(dep) {
+        return solver::update_named(name, requested, doc);
     }
     let old = read(&old_path.join(MANIFEST))?;
     let pin = old.get("klassic-git").ok_or("missing Git pin")?;

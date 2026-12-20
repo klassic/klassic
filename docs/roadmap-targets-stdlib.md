@@ -37,6 +37,8 @@ Git packages support pinned restoration, version previews and explicit
 upgrades or rollbacks of direct dependencies.
 The shared dependency resolver backtracks over tagged releases, checks
 local package versions and reports incompatible parent constraints.
+Projects can opt into a Git-backed package registry with offline search,
+commit-pinned releases, named installs and release withdrawal.
 Library authors can compare source APIs between checkouts and enforce a
 minimum stable release version with `klassic api check`.
 

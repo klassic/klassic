@@ -4,6 +4,7 @@ use super::{MANIFEST, save};
 mod git;
 pub use git::managed;
 pub use git::{add_git, fetch_locked, outdated, update, validate_spec};
+pub use git::{add_named, registry, remove_named};
 pub use git::{resolve_packages, validate_requirements};
 use sha2::{Digest, Sha256};
 use std::{

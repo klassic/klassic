@@ -87,6 +87,12 @@ pub enum RunAction {
     FetchLocked,
     Outdated,
     ResolvePackages,
+    RegistrySync(String),
+    RegistryCheck,
+    RegistryEntry(String, String),
+    Search(String),
+    Info(String),
+    AddNamed(String, String),
     ApiDiff { previous: PathBuf, check: bool },
     UpdateGit(String, Option<String>),
     Vendor,
@@ -343,6 +349,19 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             library: true,
         },
         [command, path] if command == "add" => RunAction::AddDependency(path.clone()),
+        [command, name, flag, req] if command == "add" && flag == "--version" => {
+            RunAction::AddNamed(name.clone(), req.clone())
+        }
+        [command, sub, url] if command == "registry" && sub == "sync" => {
+            RunAction::RegistrySync(url.clone())
+        }
+        [command, sub] if command == "registry" && sub == "check" => RunAction::RegistryCheck,
+        [command, sub, url, version] if command == "registry" && sub == "entry" => {
+            RunAction::RegistryEntry(url.clone(), version.clone())
+        }
+        [command] if command == "search" => RunAction::Search(String::new()),
+        [command, query] if command == "search" => RunAction::Search(query.clone()),
+        [command, name] if command == "info" => RunAction::Info(name.clone()),
         [command, git, url, version, requirement]
             if command == "add" && git == "--git" && version == "--version" =>
         {
@@ -437,11 +456,18 @@ pub fn usage() -> String {
      \x20 klassic doc [module]                  Browse library declarations\n\
      \nDependencies\n\
      \x20 klassic add <path>                    Add a local package\n\
+     \x20 klassic add <name> --version <range>  Resolve a named dependency\n\
      \x20 klassic add --git <url> --version <range>\n\
      \x20 klassic remove <name>                 Remove a dependency\n\
      \x20 klassic lock [--check]                Record or verify dependencies\n\
      \x20 klassic fetch --locked                Restore pinned Git packages\n\
      \x20 klassic vendor                        Copy dependencies into vendor/\n\
+     \nPackage registry\n\
+     \x20 klassic registry sync <git>           Download a shared release index\n\
+     \x20 klassic registry check                Validate klassic.registry.toml\n\
+     \x20 klassic registry entry <git> <version>  Print a release entry\n\
+     \x20 klassic search [text]                 Find indexed packages offline\n\
+     \x20 klassic info <name>                   List indexed releases and commits\n\
      \nVersions and releases\n\
      \x20 klassic outdated                      Compare current, allowed and latest versions\n\
      \x20 klassic resolve                       Solve shared version requirements\n\

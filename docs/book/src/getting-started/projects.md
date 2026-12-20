@@ -147,6 +147,87 @@ it. Use shared requirements below for independently released dependencies.
 Update Git dependencies before running `vendor`, which replaces
 the package paths with copies under `vendor/`.
 
+## Share a package registry
+
+A team can maintain a Git repository containing a reviewed
+`klassic.registry.toml` file. There is no default public registry.
+Choose a trusted repository and run these commands in the application
+directory. The example assumes a sibling index repository and a library
+named `report`.
+
+```sh
+klassic registry sync ../catalog
+klassic registry check
+klassic search customer
+klassic info report
+klassic add report --version "^1"
+klassic test
+```
+
+`registry sync` reads the index at the repository's default branch HEAD.
+You can also pass an HTTPS Git URL. The command writes a local snapshot
+with its origin, index commit and content checksum. It refuses to overwrite
+a handwritten index, local edits or a snapshot from another origin.
+Review the diff before adopting a new snapshot. The checksum detects
+local edits and does not authenticate the publisher.
+
+`search` matches package names and descriptions offline. With no query
+it lists all available packages. `info` lists releases and commit IDs.
+`registry check` validates the local file's structure, names, versions
+and commit syntax without checking repository availability.
+
+`add report --version "^1"` adds a requirement, resolves the graph and
+writes the lock. New Git tags become candidates only after the index
+lists them. Explicit `[sources]` entries take precedence over the index.
+Adding or removing a package prefers existing locked versions where
+possible. Use `klassic update report` to upgrade one direct requirement,
+`klassic update report --version "=1.0.0"` to roll back, or
+`klassic resolve` to reconsider all shared versions.
+
+Commit `klassic.toml` and `klassic.lock`. You can commit the index
+snapshot too. CI can run `klassic fetch --locked` without the index
+because the manifest and lock record the selected repositories and
+commits. New resolutions require the index or explicit sources.
+
+### Maintain an index
+
+Start a catalog in a separate Git repository. To prepare the first
+entry, run the following command there against a tagged library:
+
+```sh
+klassic registry entry ../report 1.0.0
+```
+
+The command inspects the release and prints TOML. It does not publish
+anything. Review the output and put it in `klassic.registry.toml`.
+For later releases, merge the new version and commit into the existing
+table. Use one top-level `format` field. A library can provide a short
+`description` in its `[package]` table for search.
+
+```toml
+format = 1
+
+[packages.report]
+git = "../report"
+description = "Calculate customer totals"
+yanked = []
+
+[packages.report.releases]
+"1.0.0" = "0123456789abcdef0123456789abcdef01234567"
+```
+
+Replace the example ID with the real commit. Include all packages
+needed by the release's `[requires]` table. Local catalogs may use
+`./` or `../` paths relative to the consuming application. Use HTTPS
+package URLs for indexes distributed over HTTPS. Run
+`klassic registry check` and test a clean install before sharing.
+
+To withdraw a bad release, keep its commit and set
+`yanked = ["1.0.0"]` in the package table. New resolutions exclude it.
+Existing locks can still reproduce it, so explicitly update affected
+projects. Sync refuses removal of previously indexed versions, changes
+to their commit IDs and changes to an existing package's Git source.
+
 ## Resolve a dependency shared by multiple libraries
 
 Suppose two libraries, `left` and `right`, import the same `shared` module.
@@ -164,7 +245,8 @@ shared = "~1.3"
 
 In the application, declare the two libraries you need. Map each package
 name, including indirect ones, to a local Git repository or an HTTPS URL.
-Only the application's source map controls where packages are fetched.
+Only the application's source map and selected registry control where
+packages are fetched. Dependency manifests cannot select other registries.
 
 ```toml
 [package]

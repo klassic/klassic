@@ -133,12 +133,11 @@ pub fn validate_requirements(root: &str, paths: &BTreeMap<String, PathBuf>) -> R
                     "unused resolved package {name}; run klassic resolve"
                 ));
             }
+            let source = graph[root].get("sources").and_then(|s| s.get(name));
+            let indexed = item.get("registry").and_then(Item::as_bool) == Some(true);
             if managed(item)
-                && graph[root]
-                    .get("sources")
-                    .and_then(|s| s.get(name))
-                    .and_then(Item::as_str)
-                    != Some(field(item, "git")?)
+                && (indexed && source.is_some()
+                    || !indexed && source.and_then(Item::as_str) != Some(field(item, "git")?))
             {
                 return Err(format!("source changed for {name}; run klassic resolve"));
             }
@@ -159,6 +158,8 @@ pub fn strip_choices(doc: &mut DocumentMut) {
 
 #[derive(Default)]
 struct Solver {
+    preferred: Choices,
+    index: super::registry::Index,
     tags: BTreeMap<String, String>,
     candidates: BTreeMap<(String, Version), Release>,
 }
@@ -188,40 +189,54 @@ impl Solver {
         let Some((name, reqs)) = pending.first_key_value() else {
             return Ok((chosen.clone(), bounds(graph)?));
         };
-        let url = table(&graph[root], "sources")?
-            .and_then(|s| s.get(name))
-            .and_then(Item::as_str)
-            .ok_or_else(|| {
+        let direct = table(&graph[root], "sources")?.and_then(|s| s.get(name));
+        let indexed = direct.is_none();
+        let url = if let Some(path) = direct {
+            path.as_str()
+                .ok_or_else(|| format!("invalid [sources] entry for {name}"))?
+                .to_owned()
+        } else {
+            self.index.get(name).map(|p| p.git.clone()).ok_or_else(|| {
                 Failure::Conflict(format!(
-                    "{}; missing [sources] entry for {name}",
+                    "{}; missing [sources] entry for {name} and no registry release",
                     describe(name, reqs)
                 ))
-            })?;
-        if !self.tags.contains_key(name) {
-            let source = source_path(url)?;
+            })?
+        };
+        if !indexed && !self.tags.contains_key(name) {
+            let source = source_path(&url)?;
             let tags = git(
                 Path::new("."),
                 &["ls-remote", "--tags", "--refs", "--", &source],
             )?;
             self.tags.insert(name.clone(), tags);
         }
-        let available = self.tags[name]
-            .lines()
-            .filter_map(|line| {
-                let tag = line.split_once("\trefs/tags/")?.1;
-                Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
-            })
-            .collect::<BTreeSet<_>>();
+        let available = if indexed {
+            self.index[name].available().cloned().collect()
+        } else {
+            self.tags[name]
+                .lines()
+                .filter_map(|line| {
+                    let tag = line.split_once("\trefs/tags/")?.1;
+                    Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
+                })
+                .collect::<BTreeSet<_>>()
+        };
         let mut errors = vec![];
-        for v in available
-            .iter()
-            .rev()
+        let preferred = self.preferred.get(name).and_then(|v| available.get(v));
+        for v in preferred
+            .into_iter()
+            .chain(available.iter().rev().filter(|v| Some(*v) != preferred))
             .filter(|v| reqs.iter().all(|(_, r)| r.matches(v)))
         {
             let key = (name.clone(), v.clone());
             if !self.candidates.contains_key(&key) {
-                let mut release =
-                    download_with_tags(url, &format!("={v}"), None, Some(&self.tags[name]))?;
+                let mut release = if indexed {
+                    let sha = &self.index[name].releases[v];
+                    super::download(&url, &format!("={v}"), Some((&v.to_string(), sha)))?
+                } else {
+                    download_with_tags(&url, &format!("={v}"), None, Some(&self.tags[name]))?
+                };
                 if release.name != *name {
                     return Err(Failure::Fatal(format!(
                         "expected {name}, found {}",
@@ -271,10 +286,67 @@ impl Solver {
     }
 }
 
+enum Policy<'a> {
+    Refresh,
+    Preserve,
+    Update(&'a str, bool),
+}
+
 pub fn resolve_packages() -> Result<(), String> {
-    let file = Path::new(MANIFEST);
-    let mut doc = read(file)?;
+    let doc = read(Path::new(MANIFEST))?;
+    apply(doc.clone(), doc.to_string(), Policy::Refresh)
+}
+
+pub fn add_named(name: &str, req: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("invalid package name {name}"));
+    }
+    VersionReq::parse(req).map_err(|e| format!("invalid version requirement: {e}"))?;
+    let mut doc = read(Path::new(MANIFEST))?;
+    if table(&doc, "requires")?.is_some_and(|t| t.contains_key(name))
+        || table(&doc, "dependencies")?
+            .and_then(|d| d.get(name))
+            .is_some_and(|d| !managed(d))
+    {
+        return Err(format!("{name} is already a direct dependency"));
+    }
     let original = doc.to_string();
+    if !doc.contains_key("requires") {
+        doc["requires"] = Item::Table(Table::new())
+    }
+    doc["requires"][name] = value(req);
+    apply(doc, original, Policy::Preserve)
+}
+
+pub(super) fn update_named(
+    name: &str,
+    requested: Option<&str>,
+    mut doc: DocumentMut,
+) -> Result<(), String> {
+    if !table(&doc, "requires")?.is_some_and(|t| t.contains_key(name)) {
+        return Err(format!(
+            "{name} is transitive; update its parent or run klassic resolve"
+        ));
+    }
+    let original = doc.to_string();
+    if let Some(req) = requested {
+        VersionReq::parse(req).map_err(|e| e.to_string())?;
+        doc["requires"][name] = value(req);
+    }
+    apply(doc, original, Policy::Update(name, requested.is_some()))
+}
+
+pub fn remove_named(name: &str, mut doc: DocumentMut) -> Result<(), String> {
+    let original = doc.to_string();
+    doc["requires"]
+        .as_table_mut()
+        .ok_or("expected [requires]")?
+        .remove(name);
+    apply(doc, original, Policy::Preserve)
+}
+
+fn apply(mut doc: DocumentMut, original: String, policy: Policy<'_>) -> Result<(), String> {
+    let file = Path::new(MANIFEST);
     let root = field(doc.get("package").ok_or("missing [package]")?, "name")?.to_owned();
     if !valid_name(&root) {
         return Err("invalid package.name".into());
@@ -313,23 +385,61 @@ pub fn resolve_packages() -> Result<(), String> {
     }
     graph.insert(root.clone(), doc.clone());
     let mut solver = Solver::default();
-    let (choices, requirements) = solver
-        .solve(&root, &graph, &Choices::new())
-        .map_err(|err| match err {
-            Failure::Conflict(e) | Failure::Fatal(e) => e,
-        })?;
+    if Path::new(super::registry::FILE)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        solver.index = super::registry::load()?;
+    }
     let previous = Path::new("klassic.lock");
     let lock = previous
         .try_exists()
         .map_err(|e| e.to_string())?
         .then(|| read(previous))
         .transpose()?;
+    if !matches!(policy, Policy::Refresh)
+        && let Some(pins) = lock
+            .as_ref()
+            .and_then(|l| l.get("packages"))
+            .and_then(Item::as_table)
+    {
+        for (name, pin) in pins {
+            if matches!(policy,Policy::Update(target,_) if target==name) {
+                continue;
+            }
+            if let Some(v) = pin.get("version").and_then(Item::as_str) {
+                solver.preferred.insert(
+                    name.to_owned(),
+                    Version::parse(v).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+    }
+    let (choices, requirements) = solver
+        .solve(&root, &graph, &Choices::new())
+        .map_err(|err| match err {
+            Failure::Conflict(e) | Failure::Fatal(e) => e,
+        })?;
+    if let Policy::Update(target, false) = policy
+        && let Some(next) = choices.get(target)
+        && let Some(old) = lock
+            .as_ref()
+            .and_then(|l| l.get("packages"))
+            .and_then(|p| p.get(target))
+        && next < &Version::parse(field(old, "version")?).map_err(|e| e.to_string())?
+    {
+        return Err(format!("refusing implicit downgrade of {target}"));
+    }
     for (name, v) in choices {
         let release = solver
             .candidates
             .get_mut(&(name.clone(), v.clone()))
             .unwrap();
-        let url = doc["sources"][&name].as_str().unwrap();
+        let direct = doc
+            .get("sources")
+            .and_then(|s| s.get(&name))
+            .and_then(Item::as_str);
+        let url = direct.unwrap_or_else(|| solver.index[&name].git.as_str());
         if let Some(pin) = lock
             .as_ref()
             .and_then(|d| d.get("packages"))
@@ -355,6 +465,9 @@ pub fn resolve_packages() -> Result<(), String> {
             requirement = format!("={v}");
         }
         let mut entry = spec(url, &requirement, release);
+        if direct.is_none() {
+            entry["registry"] = value(true);
+        }
         entry["resolved"] = value(true);
         install(release)?;
         doc["dependencies"][&name] = entry;
