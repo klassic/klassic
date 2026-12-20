@@ -478,6 +478,26 @@ and returns the token that follows it (or `null` if absent).
 returns the rest; callers that need to pair flags with values
 should use `flag` / `option` directly on the original list.
 
+For tools that accept filenames beginning with `--`, use a second
+separator inside the program's own arguments. For example, in
+`klassic run report.kl -- --out=report.csv -- --verbose`, the first
+`--` belongs to Klassic and the second belongs to the script.
+
+```klassic
+import std.cli.{hasSwitch, optionOr, afterSeparator}
+
+val argv = ["--out=report.csv", "--", "--verbose"]
+println(optionOr(argv, "--out", "stdout"))  // report.csv
+println(hasSwitch(argv, "--verbose"))       // false
+println(join(afterSeparator(argv), "|"))   // --verbose
+```
+
+`optionOr` takes the first match before the separator. It accepts
+`--out value` and `--out=value`. Missing values and a following
+`--flag` use the fallback. To pass an empty value or a value starting
+with two hyphens, use `--out=` or `--out=--name`. `afterSeparator`
+returns an empty list when the separator is absent.
+
 ## std.test
 
 Lightweight assertion helpers for scripting and small test programs.

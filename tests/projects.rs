@@ -65,6 +65,48 @@ fn new_run_test_build() {
     assert_eq!(t.ok("demo", &["run"]), "42\n");
 }
 #[test]
+fn cli_options_and_separator_match_in_scripts_and_executables() {
+    let t = Sandbox::new();
+    t.package("app", "");
+    t.write(
+        "app/src/main.kl",
+        r#"import std.cli.{hasSwitch, optionOr, afterSeparator}
+val argv = CommandLine#args()
+println(hasSwitch(argv, "--verbose"))
+println(optionOr(argv, "--out", "default"))
+println(join(afterSeparator(argv), "|"))"#,
+    );
+    t.ok("app", &["build", "-o", "args.exe"]);
+    for (args, expected) in [
+        (vec![], "false\ndefault\n\n"),
+        (vec!["--out", "--verbose"], "true\ndefault\n\n"),
+        (vec!["--out="], "false\n\n\n"),
+        (
+            vec!["--out=a=b", "--", "--verbose"],
+            "false\na=b\n--verbose\n",
+        ),
+        (
+            vec!["--verbose", "--out", "two words", "--", "--x", "abc"],
+            "true\ntwo words\n--x|abc\n",
+        ),
+        (
+            vec!["--other", "--", "--out=abc"],
+            "false\ndefault\n--out=abc\n",
+        ),
+    ] {
+        let mut script = vec!["run", "--"];
+        script.extend_from_slice(&args);
+        assert_eq!(t.ok("app", &script), expected);
+        let output = Command::new(t.0.join("app/args.exe"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{args:?}");
+    }
+}
+
+#[test]
 fn vendored_graph_runs_without_originals_and_preserves_lock() {
     let t = Sandbox::new();
     t.package("app", "middle = \"../middle\" # direct");

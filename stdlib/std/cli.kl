@@ -21,3 +21,27 @@ def option(args: List<String>, name: String): String = if(isEmpty(args)) null el
 def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else if((substring(tok, 0, 2) == "--")) true else false
 
 def positionals(args: List<String>): List<String> = stdlibFilter(args, (tok) => if(isFlagToken(tok)) false else true)
+
+// Unlike the raw token helpers above, stop scanning at the application's --.
+def hasSwitch(args: List<String>, name: String): Boolean =
+  if(isEmpty(args)) false
+  else if(head(args) == "--") false
+  else if(head(args) == name) true
+  else hasSwitch(tail(args), name)
+
+def optionOr(args: List<String>, name: String, fallback: String): String = {
+  if(isEmpty(args)) fallback
+  else if(head(args) == "--") fallback
+  else if(head(args) == name) {
+    if(isEmpty(tail(args))) fallback
+    else if(isFlagToken(head(tail(args)))) fallback
+    else head(tail(args))
+  }
+  else if(startsWith(head(args), name + "=")) substring(head(args), length(name) + 1, length(head(args)))
+  else optionOr(tail(args), name, fallback)
+}
+
+def afterSeparator(args: List<String>): List<String> =
+  if(isEmpty(args)) args
+  else if(head(args) == "--") tail(args)
+  else afterSeparator(tail(args))
