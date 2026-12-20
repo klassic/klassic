@@ -124,14 +124,12 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
 ];
 
 /// Further gaps of the Linux ELF output that the Windows PE output (same
-/// x86_64 code generator, different OS layer) already builds. The AArch64
-/// list repeats entries that also fail there.
+/// x86_64 code generator, different OS layer) already builds.
 const LINUX_ONLY_NATIVE_GAPS: &[&str] = &["tour/strings.md#5"];
 
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
 const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
-    "tour/strings.md#5",
     "tour/cleanup.md#0",
     "tour/collections.md#3",
     "tour/collections.md#7",
