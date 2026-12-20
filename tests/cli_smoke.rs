@@ -2372,8 +2372,33 @@ fn macos_ci_must_be_apple_silicon_for_aarch64_execution() {
 /// the transcendentals (sin/cos/log/exp/...), and String parsing
 /// (`parseDouble` / `.toDouble()`). Numeric arguments coerce, so
 /// `sin(0)` and `sin(0.0)` both work.
+/// The math builtins over numbers known while compiling, on every backend:
+/// `round` is Int-valued (halves away from zero), the rest Double-valued.
 #[test]
-#[ignore = "native gap: Math builtins"]
+fn math_builtins_fold_constant_operands() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "println(round(2.5))\nprintln(round(-2.5))\nprintln(cos(0.0))\nprintln(log2(8.0))\nprintln(pow(3.0, 2.0) + 1.0)\nprintln(atan2(0.0, 1.0))\nprintln(String#parseDouble(\" 1.25 \") * 2.0)",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "3\n-3\n1.0\n3.0\n10.0\n0.0\n2.5\n()\n"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: String#parseDouble through std.string's wrappers"
+)]
 fn floating_point_math_builtins() {
     let output = Command::new(klassic_bin())
         .args([

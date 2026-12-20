@@ -94,7 +94,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#2",
     "reference/stdlib-modules.md#3",
     "reference/stdlib-modules.md#4",
-    "reference/stdlib-modules.md#6",
     "reference/stdlib-modules.md#7",
     "reference/stdlib-modules.md#14",
     "reference/stdlib-modules.md#19",
