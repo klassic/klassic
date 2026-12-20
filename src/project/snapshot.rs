@@ -1,6 +1,8 @@
 //! Reproducible local dependency snapshots. Paths are deliberately excluded
 //! from the lock so a checkout can move or be vendored without relocking.
-use super::{MANIFEST, save, visit};
+use super::{MANIFEST, save};
+mod git;
+pub use git::add_git;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -46,12 +48,19 @@ fn collect(base: &Path, dir: &Path, files: &mut BTreeMap<String, PathBuf>) -> io
 }
 
 fn graph() -> Result<(String, BTreeMap<String, Package>), String> {
+    load_graph(Path::new("."), None)
+}
+
+fn load_graph(
+    dir: &Path,
+    boundary: Option<&Path>,
+) -> Result<(String, BTreeMap<String, Package>), String> {
     let mut paths = BTreeMap::new();
-    let root = visit(Path::new("."), &mut vec![], &mut vec![], &mut paths)?;
+    let root = super::visit_under(dir, &mut vec![], &mut vec![], &mut paths, boundary)?;
     let mut packages = BTreeMap::new();
     for (name, base) in paths {
         let mut files = BTreeMap::new();
-        if name != root {
+        if name != root || boundary.is_some() {
             collect(&base, &base.join("src"), &mut files).map_err(|e| format!("{name}: {e}"))?;
         }
         let manifest = fs::read_to_string(base.join(MANIFEST))
@@ -86,6 +95,15 @@ fn fingerprint(root: &str, packages: &BTreeMap<String, Package>) -> Result<Strin
             edges.join(", ")
         ));
         if name != root {
+            if let Some(git) = package.manifest.get("klassic-git") {
+                for key in ["version", "commit"] {
+                    let field = git
+                        .get(key)
+                        .and_then(|x| x.as_str())
+                        .ok_or_else(|| format!("missing klassic-git.{key} in {name}"))?;
+                    output.push_str(&format!("{key} = {}\n", value(field)));
+                }
+            }
             let mut hash = Sha256::new();
             for (relative, path) in &package.files {
                 let source =
@@ -146,25 +164,28 @@ fn copy_package(package: &Package, dest: &Path) -> io::Result<()> {
     fs::write(dest.join(MANIFEST), package.manifest.to_string())
 }
 
+fn redirect(package: &mut Package, prefix: &str) {
+    if let Some(deps) = package
+        .manifest
+        .get_mut("dependencies")
+        .and_then(|d| d.as_table_mut())
+    {
+        for (key, item) in deps.iter_mut() {
+            let mut replacement = value(format!("{prefix}/{}", key.get()));
+            *replacement.as_value_mut().unwrap().decor_mut() =
+                item.as_value().unwrap().decor().clone();
+            *item = replacement;
+        }
+    }
+}
+
 pub fn vendor() -> Result<(), String> {
     let (root, mut packages) = graph()?;
     if packages.len() == 1 {
         return Err("no dependencies to vendor".into());
     }
     for (name, package) in &mut packages {
-        let prefix = if name == &root { "vendor" } else { ".." };
-        if let Some(deps) = package
-            .manifest
-            .get_mut("dependencies")
-            .and_then(|d| d.as_table_mut())
-        {
-            for (key, item) in deps.iter_mut() {
-                let mut replacement = value(format!("{prefix}/{}", key.get()));
-                *replacement.as_value_mut().unwrap().decor_mut() =
-                    item.as_value().unwrap().decor().clone();
-                *item = replacement;
-            }
-        }
+        redirect(package, if name == &root { "vendor" } else { ".." });
     }
     let dir = Path::new("vendor");
     fs::create_dir(dir).map_err(|e| format!("vendor: {e}"))?;

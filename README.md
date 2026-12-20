@@ -109,6 +109,8 @@ klassic build
 
 Use `klassic new --lib my-tools` to start a library and
 `klassic add ../my-tools` from a sibling application to use it.
+For a tagged Git package, use `klassic add --git <https-url> --version "^1.2"`.
+The selected release is copied into `packages/` for offline builds.
 To share the application without sibling directories, run `klassic vendor`
 and `klassic lock`. Commit `vendor/`, `klassic.toml` and `klassic.lock`,
 then run `klassic lock --check` before tests in CI.

@@ -65,6 +65,116 @@ fn new_run_test_build() {
     assert_eq!(t.ok("demo", &["run"]), "42\n");
 }
 #[test]
+fn git_release_resolution_pins_a_portable_offline_graph() {
+    let t = Sandbox::new();
+    t.package("repo", "base = \"vendor/base\"");
+    t.package("app", "");
+    t.write(
+        "repo/vendor/base/klassic.toml",
+        "[package]\nname = \"base\"\n",
+    );
+    t.write(
+        "repo/vendor/base/src/base.kl",
+        "module base\ndef double(x: Int): Int = x * 2",
+    );
+    t.write(
+        "app/src/main.kl",
+        "import answer.{answerOf}\nprintln(answerOf())",
+    );
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(t.0.join("repo"))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    let mut expected = String::new();
+    for (tag, n) in [
+        ("v1.2.0", 10),
+        ("1.10.0", 21),
+        ("v1.11.0-beta.1", 22),
+        ("v2.0.0", 23),
+    ] {
+        t.write(
+            "repo/src/answer.kl",
+            &format!("module answer\nimport base.{{double}}\ndef answerOf(): Int = double({n})"),
+        );
+        git(&["add", "."]);
+        git(&["commit", "-qm", tag]);
+        git(&["tag", "-a", tag, "-m", tag]);
+        if n == 21 {
+            expected = git(&["rev-parse", "HEAD"]);
+        }
+    }
+    t.write(
+        "repo/klassic.toml",
+        "[package]\nname = \"repo\"\nversion = \"3.0.1\"\n",
+    );
+    git(&["commit", "-qam", "wrong version"]);
+    git(&["tag", "v3.0.0"]);
+    t.write(
+        "repo/klassic.toml",
+        "[package]\nname = \"repo\"\n[dependencies]\nbase = \"../\"\n",
+    );
+    git(&["commit", "-qam", "external dependency"]);
+    git(&["tag", "4.0.0"]);
+    let add = |version: &str| t.cli("app", &["add", "--git", "../repo", "--version", version]);
+    let manifest = t.0.join("app/klassic.toml");
+    let original = fs::read(&manifest).unwrap();
+    for (bad, reason) in [
+        ("invalid", "invalid version requirement"),
+        (">=5", "no Git release tag"),
+        ("=3.0.0", "package.version does not match"),
+        ("=4.0.0", "outside Git repository"),
+    ] {
+        let error = add(bad);
+        assert!(
+            !error.status.success() && String::from_utf8_lossy(&error.stderr).contains(reason),
+            "{error:?}"
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+    }
+    assert!(!t.0.join("app/packages").exists());
+    let added = add("^1.2");
+    assert!(added.status.success(), "{added:?}");
+    assert!(fs::read_to_string(&manifest).unwrap().contains(&expected));
+    assert!(!add("=2.0.0").status.success());
+    fs::rename(t.0.join("repo"), t.0.join("offline")).unwrap();
+    t.ok("app", &["lock"]);
+    let lock = fs::read_to_string(t.0.join("app/klassic.lock")).unwrap();
+    assert!(
+        lock.contains("version = \"1.10.0\"") && lock.contains(&expected),
+        "{lock}"
+    );
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["vendor"]);
+    fs::rename(t.0.join("app/packages"), t.0.join("detached")).unwrap();
+    t.ok("app", &["lock", "--check"]);
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["build", "-o", "answer.exe"]);
+    assert_eq!(
+        Command::new(t.0.join("app/answer.exe"))
+            .output()
+            .unwrap()
+            .stdout,
+        b"42\n"
+    );
+}
+
+#[test]
 fn cli_options_and_separator_match_in_scripts_and_executables() {
     let t = Sandbox::new();
     t.package("app", "");

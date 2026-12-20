@@ -87,10 +87,28 @@ fn visit(
     roots: &mut Vec<PathBuf>,
     packages: &mut BTreeMap<String, PathBuf>,
 ) -> Result<String, String> {
+    visit_under(dir, active, roots, packages, None)
+}
+
+fn visit_under(
+    dir: &Path,
+    active: &mut Vec<PathBuf>,
+    roots: &mut Vec<PathBuf>,
+    packages: &mut BTreeMap<String, PathBuf>,
+    boundary: Option<&Path>,
+) -> Result<String, String> {
     let file = dir.join(MANIFEST);
     let base = dir
         .canonicalize()
         .map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(root) = boundary
+        && !base.starts_with(root)
+    {
+        return Err(format!(
+            "dependency outside Git repository: {}",
+            file.display()
+        ));
+    }
     if active.contains(&base) {
         return Err(format!("dependency cycle at {}", file.display()));
     }
@@ -131,7 +149,12 @@ fn visit(
                         file.display()
                     )
                 })?;
-                let actual = visit(&base.join(path), active, roots, packages)?;
+                if boundary.is_some() && (path.starts_with('/') || path.contains([':', '\\'])) {
+                    return Err(format!(
+                        "expected portable relative dependency path for {key}"
+                    ));
+                }
+                let actual = visit_under(&base.join(path), active, roots, packages, boundary)?;
                 if actual != *key {
                     return Err(format!(
                         "{}: expected package {key}, found {actual}",

@@ -31,7 +31,7 @@ application and library templates, local dependency graphs, offline
 declaration lookup, type checking and evaluator/native test runs.
 The [CSV example](../examples/csv-report) combines the shared
 `std.csv`, `std.file`, `std.result` and `std.test` modules. The
-package manager resolves local source trees, can vendor transitive
+package manager resolves local source trees and Git release tags, can vendor transitive
 dependencies and verifies source snapshots with `klassic lock --check`.
 
 ## Phased Milestones

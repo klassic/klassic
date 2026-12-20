@@ -69,6 +69,36 @@ not packages. You can add `src/finance/tax.kl` declaring
 - Project module loading is intended for the evaluator and direct
   native backends. Portable backends have their own coverage limits.
 
+## Install a tagged Git library
+
+Git is required only for the explicit import. From the application
+directory, supply an HTTPS repository URL or a path to a local Git
+repository. For example, if the sibling library above has been committed
+and tagged `v1.2.0`, install it in a fresh application with:
+
+```sh
+klassic add --git ../my-tools --version "^1.2"
+klassic lock
+klassic lock --check
+```
+
+The highest matching semantic version wins. Both `v1.2.0` and `1.2.0`
+are valid tags. Use `"=1.2.0"` for an exact release. A stable requirement
+skips prereleases. The library needs a root `klassic.toml` and a `src/`
+directory. If present, `package.version` must match the tag without the
+`v` prefix. Every dependency must be inside the same repository, using
+relative paths with forward slashes. Run `klassic vendor` in the library
+before tagging it if it depends on sibling packages. Symlinks and Git
+submodules anywhere in the tagged tree are unsupported.
+
+Review the copied source and licenses. Commit `packages/`, `klassic.toml`
+and `klassic.lock` together. The lock records the selected version,
+commit and source fingerprints. A checkout containing these files builds
+offline. The lock alone cannot download missing sources. The original
+URL and version range are not stored. To upgrade, remove the dependency
+with `klassic remove my-tools`, import the desired release and regenerate
+the lock. Removing a dependency leaves its files on disk.
+
 ## Share an application with its dependencies
 
 With `my-tools` still listed in the application's manifest, run these
