@@ -2,7 +2,7 @@
 //! from the lock so a checkout can move or be vendored without relocking.
 use super::{MANIFEST, save};
 mod git;
-pub use git::add_git;
+pub use git::{add_git, fetch_locked, outdated, update, validate_spec};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -95,6 +95,21 @@ fn fingerprint(root: &str, packages: &BTreeMap<String, Package>) -> Result<Strin
             edges.join(", ")
         ));
         if name != root {
+            if let Some(spec) = packages[root]
+                .manifest
+                .get("dependencies")
+                .and_then(|d| d.get(name))
+                .filter(|s| s.is_inline_table())
+            {
+                for key in ["git", "version"] {
+                    let field = spec
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| format!("missing {key} in {name}"))?;
+                    let label = if key == "git" { "git" } else { "requirement" };
+                    output.push_str(&format!("{label} = {}\n", value(field)));
+                }
+            }
             if let Some(git) = package.manifest.get("klassic-git") {
                 for key in ["version", "commit"] {
                     let field = git
@@ -104,20 +119,23 @@ fn fingerprint(root: &str, packages: &BTreeMap<String, Package>) -> Result<Strin
                     output.push_str(&format!("{key} = {}\n", value(field)));
                 }
             }
-            let mut hash = Sha256::new();
-            for (relative, path) in &package.files {
-                let source =
-                    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let source = source.replace("\r\n", "\n");
-                for part in [relative.as_bytes(), source.as_bytes()] {
-                    hash.update((part.len() as u64).to_be_bytes());
-                    hash.update(part);
-                }
-            }
-            output.push_str(&format!("sha256 = \"{:x}\"\n", hash.finalize()));
+            output.push_str(&format!("sha256 = \"{}\"\n", source_hash(package)?));
         }
     }
     Ok(output)
+}
+
+fn source_hash(package: &Package) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    for (relative, path) in &package.files {
+        let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let source = source.replace("\r\n", "\n");
+        for part in [relative.as_bytes(), source.as_bytes()] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub fn lock(check: bool) -> Result<(), String> {
@@ -172,6 +190,10 @@ fn redirect(package: &mut Package, prefix: &str) {
     {
         for (key, item) in deps.iter_mut() {
             let mut replacement = value(format!("{prefix}/{}", key.get()));
+            if item.is_inline_table() {
+                item["path"] = replacement;
+                continue;
+            }
             *replacement.as_value_mut().unwrap().decor_mut() =
                 item.as_value().unwrap().decor().clone();
             *item = replacement;

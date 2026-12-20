@@ -71,7 +71,8 @@ not packages. You can add `src/finance/tax.kl` declaring
 
 ## Install a tagged Git library
 
-Git is required only for the explicit import. From the application
+Git is required for importing, restoring missing releases, listing
+available versions and updating dependencies. From the application
 directory, supply an HTTPS repository URL or a path to a local Git
 repository. For example, if the sibling library above has been committed
 and tagged `v1.2.0`, install it in a fresh application with:
@@ -91,13 +92,59 @@ relative paths with forward slashes. Run `klassic vendor` in the library
 before tagging it if it depends on sibling packages. Symlinks and Git
 submodules anywhere in the tagged tree are unsupported.
 
-Review the copied source and licenses. Commit `packages/`, `klassic.toml`
-and `klassic.lock` together. The lock records the selected version,
-commit and source fingerprints. A checkout containing these files builds
-offline. The lock alone cannot download missing sources. The original
-URL and version range are not stored. To upgrade, remove the dependency
-with `klassic remove my-tools`, import the desired release and regenerate
-the lock. Removing a dependency leaves its files on disk.
+Review the copied source and licenses. Commit `klassic.toml` and
+`klassic.lock` together. The manifest records the Git source, allowed
+version range and local path. The lock records the source and range,
+selected version, exact commit and source fingerprints. Avoid credentials
+in URLs and machine-specific paths in shared manifests.
+
+### Reproduce a build
+
+```sh
+klassic fetch --locked
+klassic test
+klassic build
+```
+
+Missing Git packages are restored by commit, even if newer tags now
+match the same range. The server must still serve that commit. For
+local Git paths the same repository must be accessible at that path.
+Existing packages are checked without contacting Git. A checksum
+mismatch fails the command. Neither the lock nor the manifest changes.
+For fully offline checkouts, include `packages/` in version control.
+Ordinary path dependencies must still be supplied separately.
+
+### Plan and apply an upgrade
+
+```sh
+klassic outdated
+klassic update my-tools
+klassic test
+```
+
+`outdated` lists the locked version, highest allowed tag and latest stable
+tag for each direct Git dependency. It reads tag names only. An actual
+update also checks the package manifest. With `^1.2`, a project locked
+to 1.10.0 can move to 1.12.0 while 2.0.0 remains outside the range.
+
+| Requirement | Examples accepted | Examples excluded |
+| --- | --- | --- |
+| `^1.2` | 1.2.0, 1.12.0 | 2.0.0 |
+| `^0.2.3` | 0.2.3, 0.2.9 | 0.3.0 |
+| `~1.2.3` | 1.2.9 | 1.3.0 |
+| `=1.2.3` | 1.2.3 | 1.2.4 |
+| `>=1.2, <1.5` | 1.4.0 | 1.5.0 |
+
+Use `klassic update my-tools --version "^2"` for a major upgrade or
+`klassic update my-tools --version "=1.10.0"` for an explicit rollback.
+The command checks the current lock first, updates the manifest and
+regenerates the lock. Review both diffs and run your tests. A tag moved
+to another commit at the currently installed version is rejected.
+Earlier snapshots stay on disk. A modified snapshot will not be
+overwritten. A project can have only one source tree per package name.
+Transitive packages ship inside the selected Git tree and update with
+it. Update Git dependencies before running `vendor`, which replaces
+the package paths with copies under `vendor/`.
 
 ## Share an application with its dependencies
 

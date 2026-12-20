@@ -143,18 +143,25 @@ fn visit_under(
                 .as_table()
                 .ok_or_else(|| format!("{}: expected [dependencies]", file.display()))?
             {
-                let path = value.as_str().filter(|p| !p.is_empty()).ok_or_else(|| {
-                    format!(
-                        "{}: dependency {key} must be a local directory path",
-                        file.display()
-                    )
-                })?;
+                let path = value
+                    .as_str()
+                    .or_else(|| value.as_inline_table()?.get("path")?.as_str())
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: dependency {key} must be a local directory path",
+                            file.display()
+                        )
+                    })?;
                 if boundary.is_some() && (path.starts_with('/') || path.contains([':', '\\'])) {
                     return Err(format!(
                         "expected portable relative dependency path for {key}"
                     ));
                 }
                 let actual = visit_under(&base.join(path), active, roots, packages, boundary)?;
+                if value.is_inline_table() {
+                    snapshot::validate_spec(key, value, &base.join(path))?;
+                }
                 if actual != *key {
                     return Err(format!(
                         "{}: expected package {key}, found {actual}",

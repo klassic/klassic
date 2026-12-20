@@ -152,13 +152,81 @@ fn git_release_resolution_pins_a_portable_offline_graph() {
     assert!(added.status.success(), "{added:?}");
     assert!(fs::read_to_string(&manifest).unwrap().contains(&expected));
     assert!(!add("=2.0.0").status.success());
-    fs::rename(t.0.join("repo"), t.0.join("offline")).unwrap();
     t.ok("app", &["lock"]);
     let lock = fs::read_to_string(t.0.join("app/klassic.lock")).unwrap();
     assert!(
         lock.contains("version = \"1.10.0\"") && lock.contains(&expected),
         "{lock}"
     );
+    // Publish a newer, compatible release after the first checkout was locked.
+    t.write(
+        "repo/klassic.toml",
+        "[package]\nname = \"repo\"\n[dependencies]\nbase = \"vendor/base\"\n",
+    );
+    t.write(
+        "repo/src/answer.kl",
+        "module answer\ndef answerOf(): Int = 99",
+    );
+    git(&["commit", "-qam", "next release"]);
+    git(&["tag", "1.12.0"]);
+    let original_manifest = fs::read_to_string(&manifest).unwrap();
+    t.write("fresh/klassic.toml", &original_manifest);
+    t.write("fresh/klassic.lock", &lock);
+    t.write(
+        "fresh/src/main.kl",
+        "import answer.{answerOf}\nprintln(answerOf())",
+    );
+    t.write(
+        "fresh/klassic.lock",
+        &lock.replacen("sha256 = \"", "sha256 = \"bad", 1),
+    );
+    let bad = t.cli("fresh", &["fetch", "--locked"]);
+    assert!(
+        !bad.status.success()
+            && String::from_utf8_lossy(&bad.stderr).contains("source hash mismatch"),
+        "{bad:?}"
+    );
+    assert!(!t.0.join("fresh/packages").exists());
+    t.write("fresh/klassic.lock", &lock);
+    t.ok("fresh", &["fetch", "--locked"]);
+    assert_eq!(t.ok("fresh", &["run"]), "42\n");
+    assert_eq!(
+        fs::read_to_string(t.0.join("fresh/klassic.lock")).unwrap(),
+        lock
+    );
+    assert!(
+        t.ok("fresh", &["outdated"])
+            .contains("repo\t1.10.0\t1.12.0\t4.0.0")
+    );
+    t.ok("fresh", &["update", "repo"]);
+    assert_eq!(t.ok("fresh", &["run"]), "99\n");
+    t.ok("fresh", &["lock", "--check"]);
+    let updated = fs::read_to_string(t.0.join("fresh/klassic.lock")).unwrap();
+    assert!(updated.contains("version = \"1.12.0\""));
+    assert!(
+        !t.cli("fresh", &["update", "repo", "--version", "^9"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(t.0.join("fresh/klassic.lock")).unwrap(),
+        updated
+    );
+    t.ok("fresh", &["update", "repo", "--version", "=2.0.0"]);
+    assert_eq!(t.ok("fresh", &["run"]), "46\n");
+    t.ok("fresh", &["lock", "--check"]);
+    t.ok("fresh", &["update", "repo", "--version", "=1.10.0"]);
+    assert_eq!(t.ok("fresh", &["run"]), "42\n");
+    git(&["tag", "-f", "1.10.0", "HEAD"]);
+    let moved = t.cli("fresh", &["update", "repo"]);
+    assert!(
+        !moved.status.success()
+            && String::from_utf8_lossy(&moved.stderr).contains("moved to a different commit"),
+        "{moved:?}"
+    );
+    assert_eq!(t.ok("fresh", &["run"]), "42\n");
+    fs::rename(t.0.join("repo"), t.0.join("offline")).unwrap();
+    t.ok("fresh", &["fetch", "--locked"]);
     assert_eq!(t.ok("app", &["run"]), "42\n");
     t.ok("app", &["vendor"]);
     fs::rename(t.0.join("app/packages"), t.0.join("detached")).unwrap();

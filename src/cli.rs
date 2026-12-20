@@ -84,6 +84,9 @@ pub enum RunAction {
     TestProject { native: bool },
     AddDependency(String),
     AddGit { url: String, requirement: String },
+    FetchLocked,
+    Outdated,
+    UpdateGit(String, Option<String>),
     Vendor,
     Lock { check: bool },
     RemoveDependency(String),
@@ -347,6 +350,12 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [command] if command == "vendor" => RunAction::Vendor,
         [command] if command == "lock" => RunAction::Lock { check: false },
+        [command, flag] if command == "fetch" && flag == "--locked" => RunAction::FetchLocked,
+        [command] if command == "outdated" => RunAction::Outdated,
+        [command, name] if command == "update" => RunAction::UpdateGit(name.clone(), None),
+        [command, name, flag, version] if command == "update" && flag == "--version" => {
+            RunAction::UpdateGit(name.clone(), Some(version.clone()))
+        }
         [command, flag] if command == "lock" && flag == "--check" => {
             RunAction::Lock { check: true }
         }
@@ -406,7 +415,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | targets) [-- <script args>...]\n\
-     Projects: klassic new [--lib] <directory> | add <path> | add --git <url> --version <range> | remove <name> | vendor | lock [--check] | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
+     Projects: klassic new [--lib] <directory> | add <path> | add --git <url> --version <range> | outdated | update <name> [--version <range>] | fetch --locked | remove <name> | vendor | lock [--check] | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\

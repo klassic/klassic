@@ -441,6 +441,11 @@ fn run(mut command: ParsedCommand) -> Result<(), u8> {
             project::snapshot::add_git(&url, &requirement).map_err(project_error)
         }
         RunAction::Lock { check } => project::snapshot::lock(check).map_err(project_error),
+        RunAction::FetchLocked => project::snapshot::fetch_locked().map_err(project_error),
+        RunAction::Outdated => project::snapshot::outdated().map_err(project_error),
+        RunAction::UpdateGit(name, req) => {
+            project::snapshot::update(&name, req.as_deref()).map_err(project_error)
+        }
         RunAction::RemoveDependency(name) => {
             project::edit_dependency(&name, true).map_err(project_error)
         }
