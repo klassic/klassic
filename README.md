@@ -27,8 +27,7 @@ Every program, from a one-liner to a script, runs as native code that
 Klassic writes itself.
 
 📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
-documentation: installation, a full language tour, native compilation,
-and the GC.
+documentation: installation, a full language tour, and native compilation.
 
 ## Install
 
@@ -52,7 +51,7 @@ From source: `cargo install --git https://github.com/klassic/klassic`
 | Host | `klassic build` | Cross-builds |
 | --- | --- | --- |
 | Linux x86_64 | direct ELF64 | any of the three targets |
-| macOS arm64 | direct Mach-O, portable-C fallback | any of the three targets |
+| macOS arm64 | direct Mach-O | any of the three targets |
 | Windows x86_64 | direct PE64 | any of the three targets |
 
 `klassic targets` prints the live matrix.

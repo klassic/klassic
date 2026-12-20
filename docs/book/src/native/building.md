@@ -1,8 +1,8 @@
 # Building Executables
 
 The native compiler emits the executable container itself — no `cc`,
-`as`, `ld`, or `codesign` involvement. For a typical script that means
-a sub-10 KiB binary with sub-millisecond startup.
+`as`, `ld`, or `codesign` involvement. The result is one static file;
+a hello-world is about 200 KiB, most of it the garbage collector.
 
 ## Workflow
 

@@ -425,7 +425,8 @@ contract adds no language surface).
   identical across ELF, PE and Mach-O and the C runtime.
 - A schema test parses all four.
 
-7.2 **C/LLVM conformance.**
+7.2 **C/LLVM conformance.** (Dropped: the C and LLVM backends were removed
+in #799.)
 - Extend the canonical C emitter so the allocation acceptance fixture
   builds (threads assigning shared locals, enum traversal). Each remaining
   construct gives a source-located diagnostic.

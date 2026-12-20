@@ -9,8 +9,9 @@ point.
 
 - Write machine code and executable containers (ELF64, PE64, Mach-O)
   directly in Rust, for every supported target.
-- Ship one garbage collector: the hand-emitted ZGC-style collector, emitted into
-  every binary.
+- Emit the garbage collector into every binary: the generational collector by
+  default, with the older single-generation ZGC-style collector behind
+  `--gc=legacy`.
 - Do not add a backend that depends on an external toolchain (the earlier
   portable C and LLVM backends and their C garbage collector were removed).
 - Treat target selection, data layout, executable format, and platform
