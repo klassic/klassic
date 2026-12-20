@@ -20,7 +20,7 @@ authority for this matrix.
 | Native build command (`klassic build [--target <target>] <file> -o <output>`) | required | `tests/sample_programs.rs`, `tests/cross-exec/`, `docs/native-coverage.md` | partial | `cargo test` builds and runs every `test-programs/*.kl` and `examples/*.kl` on the host and cross-builds them for the other tier-0 targets; `tests/cross-exec/` compares each fixture's output against the evaluator's on real arm64 and Windows in CI. The per-construct coverage this row used to enumerate lives in `docs/native-coverage.md`. |
 | Direct ELF64 writer / handwritten x64 emitter | required | native compiler plan, `klassic-native` tests | partial | `cargo test -p klassic-native`; generated executables run on Linux x86_64 |
 | REPL with `:exit` and `:history` | required | `tests/cli_smoke.rs` | verified | `cargo test` |
-| `--deny-trust` / `--warn-trust` | required | `tests/cli_smoke.rs`, evaluator tests | verified | `cargo test`, CLI smoke |
+| `--deny-trust` / `--warn-trust` | required | `tests/cli_smoke.rs`, `tests/language_regressions.rs` | verified | `cargo test`, CLI smoke |
 | Line comments | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Nested block comments | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Arithmetic precedence and associativity | required | `tests/language_regressions.rs` | verified | `cargo test` |
@@ -53,7 +53,7 @@ authority for this matrix.
 | Thread / sleep / stopwatch builtins | required | `test-programs/builtin_functions-thread.kl` | verified | `cargo test`, sample-program harness |
 | Runtime error helpers (`assert`, `assertResult`, `ToDo`) | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Macro PEG subsystem | required | `klassic-macro-peg`, `tests/language_regressions.rs` | verified | `cargo test -p klassic-macro-peg`, `cargo test` |
-| Theorem / trust / axiom surface | required | `tests/cli_smoke.rs`, evaluator tests | verified | `cargo test`, CLI smoke |
+| Theorem / trust / axiom surface | required | `tests/cli_smoke.rs`, `tests/language_regressions.rs` | verified | `cargo test`, CLI smoke |
 | Promoted future-feature programs | optional | `test-programs/future-features/*` | verified | `cargo test --test sample_programs`; native build/run coverage is included for all 4 promoted programs |
 
 ## Current Milestone
@@ -63,7 +63,7 @@ The repository contains a Rust-native language implementation with:
 - native `klassic` binary via Cargo
 - expression/file/REPL execution
 - source spans and diagnostics
-- parser, rewrite pass, typechecker, evaluator, builtins, modules, and macro PEG
+- parser, rewrite pass, typechecker, builtins, modules, and macro PEG
 - a first native compiler vertical slice for Linux x86_64 ELF64 executables,
   including annotated boolean function arguments/returns, stack-passed native
   function arguments beyond the first six integer/boolean parameters,
@@ -107,7 +107,7 @@ The repository contains a Rust-native language implementation with:
   runtime-key dispatch through static callable maps plus immutable runtime
   string/int/bool-key callable map lookup bindings with selected callable
   display printing/interpolation/string concatenation/`toString`, frame-independent
-  recursive captures, and evaluator-style
+  recursive captures, and
   false function equality, runtime line-list
   membership against static string-list entries, static membership for
   effectful queries that settle back to static values, incompatible-key static
@@ -174,5 +174,7 @@ The repository contains a Rust-native language implementation with:
 - sample-program and integration-test coverage for the supported language surface
 
 Required behavior identified in this matrix is implemented and backed by Cargo tests.
-The native compiler is intentionally marked partial until it reaches evaluator
-parity for all required non-Java-FFI language features.
+The native compiler is intentionally marked partial until it covers all
+required non-Java-FFI language features (the former evaluator's surface; the
+remaining gaps are the `#[ignore]`d `*_native_gaps` lists in
+`tests/language_regressions.rs`).

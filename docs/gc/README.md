@@ -39,5 +39,3 @@ The full list is in the usage text (`usage()` in `src/cli.rs`).
 | [access-inventory.md](access-inventory.md) | How to regenerate and check the GC memory-access index. |
 
 `repro/` holds the workloads and scripts that CI and the reports above run.
-
-The Klassic Book's GC chapter is the user-facing description.
