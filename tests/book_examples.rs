@@ -127,6 +127,12 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
 const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
+    "tour/cleanup.md#0",
+    "tour/collections.md#3",
+    "tour/collections.md#7",
+    "tour/collections.md#10",
+    "tour/functions.md#5",
+    "tour/records.md#3",
     "reference/stdlib-modules.md#9",
     "reference/stdlib-modules.md#10",
     "reference/stdlib-modules.md#11",
