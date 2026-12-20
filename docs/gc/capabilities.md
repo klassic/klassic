@@ -1,5 +1,11 @@
 # Generational GC implementation status
 
+> The C/LLVM backends and the C collector runtime (`runtime/gc/`,
+> `klassic_gc.c`, `klassic_gen_*.c`) have been removed. Sections below that
+> cite them, or the `llvm_*` / canonical C suites, are historical. The C
+> reference headers the native conformance tests still use now live in
+> `crates/klassic-native/tests/gc_reference/`.
+
 The target is the complete G01-G15 contract in
 `klassic-generational-zgc-instructions.md`, not the baseline collector.
 No generational capability is certified complete yet. The default collector

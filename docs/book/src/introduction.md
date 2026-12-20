@@ -40,10 +40,9 @@ The same `build` command targets the detected host — a direct ELF64
 writer on Linux x86_64, a direct Mach-O arm64 writer (including the
 embedded ad-hoc code signature Apple Silicon requires) on macOS, a
 direct PE64 writer on Windows x86_64 — and `--target` cross-builds any
-of the three from any machine, as the transcript above shows. Programs
-the young Mach-O backend cannot lower yet fall back transparently to
-the portable C backend, and everything runs through the evaluator for
-instant iteration.
+of the three from any machine, as the transcript above shows, with no
+C compiler, assembler, or linker involved. Everything also runs through
+the evaluator for instant iteration.
 
 ## Why Klassic?
 

@@ -65,8 +65,8 @@ fn colors_and_epochs_survive_wrap_under_stress() {
 #[test]
 fn the_epoch_stress_flag_needs_a_direct_generational_build() {
     let stderr = build_failure_stderr(
-        "epoch_stress_c",
-        &["--backend", "c", "--gc-epoch-stress"],
+        "epoch_stress_legacy",
+        &["--gc=legacy", "--gc-epoch-stress"],
         "1",
     );
     assert!(

@@ -89,7 +89,6 @@ klassic -e '1 + 2'                 # evaluate an expression
 klassic                            # typed REPL (3: Int)
 klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
-klassic --backend c build program.kl -o out.c   # portable C99
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 ```

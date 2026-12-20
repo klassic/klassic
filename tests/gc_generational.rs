@@ -256,16 +256,15 @@ fn gc_verify_requires_a_generational_build() {
 
 #[test]
 fn gc_pause_samples_require_a_direct_generational_build() {
-    for flags in [
-        &["--gc=legacy", "--gc-pause-samples"][..],
-        &["--gc=generational", "--gc-pause-samples", "--backend", "c"],
-    ] {
-        let stderr = build_failure_stderr("gc_pause_samples_mode", flags, "1\n");
-        assert!(
-            stderr.contains("--gc-pause-samples requires a direct --gc=generational build"),
-            "{stderr}"
-        );
-    }
+    let stderr = build_failure_stderr(
+        "gc_pause_samples_mode",
+        &["--gc=legacy", "--gc-pause-samples"],
+        "1\n",
+    );
+    assert!(
+        stderr.contains("--gc-pause-samples requires a direct --gc=generational build"),
+        "{stderr}"
+    );
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -447,43 +446,11 @@ thread(() => {
 }
 
 #[test]
-fn generational_c_and_llvm_reject_foreign_targets() {
+fn removed_backend_option_is_rejected() {
     for backend in ["llvm", "c"] {
-        let stderr = build_failure_stderr(
-            "backend",
-            &[
-                "--gc=generational",
-                "--target",
-                "x86_64-pc-windows-msvc",
-                "--backend",
-                backend,
-            ],
-            "println(1)\n",
-        );
+        let stderr = build_failure_stderr("backend", &["--backend", backend], "println(1)\n");
         assert!(
-            stderr.contains("canonical C/LLVM currently targets Linux x86-64"),
-            "backend {backend} stderr:\n{stderr}"
-        );
-    }
-}
-
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-#[test]
-fn generational_c_and_llvm_reject_unsupported_hosts() {
-    for backend in ["llvm", "c"] {
-        let stderr = build_failure_stderr(
-            "backend",
-            &[
-                "--gc=generational",
-                "--target",
-                "x86_64-unknown-linux-gnu",
-                "--backend",
-                backend,
-            ],
-            "println(1)\n",
-        );
-        assert!(
-            stderr.contains("canonical executable linking currently requires a Linux x86-64 host"),
+            stderr.contains("--backend is no longer supported"),
             "backend {backend} stderr:\n{stderr}"
         );
     }
@@ -517,19 +484,6 @@ fn generational_builds_for_every_direct_target() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-}
-
-#[test]
-fn canonical_generational_rejects_direct_poison_mode() {
-    let stderr = build_failure_stderr(
-        "debug",
-        &["--gc=generational", "--gc-poison", "--backend", "c"],
-        "println(1)\n",
-    );
-    assert!(
-        stderr.contains("not accepted with --gc=generational"),
-        "stderr:\n{stderr}"
-    );
 }
 
 #[cfg(any(
@@ -574,28 +528,20 @@ fn generational_poison_exercises_slow_barriers_under_stress() {
 
 #[test]
 fn pre_touch_requires_a_direct_generational_build() {
-    for flags in [
-        &["--gc=legacy", "--gc-pre-touch"][..],
-        &["--gc=generational", "--gc-pre-touch", "--backend", "c"],
-        &["--gc=generational", "--gc-pre-touch", "--backend", "llvm"],
-    ] {
-        assert!(
-            build_failure_stderr("pre_touch_mode", flags, "println(1)\n")
-                .contains("--gc-pre-touch requires a direct --gc=generational build")
-        );
-    }
+    assert!(
+        build_failure_stderr(
+            "pre_touch_mode",
+            &["--gc=legacy", "--gc-pre-touch"],
+            "println(1)\n"
+        )
+        .contains("--gc-pre-touch requires a direct --gc=generational build")
+    );
 }
 
 #[test]
 fn gc_large_pages_require_a_direct_linux_generational_build() {
     for flags in [
         &["--gc=legacy", "--gc-large-pages=try"][..],
-        &[
-            "--gc=generational",
-            "--gc-large-pages=try",
-            "--backend",
-            "llvm",
-        ],
         &[
             "--gc=generational",
             "--gc-large-pages=required",
@@ -614,10 +560,10 @@ fn gc_large_pages_require_a_direct_linux_generational_build() {
 }
 
 #[test]
-fn canonical_heap_options_reject_invalid_values_and_direct_builds() {
+fn heap_options_reject_invalid_values_and_legacy_builds() {
     let stderr = build_failure_stderr(
         "heap_option_value",
-        &["--gc=generational", "--backend", "c", "--gc-hard-max=abc"],
+        &["--gc=generational", "--gc-hard-max=abc"],
         "println(1)\n",
     );
     assert!(stderr.contains("invalid GC option value"), "{stderr}");
