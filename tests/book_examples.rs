@@ -97,14 +97,24 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#6",
     "reference/stdlib-modules.md#7",
     "reference/stdlib-modules.md#14",
-    "reference/stdlib-modules.md#16",
     "reference/stdlib-modules.md#19",
     "reference/stdlib-modules.md#20",
+    "tour/strings.md#0",
+];
+
+/// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
+/// backend already builds.
+const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
+    "reference/stdlib-modules.md#16",
     "reference/stdlib-modules.md#28",
     "reference/stdlib-modules.md#30",
     "reference/stdlib-modules.md#31",
-    "tour/strings.md#0",
 ];
+
+fn is_known_native_gap(id: &str) -> bool {
+    KNOWN_NATIVE_GAPS.contains(&id)
+        || (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
+}
 
 #[test]
 fn every_book_example_runs() {
@@ -148,7 +158,7 @@ fn every_book_example_runs() {
             .output()
             .expect("klassic should run");
         let id = format!("{}#{}", block.file.replace('\\', "/"), block.index);
-        if KNOWN_NATIVE_GAPS.contains(&id.as_str()) {
+        if is_known_native_gap(&id) {
             if output.status.success() {
                 fixed.push(id);
             }
