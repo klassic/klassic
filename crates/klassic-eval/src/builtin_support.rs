@@ -56,7 +56,7 @@ pub(crate) fn number_as_f64(value: &Value, name: &str, span: Span) -> Result<f64
 }
 
 /// An index argument for the clamping string slicers (`substring` /
-/// `at`): negatives clamp to 0, matching `klassic_rt` and both native
+/// `at`): negatives clamp to 0, matching the native
 /// backends (issue #434 — the evaluator used to reject them).
 pub(crate) fn expect_clamped_index(
     value: &Value,

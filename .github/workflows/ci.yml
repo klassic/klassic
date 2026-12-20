@@ -21,26 +21,8 @@ on:
         description: With gc_performance, measure live tree size and stack depth
         type: boolean
         default: false
-      gc_canonical_acceptance:
-        description: With gc_performance, run the Linux C and LLVM mutator matrix
-        type: boolean
-        default: false
 
 jobs:
-  gc-c-sanitizer:
-    if: ${{ !inputs.gc_performance }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        sanitizer: ['address,undefined', 'thread']
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run C GC suites under the sanitizer
-        env:
-          KLASSIC_CLANG: clang-18
-        run: bash runtime/gc/run_tests.sh '${{ matrix.sanitizer }}'
-
   gc-deterministic-model:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
@@ -55,7 +37,7 @@ jobs:
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-model.log"
 
   gc-performance:
-    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == '' && !inputs.gc_canonical_acceptance
+    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
     strategy:
       fail-fast: false
       matrix:
@@ -121,31 +103,6 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.kl
 
-  gc-canonical-acceptance:
-    if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_canonical_acceptance
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build compiler and runtime
-        run: cargo build --release --workspace
-      - name: Verify the C and LLVM mutator matrix
-        env:
-          KLASSIC_GEN_CC: clang-18
-        run: >-
-          python3 docs/gc/repro/canonical-mutator-acceptance.py
-          "${{ runner.temp }}/klassic-canonical-acceptance"
-          --klassic target/release/klassic
-      - name: Upload canonical GC logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gc-canonical-acceptance-linux-x64
-          path: |
-            ${{ runner.temp }}/klassic-canonical-acceptance/*.stdout
-            ${{ runner.temp }}/klassic-canonical-acceptance/*.stderr
-
   gc-performance-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
     runs-on: macos-latest
@@ -199,11 +156,6 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --all-features -- -D warnings
 
-      - name: Build runtime staticlib
-        # cargo test alone doesn't produce libklassic_runtime.a, which
-        # the C-backend link tests resolve next to the klassic binary.
-        run: cargo build -p klassic-runtime
-
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
@@ -229,8 +181,8 @@ jobs:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: bash docs/gc/repro/mutator-scaling.sh
 
-  # Apple Silicon job. Beyond keeping the evaluator / REPL / C backend
-  # honest on macOS, this runner is where the direct aarch64 Mach-O
+  # Apple Silicon job. Beyond keeping the evaluator / REPL honest on
+  # macOS, this runner is where the direct aarch64 Mach-O
   # backend's output is actually *executed*: the build-and-run tests
   # are cfg-gated to macOS + aarch64, so the generated machine code is
   # crash-checked here on every push. A guard test fails the job if the
@@ -247,11 +199,6 @@ jobs:
 
       - name: Show runner architecture
         run: uname -m  # must be arm64; the aarch64 backend executes here
-
-      - name: Build runtime staticlib
-        # cargo test alone doesn't produce libklassic_runtime.a, which
-        # the C-backend link tests resolve next to the klassic binary.
-        run: cargo build -p klassic-runtime
 
       - name: Test
         env:
@@ -294,11 +241,6 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Build runtime staticlib
-        # cargo test alone doesn't produce libklassic_runtime.a, which
-        # the C-backend link tests resolve next to the klassic binary.
-        run: cargo build -p klassic-runtime
 
       - name: Test
         env:

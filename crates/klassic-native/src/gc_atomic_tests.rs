@@ -2068,7 +2068,11 @@ pub(super) fn run_c_driver(header_name: &str, header: &str, harness: &str) -> St
         .arg("-I")
         .arg(&scratch.0)
         .arg("-I")
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/gc"))
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("gc_reference"),
+        )
         .arg(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests")

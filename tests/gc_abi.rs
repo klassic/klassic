@@ -31,7 +31,7 @@ fn native_adapter_headers_compose_and_reject_malformed_requests() {
             .arg(format!("-DTHREAD_HEADER_FIRST={order}"))
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/runtime/gc/gc_native_adapter_contract_test.c"
+                "/crates/klassic-native/tests/gc_reference/gc_native_adapter_contract_test.c"
             ))
             .arg("-o")
             .arg(&executable)
@@ -1256,7 +1256,10 @@ int main(void) {
     let output = Command::new(&cc)
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
         .arg("-I")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/runtime/gc"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/klassic-native/tests/gc_reference"
+        ))
         .arg(&source_path)
         .arg("-o")
         .arg(&executable)
