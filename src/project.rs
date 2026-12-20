@@ -281,7 +281,12 @@ pub fn resolve(cmd: &mut ParsedCommand) -> Result<Vec<PathBuf>, String> {
                         }
                         fs::create_dir_all("build").map_err(|e| format!("build: {e}"))?;
                         let mut path = Path::new("build").join(project.name);
-                        if cmd.config.native_target == NativeTarget::WindowsX86_64 {
+                        let windows = if cmd.config.explicit_target {
+                            cmd.config.native_target == NativeTarget::WindowsX86_64
+                        } else {
+                            cfg!(windows)
+                        };
+                        if windows {
                             path.set_extension("exe");
                         }
                         path
