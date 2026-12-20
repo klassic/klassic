@@ -1022,25 +1022,21 @@ impl Evaluator {
         self.evaluate_text_typed(name, text).map(|(value, _)| value)
     }
 
-    /// Evaluate `text` and also return the displayed static type of
-    /// its final expression (the REPL prints `value: Type`).
+    /// Run the same front end as evaluation, without executing user code.
+    /// Use a dedicated evaluator for a check session: checking a module
+    /// registers its exported types but does not create runtime values.
     #[allow(clippy::result_large_err)]
-    pub fn evaluate_text_typed(
-        &mut self,
-        name: &str,
-        text: &str,
-    ) -> Result<(Value, String), EvaluationError> {
+    pub fn check_text(&self, name: &str, text: &str) -> Result<(), EvaluationError> {
         let source = Arc::new(SourceFile::new(name, text));
-        // Every `FunctionValue` created below is tagged with this
-        // source (see `current_source`), so a runtime error raised
-        // later inside its body renders against the module it was
-        // actually declared in (issue #450). Restore the previous
-        // value on the way out rather than unconditionally clearing
-        // it, in case of (currently nonexistent, but cheap to guard
-        // against) nested `evaluate_text_typed` calls.
-        let _restore_source = SourceGuard::enter(source.clone());
+        self.checked_expression(&source).map(|_| ())
+    }
 
-        let expr = parse_source(&source).map_err(|diagnostic| EvaluationError {
+    #[allow(clippy::result_large_err)]
+    fn checked_expression(
+        &self,
+        source: &Arc<SourceFile>,
+    ) -> Result<(Expr, String), EvaluationError> {
+        let expr = parse_source(source).map_err(|diagnostic| EvaluationError {
             source: source.clone(),
             diagnostic,
         })?;
@@ -1070,6 +1066,28 @@ impl Evaluator {
             source: source.clone(),
             diagnostic,
         })?;
+        Ok((expr, final_type))
+    }
+
+    /// Evaluate `text` and also return the displayed static type of
+    /// its final expression (the REPL prints `value: Type`).
+    #[allow(clippy::result_large_err)]
+    pub fn evaluate_text_typed(
+        &mut self,
+        name: &str,
+        text: &str,
+    ) -> Result<(Value, String), EvaluationError> {
+        let source = Arc::new(SourceFile::new(name, text));
+        // Every `FunctionValue` created below is tagged with this
+        // source (see `current_source`), so a runtime error raised
+        // later inside its body renders against the module it was
+        // actually declared in (issue #450). Restore the previous
+        // value on the way out rather than unconditionally clearing
+        // it, in case of (currently nonexistent, but cheap to guard
+        // against) nested `evaluate_text_typed` calls.
+        let _restore_source = SourceGuard::enter(source.clone());
+
+        let (expr, final_type) = self.checked_expression(&source)?;
         let root_before = self.environment.root_binding_names();
         let mut state = EvaluationState::default();
         let result = eval_program(&expr, &mut self.environment, &mut state);

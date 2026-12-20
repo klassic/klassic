@@ -121,6 +121,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         source: STD_MAP_SOURCE,
     },
     EmbeddedModule {
+        path: "std.csv",
+        diagnostic_name: "<stdlib std.csv>",
+        source: include_str!("../../../stdlib/std/csv.kl"),
+    },
+    EmbeddedModule {
         path: "std.set",
         diagnostic_name: "<stdlib std.set>",
         source: STD_SET_SOURCE,

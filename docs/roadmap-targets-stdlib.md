@@ -24,6 +24,15 @@ that work we need:
    that live in one place and are consumed by the evaluator, the type
    checker, the native compiler, and the docs.
 
+## Project and scripting support
+
+The [project workflow](book/src/getting-started/projects.md) covers
+application and library templates, local dependency graphs, offline
+declaration lookup, type checking and evaluator/native test runs.
+The [CSV example](../examples/csv-report) combines the shared
+`std.csv`, `std.file`, `std.result` and `std.test` modules. The
+package manager currently resolves local source trees only.
+
 ## Phased Milestones
 
 The PR-sized roadmap (see `klassic_claude_code_plan.md` Section 19) is:

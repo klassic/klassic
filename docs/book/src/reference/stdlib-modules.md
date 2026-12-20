@@ -569,6 +569,43 @@ println(formatHuman(ms))                       // 2024-06-10 06:13:20
 println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
 ```
 
+## std.csv
+
+The CSV module ships in source builds after v0.10.0. It works on
+in-memory strings, so it can be combined with `std.file` or used with
+text supplied by the caller.
+
+```klassic
+import std.csv.{parseCsv, csvCell}
+import std.result.{err}
+
+val name = parseCsv("name,id\n\"Doe, Jo\",1") match {
+  case Ok(rows) => csvCell(rows, 1, 0)
+  case Err(message) => err(message)
+}
+println(name match { case Ok(s) => s; case Err(e) => e })
+```
+
+- `parseCsv(text)` returns `Result<CsvRows, String>`. It preserves
+  whitespace, quoted commas, doubled double quotes, embedded line
+  breaks and trailing empty cells. LF, CRLF and CR separate records.
+  Empty input yields no records. An empty line contains one empty field.
+  A final record terminator does not add a row. Ragged rows are allowed.
+  Malformed quoting returns an error with a zero-based position.
+- `csvCell(rows, rowIndex, columnIndex)` counts from zero and treats a
+  header as ordinary data. An empty field returns `Ok("")`. An absent
+  cell or negative index returns `Err`. Lookup walks linked rows and
+  fields, so prefer traversing the constructors for sequential work.
+- `writeCsv(rows)` uses CRLF after each record. `csvRow(fields)`
+  renders one record without a line ending and `csvField(text)` escapes
+  one value. Empty fields are quoted. Writing preserves cell values,
+  not the original spelling of quotes and line endings.
+
+The representation uses `CsvRow(fields, rest)` and `CsvNoRows` for a
+table and `CsvField(value, rest)` and `CsvNoFields` for a record. Use
+these helpers for small files. They materialize the table and do not
+stream input or interpret numbers, dates or spreadsheet formulas.
+
 ## Native availability
 
 Nearly every stdlib module compiles natively: `import std.<X>` splices

@@ -1,0 +1,12 @@
+import report.{firstName}
+import std.test.{expectEqualsString, expectTrue}
+
+def nameOrError(input: String): String = firstName(input) match {
+  case Ok(name) => name
+  case Err(message) => "error"
+}
+
+expectEqualsString("quoted name", "Doe, Jo", nameOrError("name,id\n\"Doe, Jo\",1"))
+expectEqualsString("empty name", "", nameOrError("name,id\r\n,1"))
+expectTrue("missing record", nameOrError("name,id\n") == "error")
+expectTrue("bad quotes", nameOrError("name,id\n\"Doe") == "error")

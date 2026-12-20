@@ -1,0 +1,11 @@
+module report
+
+import std.csv.{parseCsv, csvCell}
+import std.result.{err}
+
+// The first line is a header. Preserve the difference between a missing
+// column and an explicitly empty name.
+def firstName(text: String): Result<String, String> = parseCsv(text) match {
+  case Ok(table) => csvCell(table, 1, 0)
+  case Err(message) => err(message)
+}

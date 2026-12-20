@@ -1,0 +1,7 @@
+import std.file.{readAll}
+import report.{firstName}
+
+firstName(readAll("people.csv")) match {
+  case Ok(name) => println("First customer: " + name)
+  case Err(message) => { printlnError(message); assert(false) }
+}

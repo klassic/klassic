@@ -1,0 +1,314 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+struct Sandbox(PathBuf);
+impl Sandbox {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "klassic-project-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn cli(&self, dir: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(args)
+            .current_dir(self.0.join(dir))
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, dir: &str, args: &[&str]) -> String {
+        let o = self.cli(dir, args);
+        assert!(o.status.success(), "{args:?}: {o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    }
+    fn write(&self, path: &str, body: &str) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap()
+    }
+    fn package(&self, name: &str, deps: &str) {
+        self.write(
+            &format!("{name}/klassic.toml"),
+            &format!("[package]\nname = \"{name}\"\n[dependencies]\n{deps}\n"),
+        );
+        fs::create_dir_all(self.0.join(name).join("src")).unwrap();
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn new_run_test_build() {
+    let t = Sandbox::new();
+    t.ok(".", &["new", "demo"]);
+    assert_eq!(t.ok("demo", &["run"]), "Hello, Klassic!\n");
+    assert!(t.ok("demo", &["test"]).contains("1 passed, 0 failed"));
+    t.ok("demo", &["build"]);
+    let bin =
+        t.0.join("demo/build")
+            .join(format!("demo{}", std::env::consts::EXE_SUFFIX));
+    let o = Command::new(bin).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(o.stdout, b"Hello, Klassic!\n");
+    t.write("demo/src/main.kl", "println(42)");
+    assert!(!t.cli(".", &["new", "demo"]).status.success());
+    assert_eq!(t.ok("demo", &["run"]), "42\n");
+}
+#[test]
+fn transitive_local_dependencies_work_from_tests_and_native() {
+    let t = Sandbox::new();
+    t.package("app", "middle = \"../middle\"");
+    t.package("middle", "base = \"../base\"");
+    t.package("base", "");
+    t.write(
+        "base/src/lib/base.kl",
+        "module lib.base\ndef twice(x: Int): Int = x * 2",
+    );
+    t.write(
+        "middle/src/answer.kl",
+        "module answer\nimport\tlib.base.{twice}\ndef answerOf(n: Int): Int = twice(n)",
+    );
+    t.write(
+        "app/src/main.kl",
+        "import answer.{answerOf}\nprintln(answerOf(21))",
+    );
+    t.write(
+        "app/tests/sub/answer.kl",
+        "import answer.{answerOf}\nassert(answerOf(21) == 42)",
+    );
+    assert_eq!(t.ok("app", &["run"]), "42\n");
+    t.ok("app", &["test"]);
+    t.ok("app", &["build", "-o", "answer.exe"]);
+    let o = Command::new(t.0.join("app/answer.exe")).output().unwrap();
+    assert_eq!(o.stdout, b"42\n");
+    t.write(
+        "app/src/answer.kl",
+        "module answer\ndef answerOf(n: Int): Int = n",
+    );
+    let o = t.cli("app", &["run"]);
+    assert!(
+        !o.status.success()
+            && String::from_utf8_lossy(&o.stderr).contains("ambiguous module answer"),
+        "{o:?}"
+    );
+}
+#[test]
+fn rejects_missing_malformed_and_cyclic_dependencies() {
+    let t = Sandbox::new();
+    t.package("app", "dep = \"../dep\"");
+    for message in [
+        "dep",
+        "dependency cycle",
+        "expected package dep",
+        "dependency dep",
+    ] {
+        let o = t.cli("app", &["run"]);
+        assert!(
+            !o.status.success() && String::from_utf8_lossy(&o.stderr).contains(message),
+            "{o:?}"
+        );
+        match message {
+            "dep" => t.package("dep", "app = \"../app\""),
+            "dependency cycle" => t.write("dep/klassic.toml", "[package]\nname = \"different\""),
+            _ => t.package("app", "dep = 1"),
+        }
+    }
+}
+#[test]
+fn tests_are_isolated_and_failures_reach_ci() {
+    let t = Sandbox::new();
+    t.package("app", "");
+    t.write(
+        "app/tests/a.kl",
+        "import std.test.{expectTrue}\nexpectTrue(\"bad\",false)",
+    );
+    t.write("app/tests/b.kl", "assert(false)");
+    t.write("app/tests/c.kl", "assert(true)");
+    let o = t.cli("app", &["test"]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("1 passed, 2 failed"),
+        "{o:?}"
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("[FAIL] bad"));
+}
+
+#[test]
+fn csv_preserves_quoted_fields_and_reports_invalid_input() {
+    let t = Sandbox::new();
+    t.write(
+        "data.csv",
+        "name,value\r\nAlice,\"one,two\"\nBob,\"line\nbreak\"\nquote,\"a\"\"b\"\n,\n末尾,",
+    );
+    t.write(
+        "csv.kl",
+        r#"import std.csv.{parseCsv,writeCsv}
+import std.file.{readAll}
+def show(text: String): String = parseCsv(text) match {
+ case Ok(r) => writeCsv(r)
+ case Err(e) => "error: " + e
+}
+println(show(readAll("data.csv")))
+println(show("\"unfinished"))
+println(show("\"closed\"oops"))
+println(show("bad\"quote"))
+println(show(""))
+"#,
+    );
+    let expected = "name,value\r\nAlice,\"one,two\"\r\nBob,\"line\nbreak\"\r\nquote,\"a\"\"b\"\r\n\"\",\"\"\r\n末尾,\"\"\r\n\nerror: unterminated quoted field at position 11\nerror: unexpected character after closing quote at position 8\nerror: quote in unquoted field at position 3\n\n";
+    assert_eq!(t.ok(".", &["csv.kl"]), expected);
+    t.ok(".", &["build", "csv.kl", "-o", "csv.exe"]);
+    let o = Command::new(t.0.join("csv.exe"))
+        .current_dir(&t.0)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), expected);
+}
+
+#[test]
+fn check_does_not_execute_the_entry_point_or_imports() {
+    let t = Sandbox::new();
+    t.package("app", "");
+    t.write(
+        "app/src/tools.kl",
+        "module tools\nval enabled = true\nprintln(555)",
+    );
+    t.write(
+        "app/src/main.kl",
+        "import tools.{enabled}\nprintln(enabled)\nassert(false)",
+    );
+    assert!(t.ok("app", &["check"]).is_empty());
+    assert!(t.ok(".", &["check", "app/src/main.kl"]).is_empty());
+    t.write(
+        "app/src/main.kl",
+        "import tools.{enabled}\nif(enabled) 1 else false",
+    );
+    let o = t.cli("app", &["check"]);
+    assert!(!o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("main.kl"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn a_generated_library_can_be_consumed_locally() {
+    let t = Sandbox::new();
+    t.ok(".", &["new", "--lib", "my-tools"]);
+    t.ok("my-tools", &["check"]);
+    t.ok("my-tools", &["test"]);
+    t.ok("my-tools", &["test", "--native"]);
+    t.package("app", "my-tools = \"../my-tools\"");
+    t.write(
+        "app/src/main.kl",
+        "import lib_my_tools.{hello}\nprintln(hello(\"Ada\"))",
+    );
+    t.ok("app", &["check"]);
+    assert_eq!(t.ok("app", &["run"]), "Hello, Ada!\n");
+}
+
+#[test]
+fn edit_dependencies_preserves_comments_and_rejects_cycles_before_writing() {
+    let t = Sandbox::new();
+    t.ok(".", &["new", "--lib", "tools"]);
+    t.ok(".", &["new", "demo"]);
+    t.write(
+        "demo/klassic.toml",
+        "# my package\n[package]\nname = \"demo\"\n",
+    );
+    t.ok("demo", &["add", "../tools"]);
+    t.write(
+        "demo/src/main.kl",
+        "import lib_tools.{hello}\nprintln(hello(\"world\"))",
+    );
+    assert_eq!(t.ok("demo", &["run"]), "Hello, world!\n");
+    let manifest = |name: &str| fs::read_to_string(t.0.join(name).join("klassic.toml")).unwrap();
+    let before = manifest("tools");
+    assert!(!t.cli("tools", &["add", "../demo"]).status.success());
+    assert_eq!(manifest("tools"), before);
+    assert!(!t.cli("demo", &["add", "../tools"]).status.success());
+    t.ok("demo", &["remove", "tools"]);
+    assert!(manifest("demo").starts_with("# my package"));
+    assert!(!t.cli("demo", &["check"]).status.success());
+}
+
+#[test]
+fn csv_cells_distinguish_empty_from_missing() {
+    let t = Sandbox::new();
+    t.write(
+        "cell.kl",
+        r#"import std.csv.{parseCsv,csvCell}
+def cell(table: CsvRows, r: Int, c: Int): String = csvCell(table,r,c) match {
+  case Ok(v) => "[" + v + "]"
+  case Err(_) => "missing"
+}
+println(parseCsv("n,v\n1,") match {
+  case Ok(t) => cell(t,0,1) + cell(t,1,1) + cell(t,2,0) + cell(t,1,-1)
+  case Err(e) => e
+})
+"#,
+    );
+    assert_eq!(t.ok(".", &["check", "cell.kl"]), "");
+    let expected = "[v][]missingmissing\n";
+    assert_eq!(t.ok(".", &["cell.kl"]), expected);
+    t.ok(".", &["build", "cell.kl", "-o", "cell.exe"]);
+    let o = Command::new(t.0.join("cell.exe")).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), expected);
+}
+
+#[test]
+fn native_tests_never_execute_stale_builds() {
+    let t = Sandbox::new();
+    t.ok(".", &["new", "demo"]);
+    t.ok("demo", &["test", "--native"]);
+    t.write("demo/tests/greeting_test.kl", "val x =");
+    t.write(
+        "demo/tests/failing.kl",
+        "import std.test.{expectTrue}\nexpectTrue(\"example\",false)",
+    );
+    let o = t.cli("demo", &["test", "--native"]);
+    assert!(!o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("0 passed, 2 failed"),
+        "{o:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("[FAIL] example"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn docs_list_bundled_modules_and_show_declarations_without_execution() {
+    let t = Sandbox::new();
+    let list = t.ok(".", &["doc"]);
+    assert!(list.lines().any(|line| line == "std.csv"));
+    for module in list.lines() {
+        let docs = t.ok(".", &["doc", module]);
+        assert!(docs.contains(&format!("module {module}")), "{docs}");
+    }
+    t.package("app", "");
+    t.write(
+        "app/src/util.kl",
+        "module util\ndef apply(f: (Int) => Int, x: Int): Int = f(x)\nassert(false)",
+    );
+    let docs = t.ok("app", &["doc", "util"]);
+    assert!(
+        docs.contains("def apply(f: (Int) => Int, x: Int): Int"),
+        "{docs}"
+    );
+    assert!(!docs.contains("assert") && !docs.contains("f(x)"));
+    assert!(!t.cli("app", &["doc", "std.nonexistent"]).status.success());
+}

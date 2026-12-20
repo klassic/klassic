@@ -1,5 +1,7 @@
 mod canonical_backend;
 mod cli;
+mod docs;
+mod project;
 
 use std::fs;
 use std::io::{self, Write};
@@ -18,7 +20,7 @@ use klassic_native::{
     compile_source_to_llvm_generational_with_modules,
     compile_source_with_prelude_and_modules_for_target,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Build through the portable C backend: emit the translation unit
 /// and, unless the output name ends in `.c`, compile and link it with
@@ -123,7 +125,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: ParsedCommand) -> Result<(), u8> {
+fn project_error(message: String) -> u8 {
+    eprintln!("{message}");
+    1
+}
+
+fn run(mut command: ParsedCommand) -> Result<(), u8> {
+    let roots = project::resolve(&mut command).map_err(project_error)?;
     let build = matches!(command.action, RunAction::BuildFile { .. });
     let direct_target = if command.config.explicit_target {
         Some(command.config.native_target)
@@ -200,6 +208,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("       (a direct --gc=generational build, or --backend c/llvm)");
         return Err(1);
     }
+    let check_only = matches!(command.action, RunAction::CheckFile(_));
     match command.action {
         RunAction::BuildFile { input, output } => {
             let text = match fs::read_to_string(&input) {
@@ -223,13 +232,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 } else {
                     "c"
                 };
-                let modules = user_modules_for(&input, &text)?
+                let modules = user_modules_for(&roots, &text)?
                     .into_iter()
                     .map(|module| {
-                        let base = input.parent().unwrap_or_else(|| Path::new("."));
-                        let slashed = base.join(format!("{}.kl", module.path.replace('.', "/")));
-                        let dotted = base.join(format!("{}.kl", module.path));
-                        let source_name = if slashed.is_file() { slashed } else { dotted };
+                        let source_name = module.file;
+                        let module = module.module;
                         GenerationalModuleSource::new(
                             module.path,
                             source_name.display().to_string(),
@@ -356,7 +363,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     && command.config.gc_allocation_rate_limit == 0
                     && target.backend() == NativeBackend::DirectAarch64,
             };
-            let user_modules = user_modules_for(&input, &text)?;
+            let user_modules: Vec<_> = user_modules_for(&roots, &text)?
+                .into_iter()
+                .map(|m| m.module)
+                .collect();
             let bytes = match compile_source_with_prelude_and_modules_for_target(
                 &input.display().to_string(),
                 STDLIB_PRELUDE,
@@ -395,7 +405,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 }
             }
         }
-        RunAction::EvaluateFile(path) => {
+        RunAction::EvaluateFile(path) | RunAction::CheckFile(path) => {
             let text = match fs::read_to_string(&path) {
                 Ok(text) => strip_shebang(text),
                 Err(error) => {
@@ -407,24 +417,39 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 deny_trust: command.config.deny_trust,
                 warn_trust: command.config.warn_trust,
             })?;
-            for module in user_modules_for(&path, &text)? {
-                if let Err(error) = evaluator.evaluate_text(&module.path, &module.source) {
-                    eprintln!("{error}");
-                    return Err(1);
+            let mut process = |name: &str, source: &str| {
+                if check_only {
+                    evaluator.check_text(name, source)
+                } else {
+                    evaluator.evaluate_text(name, source).map(|_| ())
                 }
+                .map_err(|e| project_error(e.to_string()))
+            };
+            for module in user_modules_for(&roots, &text)? {
+                process(&module.module.path, &module.module.source)?;
             }
-            match evaluator.evaluate_text(&path.display().to_string(), &text) {
-                Ok(_) => Ok(()),
-                Err(error) => {
-                    eprintln!("{error}");
-                    Err(1)
-                }
-            }
+            process(&path.display().to_string(), &text)
+        }
+        RunAction::NewProject { path, library } => {
+            project::create(&path, library).map_err(project_error)
+        }
+        RunAction::AddDependency(path) => {
+            project::edit_dependency(&path, false).map_err(project_error)
+        }
+        RunAction::RemoveDependency(name) => {
+            project::edit_dependency(&name, true).map_err(project_error)
+        }
+        RunAction::TestProject { native } => {
+            project::test(&command.config, native).map_err(project_error)
+        }
+        RunAction::BuildProject(_) | RunAction::CheckProject | RunAction::RunProject => {
+            unreachable!()
         }
         RunAction::StartRepl => {
             start_repl(command.config);
             Ok(())
         }
+        RunAction::Doc(name) => docs::show(name.as_deref()).map_err(project_error),
         RunAction::ListTargets => {
             println!("{}", NativeTarget::target_matrix());
             Ok(())
@@ -437,7 +462,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
 }
 
 /// Discover user module files imported (directly or transitively) by
-/// `text`. A dotted import path resolves relative to `base_dir`:
+/// `text`. A dotted import path resolves under the configured source roots:
 /// `import util.text` tries `util/text.kl` then `util.text.kl`, and a
 /// selective import (`import mylib.{f}` / `import mylib.f`) retries
 /// with the final segment dropped. Bundled `std.*` modules and paths
@@ -445,14 +470,17 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
 /// `unknown module` diagnostic for those). Modules are returned in
 /// dependency order; an import cycle is reported as an error.
 fn collect_user_modules(
-    base_dir: &Path,
+    roots: &[PathBuf],
     text: &str,
     loading: &mut Vec<String>,
-    out: &mut Vec<UserModuleSource>,
+    out: &mut Vec<ResolvedModule>,
 ) -> Result<(), String> {
     for line in text.lines() {
         let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("import ") else {
+        let Some(rest) = trimmed
+            .strip_prefix("import")
+            .and_then(|s| s.strip_prefix(char::is_whitespace))
+        else {
             continue;
         };
         let token = rest.split_whitespace().next().unwrap_or("");
@@ -466,21 +494,17 @@ fn collect_user_modules(
         if let Some((parent, _)) = token.rsplit_once('.') {
             candidates.push(parent.to_string());
         }
-        let resolved = candidates.iter().find_map(|module_path| {
-            let slashed = base_dir.join(format!("{}.kl", module_path.replace('.', "/")));
-            let dotted = base_dir.join(format!("{module_path}.kl"));
-            if slashed.is_file() {
-                Some((module_path.clone(), slashed))
-            } else if dotted.is_file() {
-                Some((module_path.clone(), dotted))
-            } else {
-                None
+        let mut resolved = None;
+        for name in candidates {
+            if let Some(file) = project::module_file(roots, &name)? {
+                resolved = Some((name, file));
+                break;
             }
-        });
+        }
         let Some((module_path, file)) = resolved else {
             continue;
         };
-        if out.iter().any(|module| module.path == module_path) {
+        if out.iter().any(|module| module.module.path == module_path) {
             continue;
         }
         if loading.contains(&module_path) {
@@ -493,11 +517,14 @@ fn collect_user_modules(
             Err(error) => return Err(format!("{}: {error}", file.display())),
         };
         loading.push(module_path.clone());
-        collect_user_modules(base_dir, &source, loading, out)?;
+        collect_user_modules(roots, &source, loading, out)?;
         loading.pop();
-        out.push(UserModuleSource {
-            path: module_path,
-            source,
+        out.push(ResolvedModule {
+            file,
+            module: UserModuleSource {
+                path: module_path,
+                source,
+            },
         });
     }
     Ok(())
@@ -707,11 +734,14 @@ fn link_llvm_program(ir: &str, output: &Path, gc_log: bool) -> Result<(), u8> {
     }
 }
 
-fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+struct ResolvedModule {
+    file: PathBuf,
+    module: UserModuleSource,
+}
+fn user_modules_for(roots: &[PathBuf], text: &str) -> Result<Vec<ResolvedModule>, u8> {
     let mut modules = Vec::new();
     let mut loading = Vec::new();
-    if let Err(error) = collect_user_modules(base_dir, text, &mut loading, &mut modules) {
+    if let Err(error) = collect_user_modules(roots, text, &mut loading, &mut modules) {
         eprintln!("{error}");
         return Err(1);
     }

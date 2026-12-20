@@ -80,11 +80,20 @@ impl ExecutionConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunAction {
+    NewProject { path: PathBuf, library: bool },
+    TestProject { native: bool },
+    AddDependency(String),
+    RemoveDependency(String),
+    RunProject,
+    CheckProject,
+    CheckFile(PathBuf),
+    BuildProject(Option<PathBuf>),
     BuildFile { input: PathBuf, output: PathBuf },
     EvaluateExpression(String),
     EvaluateFile(PathBuf),
     StartRepl,
     ListTargets,
+    Doc(Option<String>),
     ShowVersion,
 }
 
@@ -316,6 +325,29 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_allocation_rate_limit = gc_allocation_rate_limit;
     config.canonical_gc_options = canonical_gc_options;
     let action = match others.as_slice() {
+        [command, path] if command == "new" => RunAction::NewProject {
+            path: path.into(),
+            library: false,
+        },
+        [command, flag, path] if command == "new" && flag == "--lib" => RunAction::NewProject {
+            path: path.into(),
+            library: true,
+        },
+        [command, path] if command == "add" => RunAction::AddDependency(path.clone()),
+        [command, name] if command == "remove" => RunAction::RemoveDependency(name.clone()),
+        [command] if command == "test" => RunAction::TestProject { native: false },
+        [command, flag] if command == "test" && flag == "--native" => {
+            RunAction::TestProject { native: true }
+        }
+        [command] if command == "check" => RunAction::CheckProject,
+        [command, file] if command == "check" => RunAction::CheckFile(file.into()),
+        [command] if command == "run" => RunAction::RunProject,
+        [command] if command == "build" => RunAction::BuildProject(None),
+        [command, flag, path] if command == "build" && flag == "-o" => {
+            RunAction::BuildProject(Some(path.into()))
+        }
+        [command] if command == "doc" => RunAction::Doc(None),
+        [command, name] if command == "doc" => RunAction::Doc(Some(name.clone())),
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
         [] => RunAction::StartRepl,
@@ -336,8 +368,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         _ => return Err(CommandLineError::Usage),
     };
     config.gc_generational = gc_mode.unwrap_or(
-        matches!(action, RunAction::BuildFile { .. })
-            && !c_backend
+        matches!(
+            action,
+            RunAction::BuildFile { .. } | RunAction::BuildProject(_)
+        ) && !c_backend
             && !llvm_backend
             && !gc_poison
             && (explicit_target || NativeTarget::host().is_some()),
@@ -356,6 +390,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | targets) [-- <script args>...]\n\
+     Projects: klassic new [--lib] <directory> | add <path> | remove <name> | run | check [file.kl] | build [-o <output>] | test [--native] | doc [module]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\

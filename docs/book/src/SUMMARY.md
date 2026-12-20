@@ -6,6 +6,7 @@
 
 - [Installing Klassic](./getting-started/install.md)
 - [Hello, World](./getting-started/hello-world.md)
+- [Applications and libraries](./getting-started/projects.md)
 - [The REPL](./getting-started/repl.md)
 
 # Language Tour

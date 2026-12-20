@@ -29,9 +29,12 @@ default-members = [
 resolver = "2"
 
 [dependencies]
+klassic-span = { path = "crates/klassic-span" }
+klassic-syntax = { path = "crates/klassic-syntax" }
 klassic-eval = { path = "crates/klassic-eval" }
 klassic-native = { path = "crates/klassic-native" }
 klassic-runtime = { path = "crates/klassic-runtime" }
+toml_edit = { version = "0.23", default-features = false, features = ["parse", "display"] }
 
 [[bin]]
 name = "klassic"

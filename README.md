@@ -94,6 +94,24 @@ klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 ```
 
+## Projects (source build after v0.10.0)
+
+```bash
+klassic doc std.csv
+klassic new demo
+cd demo
+klassic check
+klassic test
+klassic test --native
+klassic run
+klassic build
+```
+
+Use `klassic new --lib my-tools` to start a library and
+`klassic add ../my-tools` from a sibling application to use it.
+See [Applications and libraries](docs/book/src/getting-started/projects.md)
+and the [CSV report example](examples/csv-report).
+
 ## Going deeper
 
 - [Native compilation](https://klassic.github.io/klassic/native/building.html)
