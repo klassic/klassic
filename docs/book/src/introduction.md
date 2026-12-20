@@ -12,7 +12,7 @@
   <ul class="kl-chips">
     <li>Hindley–Milner inference</li>
     <li>ADTs + match</li>
-    <li>precise GC</li>
+    <li>generational GC</li>
     <li>linux · macos · windows</li>
     <li>zero toolchain</li>
   </ul>
@@ -24,7 +24,7 @@
     <em class="kl-terminal-title">klassic — 80×14</em>
   </div>
   <pre><code><span class="kl-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
-<span class="kl-dim">installed: klassic 0.9.0 -&gt; ~/.klassic/bin</span>
+<span class="kl-dim">installed: klassic 0.10.0 -&gt; ~/.klassic/bin</span>
 <span class="kl-prompt">$</span> cat fib.kl
 <span class="kl-out">def fib(n: Int): Int = if (n &lt; 2) n else fib(n - 1) + fib(n - 2)
 println(fib(25))</span>
@@ -63,14 +63,14 @@ right away.
     itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via
     <code>svc #0x80</code> on macOS, PE64 calling
     <code>kernel32.dll</code> through a hand-built import table on
-    Windows. Sub-10&nbsp;KiB binaries, sub-millisecond startup.</p>
+    Windows. One static file per program, no runtime to install.</p>
   </div>
   <div class="kl-card">
     <span class="kl-card-glyph">memory</span>
     <h3>A real garbage collector</h3>
-    <p>Native binaries embed a precise mark-and-sweep collector
-    with a growable multi-segment heap — strings, lists, maps, records,
-    and enums all live on it.</p>
+    <p>Native binaries embed a generational, concurrent, moving
+    collector that runs alongside parallel threads — strings, lists,
+    maps, records, and enums all live on its heap.</p>
   </div>
   <div class="kl-card">
     <span class="kl-card-glyph">pattern matching</span>
