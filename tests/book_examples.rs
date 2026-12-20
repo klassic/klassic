@@ -147,7 +147,7 @@ fn every_book_example_runs() {
             .current_dir(&dir)
             .output()
             .expect("klassic should run");
-        let id = format!("{}#{}", block.file, block.index);
+        let id = format!("{}#{}", block.file.replace('\\', "/"), block.index);
         if KNOWN_NATIVE_GAPS.contains(&id.as_str()) {
             if output.status.success() {
                 fixed.push(id);
