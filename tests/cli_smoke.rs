@@ -19077,6 +19077,23 @@ fn evaluator_imports_std_string_math_path_modules() {
     assert_eq!(stdout, expected, "stdout mismatch:\n{stdout}");
 }
 
+#[test]
+fn std_math_mod_by_minus_one_does_not_overflow() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.math.{mod}\nprintln(mod(-9223372036854775807 - 1, -1))\nprintln(mod(7, -1))\nprintln(mod(-7, 3))",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n0\n-1\n()\n");
+}
+
 /// Extension methods (PR B): `extension (this: T) { def name() = ... }`
 /// declarations add new methods to existing types and are dispatched
 /// through dot syntax. The implicit `this` is in scope inside every
