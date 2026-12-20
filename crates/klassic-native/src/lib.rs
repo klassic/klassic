@@ -30619,18 +30619,41 @@ impl NativeCodeGenerator {
             BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
                 static_numeric_binary_value(op, &lhs, &rhs)
             }
-            BinaryOp::Less => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? < static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::LessEqual => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? <= static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::Greater => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? > static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::GreaterEqual => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? >= static_value_as_f64(&rhs)?,
-            )),
+            // Ordering comparisons: use exact i64 for Int/Long to avoid
+            // f64 precision loss above 2^53 (adjacent i64 values round to
+            // the same double). Mixed-type comparisons fall through to f64.
+            BinaryOp::Less => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l < r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? < static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::LessEqual => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l <= r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? <= static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::Greater => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l > r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? > static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::GreaterEqual => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l >= r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? >= static_value_as_f64(&rhs)?,
+                ))
+            }
             _ => None,
         }
     }
@@ -45868,18 +45891,39 @@ fn numeric_or_comparison_binary_value(
         BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
             static_numeric_binary_value(op, lhs, rhs)
         }
-        BinaryOp::Less => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? < static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::LessEqual => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? <= static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::Greater => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? > static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::GreaterEqual => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? >= static_value_as_f64(rhs)?,
-        )),
+        // Exact i64 path avoids f64 precision loss for Int/Long above 2^53.
+        BinaryOp::Less => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l < r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? < static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::LessEqual => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l <= r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? <= static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::Greater => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l > r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? > static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::GreaterEqual => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l >= r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? >= static_value_as_f64(rhs)?,
+            ))
+        }
         _ => None,
     }
 }
