@@ -209,11 +209,20 @@ fn a_generated_library_can_be_consumed_locally() {
     t.ok("my-tools", &["check"]);
     t.ok("my-tools", &["test"]);
     t.ok("my-tools", &["test", "--native"]);
-    t.package("app", "my-tools = \"../my-tools\"");
-    t.write(
-        "app/src/main.kl",
-        "import lib_my_tools.{hello}\nprintln(hello(\"Ada\"))",
-    );
+    t.ok(".", &["new", "app"]);
+    t.ok("app", &["add", "../my-tools"]);
+    // These book snippets require the two projects from the tutorial.
+    let guide = include_str!("../docs/book/src/getting-started/projects.md");
+    let snippets: Vec<_> = guide
+        .split("```klassic,norun")
+        .skip(1)
+        .map(|s| s.split_once("```").unwrap().0.trim())
+        .collect();
+    assert_eq!(snippets.len(), 2);
+    t.write("app/src/main.kl", snippets[0]);
+    t.write("app/tests/greeting_test.kl", snippets[1]);
+    t.ok("app", &["test"]);
+    t.ok("app", &["test", "--native"]);
     t.ok("app", &["check"]);
     assert_eq!(t.ok("app", &["run"]), "Hello, Ada!\n");
 }

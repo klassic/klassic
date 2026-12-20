@@ -37,7 +37,7 @@ my-tools = "../my-tools"
 
 Replace `demo/src/main.kl` with the following code.
 
-```klassic
+```klassic,norun
 import lib_my_tools.{hello}
 
 println(hello("Ada"))
@@ -92,7 +92,7 @@ test for the host into `build/tests/` and runs it only on successful
 compilation. Test files can import modules under `src/`. They can use
 `assert`, or the named expectations in `std.test`.
 
-```klassic
+```klassic,norun
 import greeting.{hello}
 import std.test.{expectEqualsString}
 
