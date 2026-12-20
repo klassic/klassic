@@ -110,7 +110,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "tour/collections.md#8",
     "tour/strings.md#4",
     "tour/strings.md#5",
-    "tour/strings.md#6",
     "tour/strings.md#7",
     "tour/strings.md#8",
 ];
@@ -118,6 +117,7 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
 /// backend already builds.
 const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
+    "tour/strings.md#6",
     "reference/stdlib-modules.md#16",
     "reference/stdlib-modules.md#28",
     "reference/stdlib-modules.md#30",
