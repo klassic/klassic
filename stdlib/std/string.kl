@@ -10,7 +10,7 @@ module std.string
 // Written as a loop over the text rather than as a filter over the split
 // pieces: filtering means building a list while the program runs, which not
 // every native backend can do, while replacing inside a string is something
-// they all can. The result is the same list `stdlibFilter` produced.
+// they all can. The result is the same list a filter would produce.
 // Split text that has already had its whitespace runs collapsed. Text with
 // nothing in it has no words -- `split` would answer with one empty piece,
 // and the filter this replaced dropped it.
@@ -28,12 +28,17 @@ def collapseSpaceRuns(s: String): String = {
   t
 }
 
+// Local list helpers for `lines()`, so this module needs no other import.
+def stringTakePieces(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(stringTakePieces(tail(xs), n - 1))
+
+def stringLastPiece(xs) = if(isEmpty(tail(xs))) head(xs) else stringLastPiece(tail(xs))
+
 extension (this: String) {
   def isEmpty() = isEmptyString(this)
   def nonEmpty() = if(isEmptyString(this)) false else true
   def lines() = {
     val parts = split(this, "\n")
-    if(isEmptyString(stdlibLast(parts))) stdlibTake(parts, size(parts) - 1) else parts
+    if(isEmptyString(stringLastPiece(parts))) stringTakePieces(parts, size(parts) - 1) else parts
   }
   // Split on any run of whitespace, not just spaces: a document is usually
   // more than one line, and a `words` that only knew about `" "` returned

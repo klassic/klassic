@@ -1,8 +1,7 @@
-# Standard Library Modules (v0.3)
+# Standard Library Modules
 
-The v0.3 standard library splits the historic `stdlib*` prelude
-helpers into module-qualified namespaces. Modules ship as embedded
-Klassic sources (see
+The standard library is a set of `std.*` modules written in Klassic.
+They ship as embedded sources (see
 [`stdlib/std/`](https://github.com/klassic/klassic/tree/main/stdlib/std)),
 are loaded as separate translation units before user code runs, and
 expose their members through `import` statements:
@@ -13,13 +12,12 @@ import std.list.{range, filter, sum}
 import std.path.{basename, join}
 ```
 
-The v0.1 `stdlibFoo` aliases stay available without an import —
-nothing has been removed.
+Only `Option` (`Some` / `None`) is in scope without an import; see
+[Standard Prelude](./stdlib-prelude.md).
 
 ## std.list
 
-Plain-Klassic list helpers. Members mirror the v0.1 `stdlib*`
-prelude names without the prefix.
+Plain-Klassic list helpers.
 
 | Member | Example |
 | --- | --- |

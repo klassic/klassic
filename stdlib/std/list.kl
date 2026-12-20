@@ -1,8 +1,7 @@
 module std.list
 
-// Plain-Klassic list helpers under `std.list`. Module-qualified
-// imports give the user a clean namespace; the v0.1 prelude aliases
-// (`stdlibRange` etc.) remain available without an import.
+// Plain-Klassic list helpers under `std.list`, imported as a module
+// (`import std.list`) or selectively (`import std.list.{range, sum}`).
 
 def range(start: Int, end: Int): List<Int> = if((start >= end)) [] else cons(start)(range(start + 1, end))
 

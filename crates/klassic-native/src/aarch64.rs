@@ -2009,7 +2009,7 @@ enum ValueType {
     /// the null pointer, so it goes into any reference slot; joined with a
     /// value in an `if` it becomes a `Nullable`.
     Null,
-    /// `null` *or* a value: the prelude's `stdlibFind` returns the element it
+    /// `null` *or* a value: a `find` written over `null` returns the element it
     /// found or nothing, and one machine word has to carry both. Null is 0 and
     /// the value is boxed exactly the way a list element is, so a null test
     /// tells them apart -- which is also why the collector can trace this
@@ -9614,10 +9614,10 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let trimmed = Expr::If {
                     condition: Box::new(call(
                         "isEmptyString",
-                        vec![call("stdlibLast", vec![name_expr("__stdin_parts")])],
+                        vec![call("klassicBuiltinLast", vec![name_expr("__stdin_parts")])],
                     )),
                     then_branch: Box::new(call(
-                        "stdlibTake",
+                        "klassicBuiltinTake",
                         vec![
                             name_expr("__stdin_parts"),
                             Expr::Binary {
@@ -10290,10 +10290,13 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let trimmed = Expr::If {
                     condition: Box::new(call(
                         "isEmptyString",
-                        vec![call("stdlibLast", vec![name_expr("__file_lines_parts")])],
+                        vec![call(
+                            "klassicBuiltinLast",
+                            vec![name_expr("__file_lines_parts")],
+                        )],
                     )),
                     then_branch: Box::new(call(
-                        "stdlibTake",
+                        "klassicBuiltinTake",
                         vec![
                             name_expr("__file_lines_parts"),
                             Expr::Binary {
@@ -12048,7 +12051,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     // typed as one: it is bound as a lambda for the callee,
                     // the way compiling the specialisation binds it. Without
                     // this a def that hands a lambda on -- `words()` calling
-                    // `stdlibFilter` -- could not be typed at all.
+                    // `std.list.filter` -- could not be typed at all.
                     let mut callee_lambdas: Vec<(String, usize)> = Vec::new();
                     for (param, argument) in params.iter().zip(arguments.iter()) {
                         if let Expr::Lambda {
@@ -12145,7 +12148,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             // A name that is itself bound to a lambda passes the binding
             // along rather than a value -- which is how the prelude's
             // recursive higher-order functions thread their function
-            // argument (`stdlibFilter(tail(xs), p)`).
+            // argument (`filter(tail(xs), p)`).
             if let Expr::Identifier { name, .. } = argument
                 && let Some(index) = self.lookup_lambda(name)
             {
