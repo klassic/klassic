@@ -541,8 +541,8 @@ Metronome-style minimum mutator utilization (MMU) claim.
 - A table of stop kinds asserts that no stop does O(heap), O(roots) or
   O(graph) work.
 - Fast-path disassembly tests (2.3, 2.4) on all targets.
-- Stale docs cleaned: `capabilities.md`, `HANDOFF-*`, the backend
-  descriptions.
+- Stale docs cleaned: `capabilities.md`, `HANDOFF-*` (removed
+  2026-12-21), the backend descriptions.
 - Every G01-G15 row is met, with path, tests and runs. Write the
   section 12 completion report.
 

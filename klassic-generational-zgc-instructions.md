@@ -328,7 +328,7 @@ poison は ISA 別に設計する。x86 の非 canonical fault を AArch64 に�
 
 ### Task 0 — baseline と境界不具合
 
-**Files:** 既存 C GC/tests、tests/cli_smoke.rs、docs/gc/capabilities.md。
+**Files:** 既存 C GC/tests、tests/cli_smoke.rs、docs/gc/g01-g15-status.md。
 **Consumes:** baseline の既存 ABI。
 **Produces:** test-only gc_test_hook(event, object_id)、現状の coverage matrix。
 
