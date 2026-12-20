@@ -4,7 +4,7 @@
 
 `main` (`ccde96c`) runs parallel mutators with a generational, concurrent,
 moving collector on the direct ELF/PE/Mach-O backends. All fifteen
-capabilities of `klassic-generational-zgc-instructions.md` section 1 are
+capabilities of the G01-G15 specification (see [README.md](README.md)) are
 still "partial" (`docs/gc/g01-g15-status.md`). The owner asked for a plan
 that can actually be executed to completion. The draft
 `docs/gc/completion-plan.md` (uncommitted) listed goals only. This plan
@@ -541,8 +541,8 @@ Metronome-style minimum mutator utilization (MMU) claim.
 - A table of stop kinds asserts that no stop does O(heap), O(roots) or
   O(graph) work.
 - Fast-path disassembly tests (2.3, 2.4) on all targets.
-- Stale docs cleaned: `capabilities.md`, `HANDOFF-*`, the backend
-  descriptions.
+- Stale docs cleaned: `capabilities.md`, `HANDOFF-*` (removed
+  2026-12-21), the backend descriptions.
 - Every G01-G15 row is met, with path, tests and runs. Write the
   section 12 completion report.
 

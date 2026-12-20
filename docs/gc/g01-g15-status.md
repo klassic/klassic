@@ -4,13 +4,13 @@ Date: 2026-10-23; pause-latency update 2026-12-06 (see
 [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); mutator threads
 and weak handles 2026-12-07. The production path is selected by
 `--gc=generational` and is the default for direct Linux x86-64, Windows x86-64,
-and Apple Silicon builds (`docs/gc/production-integration-plan.md`,
-`docs/gc/concurrent-plan.md`). The spec is
-`klassic-generational-zgc-instructions.md` section 1. A capability is marked
+and Apple Silicon builds. The spec is
+section 1 of the original G01-G15 specification (removed from the tree; see
+[README.md](README.md)). A capability is marked
 **met** only if the production path implements it and a named test passes;
 **partial** if a real but narrower form runs; **open** otherwise. Component
 work under `gc_codegen/` and `runtime/gc/` that no ordinary program reaches
-does not count here (see `capabilities.md` for that inventory).
+does not count here.
 
 | ID | Capability | Status | Implementation path | Evidence | Gap |
 |---|---|---|---|---|---|
@@ -279,8 +279,7 @@ runner. Each revision emits its own pause and park trace.
 captures. A capture can replace a non-null reference during marking.
 `crates/klassic-native/src/gc_barrier_harness_tests*`
 compiles the real production runtime around a hand-written instruction
-sequence and observes mark bits, counters and remembered-set contents (see
-`concurrent-plan.md`, "G06/G07 as implemented"). Mutation checks done while
+sequence and observes mark bits, counters and remembered-set contents. Mutation checks done while
 writing it: removing the SATB mark, the slot-bit dedupe, the re-registration
 of kept entries, and the full-collection discard each fail a named test.
 
