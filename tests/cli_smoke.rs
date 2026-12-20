@@ -26354,8 +26354,10 @@ fn set_add_remove_from_list_to_list_empty_union_intersect_subtract() {
     );
 }
 
+/// `padStart` / `padEnd` / `format` and `String#parseIntOr` have no
+/// hand-emitted lowering; they compile through the Klassic helpers in
+/// `crates/klassic-native/src/builtin_helpers.rs` on every backend.
 #[test]
-#[ignore = "native gap: String#padStart / padEnd / format"]
 fn string_padstart_padend_format() {
     let snippet = concat!(
         // padStart: left-pad with zeros
@@ -26399,36 +26401,30 @@ fn string_padstart_padend_format() {
 }
 
 #[test]
-#[ignore = "native gap: String#parseIntOr and friends"]
-fn string_parse_int_or_parse_double_or_is_int_is_double() {
+fn string_parse_int_or_is_int_is_double() {
     let snippet = concat!(
-        // parseIntOr: valid int
         r#"println(String#parseIntOr("42", 0))"#,
         "\n",
-        // parseIntOr: invalid string returns default
         r#"println(String#parseIntOr("abc", 99))"#,
         "\n",
-        // parseDoubleOr: valid double
-        r#"println(String#parseDoubleOr("3.14", 0.0))"#,
+        r#"println(String#parseIntOr(" 7 ", 0))"#,
         "\n",
-        // parseDoubleOr: invalid string returns default
-        r#"println(String#parseDoubleOr("x", 1.5))"#,
+        r#"println("12".parseIntOr(0))"#,
         "\n",
-        // isInt: true for integer string
         r#"println(String#isInt("42"))"#,
         "\n",
-        // isInt: false for decimal string
         r#"println(String#isInt("4.2"))"#,
         "\n",
-        // isDouble: true for decimal string
         r#"println(String#isDouble("3.14"))"#,
         "\n",
-        // isDouble: false for non-numeric string
         r#"println(String#isDouble("abc"))"#,
         "\n",
-        // toIntOr via stdlib extension method
         "import std.string\n",
         r#"println("abc".toIntOr(0))"#,
+        "\n",
+        r#"println("31".toIntOr(0))"#,
+        "\n",
+        r#"println("a,b".count(","))"#,
         "\n",
     );
     let output = Command::new(klassic_bin())
@@ -26437,13 +26433,31 @@ fn string_parse_int_or_parse_double_or_is_int_is_double() {
         .expect("binary should run");
     assert!(
         output.status.success(),
-        "parseIntOr/parseDoubleOr/isInt/isDouble should evaluate\nstderr:\n{}",
+        "parseIntOr/isInt/isDouble should build and run\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "42\n99\n3.14\n1.5\ntrue\nfalse\ntrue\nfalse\n0\n()\n"
+        "42\n99\n7\n12\ntrue\nfalse\ntrue\nfalse\n0\n31\n1\n()\n"
     );
+}
+
+#[test]
+#[ignore = "native gap: String#parseDoubleOr (runtime Double parsing)"]
+fn string_parse_double_or() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "println(String#parseDoubleOr(\"3.14\", 0.0))\nprintln(String#parseDoubleOr(\"x\", 1.5))\n",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "parseDoubleOr should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
 }
 
 #[test]

@@ -544,9 +544,10 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
+#[allow(clippy::result_large_err)]
+mod builtin_helpers;
 mod gc_layout;
 mod gc_shape;
-#[allow(clippy::result_large_err)]
 mod map_chain;
 
 #[allow(clippy::result_large_err)]
@@ -623,6 +624,11 @@ pub fn compile_source_with_prelude_and_modules_for_target(
 ) -> Result<Vec<u8>, NativeCompileError> {
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
+    if !prelude_text.ends_with('\n') {
+        bundled.push('\n');
+    }
+    // Builtins with no hand-emitted lowering, written in Klassic instead.
+    bundled.push_str(builtin_helpers::HELPERS);
     // A map that grows while the program runs is lowered onto a chain, and
     // the chain's helpers are Klassic source: prepended here so they are
     // parsed and checked with everything else, and only when a program has a
@@ -658,6 +664,10 @@ pub fn compile_source_with_prelude_and_modules_typed(
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
+    if !prelude_text.ends_with('\n') {
+        bundled.push('\n');
+    }
+    bundled.push_str(builtin_helpers::HELPERS);
     if map_chain::program_creates_runtime_map(user_text) {
         bundled.push_str(map_chain::HELPERS);
     }
@@ -825,6 +835,7 @@ fn compile_internal(
     // are lowered, so the chain lowers with everything else. Only the user's
     // own code is rewritten; the stdlib's map functions keep the builtin map.
     let expr = map_chain::lower_runtime_maps(expr, prelude_offset);
+    let expr = builtin_helpers::lower_builtin_helpers(expr);
     let (
         expr,
         lowered_enum_names,

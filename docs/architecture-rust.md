@@ -3317,3 +3317,5 @@ The tree-walking evaluator (`klassic-eval`) is deleted. `klassic file.kl` and `k
 The AArch64 integer printers (`emit_int_digits`, `emit_signed_digits_backwards`) now divide the magnitude with `udiv`, so `i64::MIN` (whose negation only fits unsigned) prints as `-9223372036854775808` instead of garbage digits.
 
 `enum Option<a>` (`Some` / `None`) lives in the bundled prelude, so the constructors resolve without an import on every native backend; `std.option` keeps only the helpers and extension methods. The "native call target" diagnostic names the unresolved callee (for example `String#parseIntOr`).
+
+`padStart`, `padEnd`, `format` and `String#parseIntOr` (also as String methods, so `std.string`'s `toIntOr` builds) compile on every backend through Klassic helpers prepended to the bundled prelude (`builtin_helpers.rs`): after type checking, `lower_builtin_helpers` rewrites each call of those builtins into a call of its helper, so x86-64 and AArch64 share one implementation. The helpers use `while` over `Int` / `String` only, which both backends keep at run time.
