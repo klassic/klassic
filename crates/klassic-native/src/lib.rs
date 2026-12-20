@@ -76,18 +76,6 @@ pub struct NativeCompilerConfig {
     pub gc_poison: bool,
     /// `--gc=generational`: select the opt-in generational collector.
     pub gc_generational: bool,
-    /// Whether the driver will retry through the portable C backend if this
-    /// build reports a `Diagnostic` -- true for the aarch64 host default,
-    /// false for an explicit `--target` and for the ELF/PE backends.
-    ///
-    /// A backend that can only *partly* implement a construct has to know
-    /// this. Rendering a run-time Double is the case: the emitted formatter
-    /// covers whole numbers and short exact fractions and traps on the rest,
-    /// which is the best answer available when the alternative is not
-    /// building at all -- and strictly worse than declining when the
-    /// alternative is a C build that renders every Double. Declining at build
-    /// time degrades; trapping at run time does not.
-    pub fallback_backend_available: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,7 +245,7 @@ const PLANNED_TARGETS: &[PlannedTarget] = &[
     PlannedTarget {
         triple: "x86_64-apple-darwin",
         aliases: &["macos-x86_64"],
-        backend: "portable-c",
+        backend: "direct-macho",
         artifact: "executable",
         tier: 2,
     },
@@ -552,20 +540,8 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
-mod cbackend;
-mod generational_link;
-pub use generational_link::{
-    GenerationalInstrumentation, GenerationalLinkError, GenerationalLinkOptions,
-    GenerationalSourceKind, link_generational_program,
-};
-mod generational_enums;
-mod generational_lexical;
-mod generational_modules;
-mod generational_nested;
-pub use generational_modules::GenerationalModuleSource;
 mod gc_layout;
 mod gc_shape;
-mod llvm;
 #[allow(clippy::result_large_err)]
 mod map_chain;
 
@@ -575,106 +551,15 @@ mod macho;
 mod pe;
 mod portable_asm;
 
-/// Compile `text` to a portable C translation unit (`--backend c`).
-/// The supported subset is deliberately small (see `cbackend`);
-/// unsupported constructs produce source-located diagnostics. The
-/// returned string is C99 depending only on stdio/stdint, so any C
-/// compiler on any platform can finish the job.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_c(name: &str, text: &str) -> Result<String, NativeCompileError> {
-    let source = SourceFile::new(name, text);
-    let expr = parse_source(&source)
-        .map_err(|diagnostic| NativeCompileError::with_view(source.clone(), None, diagnostic))?;
-    let expr = rewrite_expression(expr);
-    typecheck_program(&expr)
-        .map_err(|diagnostic| NativeCompileError::with_view(source.clone(), None, diagnostic))?;
-    cbackend::emit_c_program(&expr)
-        .map_err(|diagnostic| NativeCompileError::with_view(source, None, diagnostic))
-}
-
-/// Configuration consumed by the canonical C mutator adapter.
+/// Heap bounds for a direct generational build
+/// (`--gc-hard-max`, `--gc-soft-max`, `--gc-min-heap`,
+/// `--gc-uncommit-delay-ms`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GenerationalBackendConfig {
     pub hard_max: u64,
     pub min_heap: u64,
     pub soft_max: u64,
-    pub flags: u64,
     pub uncommit_delay_ns: Option<u64>,
-}
-
-/// Compile the supported subset to rooted C against the generational adapter.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_c_generational(
-    name: &str,
-    text: &str,
-    config: GenerationalBackendConfig,
-) -> Result<String, NativeCompileError> {
-    compile_source_to_c_generational_with_modules(name, text, &[], config)
-}
-
-/// Compile rooted C with explicitly supplied static modules.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_c_generational_with_modules(
-    name: &str,
-    text: &str,
-    modules: &[GenerationalModuleSource],
-    config: GenerationalBackendConfig,
-) -> Result<String, NativeCompileError> {
-    let program = generational_modules::prepare(name, text, modules)?;
-    cbackend::emit_c_generational_program(
-        &program.expr,
-        config,
-        &program.sources,
-        &program.names,
-        &program.shared,
-        &program.enums,
-    )
-    .map_err(|diagnostic| program.sources.error(diagnostic))
-}
-
-/// Emit rooted LLVM IR against the canonical generational runtime adapter.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_llvm_generational(
-    name: &str,
-    text: &str,
-    config: GenerationalBackendConfig,
-) -> Result<String, NativeCompileError> {
-    compile_source_to_llvm_generational_with_modules(name, text, &[], config)
-}
-
-/// Emit rooted LLVM IR with explicitly supplied static modules.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_llvm_generational_with_modules(
-    name: &str,
-    text: &str,
-    modules: &[GenerationalModuleSource],
-    config: GenerationalBackendConfig,
-) -> Result<String, NativeCompileError> {
-    let program = generational_modules::prepare(name, text, modules)?;
-    llvm::emit_llvm_generational_program(
-        &program.expr,
-        config,
-        &program.sources,
-        &program.names,
-        &program.shared,
-        &program.enums,
-    )
-    .map_err(|diagnostic| program.sources.error(diagnostic))
-}
-
-/// Compile Klassic source to a textual LLVM IR module (migration plan
-/// `docs/llvm-backend-plan.md`). Shares the frontend with every other
-/// path; lowering coverage grows milestone by milestone.
-#[allow(clippy::result_large_err)]
-pub fn compile_source_to_llvm(name: &str, text: &str) -> Result<String, NativeCompileError> {
-    let source = SourceFile::new(name, text);
-    let expr = parse_source(&source)
-        .map_err(|diagnostic| NativeCompileError::with_view(source.clone(), None, diagnostic))?;
-    let expr = rewrite_expression(expr);
-    typecheck_program(&expr)
-        .map_err(|diagnostic| NativeCompileError::with_view(source.clone(), None, diagnostic))?;
-    llvm::emit_llvm_program(&expr)
-        .map_err(|diagnostic| NativeCompileError::with_view(source, None, diagnostic))
 }
 
 #[allow(clippy::result_large_err)]
@@ -28540,7 +28425,7 @@ impl NativeCodeGenerator {
 
     /// Like `static_non_negative_int_argument_preserving_effects`, but
     /// negatives clamp to 0 — the contract of the string slicers
-    /// (`substring` / `at`), shared with the evaluator and klassic_rt
+    /// (`substring` / `at`), shared with the evaluator
     /// (issue #434).
     fn static_clamped_index_argument_preserving_effects(
         &mut self,
@@ -47887,47 +47772,6 @@ mod tests {
         let bytes = compile_source_for_target("<test>", "println(1)", config)
             .expect("program should compile for linux x86_64");
         assert_eq!(&bytes[..4], b"\x7fELF");
-    }
-
-    /// A Double this backend can only sometimes render is declined when the
-    /// driver has a fallback that always can, and emitted when it does not.
-    /// Getting this backwards turns a program that used to build and print
-    /// through the C backend into one that builds and traps at run time.
-    #[test]
-    fn aarch64_declines_a_partial_double_only_when_a_fallback_exists() {
-        let program = "def area(r: Double): Double = r * r * 3.14159\nprintln(area(2.0))\n";
-        let with_fallback = NativeCompilerConfig {
-            target: NativeTarget::MacosAarch64,
-            fallback_backend_available: true,
-            ..NativeCompilerConfig::default()
-        };
-        let declined = compile_source_for_target("<test>", program, with_fallback)
-            .expect_err("a partial Double renderer must defer to the C backend");
-        assert!(
-            format!("{declined}").contains("Double whose value is not known at build time"),
-            "the diagnostic should name what was declined: {declined}"
-        );
-
-        let without_fallback = NativeCompilerConfig {
-            target: NativeTarget::MacosAarch64,
-            fallback_backend_available: false,
-            ..NativeCompilerConfig::default()
-        };
-        compile_source_for_target("<test>", program, without_fallback)
-            .expect("an explicit --target build has no fallback, so it renders what it can");
-    }
-
-    /// A Double the folder can answer never reaches the run-time renderer, so
-    /// the host default keeps compiling it directly.
-    #[test]
-    fn aarch64_still_builds_a_folded_double_with_a_fallback_available() {
-        let config = NativeCompilerConfig {
-            target: NativeTarget::MacosAarch64,
-            fallback_backend_available: true,
-            ..NativeCompilerConfig::default()
-        };
-        compile_source_for_target("<test>", "println(1.5)\nprintln(2.0 + 0.5)\n", config)
-            .expect("a folded Double is formatted at build time, not by the emitted code");
     }
 
     #[test]

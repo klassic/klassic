@@ -579,7 +579,7 @@ lands. See `docs/roadmap-targets-stdlib.md` for the wider rationale.
 | `x86_64-unknown-linux-musl`    | direct ELF writer      | executable    | 1    | planned (Tier 0 alias once exposed) |
 | `aarch64-unknown-linux-gnu`    | direct ELF writer      | executable    | 1    | planned     |
 | `wasm32-wasi`                  | wasm module emitter    | wasm-module   | 2    | planned     |
-| `x86_64-apple-darwin`          | portable C backend     | executable    | 2    | planned     |
+| `x86_64-apple-darwin`          | direct Mach-O writer   | executable    | 2    | planned     |
 | `aarch64-apple-darwin`         | direct Mach-O writer   | executable    | 1    | supported (small subset, growing) |
 | `x86_64-pc-windows-msvc`       | direct PE64 writer (reuses DirectX86_64 codegen) | executable | 0 | supported (core language plus full OS-builtin coverage: file/dir/stdin/env/args/time; ANSI-only paths and environment values/keys) |
 
@@ -591,12 +591,10 @@ Rules:
 - Tier 1 targets stay on the direct backend family so that Klassic's
   "no external `cc` / `as` / `ld`" property is preserved. arm64 macOS
   (`aarch64-apple-darwin`) is tier 1 and uses a direct Mach-O arm64 backend
-  (svc #0x80), not the portable C backend.
-- Tier 2 targets reach the matrix through the portable runtime call
-  path / C backend. x86_64 macOS still reaches the matrix through the
-  portable C backend. `x86_64-pc-windows-msvc` is the one deliberate
-  exception below tier 2: it reuses the entire `DirectX86_64` (Linux)
-  code generator rather than going through the C backend or getting a
+  (svc #0x80).
+- Klassic has no C or LLVM backend; every target, including planned tier 2
+  targets, gets a direct backend. `x86_64-pc-windows-msvc` reuses the
+  entire `DirectX86_64` (Linux) code generator rather than getting a
   dedicated codegen module like aarch64 -- only the OS boundary
   (syscalls -> Win64 `kernel32.dll` import-call shims) and the
   container format (PE64, see `crates/klassic-native/src/pe.rs`)

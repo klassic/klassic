@@ -17158,7 +17158,7 @@ fn builds_native_executable_for_todo_runtime_error() {
 }
 
 /// Negative `substring` / `at` indices clamp to 0 everywhere — the
-/// evaluator used to reject them while klassic_rt and the backends
+/// evaluator used to reject them while the native backends
 /// clamped (issue #434). Static and dynamic index paths both covered.
 #[test]
 fn substring_and_at_clamp_negative_indices() {
@@ -24047,7 +24047,7 @@ fn build_target_aarch64_apple_darwin_enums_run() {
 
 /// String builtins on the direct aarch64 backend: toString of
 /// Int/Bool/String, char-indexed clamping substring/at (matching the
-/// evaluator and klassic_rt), and isEmptyString — asserted against
+/// evaluator), and isEmptyString — asserted against
 /// the evaluator's output on Apple Silicon.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
@@ -25282,12 +25282,11 @@ fn build_target_aarch64_apple_darwin_env_time_runs() {
     );
 }
 
-/// On Apple Silicon a target-less `build` detects the host: programs
-/// inside the direct subset get the generational Mach-O backend, and
-/// programs outside it fall back to the portable C backend.
+/// On Apple Silicon a target-less `build` detects the host and uses the
+/// direct generational Mach-O backend.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn build_host_default_uses_direct_backend_with_c_fallback() {
+fn build_host_default_uses_direct_backend() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -25328,65 +25327,21 @@ fn build_host_default_uses_direct_backend_with_c_fallback() {
         String::from_utf8_lossy(&run_output.stderr).contains("gc[generational]:"),
         "direct-subset program should use the generational collector"
     );
-
-    // String-manipulating program: outside the direct subset, so the
-    // C fallback (cc + bundled runtime) must kick in transparently.
-    let cc_available = Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|probe| probe.status.success());
-    if !cc_available {
-        return;
-    }
-    let fallback_source = dir.join(format!("klassic_hostdetect_b_{stamp}.kl"));
-    let fallback_bin = dir.join(format!("klassic_hostdetect_b_{stamp}.bin"));
-    // Double arithmetic stays outside the direct subset for now, so
-    // this exercises the silent C fallback.
-    fs::write(
-        &fallback_source,
-        "def area(r: Double): Double = r * r * 3.14159\nprintln(area(2.0))\n",
-    )
-    .expect("temp source file should write");
-    let build_output = Command::new(klassic_bin())
-        .args([
-            "build",
-            fallback_source.to_str().expect("path should be utf-8"),
-            "-o",
-            fallback_bin.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    assert!(
-        build_output.status.success(),
-        "C fallback build should succeed\nstderr:\n{}",
-        String::from_utf8_lossy(&build_output.stderr)
-    );
-    let run_output = Command::new(&fallback_bin)
-        .output()
-        .expect("fallback binary should run");
-    let _ = fs::remove_file(&fallback_source);
-    let _ = fs::remove_file(&fallback_bin);
-    assert!(run_output.status.success());
-    assert_eq!(String::from_utf8_lossy(&run_output.stdout), "12.56636\n");
 }
 
 /// A target-less `klassic build` must produce a binary the host can
-/// actually execute. Linux x86_64 uses the direct ELF backend; hosts
-/// without a direct backend (macOS CI) route through the portable C
-/// backend automatically instead of silently emitting a Linux ELF
-/// (the v0.2.0 "exec format error" regression).
+/// actually execute: each supported host (Linux x86_64, Windows x86_64,
+/// macOS arm64) is detected and gets its own direct backend instead of a
+/// silently emitted Linux ELF (the v0.2.0 "exec format error" regression).
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn build_without_target_produces_runnable_host_binary() {
-    // The C route needs a system C compiler; only required off Linux.
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        let cc_available = Command::new("cc")
-            .arg("--version")
-            .output()
-            .is_ok_and(|probe| probe.status.success());
-        if !cc_available {
-            return;
-        }
-    }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -25424,288 +25379,6 @@ fn build_without_target_produces_runnable_host_binary() {
     assert_eq!(
         String::from_utf8_lossy(&run_output.stdout),
         "hello from klassic\n610\n"
-    );
-}
-
-/// The C backend's string surface (roadmap PR 10): strings are KStr
-/// values served by the klassic_rt_* shims in libklassic_runtime.a,
-/// sharing semantics with the evaluator — character-counted length,
-/// char-indexed substring/at, concat, equality, toString. The test
-/// compiles and links through the automatic cc path and compares
-/// against the evaluator's output.
-#[cfg(unix)]
-#[test]
-fn build_backend_c_strings_match_the_evaluator() {
-    let cc_available = Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|probe| probe.status.success());
-    if !cc_available {
-        return;
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir();
-    let source_path = dir.join(format!("klassic_cstrings_{stamp}.kl"));
-    let bin_path = dir.join(format!("klassic_cstrings_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "def greet(name: String): String = \"hello, \" + name + \"!\"\n\
-         def shout(s: String, n: Int): String = if (n <= 0) s else shout(s + \"!\", n - 1)\n\
-         def area(r: Double): Double = r * r * 3.14159\n\
-         println(greet(\"klassic\"))\n\
-         println(length(\"あいう\"))\n\
-         println(substring(\"hello world\", 6, 11))\n\
-         println(at(\"abc\", 1))\n\
-         println(greet(\"a\") == \"hello, a!\")\n\
-         println(toString(42) + \"-\" + toString(true))\n\
-         println(shout(\"hey\", 3))\n\
-         println(area(2.0))\n\
-         println(1.5 + 2.25)\n\
-         println(toString(0.5) + \"!\")\n",
-    )
-    .expect("temp source file should write");
-    let expected = "hello, klassic!\n3\nworld\nb\ntrue\n42-true\nhey!!!\n12.56636\n3.75\n0.5!\n";
-
-    let eval_output = Command::new(klassic_bin())
-        .arg(source_path.to_str().expect("path should be utf-8"))
-        .output()
-        .expect("binary should run");
-    assert!(eval_output.status.success());
-    assert_eq!(String::from_utf8_lossy(&eval_output.stdout), expected);
-
-    let link_output = Command::new(klassic_bin())
-        .args([
-            "--backend",
-            "c",
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            bin_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    assert!(
-        link_output.status.success(),
-        "C backend should compile and link strings\nstderr:\n{}",
-        String::from_utf8_lossy(&link_output.stderr)
-    );
-    let run_output = Command::new(&bin_path)
-        .output()
-        .expect("compiled C binary should run");
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&bin_path);
-    assert!(run_output.status.success());
-    assert_eq!(String::from_utf8_lossy(&run_output.stdout), expected);
-}
-
-/// The C backend renders `Double` values exactly like the evaluator: a
-/// whole-number value keeps a single trailing decimal (`4.0`), not the
-/// bare integer Rust's default `f64` formatting would emit. The earlier
-/// runtime shim used `f64::to_string`, so a whole-number Double printed
-/// as `4` while the evaluator (and the direct native backend) printed
-/// `4.0`.
-#[cfg(unix)]
-#[test]
-fn build_backend_c_formats_doubles_like_evaluator() {
-    let cc_available = Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|probe| probe.status.success());
-    if !cc_available {
-        return;
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir();
-    let source_path = dir.join(format!("klassic_cdoubles_{stamp}.kl"));
-    let bin_path = dir.join(format!("klassic_cdoubles_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "println(4.0)\n\
-         println(2.0 * 3.0)\n\
-         println(0.0)\n\
-         println(100.0)\n\
-         println(10.0 / 2.0)\n\
-         println(3.14)\n\
-         println(1.5 + 2.25)\n",
-    )
-    .expect("temp source file should write");
-    let expected = "4.0\n6.0\n0.0\n100.0\n5.0\n3.14\n3.75\n";
-
-    let eval_output = Command::new(klassic_bin())
-        .arg(source_path.to_str().expect("path should be utf-8"))
-        .output()
-        .expect("binary should run");
-    assert!(eval_output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&eval_output.stdout),
-        expected,
-        "evaluator oracle"
-    );
-
-    let link_output = Command::new(klassic_bin())
-        .args([
-            "--backend",
-            "c",
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            bin_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    assert!(
-        link_output.status.success(),
-        "C backend should compile doubles\nstderr:\n{}",
-        String::from_utf8_lossy(&link_output.stderr)
-    );
-    let run_output = Command::new(&bin_path)
-        .output()
-        .expect("compiled C binary should run");
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&bin_path);
-    assert!(run_output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&run_output.stdout),
-        expected,
-        "C backend double formatting must match the evaluator"
-    );
-}
-
-/// The portable C backend (GitHub issue #425, roadmap PR 9) emits a
-/// single C99 translation unit for the Int/Bool/String/println/if/
-/// while/def subset behind `--backend c`. The generated source depends
-/// only on stdio/stdint; when a `cc` is available the test compiles
-/// and runs it and asserts evaluator-identical output. Unsupported
-/// constructs get source-located diagnostics.
-#[cfg(unix)]
-#[test]
-fn build_backend_c_emits_compilable_c() {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir();
-    let source_path = dir.join(format!("klassic_cbackend_{stamp}.kl"));
-    let c_path = dir.join(format!("klassic_cbackend_{stamp}.c"));
-    let bin_path = dir.join(format!("klassic_cbackend_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "def fib(n: Int): Int = if (n < 2) n else fib(n - 1) + fib(n - 2)\n\
-         def shout(flag: Bool): String = if (flag) \"yes\" else \"no\"\n\
-         println(\"hello from klassic via C\")\n\
-         println(fib(20))\n\
-         println(shout(true))\n\
-         mutable i = 0\n\
-         mutable total = 0\n\
-         while (i < 5) {\n\
-           total = total + i\n\
-           i = i + 1\n\
-         }\n\
-         println(total)\n\
-         println(i == 5)\n",
-    )
-    .expect("temp source file should write");
-    let expected = "hello from klassic via C\n6765\nyes\n10\ntrue\n";
-
-    let build_output = Command::new(klassic_bin())
-        .args([
-            "--backend",
-            "c",
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            c_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    assert!(
-        build_output.status.success(),
-        "C backend should emit\nstderr:\n{}",
-        String::from_utf8_lossy(&build_output.stderr)
-    );
-    let c_source = fs::read_to_string(&c_path).expect("C output should exist");
-    assert!(c_source.contains("int main(void)"), "{c_source}");
-    assert!(
-        c_source.contains("int64_t kl_fib(int64_t kl_n)"),
-        "{c_source}"
-    );
-
-    let cc_available = Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|probe| probe.status.success());
-    if cc_available {
-        // A non-.c output compiles and links against the bundled
-        // runtime staticlib automatically.
-        let link_output = Command::new(klassic_bin())
-            .args([
-                "--backend",
-                "c",
-                "build",
-                source_path.to_str().expect("path should be utf-8"),
-                "-o",
-                bin_path.to_str().expect("path should be utf-8"),
-            ])
-            .output()
-            .expect("binary should run");
-        assert!(
-            link_output.status.success(),
-            "C backend should compile and link\nstderr:\n{}",
-            String::from_utf8_lossy(&link_output.stderr)
-        );
-        let run_output = Command::new(&bin_path)
-            .output()
-            .expect("compiled C binary should run");
-        assert!(run_output.status.success());
-        assert_eq!(String::from_utf8_lossy(&run_output.stdout), expected);
-    }
-
-    let unsupported = Command::new(klassic_bin())
-        .args([
-            "--backend",
-            "c",
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            c_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    assert!(unsupported.status.success());
-
-    let enum_source_path = dir.join(format!("klassic_cbackend_enum_{stamp}.kl"));
-    fs::write(
-        &enum_source_path,
-        "enum Color { case Red }\nprintln(Red match { case Red => 1 })\n",
-    )
-    .expect("temp source file should write");
-    let rejected = Command::new(klassic_bin())
-        .args([
-            "--backend",
-            "c",
-            "build",
-            enum_source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            c_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&enum_source_path);
-    let _ = fs::remove_file(&c_path);
-    let _ = fs::remove_file(&bin_path);
-    assert!(!rejected.status.success());
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr)
-            .contains("not supported by the portable C backend yet"),
-        "{}",
-        String::from_utf8_lossy(&rejected.stderr)
     );
 }
 

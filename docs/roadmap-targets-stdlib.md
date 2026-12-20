@@ -53,12 +53,11 @@ The PR-sized roadmap (see `klassic_claude_code_plan.md` Section 19) is:
    argument plumbing, shebang skip, and REPL `:help`, `:load`, `:type`.
 8. **PR 8 — Stdlib v0.2.** List / String / Math / Path modules,
    parity-tested across evaluator and native.
-9. **PR 9 — Portable C backend MVP.** A small `Int`/`Bool`/`String`/
-   `println`/`if`/`while`/`def` subset emitted as C source, behind a
-   `--backend c` flag. The direct ELF path stays untouched.
-10. **PR 10 — Runtime call path MVP.** `klassic-runtime` exposes a
-    C-ABI shim (`klassic_rt_println_string`, `klassic_rt_args`,
-    `klassic_rt_env_get`, file read/write) that the C backend calls.
+9. **PR 9 — (removed) Portable C backend.** It shipped, and was later
+   deleted together with the LLVM backend: Klassic builds only through
+   its own native backends.
+10. **PR 10 — (removed) Runtime call path.** The `klassic_rt_*` C-ABI
+    shim existed only for the C backend and was deleted with it.
 11. **PR 11 — Stdlib `std.file` / `std.env` / `std.cli` / `std.csv` /
     `std.test`.** Bring scripting usefulness up.
 12. **PR 12 — Second native target skeleton.** Either AArch64 Linux
@@ -88,12 +87,10 @@ Targets are tracked as tiers; status lives in
   AArch64 backend emitting signed Mach-O arm64 executables (ad-hoc
   CodeDirectory generated in-process, `svc #0x80` syscalls, no
   external toolchain). Grows from a small subset exactly like the
-  x86_64 backend did; the portable C backend stays available as the
-  full-coverage path on macOS until the direct backend reaches
-  parity.
+  x86_64 backend did.
 - **Tier 2** — `wasm32-wasi` (WASI imports for I/O and env, no
-  threads / processes initially), `x86_64-apple-darwin` (via runtime
-  call path / C backend).
+  threads / processes initially), `x86_64-apple-darwin` (planned as a
+  direct Mach-O x86_64 backend reusing the x86_64 codegen).
 - **Tier 0 (direct PE64)** — `x86_64-pc-windows-msvc`: reuses the
   entire `DirectX86_64` (Linux) codegen as-is (the generated x86_64
   machine code is already Win64-ABI-compatible) and only swaps the OS
@@ -115,8 +112,7 @@ Targets are tracked as tiers; status lives in
 
 The original key rule here ("no Mach-O / PE direct syscall paths") was
 revised twice. On 2026-06-11: macOS arm64 is important enough to
-deserve a direct backend, and the C backend remains the portable
-fallback. Windows was revised again after that: rather than a
+deserve a direct backend. Windows was revised again after that: rather than a
 dedicated PE codegen module mirroring aarch64's Mach-O backend,
 Windows reuses the Linux x86_64 codegen outright, since a Win64-ABI
 console program built from the same instruction stream as a Linux ELF
@@ -132,20 +128,15 @@ the native compiler genuinely share:
 - a single `RuntimeError` type with source-span fidelity
 - `SystemInterface` and `FileSystemInterface` traits for stdin / stdout
   / env / fs / time / sleep / args / exit
-- C-ABI shim functions (`klassic_rt_*`) the portable backends call
-
-There are three execution paths:
+There are two execution paths, and neither links `klassic-runtime` into
+the emitted program:
 
 1. **Direct syscall path** — Linux x86_64 today, plus possible AArch64
    Linux additions. This path inlines syscalls into the emitted
    executable and does not link `klassic-runtime` at all. It exists
    because writing a tiny tool that has no external dependencies is
    one of Klassic's selling points; this path must stay fast and small.
-2. **Runtime call path** — macOS (x86_64) and the portable C backend.
-   The native compiler emits calls into `klassic-runtime`, which is
-   the only place that owns OS-specific behaviour. The evaluator uses
-   the same runtime crate by linking to it as a Rust dependency.
-3. **Direct OS-import path** — `aarch64-apple-darwin` (Mach-O, `svc
+2. **Direct OS-import path** — `aarch64-apple-darwin` (Mach-O, `svc
    #0x80` syscalls) and `x86_64-pc-windows-msvc` (PE64, Win64
    `kernel32.dll` import-call shims). Like path 1, no `klassic-runtime`
    dependency and no external toolchain; unlike path 1, the OS gives

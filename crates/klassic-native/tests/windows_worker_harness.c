@@ -19,9 +19,9 @@
 #define WINABI __attribute__((ms_abi))
 #endif
 #include "gc_windows_code.h"
-#include "../../../runtime/gc/gc_native_root_prepare_cases.h"
-#include "../../../runtime/gc/gc_native_builtin_prepare_cases.h"
-#include "../../../runtime/gc/gc_native_startup_cases.h"
+#include "gc_reference/gc_native_root_prepare_cases.h"
+#include "gc_reference/gc_native_builtin_prepare_cases.h"
+#include "gc_reference/gc_native_startup_cases.h"
 
 typedef uint64_t (WINABI *Leaf)(uint64_t, uint64_t);
 static void WINABI native_lock_probe(uint64_t *state){

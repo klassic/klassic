@@ -1,29 +1,29 @@
 # Native Backend Strategy
 
-Klassic's native compiler should keep the default path self-contained while
-leaving room for an optional LLVM backend later.
+Klassic builds every executable with its own backends. There is no C or LLVM
+backend, and no external compiler, assembler, linker, or code signer is ever
+invoked. A complete, self-made native backend is the product's main selling
+point.
 
 ## Decision
 
-- Keep the direct Rust x86_64 backend as the bootstrap backend.
-- Treat target selection, backend choice, data layout, executable format, and
-  platform constants as explicit metadata.
-- Do not make LLVM a mandatory dependency for the default native build path.
-- Add an LLVM backend only behind a backend boundary once the frontend,
-  runtime contracts, and target metadata are stable enough to share.
+- Write machine code and executable containers (ELF64, PE64, Mach-O)
+  directly in Rust, for every supported target.
+- Ship one garbage collector: the hand-emitted ZGC-style collector, emitted into
+  every binary.
+- Do not add a backend that depends on an external toolchain (the earlier
+  portable C and LLVM backends and their C garbage collector were removed).
+- Treat target selection, data layout, executable format, and platform
+  constants as explicit metadata.
 
 ## Why
 
 The direct backend gives Klassic a small trusted path: parse, rewrite,
 typecheck, lower, emit machine code, and write the executable without invoking
-external assembler or linker tools. That matters for bootstrapping and eventual
-self-hosting because the compiler can keep running in constrained environments.
-
-LLVM is still attractive for broader platforms and optimizations. The risk is
-making every build depend on LLVM before Klassic has a stable native IR and
-runtime ABI. The near-term shape is therefore hybrid: the handwritten backend
-proves the runtime model and acts as a bootstrap backend; a future LLVM backend
-can reuse the same target registry and runtime contracts.
+external tools. Builds are fast and reproducible, cross-building works from any
+host, and the compiler keeps running in constrained environments. Keeping a
+second, toolchain-based path meant two runtimes, two collectors, and two sets of
+semantics to keep in step.
 
 ## Current Boundary
 
@@ -42,11 +42,11 @@ syscall/ABI constants come from the same target metadata.
 
 ## Next Backend Steps
 
-1. Keep hardening the direct Linux x86_64 backend until the GC/runtime surface is
-   robust enough for larger programs.
-2. Extract a stable low-level native IR only when repeated x86_64 emitter logic
-   makes the split pay for itself.
-3. Add non-x86_64 targets by extending the target registry first, then choosing
-   whether each target uses a direct backend, LLVM, or both.
-4. Keep LLVM optional unless the default bootstrap path has a replacement that
-   is equally easy to build and audit.
+1. Close the coverage gap between the AArch64 Mach-O backend and the x86_64
+   backend (for example the run-time Double formatter).
+2. Add new targets (Linux AArch64, Intel macOS) by extending the target
+   registry first, then a direct backend.
+3. Extract a stable low-level native IR only when repeated emitter logic makes
+   the split pay for itself.
+4. An in-house linker (reading relocatable objects) is the path to separate
+   compilation, a precompiled stdlib, and FFI.

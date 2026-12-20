@@ -2729,14 +2729,6 @@ struct Emitter {
     /// the GC runtime that defines it -- the same lazy hand-off `gc_alloc`
     /// uses, because the scan is emitted before the runtime is.
     gc_deep_equal_label: Option<Label>,
-    /// Whether declining this program hands it to the portable C backend
-    /// rather than failing the build. It decides what to do with a Double
-    /// whose value is not known until run time: the emitted formatter is
-    /// exact for whole numbers and short binary fractions and traps on the
-    /// rest, which beats not building at all but loses to a C build that
-    /// renders every Double. So when a fallback exists, decline; when it does
-    /// not, render what can be rendered.
-    fallback_backend_available: bool,
     /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
     gc_log: bool,
     gc_log_json: bool,
@@ -4428,7 +4420,7 @@ impl Emitter {
                 }
                 // Method-style builtin call `target.method(args)`:
                 // dispatch as `method(target, args)`, the same way the
-                // evaluator and C backend resolve value methods.
+                // evaluator and the x86_64 backend resolve value methods.
                 // `dict.show(x)` on a dictionary-bound name: the field names a
                 // lambda, so the call is that lambda inlined here.
                 if let Expr::FieldAccess { target, field, .. } = callee.as_ref()
@@ -4562,7 +4554,7 @@ impl Emitter {
                         format!("undefined variable `{name}`"),
                     ));
                 }
-                // Builtins first, mirroring the C backend's dispatch.
+                // Builtins first, mirroring the x86_64 backend's dispatch.
                 if let Some(ty) = self.builtin_call(name, arguments, *span)? {
                     return Ok(ty);
                 }
@@ -7132,8 +7124,7 @@ impl Emitter {
     /// Write the Double whose bits are in x0 to stdout, no newline.
     /// The scratch buffer lives on the machine stack, so nothing about it
     /// needs the collector's attention.
-    fn emit_print_double(&mut self, span: Span) -> Result<(), Diagnostic> {
-        self.refuse_partial_double_rendering(span)?;
+    fn emit_print_double(&mut self) {
         self.asm.sub_sp_imm(DOUBLE_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X12, 0);
         self.emit_runtime_double_ascii(Reg::X12);
@@ -7141,15 +7132,13 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
         self.emit_gen_native_syscall();
         self.asm.add_sp_imm(DOUBLE_BUFFER_BYTES);
-        Ok(())
     }
 
     /// `toString` of the Double in x0 -> fresh string object in x0. The
     /// Double sibling of `emit_int_to_str`, and copied out of the stack
     /// buffer the same way, so the allocation that follows cannot disturb
     /// the bytes it is about to copy.
-    fn emit_double_to_str(&mut self, span: Span) -> Result<(), Diagnostic> {
-        self.refuse_partial_double_rendering(span)?;
+    fn emit_double_to_str(&mut self) {
         self.asm.sub_sp_imm(DOUBLE_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X12, 0);
         self.emit_runtime_double_ascii(Reg::X12);
@@ -7159,27 +7148,6 @@ impl Emitter {
         self.emit_copy_bytes(Reg::X2, Reg::X1, Reg::X7, Reg::X3);
         self.asm.mov_reg(Reg::X0, Reg::X5);
         self.asm.add_sp_imm(DOUBLE_BUFFER_BYTES);
-        Ok(())
-    }
-
-    /// Decline a Double this backend can only sometimes render, when the
-    /// driver will hand the program to a backend that always can.
-    ///
-    /// The formatter below is exact for whole numbers and for binary
-    /// fractions with a short decimal expansion, and traps at run time on the
-    /// rest. A trap is the right answer when the alternative is refusing to
-    /// build -- which is what an explicit `--target` build faces. It is the
-    /// wrong answer when the alternative is the portable C backend, which
-    /// renders every Double: there, declining costs a slower build and
-    /// trapping costs a working program.
-    fn refuse_partial_double_rendering(&self, span: Span) -> Result<(), Diagnostic> {
-        if self.fallback_backend_available {
-            return Err(unsupported(
-                span,
-                "printing a Double whose value is not known at build time",
-            ));
-        }
-        Ok(())
     }
 
     /// A whole-number Double: its integer digits followed by `.0`. The
@@ -7480,7 +7448,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         match ty {
             ValueType::Str => {}
             ValueType::Int => self.emit_int_to_str(),
-            ValueType::Double => self.emit_double_to_str(span)?,
+            ValueType::Double => self.emit_double_to_str(),
             ValueType::Bool => self.emit_bool_to_str(),
             // A collection renders the way `println` renders it, through the
             // same builder.
@@ -8102,7 +8070,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     fn emit_print_elem(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         match elem {
             ListElem::Double => {
-                self.emit_print_double(span)?;
+                self.emit_print_double();
             }
             ListElem::Enum(shape) => {
                 self.emit_print_enum_inline(shape, span)?;
@@ -8491,7 +8459,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
 
     /// The shared heap-grow routine: mmap a fresh segment into
     /// x19/x20. Preserves x0-x5 because allocation sites have live
-    /// String / display builtins, mirroring the C backend's surface.
+    /// String / display builtins, mirroring the x86_64 backend's surface.
     /// Returns Ok(None) when `name` is not a builtin.
     /// The v0.1 prelude spells several builtins without their namespace:
     /// `getEnv` is `Environment#get`, `args` is `CommandLine#args`, and so
@@ -10614,7 +10582,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     .expect("a nested element is a list of its inner element");
                 self.emit_list_to_str(inner, "[", "]", span)?;
             }
-            ListElem::Double => self.emit_double_to_str(span)?,
+            ListElem::Double => self.emit_double_to_str(),
         }
         self.asm.mov_reg(Reg::X1, Reg::X0);
         self.load_slot(Reg::X0, acc);
@@ -10702,7 +10670,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     }
                     match field_ty {
                         ValueType::Int => self.emit_int_to_str(),
-                        ValueType::Double => self.emit_double_to_str(span)?,
+                        ValueType::Double => self.emit_double_to_str(),
                         ValueType::Bool => self.emit_bool_to_str(),
                         ValueType::Str => {}
                         ValueType::Enum(inner) => self.emit_enum_to_str(inner, span)?,
@@ -10814,7 +10782,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         }
                         LoweredFieldRepr::Double => {
                             self.emit_unbox_scalar();
-                            self.emit_double_to_str(span)?;
+                            self.emit_double_to_str();
                         }
                     }
                     self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -13421,7 +13389,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
 
     /// Render a `println` argument that is a compile-time literal to
     /// its evaluator-identical line. Doubles go through Rust's `f64`
-    /// Display, the same formatter the evaluator and klassic_rt use.
+    /// Display, the same formatter the evaluator uses.
     fn literal_line(argument: &Expr) -> Result<Option<String>, Diagnostic> {
         match argument {
             Expr::String { value, span } => {
@@ -13458,7 +13426,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 Ok(())
             }
             ValueType::Double => {
-                self.emit_print_double(argument.span())?;
+                self.emit_print_double();
                 self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
@@ -13965,7 +13933,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 // An expression in statement position: evaluate for
                 // effect (the subset's expressions are pure, but a
                 // discarded value is harmless and keeps parity with
-                // the C backend).
+                // the x86_64 backend).
                 self.expression(other)?;
                 Ok(())
             }
@@ -14908,7 +14876,6 @@ pub(crate) fn emit_macho_program(
         gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
-        fallback_backend_available: config.fallback_backend_available,
         ..Emitter::default()
     };
     emitter.scopes.push(HashMap::new());

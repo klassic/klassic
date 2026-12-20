@@ -30,21 +30,21 @@ cargo run                                            # REPL (`:history`, `:exit`
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
-cargo run -- --backend c build program.kl -o program.c     # portable C source (subset)
-cargo run -- --backend llvm build program.kl -o program    # LLVM IR -> clang (needs clang >= 15)
 cargo run -- --warn-trust program.kl                 # report trusted proofs
 cargo run -- --deny-trust program.kl                 # reject trusted proofs
 cargo run -- --gc-log build program.kl -o program    # GC stats to stderr at exit
 cargo run -- --gc-stress build program.kl -o program # collect before every alloc (bug-shaker)
 cargo run -- --gc-poison build program.kl -o program # bad-color heap ptrs; unbarriered deref faults
-runtime/gc/run_tests.sh                              # standalone C-GC tests (single + multi-thread)
 ```
 
 The direct backends share GC emission through `portable_asm.rs`; consult the
-current target tests for flag coverage and timing support. The LLVM/C-GC
-tests (`tests/llvm_gc*.rs`, `tests/llvm_backend.rs`) require `clang >= 15` on their supported Linux host
-(set `KLASSIC_CLANG` to pick one). Missing tooling fails validation; it does not
-turn an unexecuted test into a passing result.
+current target tests for flag coverage and timing support. The GC conformance
+tests inside `klassic-native` compile small C drivers (`crates/klassic-native/tests/*.c`)
+that call the emitted machine code and check it against the C reference cases in
+`crates/klassic-native/tests/gc_reference/`; they need a C11 compiler (set
+`KLASSIC_CLANG` to pick one). Missing tooling fails validation; it does not
+turn an unexecuted test into a passing result. Klassic itself never needs a C
+compiler: the C code is test-only.
 
 ## Architecture
 
@@ -79,8 +79,9 @@ fallback to the evaluator and never wrong code. Differential testing
 
 ### Native backends (`crates/klassic-native/src/`)
 
-Klassic has grown from one hand-emitted backend into several; they are separate
-files, not one monolith:
+Klassic writes every executable with its own backends; there is no C or LLVM
+backend and no external toolchain. The backends are separate files, not one
+monolith:
 
 - `lib.rs` — the **default** backend: a hand-emitted x86_64 direct-ELF code
   generator (~40k lines, intentionally one large file). Contains the by-pointer
@@ -93,29 +94,18 @@ files, not one monolith:
 - `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
 - `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
   Its codegen is separate, but it uses the shared moving GC emitter.
-- `cbackend.rs` — `--backend c`: emits a portable C translation unit (a subset).
-- `llvm.rs` — `--backend llvm`: emits textual LLVM IR that `clang` compiles and
-  links against `libklassic_runtime.a`, using the **C garbage collector** in
-  `runtime/gc/`. Coverage grows milestone by milestone (`docs/llvm-backend-plan.md`);
-  the hand-emitted backend stays default and untouched.
 
-### The two garbage collectors
+### The garbage collector
 
-There are two distinct GC implementations — do not confuse them:
-
-- **Hand-emitted ZGC-style collector** (`portable_asm.rs`, ELF/PE/Mach-O adapters). Design in
-  `docs/zgc-plan.md`. Object header is 16 bytes `[size | low-bit flags][type_tag]`;
-  bit 0 denotes forwarding and bits 1/2 are alternating mark bits.
-  pointers are *colored* (bits 60-62) and non-canonical until stripped by the
-  load barrier. Observability/debug flags: `--gc-log`, `--gc-stress`, `--gc-poison`.
-  The adapters in `lib.rs` and `aarch64.rs` call shared routines in
-  `portable_asm.rs` to emit this collector.
-- **C garbage collector** `runtime/gc/klassic_gc.{c,h}`, driven by the LLVM
-  backend through the `klassic_gc_*` ABI (`klassic_gc_init`/`_alloc`/`_write`/
-  `_read`/`_collect`/`shadow_push`/`shadow_pop_n`, the inline load-barrier fast
-  path, and a `safepoint`/`handshake` protocol for the concurrent, N-mutator
-  design). Its own C tests are `gc_test.c` / `gc_mt_test.c` (multi-thread) run by
-  `runtime/gc/run_tests.sh`. Design in `docs/true-zgc-plan.md`.
+There is one collector: the hand-emitted ZGC-style collector
+(`portable_asm.rs`, `gc_codegen/`, with ELF/PE/Mach-O adapters in `lib.rs` and
+`aarch64.rs`). Design in `docs/zgc-plan.md` and `docs/gc/`. Object header is
+16 bytes `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits
+1/2 are alternating mark bits. Pointers are *colored* (bits 60-62) and
+non-canonical until stripped by the load barrier. Observability/debug flags:
+`--gc-log`, `--gc-stress`, `--gc-poison`. The C headers under
+`crates/klassic-native/tests/gc_reference/` are a reference model used only by
+the conformance tests; they are never linked into a Klassic program.
 
 ### Tests
 
@@ -127,8 +117,6 @@ There are two distinct GC implementations — do not confuse them:
   - `tests/sample_programs.rs` — runs every program in `test-programs/` through
     both the evaluator and the native compiler on Linux x86_64.
   - `tests/language_regressions.rs` — language-level regression suite.
-  - `tests/llvm_backend.rs`, `tests/llvm_gc.rs`, `tests/llvm_gc_link.rs` — the LLVM
-    backend and its C-GC linking (require clang on the supported host; see Common Commands).
   - `tests/cross-exec/` — cross-target execution fixtures.
 - Klassic sample programs live under `test-programs/` and `examples/`.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os
@@ -143,8 +131,6 @@ There are two distinct GC implementations — do not confuse them:
 - `docs/zgc-plan.md` — historical single-generation GC milestones. These do not
   establish completion of the Generational ZGC contract; see
   `docs/gc/capabilities.md`.
-- `docs/true-zgc-plan.md` — the concurrent/N-mutator C GC plan.
-- `docs/llvm-backend-plan.md` — the LLVM backend migration plan.
 - `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
   direction. Read it before touching the native target abstraction, the stdlib
   module layout, or the builtin registry.
@@ -164,10 +150,10 @@ new integration test in `tests/cli_smoke.rs` and a one-paragraph addendum to
 
 `lib.rs` is intentionally a single very large file — stay consistent with that
 organization rather than splitting existing instruction-emission function bodies.
-(New, genuinely separable files alongside it — `aarch64.rs`, `cbackend.rs`,
-`llvm.rs`, `pe.rs` — are the normal way to add a separable concern.) Prefer
+(New, genuinely separable files alongside it — `aarch64.rs`, `macho.rs`,
+`pe.rs` — are the normal way to add a separable concern.) Prefer
 `unsupported(span, "<feature>")` returning a `Diagnostic` for paths that remain
-unimplemented. The same discipline applies to the LLVM backend (`llvm.rs`).
+unimplemented.
 
 ## Workflow For Language Changes
 

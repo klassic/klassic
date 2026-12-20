@@ -3,8 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
 #
-# Downloads the latest release binary (plus libklassic_runtime.a for
-# the portable C backend) into ~/.klassic/bin. Set KLASSIC_VERSION to
+# Downloads the latest release binary into ~/.klassic/bin. Set KLASSIC_VERSION to
 # pin a tag, KLASSIC_HOME to change the install root.
 set -eu
 

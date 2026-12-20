@@ -10,8 +10,7 @@ curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | s
 
 The installer detects your platform, downloads the latest
 [release](https://github.com/klassic/klassic/releases) into
-`~/.klassic/bin` — the `klassic` binary plus `libklassic_runtime.a`
-for the portable C backend — and **verifies the install by compiling
+`~/.klassic/bin` and **verifies the install by compiling
 and running a Klassic program with it** before reporting success.
 
 Then put it on your `PATH`:
@@ -59,18 +58,15 @@ klassic -e "1 + 2"
 Windows x86_64 is a tier-0 target with its own direct PE64 backend —
 no Visual Studio, MSVC toolchain, or WSL required to run the evaluator,
 REPL, or `klassic build`. The Windows release zip ships `klassic.exe`
-alone (unlike the Linux/macOS archives, it does not bundle
-`libklassic_runtime.a`), so `--backend c` is not available from the
-downloaded binary; use the direct PE64 backend (the default on
-Windows) for native builds.
+alone.
 
 ## What works where
 
 | | Evaluator / REPL | `klassic build` |
 | --- | --- | --- |
 | Linux x86_64 | ✅ | ✅ direct ELF64 (most complete) |
-| macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O, portable-C fallback |
-| macOS x86_64 | ✅ | ✅ portable C backend (needs Xcode CLT's `cc`) |
+| macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O |
+| macOS x86_64 | ✅ | — (cross-build with `--target`; no Intel Mach-O backend yet) |
 | Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage; ANSI-only paths/env) |
 | anywhere Rust runs | ✅ | — |
 
