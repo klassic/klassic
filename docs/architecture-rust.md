@@ -3308,3 +3308,5 @@ The generational page walk turns runs of Old pages without a marked header into 
 The reclamation job after a standalone Old mark finish now also rebuilds the extent pool, so it forms dead Old runs. A Young flip whose promotions do not fit above the Old frontier stays a Young flip when a run-derived extent covers the shortfall: the window opens in the collection decision and every copier promotes into it first (`old_window_full_averted` in `--gc-log`).
 
 The Old pressure mark trigger counts the bytes promoted into dead-run windows since the last full collection as Old usage, and the Old page walk charges its reclamation budget per header it neutralizes and per run page it retires.
+
+`enum Option<a>` (`Some` / `None`) moved from `std.option` into the bundled prelude, so the constructors resolve without an import in the evaluator and every native backend alike (previously an aliased `import std.option as O` left bare `Some` undefined in the evaluator while the native path accepted it); `std.option` keeps only the helpers and extension methods. The native "native call target" diagnostic now names the unresolved callee (for example `String#parseIntOr`).

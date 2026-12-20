@@ -79,7 +79,8 @@ println(clamp(99, 0, 10)) // 10
 println(range(0, 4))     // [0, 1, 2, 3]
 ```
 
-`std.option` and `std.result` ship real enums (`Some` / `None`,
-`Ok` / `Err`) plus the helpers and extension methods you would
-expect; `std.json` and `std.time` are written in pure Klassic on top
+`Option` (`Some` / `None`) is declared in the prelude, so it needs
+no import; `std.option` adds its helpers and extension methods.
+`std.result` ships the `Result` enum (`Ok` / `Err`) plus its
+helpers; `std.json` and `std.time` are written in pure Klassic on top
 of them.

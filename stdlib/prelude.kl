@@ -63,3 +63,10 @@ def stdlibContains(xs, target) = if(isEmpty(xs)) false else if(head(xs) == targe
 def stdlibIndexOfHelper(xs, target, i) = if(isEmpty(xs)) -1 else if(head(xs) == target) i else stdlibIndexOfHelper(tail(xs), target, i + 1)
 
 def stdlibIndexOf(xs, target) = stdlibIndexOfHelper(xs, target, 0)
+
+// Option/Maybe ADT. Lives in the prelude so `Some(v)` / `None` need no
+// import; the helpers and extension methods are in `std.option`.
+enum Option<a> {
+  case Some(value: a)
+  case None
+}
