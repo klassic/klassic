@@ -14,6 +14,10 @@ These take and return `Double` (except `round`, which returns an
 (`Math#powInt`, `Math#sqrtInt`, `Math#gcd`). `sqrt`, `floor`, `ceil`,
 `abs` and `double` already build natively and are not listed here.
 
+When every operand is known at compile time, the native compiler folds
+these calls to their result, so the example below builds today. They are
+still pending for operands that are only known while the program runs.
+
 | Builtin | Example | Result |
 |---|---|---|
 | `round(x)` | `round(3.7)` | `4` (Int) |
@@ -32,7 +36,8 @@ println(atan2(1.0, 1.0))    // 0.7853981633974483
 ```
 
 `String#parseDouble(s)` parses a floating-point literal, mirroring the
-native-supported `String#parseInt`.
+native-supported `String#parseInt`. Like the math builtins, it builds
+when its argument is a compile-time constant string.
 
 ## Formatting and padding
 
