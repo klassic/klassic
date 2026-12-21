@@ -4509,6 +4509,15 @@ impl Emitter {
                             return self.function_call(&mangled, &all, *span);
                         }
                     }
+                    // `s.add(x)` on a set is `Set#add(s, x)`: the bare name
+                    // means something else on a list or a map.
+                    if field == "add"
+                        && all.len() == 2
+                        && self.extension_type_key_of(target).as_deref() == Some("Set")
+                        && let Some(ty) = self.builtin_call("Set#add", &all, *span)?
+                    {
+                        return Ok(ty);
+                    }
                     if let Some(ty) = self.builtin_call(field, &all, *span)? {
                         return Ok(ty);
                     }
@@ -8285,6 +8294,116 @@ impl Emitter {
         }
     }
 
+    /// The set and map combinators this backend has no routine of its own
+    /// for, written as folds over the builtins it does have: each operand is
+    /// bound once to a fresh `val`, then `foldLeft` rebuilds the result with
+    /// `Set#add` / `Map#put`, keeping insertion order the way x86-64 does.
+    fn desugar_collection_op(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Option<Expr> {
+        let base = format!("__collop{}_{}", span.start, arguments.len());
+        let ident = |suffix: &str| crate::en_ident(&format!("{base}_{suffix}"), span);
+        let bind = |suffix: &str, value: &Expr| {
+            crate::en_vardecl(&format!("{base}_{suffix}"), value.clone(), span)
+        };
+        let fold = |list: Expr, init: Expr, acc: &str, elem: &str, body: Expr| Expr::Call {
+            callee: Box::new(Expr::Call {
+                callee: Box::new(crate::en_call("foldLeft", vec![list], span)),
+                arguments: vec![init],
+                span,
+            }),
+            arguments: vec![Expr::Lambda {
+                params: vec![format!("{base}_{acc}"), format!("{base}_{elem}")],
+                param_annotations: vec![None, None],
+                body: Box::new(body),
+                span,
+            }],
+            span,
+        };
+        let is_map = |emitter: &mut Self| {
+            arguments
+                .first()
+                .and_then(|receiver| emitter.extension_type_key_of(receiver))
+                .is_some_and(|key| key == "Map")
+        };
+        // `Map#fromPairs([[k, v], ...])`: each pair is a two-element list,
+        // put into the map in order, so a later duplicate key wins.
+        if matches!(name, "Map#fromPairs" | "fromPairs") && arguments.len() == 1 {
+            let pair = ident("p");
+            let entry = |index: i64| {
+                let rest = (0..index).fold(pair.clone(), |list, _| {
+                    crate::en_call("tail", vec![list], span)
+                });
+                crate::en_call("head", vec![rest], span)
+            };
+            let body = fold(
+                ident("a"),
+                crate::en_call("Map#empty", vec![], span),
+                "acc",
+                "p",
+                crate::en_call("Map#put", vec![ident("acc"), entry(0), entry(1)], span),
+            );
+            return Some(crate::en_block(vec![bind("a", &arguments[0]), body], span));
+        }
+        let op = match (name, arguments.len()) {
+            ("Set#union" | "union", 2) => "union",
+            ("Set#intersect" | "intersect", 2) => "intersect",
+            ("Set#subtract" | "subtract", 2) => "subtract",
+            ("Set#remove", 2) => "set_remove",
+            // `Map#remove` has its own walk in `builtin_call`.
+            ("remove", 2) if is_map(self) => return None,
+            ("remove", 2) => "set_remove",
+            _ => return None,
+        };
+        let filtered = |keep_when_member: bool| {
+            let member = crate::en_call("Set#contains", vec![ident("b"), ident("x")], span);
+            let add = crate::en_call("Set#add", vec![ident("acc"), ident("x")], span);
+            let (then_branch, else_branch) = if keep_when_member {
+                (add, ident("acc"))
+            } else {
+                (ident("acc"), add)
+            };
+            fold(
+                crate::en_call("Set#toList", vec![ident("a")], span),
+                crate::en_call("Set#empty", vec![], span),
+                "acc",
+                "x",
+                crate::en_if(member, then_branch, else_branch, span),
+            )
+        };
+        let body = match op {
+            "union" => fold(
+                crate::en_call("Set#toList", vec![ident("b")], span),
+                ident("a"),
+                "acc",
+                "x",
+                crate::en_call("Set#add", vec![ident("acc"), ident("x")], span),
+            ),
+            "intersect" => filtered(true),
+            "subtract" => filtered(false),
+            "set_remove" => fold(
+                crate::en_call("Set#toList", vec![ident("a")], span),
+                crate::en_call("Set#empty", vec![], span),
+                "acc",
+                "x",
+                crate::en_if(
+                    crate::en_binary(ident("x"), BinaryOp::Equal, ident("b"), span),
+                    ident("acc"),
+                    crate::en_call("Set#add", vec![ident("acc"), ident("x")], span),
+                    span,
+                ),
+            ),
+            _ => unreachable!("collection op {op}"),
+        };
+        Some(crate::en_block(
+            vec![bind("a", &arguments[0]), bind("b", &arguments[1]), body],
+            span,
+        ))
+    }
+
     fn builtin_call(
         &mut self,
         name: &str,
@@ -8292,6 +8411,9 @@ impl Emitter {
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
+        if let Some(desugared) = self.desugar_collection_op(name, arguments, span) {
+            return self.expression(&desugared).map(Some);
+        }
         match (name, arguments.len()) {
             ("length", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Str {
@@ -8848,7 +8970,7 @@ impl Emitter {
             // `Map#put(m, key, value)`: a fresh map with that binding. An
             // existing key keeps its position and takes the new value; a new
             // one goes on the end, which is the evaluator's own order.
-            ("Map#put", 3) => {
+            ("Map#put", 3) | ("put", 3) => {
                 let mark = self.open_temp_roots();
                 let map_ty = self.expression(&arguments[0])?;
                 let existing = match map_ty {
@@ -11705,6 +11827,22 @@ impl Emitter {
                     // be typed: two of them answer with a set, and reading one
                     // as a list keeps the element type.
                     "Set#empty" => return Some(ValueType::EmptySet),
+                    // The combinators answer a collection of the receiver's
+                    // own type; `union` takes the other side's when the
+                    // receiver is the empty set.
+                    "Set#union" | "union" => {
+                        return match first_type {
+                            Some(ValueType::EmptySet) => arguments
+                                .get(1)
+                                .and_then(|argument| {
+                                    self.static_type_under(argument, locals, depth + 1)
+                                })
+                                .or(Some(ValueType::EmptySet)),
+                            other => other,
+                        };
+                    }
+                    "Set#intersect" | "intersect" | "Set#subtract" | "subtract" | "Set#remove"
+                    | "remove" => return first_type,
                     "Set#toList" => {
                         return match first_type {
                             Some(ValueType::Set(elem)) => Some(ValueType::List(elem)),
@@ -11792,7 +11930,7 @@ impl Emitter {
                     // Without this a map grown in a loop stays typed as the
                     // empty map it started as, and every lookup inside the loop
                     // compiles to its fallback.
-                    "Map#put" if arguments.len() == 3 => {
+                    "Map#put" | "put" if arguments.len() == 3 => {
                         let key = list_elem_of(self.static_type_under(
                             &arguments[1],
                             locals,
