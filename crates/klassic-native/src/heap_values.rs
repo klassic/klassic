@@ -108,6 +108,15 @@ impl NativeCodeGenerator {
                 self.named_record_is_representable(name).then_some(())?;
                 HeapType::Named(name.to_string())
             }
+            record if record.starts_with('{') => HeapType::Record {
+                name: String::new(),
+                fields: record_annotation_fields(record)?
+                    .into_iter()
+                    .map(|(field, text)| {
+                        Some((field.to_string(), self.heap_type_from_annotation(text)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            },
             applied => {
                 if let Some(shape) = self.generic_enum_annotation_shape(applied) {
                     HeapType::Enum(Some(shape))
@@ -2275,6 +2284,30 @@ enum HeapBuiltin<'a> {
         list: &'a Expr,
         separator: &'a Expr,
     },
+}
+
+/// The fields of a structural record annotation, `{ x: Int; y: String }`.
+fn record_annotation_fields(text: &str) -> Option<Vec<(&str, &str)>> {
+    let inner = text.strip_prefix('{')?.strip_suffix('}')?;
+    let mut fields = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in inner.char_indices().chain([(inner.len(), ';')]) {
+        match ch {
+            '<' | '{' | '(' => depth += 1,
+            '>' | '}' | ')' => depth = depth.checked_sub(1)?,
+            ';' | ',' if depth == 0 => {
+                let field = inner[start..index].trim();
+                start = index + 1;
+                if !field.is_empty() {
+                    let (name, ty) = field.split_once(':')?;
+                    fields.push((name.trim(), ty.trim()));
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(fields)
 }
 
 fn heap_unary_builtin<'a>(name: &str, list: &'a Expr) -> Option<HeapBuiltin<'a>> {

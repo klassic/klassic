@@ -20,12 +20,175 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::Span;
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
-    FunctionUse, typecheck_program_function_uses, typecheck_program_mutable_types,
+    FunctionUse, ProgramUses, typecheck_program_function_uses, typecheck_program_mutable_types,
 };
 
 /// Each round specializes one more level of a chain of generic functions; a
 /// polymorphically recursive one would otherwise never settle.
 const MAX_ROUNDS: usize = 8;
+
+/// Give every recursive curried function a companion that takes all of its
+/// arguments at once. `def fold(xs) = (z) => (f) => ... fold(tail(xs))(...)(f)`
+/// builds two closures per step, which a backend that compiles a function
+/// value where it is called cannot express; `fold__uncurried(xs, z, f)` is an
+/// ordinary recursive function. Calls that pass every argument go to the
+/// companion, and the curried definition stays for the others.
+pub(crate) fn uncurry_recursive_functions(expr: Expr) -> Expr {
+    let Expr::Block { expressions, .. } = &expr else {
+        return expr;
+    };
+    let mut arities: HashMap<String, usize> = HashMap::new();
+    for expression in expressions {
+        if let Some((curried, _)) = uncurry(expression)
+            && let Expr::DefDecl { name, .. } = &curried
+        {
+            let groups = curried_params(expression).len();
+            arities.insert(name.clone(), groups);
+        }
+    }
+    if arities.is_empty() {
+        return expr;
+    }
+    let mut out = Vec::with_capacity(expressions.len() + arities.len());
+    for expression in expressions {
+        match uncurry(expression) {
+            Some((curried, companion)) => out.extend([companion, curried]),
+            None => out.push(expression.clone()),
+        }
+    }
+    let mut rewritten = Expr::Block {
+        expressions: out,
+        span: expr.span(),
+    };
+    walk(&mut rewritten, &HashSet::new(), &mut |site, locals| {
+        let Site::Call { call } = site else {
+            return;
+        };
+        let mut groups = 1;
+        let mut root: &Expr = match call {
+            Expr::Call { callee, .. } => callee,
+            _ => return,
+        };
+        while let Expr::Call { callee, .. } = root {
+            groups += 1;
+            root = callee;
+        }
+        let Expr::Identifier { name, span } = root else {
+            return;
+        };
+        if locals.contains(name) || arities.get(name) != Some(&groups) {
+            return;
+        }
+        let root = Expr::Identifier {
+            name: format!("{name}{UNCURRIED}"),
+            span: *span,
+        };
+        let call_span = call.span();
+        let mut arguments = Vec::new();
+        let mut current = std::mem::replace(call, Expr::Unit { span: call_span });
+        while let Expr::Call {
+            callee,
+            arguments: group,
+            ..
+        } = current
+        {
+            arguments.splice(0..0, group);
+            current = *callee;
+        }
+        *call = Expr::Call {
+            callee: Box::new(root),
+            arguments,
+            span: call_span,
+        };
+    });
+    if klassic_types::typecheck_program_isolated(&rewritten).is_err() {
+        return expr;
+    }
+    rewritten
+}
+
+const UNCURRIED: &str = "__uncurried";
+
+/// The parameter lists of `def f(a) = (b) => (c) => ...`, outermost first.
+fn curried_params(def: &Expr) -> Vec<&Vec<String>> {
+    let Expr::DefDecl { params, body, .. } = def else {
+        return Vec::new();
+    };
+    let mut groups = vec![params];
+    let mut current = body.as_ref();
+    while let Expr::Lambda { params, body, .. } = current {
+        groups.push(params);
+        current = body;
+    }
+    groups
+}
+
+/// `def` with its body handed to its companion, and that companion.
+fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
+    let Expr::DefDecl {
+        name,
+        type_params,
+        constraints,
+        param_annotations,
+        body,
+        span,
+        ..
+    } = def
+    else {
+        return None;
+    };
+    let groups = curried_params(def);
+    let params: Vec<String> = groups.iter().copied().flatten().cloned().collect();
+    let locals: HashSet<String> = params.iter().cloned().collect();
+    if groups.len() < 2 || locals.len() != params.len() || !refers_to(body, name, &locals) {
+        return None;
+    }
+    let mut annotations = param_annotations.clone();
+    let mut curried = def.clone();
+    let Expr::DefDecl {
+        body: curried_body, ..
+    } = &mut curried
+    else {
+        return None;
+    };
+    let mut innermost = curried_body.as_mut();
+    while let Expr::Lambda {
+        param_annotations,
+        body,
+        ..
+    } = innermost
+    {
+        annotations.extend(param_annotations.iter().cloned());
+        innermost = body;
+    }
+    let call = Expr::Call {
+        callee: Box::new(Expr::Identifier {
+            name: format!("{name}{UNCURRIED}"),
+            span: *span,
+        }),
+        arguments: params
+            .iter()
+            .map(|param| Expr::Identifier {
+                name: param.clone(),
+                span: *span,
+            })
+            .collect(),
+        span: *span,
+    };
+    let body = std::mem::replace(innermost, call);
+    let companion = Expr::DefDecl {
+        deprecated: None,
+        name: format!("{name}{UNCURRIED}"),
+        type_params: type_params.clone(),
+        constraints: constraints.clone(),
+        params,
+        param_annotations: annotations,
+        return_annotation: None,
+        body: Box::new(body),
+        span: *span,
+    };
+    Some((curried, companion))
+}
 
 /// Specialize every recursive generic function in `expr` that is used at
 /// concrete types. Returns `expr` unchanged when nothing applies, or when
@@ -122,7 +285,7 @@ pub(crate) fn annotate_mutable_lists(mut expr: Expr) -> Expr {
 
 /// One round: find the candidates, specialize their concrete uses, and
 /// return the rewritten program, or `None` when no use changed.
-fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> Option<Expr> {
+fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Option<Expr> {
     let Expr::Block { expressions, span } = expr else {
         return None;
     };
@@ -138,7 +301,9 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
     if candidates.is_empty() {
         return None;
     }
-    add_generic_callers(expressions, &mut candidates);
+    let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
+    let mut methods: HashSet<&str> = HashSet::new();
+    add_generic_callers(expressions, &extensions, &mut candidates, &mut methods);
 
     // (enclosing def, span) -> specialized name. A use inside the
     // candidate's own body is its recursion and follows the copy instead.
@@ -146,7 +311,7 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
     let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::new();
     let mut specializations: HashMap<(String, Vec<String>, String), String> = HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
-    for usage in uses {
+    for usage in &uses.functions {
         let Some(original) = candidates.get(usage.name.as_str()) else {
             continue;
         };
@@ -189,6 +354,44 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
             }
         }
     }
+    let mut method_copies = Vec::new();
+    for usage in &uses.methods {
+        if !methods.contains(usage.name.as_str()) {
+            continue;
+        }
+        let Some(method) = extension_method_for(&extensions, usage) else {
+            continue;
+        };
+        let key = (
+            format!(".{}", usage.name),
+            usage.params.clone(),
+            usage.result.clone(),
+        );
+        let copy_name = match specializations.get(&key) {
+            Some(existing) => existing.clone(),
+            None => {
+                let fresh = format!("__method_{}__at_{}", usage.name, *next_id);
+                *next_id += 1;
+                let def = method.as_function();
+                let Some(copy) = specialize_def(&def, &fresh, &usage.params, &usage.result) else {
+                    continue;
+                };
+                method_copies.push(copy);
+                specializations.insert(key, fresh.clone());
+                fresh
+            }
+        };
+        let site = (
+            usage.enclosing_def.clone(),
+            (usage.span.start, usage.span.end),
+        );
+        if renames
+            .insert(site.clone(), copy_name.clone())
+            .is_some_and(|existing| existing != copy_name)
+        {
+            conflicting.insert(site);
+        }
+    }
     for site in conflicting {
         renames.remove(&site);
     }
@@ -196,8 +399,16 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
         return None;
     }
 
-    let mut out = Vec::with_capacity(expressions.len() + new_defs.len());
-    for expression in expressions {
+    // A method's copy follows every definition: until it has been checked, an
+    // unannotated function has one type, which a use above it would fix.
+    let last_definition = expressions.iter().rposition(|expression| {
+        matches!(
+            expression,
+            Expr::DefDecl { .. } | Expr::ExtensionDeclaration { .. }
+        )
+    });
+    let mut out = Vec::with_capacity(expressions.len() + new_defs.len() + method_copies.len());
+    for (index, expression) in expressions.iter().enumerate() {
         let enclosing = match expression {
             Expr::DefDecl { name, .. } => Some(name.clone()),
             _ => None,
@@ -219,6 +430,9 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
                 out.push(copy);
             }
         }
+        if Some(index) == last_definition {
+            out.append(&mut method_copies);
+        }
     }
     Some(Expr::Block {
         expressions: out,
@@ -226,32 +440,137 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
     })
 }
 
-/// Add the non-recursive generic functions that reach a candidate. Such a
-/// function (`partition`, which calls the recursive `filter` twice) uses the
-/// candidate at its own type variables, so the use only becomes concrete
-/// once the caller itself has a copy per concrete type.
-fn add_generic_callers<'a>(expressions: &'a [Expr], candidates: &mut HashMap<&'a str, &'a Expr>) {
+/// One method of an `extension` declaration.
+struct ExtensionMethod<'a> {
+    this_name: &'a str,
+    receiver: &'a TypeAnnotation,
+    def: &'a Expr,
+}
+
+impl ExtensionMethod<'_> {
+    fn name(&self) -> &str {
+        match self.def {
+            Expr::DefDecl { name, .. } => name,
+            _ => "",
+        }
+    }
+
+    /// The method as a function that takes its receiver first.
+    fn as_function(&self) -> Expr {
+        let mut def = self.def.clone();
+        if let Expr::DefDecl {
+            params,
+            param_annotations,
+            ..
+        } = &mut def
+        {
+            params.insert(0, self.this_name.to_string());
+            param_annotations.insert(0, Some(self.receiver.clone()));
+        }
+        def
+    }
+}
+
+fn extension_methods(expressions: &[Expr]) -> Vec<ExtensionMethod<'_>> {
+    expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::ExtensionDeclaration {
+                this_name,
+                receiver_type,
+                methods,
+                ..
+            } => Some(methods.iter().map(move |def| ExtensionMethod {
+                this_name,
+                receiver: receiver_type,
+                def,
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The declaration `usage` selects. Several extensions of one type
+/// constructor can declare a method of the same name; the one written for
+/// exactly this receiver type is meant, or else the last.
+fn extension_method_for<'a, 'b>(
+    extensions: &'b [ExtensionMethod<'a>],
+    usage: &FunctionUse,
+) -> Option<&'b ExtensionMethod<'a>> {
+    let receiver = usage.params.first()?;
+    let constructor = crate::normalise_native_receiver(receiver);
+    let mut matching = extensions.iter().filter(|method| {
+        method.name() == usage.name
+            && crate::normalise_native_receiver(&method.receiver.text) == constructor
+    });
+    let exact = matching
+        .clone()
+        .find(|method| method.receiver.text.trim() == receiver);
+    exact.or_else(|| matching.next_back())
+}
+
+/// Add the non-recursive generic functions and the extension methods that
+/// reach a candidate. Such a function (`partition`, which calls the recursive
+/// `filter` twice) uses the candidate at its own type variables, so the use
+/// only becomes concrete once the caller itself has a copy per concrete type.
+fn add_generic_callers<'a>(
+    expressions: &'a [Expr],
+    extensions: &'a [ExtensionMethod<'a>],
+    candidates: &mut HashMap<&'a str, &'a Expr>,
+    methods: &mut HashSet<&'a str>,
+) {
+    let reaches = |def: &Expr, candidates: &HashMap<&str, &Expr>, methods: &HashSet<&str>| {
+        let Expr::DefDecl { params, body, .. } = def else {
+            return false;
+        };
+        let mut found = false;
+        let locals: HashSet<String> = params.iter().cloned().collect();
+        walk(
+            &mut body.as_ref().clone(),
+            &locals,
+            &mut |site, locals| match site {
+                Site::Reference { name, .. } => {
+                    found |=
+                        candidates.contains_key(name.as_str()) && !locals.contains(name.as_str());
+                }
+                Site::MethodCall { call } => {
+                    if let Expr::Call { callee, .. } = call
+                        && let Expr::FieldAccess { field, .. } = callee.as_ref()
+                    {
+                        found |= methods.contains(field.as_str());
+                    }
+                }
+                Site::Declaration { .. } | Site::Call { .. } => {}
+            },
+        );
+        found
+    };
     loop {
+        let found_methods: Vec<&str> = extensions
+            .iter()
+            .filter(|method| {
+                !methods.contains(method.name())
+                    && is_specializable(&method.as_function())
+                    && reaches(method.def, candidates, methods)
+            })
+            .map(ExtensionMethod::name)
+            .collect();
+        let more_methods = !found_methods.is_empty();
+        methods.extend(found_methods);
         let found: Vec<(&str, &Expr)> = expressions
             .iter()
             .filter_map(|expression| {
-                let Expr::DefDecl {
-                    name, params, body, ..
-                } = expression
-                else {
+                let Expr::DefDecl { name, .. } = expression else {
                     return None;
                 };
-                if candidates.contains_key(name.as_str()) || !is_specializable(expression) {
-                    return None;
-                }
-                let locals: HashSet<String> = params.iter().cloned().collect();
-                candidates
-                    .keys()
-                    .any(|candidate| refers_to(body, candidate, &locals))
-                    .then_some((name.as_str(), expression))
+                (!candidates.contains_key(name.as_str())
+                    && is_specializable(expression)
+                    && reaches(expression, candidates, methods))
+                .then_some((name.as_str(), expression))
             })
             .collect();
-        if found.is_empty() {
+        if found.is_empty() && !more_methods {
             return;
         }
         candidates.extend(found);
@@ -407,13 +726,47 @@ fn rename_sites(
     enclosing: &Option<String>,
     renames: &HashMap<(Option<String>, (usize, usize)), String>,
 ) {
-    walk(expr, &HashSet::new(), &mut |site, _locals| {
-        if let Site::Reference { name, span } = site
-            && let Some(new_name) = renames.get(&(enclosing.clone(), (span.start, span.end)))
-            && strip_suffix(new_name) == strip_suffix(name)
-        {
-            *name = new_name.clone();
+    // A use in an extension declaration has no enclosing name to tell it by.
+    if matches!(expr, Expr::ExtensionDeclaration { .. }) {
+        return;
+    }
+    let renamed = |span: Span| renames.get(&(enclosing.clone(), (span.start, span.end)));
+    walk(expr, &HashSet::new(), &mut |site, _locals| match site {
+        Site::Reference { name, span } => {
+            if let Some(new_name) = renamed(span)
+                && strip_suffix(new_name) == strip_suffix(name)
+            {
+                *name = new_name.clone();
+            }
         }
+        Site::MethodCall { call } => {
+            let Expr::Call {
+                callee, arguments, ..
+            } = call
+            else {
+                return;
+            };
+            let Expr::FieldAccess {
+                target,
+                field,
+                span,
+            } = callee.as_mut()
+            else {
+                return;
+            };
+            if let Some(new_name) = renamed(*span)
+                && strip_suffix(new_name) == format!("__method_{field}")
+            {
+                let span = *span;
+                let placeholder = Expr::Unit { span };
+                arguments.insert(0, std::mem::replace(target.as_mut(), placeholder));
+                **callee = Expr::Identifier {
+                    name: new_name.clone(),
+                    span,
+                };
+            }
+        }
+        Site::Declaration { .. } | Site::Call { .. } => {}
     });
 }
 
@@ -454,6 +807,10 @@ type DeclarationSite = (Option<String>, String, (usize, usize));
 enum Site<'a> {
     /// A name being read.
     Reference { name: &'a mut String, span: Span },
+    /// Any call, before what it is made of.
+    Call { call: &'a mut Expr },
+    /// A call of the form `target.method(...)`.
+    MethodCall { call: &'a mut Expr },
     /// A `val` or `mutable`.
     Declaration {
         name: &'a str,
@@ -466,6 +823,14 @@ enum Site<'a> {
 /// Visit every identifier reference and variable declaration in `expr` with
 /// the names bound locally at that point.
 fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &HashSet<String>)) {
+    if matches!(expr, Expr::Call { .. }) {
+        f(Site::Call { call: expr }, locals);
+    }
+    if let Expr::Call { callee, .. } = expr
+        && matches!(callee.as_ref(), Expr::FieldAccess { .. })
+    {
+        f(Site::MethodCall { call: expr }, locals);
+    }
     match expr {
         Expr::Identifier { name, span } => f(Site::Reference { name, span: *span }, locals),
         Expr::Block { expressions, .. } => {

@@ -185,11 +185,15 @@ struct TypeChecker {
     /// type here (with the top-level `def` it appears in), for
     /// `typecheck_program_function_uses`.
     function_uses: Option<Vec<RecordedUse>>,
+    /// The same for every extension method selected from a receiver; the
+    /// receiver is the first parameter of the recorded type.
+    method_uses: Vec<RecordedUse>,
     /// When set, every unannotated `mutable` declaration records its type
     /// here, for `typecheck_program_mutable_types`.
     mutable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
+    in_extension: bool,
 }
 
 /// (enclosing top-level def, name, span, instantiated type).
@@ -216,8 +220,7 @@ thread_local! {
     /// type still carries `this` as its first parameter; the FieldAccess
     /// inference path drops that prefix before returning the type to
     /// the caller.
-    static USER_EXTENSION_METHODS: RefCell<HashMap<(String, String), StoredType>> =
-        RefCell::new(HashMap::new());
+    static USER_EXTENSION_METHODS: RefCell<ExtensionMethods> = RefCell::new(HashMap::new());
     /// Backing counter for `next_enum_declaration_order`. Deliberately
     /// never reset by `clear_user_enum_schemas` (or anything else): it
     /// only needs to keep growing so that any two `EnumSchema`s ever
@@ -268,20 +271,40 @@ fn dispatch_key_for_type(ty: &Type) -> Option<String> {
     })
 }
 
-fn register_user_extension_method(receiver_key: String, method_name: String, stored: StoredType) {
+/// (receiver type constructor, method name) -> the method per receiver
+/// annotation it was declared for, in declaration order.
+type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
+
+fn register_user_extension_method(
+    receiver: &TypeAnnotation,
+    method_name: String,
+    stored: StoredType,
+) {
+    let key = (normalise_receiver_annotation(receiver), method_name);
+    let receiver = receiver.text.trim();
     USER_EXTENSION_METHODS.with(|registry| {
-        registry
-            .borrow_mut()
-            .insert((receiver_key, method_name), stored);
+        let mut registry = registry.borrow_mut();
+        let declared = registry.entry(key).or_default();
+        match declared.iter_mut().find(|(known, _)| known == receiver) {
+            Some((_, known)) => *known = stored,
+            None => declared.push((receiver.to_string(), stored)),
+        }
     });
 }
 
-fn resolve_user_extension_method_type(receiver_key: &str, method: &str) -> Option<StoredType> {
+/// The method declared for exactly this receiver type, or else the one
+/// declared last.
+fn resolve_user_extension_method_type(receiver: &Type, method: &str) -> Option<StoredType> {
+    let key = (dispatch_key_for_type(receiver)?, method.to_string());
+    let receiver = concrete_annotation(receiver);
     USER_EXTENSION_METHODS.with(|registry| {
-        registry
-            .borrow()
-            .get(&(receiver_key.to_string(), method.to_string()))
-            .cloned()
+        let registry = registry.borrow();
+        let declared = registry.get(&key)?;
+        declared
+            .iter()
+            .find(|(known, _)| Some(known) == receiver.as_ref())
+            .or_else(|| declared.last())
+            .map(|(_, stored)| stored.clone())
     })
 }
 
@@ -309,11 +332,22 @@ pub struct FunctionUse {
     pub result: String,
 }
 
+/// Every use of a function or extension method at concrete types.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgramUses {
+    pub functions: Vec<FunctionUse>,
+    /// The span is that of the `receiver.method` access, and the receiver's
+    /// type is the first parameter.
+    pub methods: Vec<FunctionUse>,
+}
+
 /// Check a standalone program like `typecheck_program_isolated` and report,
-/// for every reference to a function-typed name whose type at that point
-/// is fully concrete, the parameter and result types it was used at. The
-/// native compiler uses this to specialize recursive generic functions.
-pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, Diagnostic> {
+/// for every reference to a function-typed name or an extension method whose
+/// type at that point is fully concrete, the parameter and result types it
+/// was used at. References inside extension declarations are left out, since
+/// a method there has no name of its own. The native compiler uses this to
+/// specialize recursive generic functions.
+pub fn typecheck_program_function_uses(expr: &Expr) -> Result<ProgramUses, Diagnostic> {
     let _scope = isolated::UserTypesGuard::enter();
     let mut checker = TypeChecker {
         function_uses: Some(Vec::new()),
@@ -322,25 +356,12 @@ pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, 
     checker.push_scope();
     checker.install_builtins();
     checker.infer_program(expr)?;
-    let uses = checker.function_uses.take().unwrap_or_default();
-    Ok(uses
-        .into_iter()
-        .filter_map(|(enclosing_def, name, span, ty)| {
-            let Type::Function(params, result) = checker.resolve(&ty) else {
-                return None;
-            };
-            Some(FunctionUse {
-                enclosing_def,
-                name,
-                span,
-                params: params
-                    .iter()
-                    .map(concrete_annotation)
-                    .collect::<Option<Vec<_>>>()?,
-                result: concrete_annotation(&result)?,
-            })
-        })
-        .collect())
+    let functions = checker.function_uses.take().unwrap_or_default();
+    let methods = std::mem::take(&mut checker.method_uses);
+    Ok(ProgramUses {
+        functions: checker.concrete_uses(functions),
+        methods: checker.concrete_uses(methods),
+    })
 }
 
 /// The type of one `mutable` binding declared without an annotation.
@@ -411,10 +432,22 @@ fn concrete_annotation(ty: &Type) -> Option<String> {
         Type::Function(params, result) => {
             format!("({}) => {}", list(params)?, concrete_annotation(result)?)
         }
-        Type::Enum(name, args) if args.is_empty() => name.clone(),
-        Type::Enum(name, args) => format!("{name}<{}>", list(args)?),
+        Type::Enum(name, args) | Type::Record(name, args) if args.is_empty() => name.clone(),
+        Type::Enum(name, args) | Type::Record(name, args) => format!("{name}<{}>", list(args)?),
+        Type::StructuralRecord(row) => format!("{{ {} }}", concrete_row_annotation(row)?),
         _ => return None,
     })
+}
+
+/// The fields of a record type whose fields are all known.
+fn concrete_row_annotation(row: &Type) -> Option<String> {
+    let mut fields = Vec::new();
+    let mut current = row;
+    while let Type::RowExtend(name, ty, rest) = current {
+        fields.push(format!("{name}: {}", concrete_annotation(ty)?));
+        current = rest;
+    }
+    matches!(current, Type::RowEmpty).then(|| fields.join("; "))
 }
 
 /// Like `typecheck_program_isolated`, but returns the displayed type of the
@@ -1569,6 +1602,26 @@ impl TypeChecker {
         }
     }
 
+    fn concrete_uses(&self, uses: Vec<RecordedUse>) -> Vec<FunctionUse> {
+        uses.into_iter()
+            .filter_map(|(enclosing_def, name, span, ty)| {
+                let Type::Function(params, result) = self.resolve(&ty) else {
+                    return None;
+                };
+                Some(FunctionUse {
+                    enclosing_def,
+                    name,
+                    span,
+                    params: params
+                        .iter()
+                        .map(concrete_annotation)
+                        .collect::<Option<Vec<_>>>()?,
+                    result: concrete_annotation(&result)?,
+                })
+            })
+            .collect()
+    }
+
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         match expr {
             Expr::Block { expressions, span } => {
@@ -1765,6 +1818,7 @@ impl TypeChecker {
             Expr::Identifier { name, span } => {
                 let ty = self.infer_identifier(name, *span)?;
                 if let Some(uses) = &mut self.function_uses
+                    && !self.in_extension
                     && matches!(ty, Type::Function(_, _))
                 {
                     uses.push((
@@ -2048,13 +2102,18 @@ impl TypeChecker {
                 receiver_type,
                 methods,
                 span,
-            } => self.infer_extension_declaration(
-                type_params,
-                this_name,
-                receiver_type,
-                methods,
-                *span,
-            ),
+            } => {
+                self.in_extension = true;
+                let result = self.infer_extension_declaration(
+                    type_params,
+                    this_name,
+                    receiver_type,
+                    methods,
+                    *span,
+                );
+                self.in_extension = false;
+                result
+            }
             Expr::RecordDeclaration {
                 name,
                 type_params,
@@ -2448,6 +2507,18 @@ impl TypeChecker {
                 if let Some(method_type) =
                     self.user_extension_method_type(&target_type, field, *span)
                 {
+                    if self.function_uses.is_some()
+                        && !self.in_extension
+                        && let Type::Function(params, result) = &method_type
+                    {
+                        let params = std::iter::once(target_type).chain(params.iter().cloned());
+                        self.method_uses.push((
+                            self.current_top_level_def.clone(),
+                            field.clone(),
+                            *span,
+                            Type::Function(params.collect(), result.clone()),
+                        ));
+                    }
                     return Ok(method_type);
                 }
                 match self.resolve(&target_type) {
@@ -4735,7 +4806,6 @@ impl TypeChecker {
         methods: &[Expr],
         _span: Span,
     ) -> Result<Type, Diagnostic> {
-        let receiver_key = normalise_receiver_annotation(receiver_type);
         for method in methods {
             let Expr::DefDecl {
                 name,
@@ -4785,7 +4855,7 @@ impl TypeChecker {
                 generalized_vars: Vec::new(),
                 constraints: resolved_constraints.clone(),
             };
-            register_user_extension_method(receiver_key.clone(), name.clone(), preliminary_stored);
+            register_user_extension_method(receiver_type, name.clone(), preliminary_stored);
 
             self.push_scope();
             self.declare(
@@ -4822,7 +4892,7 @@ impl TypeChecker {
                 generalized_vars,
                 constraints: resolved_constraints,
             };
-            register_user_extension_method(receiver_key.clone(), name.clone(), stored);
+            register_user_extension_method(receiver_type, name.clone(), stored);
         }
         Ok(Type::Unit)
     }
@@ -4834,8 +4904,7 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Type> {
         let resolved = self.resolve(target);
-        let key = dispatch_key_for_type(&resolved)?;
-        let stored = resolve_user_extension_method_type(&key, field)?;
+        let stored = resolve_user_extension_method_type(&resolved, field)?;
         let adopted = self.adopt_stored_type(&stored);
         let instantiated = self.instantiate_stored_type(&adopted);
         match instantiated {

@@ -28835,6 +28835,54 @@ fn native_lists_hold_closures_made_per_element() {
     );
 }
 
+/// `std.list`'s methods over a list only the running program knows. Each is
+/// compiled as a function of the receiver at the types it is used at.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_list_methods_take_run_time_lists() {
+    assert_output_under_every_gc(
+        concat!(
+            "import std.list\n",
+            "val xs = map(split(\"aaa b cc b\", \" \"), (w) => length(w))\n",
+            "def tidy(ys: List<Int>): List<Int> = ys.sorted().distinct()\n",
+            "println(xs.filter((x) => x > 1).reverse().take(1))\n",
+            "println(xs.partition((x) => x > 1))\n",
+            "println(tidy(xs))\n",
+            "println(xs.groupBy((x) => x > 1))\n",
+            "println(xs.sortBy((x) => 0 - x).mkString(\"-\"))\n",
+            "println(xs.fold(1)((a, b) => a * b))\n",
+            "println(xs.zipWithIndex())\n",
+            "println(xs.sum() + xs.max())\n",
+            "println([1.5, 0.5].sorted())\n",
+        ),
+        "[2]\n[[3, 2], [1, 1]]\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
+         [#(3, 0), #(1, 1), #(2, 2), #(1, 3)]\n10\n[0.5, 1.5]\n",
+    );
+}
+
+/// Any three-step curried function used to be compiled as if it were
+/// `foldLeft`, which gave `apply` below the wrong answer. A recursive one is
+/// compiled as a function of all its arguments, so it takes run-time lists.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_curried_functions_are_not_foldleft() {
+    assert_output_under_every_gc(
+        concat!(
+            "def apply(a) = (b) => (f) => f(size(a), b)\n",
+            "def fold(xs) = (z) => (f) =>\n",
+            "  if (isEmpty(xs)) z else fold(tail(xs))(f(z, head(xs)))(f)\n",
+            "def f(n: Int): Int = n\n",
+            "def over(xs: List<Int>, z: Int) = (f) => foldLeft(xs)(z)(f)\n",
+            "val lengths = map(split(\"aaa b cc\", \" \"))((w) => length(w))\n",
+            "println(apply([1, 2])(0)((x, y) => x * 10 + y))\n",
+            "println(fold([1, 2, 3])(0)((x, y) => x * 10 + y))\n",
+            "println(fold(lengths)(0)((x, y) => x * 10 + y))\n",
+            "println(over(lengths, 0)((x, y) => x * 10 + y) + f(1))\n",
+        ),
+        "20\n123\n312\n313\n",
+    );
+}
+
 /// Copying a captured value would lose later assignments to it, so a
 /// `mutable` variable captured by a stored closure is refused.
 #[cfg(target_arch = "x86_64")]

@@ -844,6 +844,7 @@ fn compile_internal(
     })?;
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site.
+    let expr = monomorphize::uncurry_recursive_functions(expr);
     let expr = monomorphize::specialize_recursive_functions(expr);
     let expr = monomorphize::annotate_mutable_lists(expr);
     // Map every enum variant name to its owning enum — captured before
@@ -8894,8 +8895,14 @@ impl NativeCodeGenerator {
         if let Expr::FieldAccess { target, field, .. } = callee {
             return self.compile_static_method_call(target, field, arguments, span);
         }
-        if let Some(value) = self.compile_static_curried_fold_like_call(callee, arguments, span)? {
-            return Ok(value);
+        if !matches!(callee, Expr::Identifier { .. })
+            && let Some(argument_values) = arguments
+                .iter()
+                .map(|argument| self.static_value_from_pure_expr(argument))
+                .collect::<Option<Vec<_>>>()
+            && let Some(value) = self.static_apply_callable_value(callee, argument_values)
+        {
+            return Ok(self.emit_static_value(&value));
         }
         if let Expr::Call {
             callee: middle_callee,
@@ -8911,10 +8918,11 @@ impl NativeCodeGenerator {
         {
             let callee_value = self.compile_expr(nested_callee)?;
             let NativeValue::BuiltinFunction { label } = callee_value else {
-                return Err(unsupported(
-                    span,
-                    "native curried builtin function value call",
-                ));
+                let mut value = callee_value;
+                for group in [list_arguments, initial_arguments] {
+                    value = self.compile_native_callable_value_call(value, group, span)?;
+                }
+                return self.compile_native_callable_value_call(value, arguments, span);
             };
             let name =
                 self.builtin_aliases.get(label.0).cloned().ok_or_else(|| {
@@ -8942,10 +8950,12 @@ impl NativeCodeGenerator {
         {
             let callee_value = self.compile_expr(nested_callee)?;
             let NativeValue::BuiltinFunction { label } = callee_value else {
-                return Err(unsupported(
+                let value = self.compile_native_callable_value_call(
+                    callee_value,
+                    expected_arguments,
                     span,
-                    "native curried builtin function value call",
-                ));
+                )?;
+                return self.compile_native_callable_value_call(value, arguments, span);
             };
             let name =
                 self.builtin_aliases.get(label.0).cloned().ok_or_else(|| {
@@ -8988,15 +8998,6 @@ impl NativeCodeGenerator {
                     ));
                 }
             }
-        }
-        if !matches!(callee, Expr::Identifier { .. })
-            && let Some(argument_values) = arguments
-                .iter()
-                .map(|argument| self.static_value_from_pure_expr(argument))
-                .collect::<Option<Vec<_>>>()
-            && let Some(value) = self.static_apply_callable_value(callee, argument_values)
-        {
-            return Ok(self.emit_static_value(&value));
         }
         if let Expr::Lambda { params, body, .. } = callee {
             return self.compile_inline_lambda_call(params, body, arguments, span);
@@ -9044,9 +9045,7 @@ impl NativeCodeGenerator {
         if let Some(StaticValue::StaticLambda { label }) = self.lookup_static_value(callee_name) {
             return self.compile_static_lambda_inline_call(label, arguments, span);
         }
-        if self.functions.contains_key(callee_name) {
-            return self.compile_function_call_by_name(callee_name, arguments, span);
-        }
+        // A parameter or local named like a function hides it.
         if let Some(slot) = self.lookup_var(callee_name)
             && matches!(
                 slot.value,
@@ -9056,6 +9055,9 @@ impl NativeCodeGenerator {
             )
         {
             return self.compile_native_callable_value_call(slot.value, arguments, span);
+        }
+        if self.functions.contains_key(callee_name) {
+            return self.compile_function_call_by_name(callee_name, arguments, span);
         }
         // Three map builtins have no free-standing form in the language: the
         // evaluator rejects `get(m, k)` as an undefined variable, and only
@@ -13574,26 +13576,6 @@ impl NativeCodeGenerator {
         }
     }
 
-    fn compile_static_curried_fold_like_call(
-        &mut self,
-        callee: &Expr,
-        arguments: &[Expr],
-        span: Span,
-    ) -> Result<Option<NativeValue>, Diagnostic> {
-        let Some((name, groups)) = flatten_curried_call(callee, arguments) else {
-            return Ok(None);
-        };
-        if !self.functions.contains_key(name)
-            || groups.len() != 3
-            || groups.iter().any(|group| group.len() != 1)
-            || !matches!(groups[2][0], Expr::Lambda { .. })
-        {
-            return Ok(None);
-        }
-        self.compile_static_fold_left(groups[0], groups[1], groups[2], span)
-            .map(Some)
-    }
-
     fn compile_static_string_helper(
         &mut self,
         name: &str,
@@ -17981,7 +17963,10 @@ impl NativeCodeGenerator {
             || self.expr_may_yield_static_string(target);
         let is_list = self.expr_may_yield_static_list_like(target)
             || self.expr_may_yield_runtime_list(target)
-            || self.expr_may_yield_runtime_lines_list(target);
+            || self.expr_may_yield_runtime_lines_list(target)
+            || self
+                .heap_yield(target)
+                .is_some_and(|ty| self.heap_type_is_list(ty));
         match (is_string, is_list) {
             (true, false) if on_string => Some("String"),
             (false, true) if on_list => Some("List"),
@@ -45418,26 +45403,6 @@ fn mkdir_prefixes(path: &str) -> Vec<String> {
         prefixes.push(path.to_string());
     }
     prefixes
-}
-
-fn flatten_curried_call<'a>(
-    callee: &'a Expr,
-    arguments: &'a [Expr],
-) -> Option<(&'a str, Vec<&'a [Expr]>)> {
-    let mut groups = vec![arguments];
-    let mut current = callee;
-    while let Expr::Call {
-        callee, arguments, ..
-    } = current
-    {
-        groups.push(arguments);
-        current = callee;
-    }
-    let Expr::Identifier { name, .. } = current else {
-        return None;
-    };
-    groups.reverse();
-    Some((name.as_str(), groups))
 }
 
 fn native_value_from_annotation(annotation: &TypeAnnotation) -> Option<NativeValue> {
