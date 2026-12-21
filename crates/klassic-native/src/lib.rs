@@ -7980,7 +7980,10 @@ impl NativeCodeGenerator {
         {
             return Ok(self.emit_static_string(value));
         }
+        // `s == null` on a heap string is a pointer test, answered below.
         if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && !matches!(lhs, Expr::Null { .. })
+            && !matches!(rhs, Expr::Null { .. })
             && (self.expr_may_yield_heap_string(lhs) || self.expr_may_yield_heap_string(rhs))
         {
             return self.compile_heap_string_equality(lhs, rhs, op, span);
@@ -14033,6 +14036,7 @@ impl NativeCodeGenerator {
                     // [i64 byte_len][bytes...] — count characters in
                     // place, no fixed-buffer copy and no 64KB cap.
                     NativeValue::HeapString => {
+                        self.emit_heap_string_null_check(span);
                         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
                         self.asm.add_reg_imm32(Reg::Rsi, 8);
                         self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rax, 0);
@@ -33632,9 +33636,15 @@ impl NativeCodeGenerator {
         let branch_heap_string = if let Some(else_branch) = else_branch {
             let then_heap = self.expr_may_yield_heap_string(then_branch);
             let else_heap = self.expr_may_yield_heap_string(else_branch);
+            let then_null = matches!(then_branch, Expr::Null { .. });
+            let else_null = matches!(else_branch, Expr::Null { .. });
             let then_stringy = then_heap || self.expr_may_yield_native_string(then_branch);
             let else_stringy = else_heap || self.expr_may_yield_native_string(else_branch);
-            (then_heap || else_heap) && then_stringy && else_stringy
+            // A string that may be `null` (`if(found) name else null`) is a
+            // heap string, since only a pointer has a null.
+            ((then_heap || else_heap) && then_stringy && else_stringy)
+                || (then_null && else_stringy)
+                || (else_null && then_stringy)
         } else {
             false
         };
@@ -33695,12 +33705,18 @@ impl NativeCodeGenerator {
         // Coerce the then result to a heap string and stash it in the
         // rooted slot before the scope (and rax) can be disturbed.
         if let Some(slot) = heap_string_slot {
-            self.emit_heap_string_concat_fragment(
-                then_value,
-                span,
-                "native if heap-string then branch",
-                false,
-            )?;
+            if then_value == NativeValue::Null {
+                // `null` joins a string as the null heap pointer, which is
+                // what a heap string's `== null` already tests for.
+                self.asm.mov_imm64(Reg::Rax, 0);
+            } else {
+                self.emit_heap_string_concat_fragment(
+                    then_value,
+                    span,
+                    "native if heap-string then branch",
+                    false,
+                )?;
+            }
             self.store_var_slot(slot, Reg::Rax);
         }
         if self.native_value_captures_current_scope(then_value)
@@ -33881,12 +33897,18 @@ impl NativeCodeGenerator {
         let else_enum_shape = self.pending_enum_shape.take();
         let merged_enum_shape = merge_enum_shapes(then_enum_shape, else_enum_shape);
         if let Some(slot) = heap_string_slot {
-            self.emit_heap_string_concat_fragment(
-                else_value,
-                span,
-                "native if heap-string else branch",
-                false,
-            )?;
+            if else_value == NativeValue::Null {
+                // `null` joins a string as the null heap pointer, which is
+                // what a heap string's `== null` already tests for.
+                self.asm.mov_imm64(Reg::Rax, 0);
+            } else {
+                self.emit_heap_string_concat_fragment(
+                    else_value,
+                    span,
+                    "native if heap-string else branch",
+                    false,
+                )?;
+            }
             self.store_var_slot(slot, Reg::Rax);
         }
         if self.native_value_captures_current_scope(else_value)
@@ -35313,6 +35335,19 @@ impl NativeCodeGenerator {
                 self.asm.call_label(write);
             }
             NativeValue::HeapString => {
+                // A null heap string (an `if` that joined `null` with a
+                // string) prints as `null`: point at a static object of the
+                // same `[len][bytes]` layout instead.
+                let non_null = self.asm.create_text_label();
+                self.asm.cmp_reg_imm8(Reg::Rax, 0);
+                self.asm.jcc_label(Condition::NotEqual, non_null);
+                let null_text = self.asm.data_label_with_bytes(&{
+                    let mut bytes = 4i64.to_le_bytes().to_vec();
+                    bytes.extend_from_slice(b"null");
+                    bytes
+                });
+                self.asm.mov_data_addr(Reg::Rax, null_text);
+                self.asm.bind_text_label(non_null);
                 // rax = heap pointer to [len: i64][bytes]. Emit
                 // write(fd, ptr+8, [ptr]).
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
@@ -38612,6 +38647,17 @@ impl NativeCodeGenerator {
         NativeValue::RuntimeString { data, len }
     }
 
+    /// A null heap string (one an `if` joined with `null`) has no bytes to
+    /// read: stop with an error rather than read address zero. Heap string
+    /// pointer in rax, preserved.
+    fn emit_heap_string_null_check(&mut self, span: Span) {
+        let non_null = self.asm.create_text_label();
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::NotEqual, non_null);
+        self.emit_runtime_error(span, "a string operation was given null");
+        self.asm.bind_text_label(non_null);
+    }
+
     fn emit_append_heap_string_to_runtime_buffer_offset_label(
         &mut self,
         output: DataLabel,
@@ -38619,6 +38665,7 @@ impl NativeCodeGenerator {
         span: Span,
         overflow_message: &str,
     ) {
+        self.emit_heap_string_null_check(span);
         self.asm.mov_data_addr(Reg::Rbx, output);
         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rsi, 8);
@@ -42835,6 +42882,18 @@ impl NativeCodeGenerator {
         self.asm.push_reg(Reg::R12);
         self.asm.push_reg(Reg::R13);
         self.asm.mov_reg_reg(Reg::R12, Reg::Rdi);
+        // A null heap string writes `null`, from a static object of the same
+        // `[len][bytes]` layout.
+        let non_null = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, non_null);
+        let null_text = self.asm.data_label_with_bytes(&{
+            let mut bytes = 4i64.to_le_bytes().to_vec();
+            bytes.extend_from_slice(b"null");
+            bytes
+        });
+        self.asm.mov_data_addr(Reg::Rax, null_text);
+        self.asm.bind_text_label(non_null);
         self.asm.load_ptr_disp32(Reg::R13, Reg::Rax, 0);
         self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rbx, 8);
