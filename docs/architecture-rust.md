@@ -3402,4 +3402,6 @@ On AArch64 a top-level def passed by name to a def that is compiled per call sit
 
 The AArch64 backend's argument-only typing (`static_type_of`) now knows a record field's declared type, so an overloaded typeclass method called on `p.x` inside an instance (`show(p.x)` in `instance Show<Point>`) picks the instance for the field's type instead of the innermost one.
 
+A shaped generic-enum `match` now drops every arm whose variant has an unresolved payload, not only arms with nested patterns: `unwrapOr(err("boom"), "fallback")` no longer joins the dead `Ok(v) => v` arm's unknown payload with the fallback string. A curried `foldLeft` whose initial value is a run-time string counts as yielding one (so `std.string`'s `unlines` joins with a literal `""` branch), and a fold over run-time lines accepts a heap-string accumulator and reducer result by copying it into the accumulator buffer (`indent`).
+
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.

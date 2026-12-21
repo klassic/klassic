@@ -5858,20 +5858,17 @@ impl NativeCodeGenerator {
         // arm this lowering cannot handle for any *other* reason is still an
         // error, since dropping that one would change what the program does.
         //
-        // The same holds for an arm that needs the shape of a payload the
-        // value never received: a field left unresolved means no path built
-        // this variant with that payload (building `None` leaves `Some`'s
-        // payload unresolved), so `case Some(Some(v))` on such a value is dead
-        // too, and its nested pattern has nothing to descend into.
+        // The same holds for an arm whose variant has a payload the value
+        // never received: a field left unresolved means no path built this
+        // variant (building `err("boom")` leaves `Ok`'s payload unresolved),
+        // so `case Ok(v) => v` on such a value is dead too. Dropping it also
+        // keeps its unknown payload type out of the match's result type.
         let live: Vec<MatchArm> = arms
             .iter()
             .filter(|arm| match &arm.pattern {
                 Pattern::Constructor { name, .. } => match shape.variants.get(name) {
                     None => false,
-                    Some(variant) => {
-                        variant.fields.iter().all(|field| field.resolved)
-                            || en_pattern_supported_shaped(shape, &arm.pattern)
-                    }
+                    Some(variant) => variant.fields.iter().all(|field| field.resolved),
                 },
                 _ => true,
             })
@@ -12753,6 +12750,16 @@ impl NativeCodeGenerator {
             );
             RuntimeLineFoldAccumulator::Lines { data, len }
         } else {
+            // A heap-string accumulator (`prefix + toString(head(ls))`) is
+            // copied into a run-time string buffer first, like the others.
+            let initial = if initial == NativeValue::HeapString {
+                self.emit_heap_string_to_runtime_string_value(
+                    span,
+                    "foldLeft accumulator exceeds 65536 bytes",
+                )
+            } else {
+                initial
+            };
             let Some(initial) = self.native_string_ref(initial) else {
                 return Err(unsupported(
                     span,
@@ -12925,6 +12932,14 @@ impl NativeCodeGenerator {
                     );
                 }
                 RuntimeLineFoldAccumulator::String { data, len } => {
+                    let next_acc = if next_acc == NativeValue::HeapString {
+                        self.emit_heap_string_to_runtime_string_value(
+                            span,
+                            "foldLeft accumulator exceeds 65536 bytes",
+                        )
+                    } else {
+                        next_acc
+                    };
                     let Some(next_acc) = self.native_string_ref(next_acc) else {
                         return Err(unsupported(
                             span,
@@ -33000,6 +33015,29 @@ impl NativeCodeGenerator {
                     if runtime_string_returning_helper(field) =>
                 {
                     self.expr_may_yield_runtime_string(target)
+                }
+                // `foldLeft(xs)(init)(f)` with a string accumulator built at
+                // run time (`std.string`'s `unlines`): the fold yields a
+                // run-time string, so an `if` with a literal in the other
+                // branch knows to join both into a string buffer.
+                Expr::Call {
+                    callee: fold_callee,
+                    arguments: init_arguments,
+                    ..
+                } if init_arguments.len() == 1
+                    && arguments.len() == 1
+                    && matches!(
+                        fold_callee.as_ref(),
+                        Expr::Call { callee, arguments, .. }
+                            if arguments.len() == 1
+                                && matches!(
+                                    callee.as_ref(),
+                                    Expr::Identifier { name, .. }
+                                        if self.builtin_name_for_identifier(name) == "foldLeft"
+                                )
+                    ) =>
+                {
+                    self.expr_may_yield_runtime_string(&init_arguments[0])
                 }
                 _ => false,
             },
