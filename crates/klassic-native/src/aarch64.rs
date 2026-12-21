@@ -4467,6 +4467,17 @@ impl Emitter {
                     let mut all = Vec::with_capacity(arguments.len() + 1);
                     all.push((**target).clone());
                     all.extend(arguments.iter().cloned());
+                    // An extension on the receiver's own type wins over a
+                    // builtin of the same name: `std.list`'s `.reverse()`
+                    // on a list, while a string keeps the builtin.
+                    if let Some(key) = self.extension_type_key_of(target)
+                        && key == "List"
+                    {
+                        let mangled = format!("__ext_{key}_{field}");
+                        if self.function_exists(&mangled, all.len()) {
+                            return self.function_call(&mangled, &all, *span);
+                        }
+                    }
                     if let Some(ty) = self.builtin_call(field, &all, *span)? {
                         return Ok(ty);
                     }

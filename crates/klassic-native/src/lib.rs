@@ -16737,6 +16737,26 @@ impl NativeCodeGenerator {
         {
             return Ok(value);
         }
+        // The same name declared on both `String` and `List` (e.g. `count`):
+        // pick the extension by what the receiver compiles to.
+        if let Some(type_key) = self.ambiguous_extension_receiver_type(
+            target,
+            field,
+            matches!(target_static, Some(StaticValue::StaticString { .. })),
+        ) {
+            let mut lowered = Vec::with_capacity(arguments.len() + 1);
+            lowered.push(target.clone());
+            lowered.extend(arguments.iter().cloned());
+            let call = Expr::Call {
+                callee: Box::new(Expr::Identifier {
+                    name: format!("__ext_{type_key}_{field}"),
+                    span,
+                }),
+                arguments: lowered,
+                span,
+            };
+            return self.compile_expr(&call);
+        }
         let helper_name = match field {
             "map" => return self.compile_static_map(std::slice::from_ref(target), arguments, span),
             "foldLeft" => {
@@ -17390,6 +17410,42 @@ impl NativeCodeGenerator {
     /// the call is routed to that enum's mangled extension function exactly
     /// as the single-type desugar would have. Returns `Ok(None)` when this
     /// path does not apply, leaving the caller's existing handling intact.
+    /// For an extension method declared on more than one type, or sharing
+    /// its name with a builtin value method, the declaring type that
+    /// matches the receiver: `String` when it yields a
+    /// string, `List` when it yields a list. `None` when the receiver's
+    /// kind is unclear or its type does not declare the method.
+    fn ambiguous_extension_receiver_type(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        static_string: bool,
+    ) -> Option<&'static str> {
+        let declared_on = self.ext_method_enum_types.get(field)?;
+        // A name declared once was already rewritten by the desugar, unless
+        // it is also a builtin value method (`reverse`, `at`, ...), which the
+        // desugar leaves alone because the receiver may need the builtin.
+        if declared_on.len() < 2 && !is_native_builtin_method_name(field) {
+            return None;
+        }
+        let on_string = declared_on.iter().any(|ty| ty == "String");
+        let on_list = declared_on.iter().any(|ty| ty == "List");
+        if !on_string && !on_list {
+            return None;
+        }
+        let is_string = static_string
+            || self.expr_may_yield_runtime_string(target)
+            || self.expr_may_yield_static_string(target);
+        let is_list = self.expr_may_yield_static_list_like(target)
+            || self.expr_may_yield_runtime_list(target)
+            || self.expr_may_yield_runtime_lines_list(target);
+        match (is_string, is_list) {
+            (true, false) if on_string => Some("String"),
+            (false, true) if on_list => Some("List"),
+            _ => None,
+        }
+    }
+
     fn try_compile_enum_extension_method(
         &mut self,
         target: &Expr,

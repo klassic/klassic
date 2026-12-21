@@ -41,14 +41,14 @@ The module also installs extension methods on `List<a>` and
 `List<Int>` so the same operations are reachable via dot syntax:
 
 ```klassic
-println([1, 2, 3].lengthOf())          // 3
-println([1, 2, 3].isEmptyList())       // false
+println([1, 2, 3].size())          // 3
+println([1, 2, 3].isEmpty())       // false
 println([1, 2, 3].headOr(0))           // 1
-println([1, 2, 3].filterBy((x) => x > 1))
-println([1, 2, 3, 4].total())          // 10  (List<Int>)
-println([1, 2, 3, 4].productOf())      // 24  (List<Int>)
-println([3, 1, 4, 1, 5, 9].minimum())  // 1   (List<Int>)
-println([3, 1, 4, 1, 5, 9].maximum())  // 9   (List<Int>)
+println([1, 2, 3].filter((x) => x > 1))
+println([1, 2, 3, 4].sum())          // 10  (List<Int>)
+println([1, 2, 3, 4].product())      // 24  (List<Int>)
+println([3, 1, 4, 1, 5, 9].min())  // 1   (List<Int>)
+println([3, 1, 4, 1, 5, 9].max())  // 9   (List<Int>)
 println([1.5, 2.5, 3.5].totalDouble()) // 7.5 (List<Double>)
 ```
 
@@ -56,19 +56,38 @@ The higher-order helpers have matching method twins:
 
 ```klassic
 println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
-println([1, 2, 3].zipWith([10, 20, 30]))  // [[1, 10], [2, 20], [3, 30]]
-println([1, 2, 3].mkStringWith(" - "))    // 1 - 2 - 3
+println([1, 2, 3].zip([10, 20, 30]))  // [[1, 10], [2, 20], [3, 30]]
+println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```
 
-`.sortedBy(key)`, `.partitionBy(p)`, and `.groupedBy(key)` round out
-the dot-callable set. The newer helpers add `.atIndex(i)`, `.sumBy(f)`,
+`.sortBy(key)`, `.partition(p)`, and `.groupBy(key)` round out
+the dot-callable set. The newer helpers add `.at(i)`, `.sumBy(f)`,
 and the curried `.foldRight(init)(f)`:
 
 ```klassic
-println([10, 20, 30].atIndex(1))                 // 20
+println([10, 20, 30].at(1))                 // 20
 println([1, 2, 3, 4].sumBy((x) => x * x))        // 30
 println([1, 2, 3].foldRight(0)((x, acc) => x + acc)) // 6
 ```
+
+Every method has the same name as the free function it calls
+(`xs.take(2)` is `take(xs, 2)`). Earlier versions used other names for
+some of them; those still work but are deprecated, so a build that
+uses one prints a warning naming the replacement:
+
+| Deprecated | Use |
+| --- | --- |
+| `.takeN(n)` / `.dropN(n)` | `.take(n)` / `.drop(n)` |
+| `.filterBy(p)` / `.findBy(p)` | `.filter(p)` / `.find(p)` |
+| `.anyMatch(p)` / `.allMatch(p)` / `.countBy(p)` | `.any(p)` / `.all(p)` / `.count(p)` |
+| `.lastItem()` / `.reversed()` / `.distinctItems()` | `.last()` / `.reverse()` / `.distinct()` |
+| `.flatMapBy(f)` / `.indexOfItem(x)` / `.atIndex(i)` | `.flatMap(f)` / `.indexOf(x)` / `.at(i)` |
+| `.sortedBy(k)` / `.zipWith(ys)` / `.partitionBy(p)` / `.groupedBy(k)` | `.sortBy(k)` / `.zip(ys)` / `.partition(p)` / `.groupBy(k)` |
+| `.mkStringWith(sep)` / `.takeWhileBy(p)` / `.dropWhileBy(p)` | `.mkString(sep)` / `.takeWhile(p)` / `.dropWhile(p)` |
+| `.withIndex()` / `.maxByKey(k)` / `.minByKey(k)` | `.zipWithIndex()` / `.maxBy(k)` / `.minBy(k)` |
+| `.chunked(n)` / `.sliced(a, b)` / `.scanned(init)` | `.chunk(n)` / `.slice(a, b)` / `.scanLeft(init)` |
+| `.isEmptyList()` / `.lengthOf()` | `.isEmpty()` / `.size()` |
+| `.total()` / `.productOf()` / `.minimum()` / `.maximum()` | `.sum()` / `.product()` / `.min()` / `.max()` |
 
 ## std.string
 

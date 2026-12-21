@@ -18,8 +18,8 @@ import std.option.{some, none, getOrElse}
 val numbers = range(1, 11)
 
 // dot-form extension methods on List<Int>
-println(numbers.total())
-println(numbers.productOf())
+println(numbers.sum())
+println(numbers.product())
 
 // extension methods on String
 println("Hello, Klassic!".upper())
