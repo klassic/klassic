@@ -26368,10 +26368,6 @@ fn std_list_sort_zip_partition_group_mkstring() {
 /// `filterValues` / `merge` on top. Exercise all of them through the
 /// evaluator, asserting the original map is never mutated.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Map#remove and Map#fromPairs"
-)]
 fn map_put_remove_from_pairs_empty_and_std_map_transforms() {
     let snippet = concat!(
         "import std.map\n",
@@ -26432,10 +26428,6 @@ fn map_put_remove_from_pairs_empty_and_std_map_transforms() {
 /// free-function and value-method forms, asserting the original set is never
 /// mutated.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Set#remove, union, intersect and subtract"
-)]
 fn set_add_remove_from_list_to_list_empty_union_intersect_subtract() {
     let snippet = concat!(
         "val s = %(1, 2, 3)\n",
