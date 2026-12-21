@@ -30258,3 +30258,43 @@ fn to_int_or_extension_method_works_natively() {
         ".toIntOr() output"
     );
 }
+
+/// `std.random` is a deterministic Park-Miller generator over Int, so a
+/// fixed seed gives a fixed sequence on every backend. Expected values
+/// were cross-checked against a Python model of the same recurrence.
+#[test]
+fn std_random_is_deterministic_for_a_seed() {
+    let source = "import std.random\n\
+        mutable r = seed(42)\n\
+        mutable i = 0\n\
+        mutable out = \"\"\n\
+        while (i < 5) {\n\
+          r = next(r)\n\
+          out = out + toString(below(r, 6) + 1) + \" \"\n\
+          i = i + 1\n\
+        }\n\
+        println(out)\n\
+        println(seed(42))\n\
+        println(seed(-5))\n\
+        println(seed(0))\n\
+        println(next(1))\n\
+        println(skip(1, 3))\n\
+        println(between(next(seed(7)), 10, 20))\n\
+        println(chance(next(seed(7)), 100))\n\
+        println(chance(next(seed(7)), 0))\n\
+        val t = seedFromTime()\n\
+        println((t >= 1) && (t <= 2147483646))";
+    let output = Command::new(klassic_bin())
+        .args(["-e", source])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "std.random should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1 3 5 5 2 \n43\n2147483642\n1\n48271\n1291394886\n11\ntrue\nfalse\ntrue\n()\n"
+    );
+}
