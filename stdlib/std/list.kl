@@ -221,69 +221,127 @@ def mkString(xs, sep) =
 // to the equivalent module-level def above; users can pick whichever
 // reads better at the call site.
 extension <a>(this: List<a>) {
-  def isEmptyList() = isEmpty(this)
-  def lengthOf() = size(this)
-  def takeN(n) = take(this, n)
-  def dropN(n) = drop(this, n)
-  def filterBy(p) = filter(this, p)
-  def filter(p) = this.filterBy(p)
-  def findBy(p) = find(this, p)
-  def anyMatch(p) = any(this, p)
-  def allMatch(p) = all(this, p)
-  def countBy(p) = count(this, p)
+  // Methods are named after the free functions they call: `xs.take(2)` is
+  // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
+  // builtin value methods already, and `.foldLeft(init, f)` takes both
+  // args at once.
+  def take(n) = take(this, n)
+  def drop(n) = drop(this, n)
+  def filter(p) = filter(this, p)
+  def find(p) = find(this, p)
+  def any(p) = any(this, p)
+  def all(p) = all(this, p)
+  def count(p) = count(this, p)
   def headOr(d) = if(isEmpty(this)) d else head(this)
-  def lastItem() = last(this)
-  // `.map`, `.contains`, `.join` are builtin value methods already,
-  // and `.foldLeft(init, f)` takes both args at once; these fill the
-  // remaining gaps.
-  def reversed() = reverse(this)
-  def flatMapBy(f) = flatMap(this, f)
-  def indexOfItem(x) = indexOf(this, x)
-  def distinctItems() = distinct(this)
+  def reverse() = reverse(this)
+  def at(i) = at(this, i)
+  def indexOf(x) = indexOf(this, x)
+  def last() = last(this)
+  def flatMap(f) = flatMap(this, f)
+  def distinct() = distinct(this)
   // The Scala-style curried fold: `xs.fold(init)(f)`.
   def fold(init) = (f) => foldLeft(this)(init)(f)
   // `reduce` over a non-empty list: fold from the head with no seed.
   def reduce(f) = foldLeft(tail(this))(head(this))(f)
-  // Sort by a numeric key function: `xs.sortedBy((x) => x.field)`.
-  def sortedBy(key) = sortBy(this, key)
-  // Zip with another list: `xs.zipWith(ys)`.
-  def zipWith(ys) = zip(this, ys)
-  // Split into [trueList, falseList]: `xs.partitionBy(p)`.
-  def partitionBy(p) = partition(this, p)
+  // Sort by a numeric key function: `xs.sortBy((x) => x.field)`.
+  def sortBy(key) = sortBy(this, key)
+  def zip(ys) = zip(this, ys)
+  // Split into [trueList, falseList].
+  def partition(p) = partition(this, p)
   // Group by a key function, returning records {key, items}.
-  def groupedBy(key) = groupBy(this, key)
-  // Join with toString and separator: `xs.mkStringWith("-")`.
-  def mkStringWith(sep) = mkString(this, sep)
-  // Take elements while predicate holds: `xs.takeWhileBy(p)`.
-  def takeWhileBy(p) = takeWhile(this, p)
-  // Drop elements while predicate holds: `xs.dropWhileBy(p)`.
-  def dropWhileBy(p) = dropWhile(this, p)
-  // Pair each element with its zero-based index: `xs.withIndex()`.
-  def withIndex() = zipWithIndex(this)
-  // Return the element with the greatest key: `xs.maxByKey(f)`.
-  def maxByKey(key) = maxBy(this, key)
-  // Return the element with the smallest key: `xs.minByKey(f)`.
-  def minByKey(key) = minBy(this, key)
-  // Split into sublists of at most `n` elements: `xs.chunked(n)`.
-  def chunked(n) = chunk(this, n)
-  // Sublist [from, to): `xs.sliced(from, to)`.
-  def sliced(from, to) = slice(this, from, to)
-  // Collect intermediate fold results: `xs.scanned(init, f)`.
-  def scanned(init) = (f) => scanLeft(this, init, f)
-  // Indexed access (zero-based): `xs.atIndex(i)`.
-  def atIndex(i) = at(this, i)
+  def groupBy(key) = groupBy(this, key)
+  // Join with toString and separator: `xs.mkString("-")`.
+  def mkString(sep) = mkString(this, sep)
+  def takeWhile(p) = takeWhile(this, p)
+  def dropWhile(p) = dropWhile(this, p)
+  // Pair each element with its zero-based index.
+  def zipWithIndex() = zipWithIndex(this)
+  // The element with the greatest / smallest key.
+  def maxBy(key) = maxBy(this, key)
+  def minBy(key) = minBy(this, key)
+  // Sublists of at most `n` elements.
+  def chunk(n) = chunk(this, n)
+  // Sublist [from, to).
+  def slice(from, to) = slice(this, from, to)
+  // Intermediate fold results: `xs.scanLeft(init)(f)`.
+  def scanLeft(init) = (f) => scanLeft(this, init, f)
   // Sum f(x) over the list: `xs.sumBy(f)`.
   def sumBy(f) = sumBy(this, f)
   // Curried right fold: `xs.foldRight(init)(f)`. Inlines the
   // reverse-then-foldLeft definition rather than calling the free
   // `foldRight`, since the same-named extension method would shadow it.
   def foldRight(init) = (f) => foldLeft(reverse(this))(init)((acc, x) => f(x, acc))
-}
 
+  // Older names, kept so existing programs still build.
+  @deprecated("use .isEmpty()")
+  def isEmptyList() = isEmpty(this)
+  @deprecated("use .size()")
+  def lengthOf() = size(this)
+  @deprecated("use .take(n)")
+  def takeN(n) = take(this, n)
+  @deprecated("use .drop(n)")
+  def dropN(n) = drop(this, n)
+  @deprecated("use .filter(p)")
+  def filterBy(p) = filter(this, p)
+  @deprecated("use .find(p)")
+  def findBy(p) = find(this, p)
+  @deprecated("use .any(p)")
+  def anyMatch(p) = any(this, p)
+  @deprecated("use .all(p)")
+  def allMatch(p) = all(this, p)
+  @deprecated("use .count(p)")
+  def countBy(p) = count(this, p)
+  @deprecated("use .last()")
+  def lastItem() = last(this)
+  @deprecated("use .reverse()")
+  def reversed() = reverse(this)
+  @deprecated("use .flatMap(f)")
+  def flatMapBy(f) = flatMap(this, f)
+  @deprecated("use .indexOf(x)")
+  def indexOfItem(x) = indexOf(this, x)
+  @deprecated("use .distinct()")
+  def distinctItems() = distinct(this)
+  @deprecated("use .sortBy(key)")
+  def sortedBy(key) = sortBy(this, key)
+  @deprecated("use .zip(ys)")
+  def zipWith(ys) = zip(this, ys)
+  @deprecated("use .partition(p)")
+  def partitionBy(p) = partition(this, p)
+  @deprecated("use .groupBy(key)")
+  def groupedBy(key) = groupBy(this, key)
+  @deprecated("use .mkString(sep)")
+  def mkStringWith(sep) = mkString(this, sep)
+  @deprecated("use .takeWhile(p)")
+  def takeWhileBy(p) = takeWhile(this, p)
+  @deprecated("use .dropWhile(p)")
+  def dropWhileBy(p) = dropWhile(this, p)
+  @deprecated("use .zipWithIndex()")
+  def withIndex() = zipWithIndex(this)
+  @deprecated("use .maxBy(key)")
+  def maxByKey(key) = maxBy(this, key)
+  @deprecated("use .minBy(key)")
+  def minByKey(key) = minBy(this, key)
+  @deprecated("use .chunk(n)")
+  def chunked(n) = chunk(this, n)
+  @deprecated("use .slice(from, to)")
+  def sliced(from, to) = slice(this, from, to)
+  @deprecated("use .scanLeft(init)(f)")
+  def scanned(init) = (f) => scanLeft(this, init, f)
+  @deprecated("use .at(i)")
+  def atIndex(i) = at(this, i)
+}
 extension (this: List<Int>) {
+  def sum() = sum(this)
+  def product() = product(this)
+  def min() = foldLeft(tail(this))(head(this))((a, b) => if((a <= b)) a else b)
+  def max() = foldLeft(tail(this))(head(this))((a, b) => if((a >= b)) a else b)
+  @deprecated("use .sum()")
   def total() = sum(this)
+  @deprecated("use .product()")
   def productOf() = product(this)
+  @deprecated("use .min()")
   def minimum() = foldLeft(tail(this))(head(this))((a, b) => if((a <= b)) a else b)
+  @deprecated("use .max()")
   def maximum() = foldLeft(tail(this))(head(this))((a, b) => if((a >= b)) a else b)
   // Sort in ascending order: `xs.sorted()`.
   def sorted() = sort(this)

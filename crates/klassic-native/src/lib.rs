@@ -16744,6 +16744,26 @@ impl NativeCodeGenerator {
         {
             return Ok(value);
         }
+        // The same name declared on both `String` and `List` (e.g. `count`):
+        // pick the extension by what the receiver compiles to.
+        if let Some(type_key) = self.ambiguous_extension_receiver_type(
+            target,
+            field,
+            matches!(target_static, Some(StaticValue::StaticString { .. })),
+        ) {
+            let mut lowered = Vec::with_capacity(arguments.len() + 1);
+            lowered.push(target.clone());
+            lowered.extend(arguments.iter().cloned());
+            let call = Expr::Call {
+                callee: Box::new(Expr::Identifier {
+                    name: format!("__ext_{type_key}_{field}"),
+                    span,
+                }),
+                arguments: lowered,
+                span,
+            };
+            return self.compile_expr(&call);
+        }
         let helper_name = match field {
             "map" => return self.compile_static_map(std::slice::from_ref(target), arguments, span),
             "foldLeft" => {
@@ -17397,6 +17417,42 @@ impl NativeCodeGenerator {
     /// the call is routed to that enum's mangled extension function exactly
     /// as the single-type desugar would have. Returns `Ok(None)` when this
     /// path does not apply, leaving the caller's existing handling intact.
+    /// For an extension method declared on more than one type, or sharing
+    /// its name with a builtin value method, the declaring type that
+    /// matches the receiver: `String` when it yields a
+    /// string, `List` when it yields a list. `None` when the receiver's
+    /// kind is unclear or its type does not declare the method.
+    fn ambiguous_extension_receiver_type(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        static_string: bool,
+    ) -> Option<&'static str> {
+        let declared_on = self.ext_method_enum_types.get(field)?;
+        // A name declared once was already rewritten by the desugar, unless
+        // it is also a builtin value method (`reverse`, `at`, ...), which the
+        // desugar leaves alone because the receiver may need the builtin.
+        if declared_on.len() < 2 && !is_native_builtin_method_name(field) {
+            return None;
+        }
+        let on_string = declared_on.iter().any(|ty| ty == "String");
+        let on_list = declared_on.iter().any(|ty| ty == "List");
+        if !on_string && !on_list {
+            return None;
+        }
+        let is_string = static_string
+            || self.expr_may_yield_runtime_string(target)
+            || self.expr_may_yield_static_string(target);
+        let is_list = self.expr_may_yield_static_list_like(target)
+            || self.expr_may_yield_runtime_list(target)
+            || self.expr_may_yield_runtime_lines_list(target);
+        match (is_string, is_list) {
+            (true, false) if on_string => Some("String"),
+            (false, true) if on_list => Some("List"),
+            _ => None,
+        }
+    }
+
     fn try_compile_enum_extension_method(
         &mut self,
         target: &Expr,
@@ -22539,6 +22595,10 @@ impl NativeCodeGenerator {
             }
             NativeValue::Bool => self
                 .emit_bool_rax_to_runtime_string_ref(span, "toString result exceeds 65536 bytes"),
+            NativeValue::RuntimeDouble => self.emit_runtime_double_rax_to_runtime_string_ref(
+                span,
+                "toString result exceeds 65536 bytes",
+            ),
             NativeValue::RuntimeMapCallableDispatch(label) => {
                 return Ok(
                     self.emit_runtime_map_callable_dispatch_display_runtime_string(
@@ -37647,6 +37707,32 @@ impl NativeCodeGenerator {
         let offset = self.asm.data_label_with_i64s(&[0]);
         self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_append_i64_rax_to_runtime_buffer_offset_label(
+            data,
+            offset,
+            span,
+            overflow_message,
+        );
+        self.emit_store_runtime_string_len_from_offset(len, offset);
+        NativeStringRef {
+            data,
+            len: NativeStringLen::Runtime(len),
+        }
+    }
+
+    /// The `RuntimeDouble` sibling of `emit_i64_rax_to_runtime_string_ref`:
+    /// raw bits in Rax in, a runtime string holding the shared formatter's
+    /// text out.
+    fn emit_runtime_double_rax_to_runtime_string_ref(
+        &mut self,
+        span: Span,
+        overflow_message: &str,
+    ) -> NativeStringRef {
+        const RUNTIME_STRING_CAP: usize = 65_536;
+        let data = self.asm.data_label_with_bytes(&vec![0; RUNTIME_STRING_CAP]);
+        let len = self.asm.data_label_with_i64s(&[0]);
+        let offset = self.asm.data_label_with_i64s(&[0]);
+        self.emit_reset_runtime_buffer_offset_label(offset);
+        self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
             data,
             offset,
             span,

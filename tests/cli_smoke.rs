@@ -402,7 +402,7 @@ fn stdlib_option_result_richer_api() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option\nimport std.result\nimport std.list\nprintln(some(5).filter((x) => x > 3))\nprintln(some(2).fold(0, (x) => x * 10))\nprintln(some(3).flatMap((x) => some(x + 1)))\nprintln(ok(3).andThen((x) => ok(x + 1)))\nprintln(err(\"boom\").mapErr((e) => e + \"!\"))\nprintln(err(\"x\").orElse((e) => ok(0)))\nprintln(ok(7).toOption())\nprintln([1, 2, 3, 4].filterBy((x) => x > 2))",
+            "import std.option\nimport std.result\nimport std.list\nprintln(some(5).filter((x) => x > 3))\nprintln(some(2).fold(0, (x) => x * 10))\nprintln(some(3).flatMap((x) => some(x + 1)))\nprintln(ok(3).andThen((x) => ok(x + 1)))\nprintln(err(\"boom\").mapErr((e) => e + \"!\"))\nprintln(err(\"x\").orElse((e) => ok(0)))\nprintln(ok(7).toOption())\nprintln([1, 2, 3, 4].filter((x) => x > 2))",
         ])
         .output()
         .expect("binary should run");
@@ -648,7 +648,7 @@ fn stdlib_consistency_helpers() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option\nimport std.result\nimport std.list\nprintln(ok(5).getOrElse(0))\nprintln(err(\"e\").getOrElse(-1))\nprintln(ok(5).exists((x) => x > 3))\nprintln(err(\"e\").contains(9))\nprintln(some(5).contains(5))\nprintln(some(5).exists((x) => x > 3))\nprintln([10, 20, 30].atIndex(1))\nprintln([1, 2, 3, 4].sumBy((x) => x * x))\nprintln([1, 2, 3].foldRight(0)((x, acc) => x + acc))",
+            "import std.option\nimport std.result\nimport std.list\nprintln(ok(5).getOrElse(0))\nprintln(err(\"e\").getOrElse(-1))\nprintln(ok(5).exists((x) => x > 3))\nprintln(err(\"e\").contains(9))\nprintln(some(5).contains(5))\nprintln(some(5).exists((x) => x > 3))\nprintln([10, 20, 30].at(1))\nprintln([1, 2, 3, 4].sumBy((x) => x * x))\nprintln([1, 2, 3].foldRight(0)((x, acc) => x + acc))",
         ])
         .output()
         .expect("binary should run");
@@ -2488,7 +2488,7 @@ fn floating_point_math_builtins() {
 
 /// std.list grew the fundamental higher-order operations it lacked —
 /// reverse, flatMap, distinct, indexOf, contains — plus method forms
-/// (`.reversed()`, `.fold(init)(f)`, `.reduce(f)`, ...). The curried
+/// (`.reverse()`, `.fold(init)(f)`, `.reduce(f)`, ...). The curried
 /// `xs.fold(init)(f)` reads Scala-style; the builtin
 /// `xs.foldLeft(init, f)` still takes both args at once.
 #[test]
@@ -2497,7 +2497,7 @@ fn std_list_higher_order_helpers() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.list\nprintln(reverse([1, 2, 3]))\nprintln(flatMap([1, 2], (x) => [x, x]))\nprintln(distinct([1, 2, 2, 3, 1]))\nprintln(indexOf([\"a\", \"b\", \"c\"], \"c\"))\nprintln([1, 2, 3, 4].fold(0)((a, b) => a + b))\nprintln([5, 3, 8].reduce((a, b) => if (a < b) a else b))\nprintln([1, 2, 3].reversed())\nprintln([1, 2, 3, 4].foldLeft(0, (a, b) => a + b))",
+            "import std.list\nprintln(reverse([1, 2, 3]))\nprintln(flatMap([1, 2], (x) => [x, x]))\nprintln(distinct([1, 2, 2, 3, 1]))\nprintln(indexOf([\"a\", \"b\", \"c\"], \"c\"))\nprintln([1, 2, 3, 4].fold(0)((a, b) => a + b))\nprintln([5, 3, 8].reduce((a, b) => if (a < b) a else b))\nprintln([1, 2, 3].reverse())\nprintln([1, 2, 3, 4].foldLeft(0, (a, b) => a + b))",
         ])
         .output()
         .expect("binary should run");
@@ -26356,10 +26356,10 @@ fn std_list_sort_zip_partition_group_mkstring() {
         // method aliases
         "println([3, 1, 2].sorted())\n",
         "println([3.5, 1.2, 2.7].sorted())\n",
-        "println([3, 1, 2].sortedBy((x) => x))\n",
-        "println([1, 2].zipWith([10, 20]))\n",
-        "println([1, 2, 3, 4].partitionBy((x) => x > 2))\n",
-        "println([1, 2, 3].mkStringWith(\"-\"))\n",
+        "println([3, 1, 2].sortBy((x) => x))\n",
+        "println([1, 2].zip([10, 20]))\n",
+        "println([1, 2, 3, 4].partition((x) => x > 2))\n",
+        "println([1, 2, 3].mkString(\"-\"))\n",
     );
     let output = Command::new(klassic_bin())
         .args(["-e", snippet])
@@ -28289,6 +28289,45 @@ fn native_double_enum_field_two_fields_do_not_alias() {
         String::from_utf8_lossy(&run_output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "4.0 5.0\n");
+}
+
+/// `toString` of a Double read from an enum payload (a run-time value)
+/// produces the shared formatter's text instead of failing the build.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_to_string_of_runtime_double() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_native_tostring_double_{stamp}.kl"));
+    let output_path = dir.join(format!("klassic_native_tostring_double_{stamp}.bin"));
+    let source = "enum Shape { case Rect(w: Double, h: Double) }\n\
+                  def d(s: Shape): String = s match { case Rect(w, h) => toString(w) + \"x\" + toString(h * 0.1) }\n\
+                  println(d(Rect(3.0, 4.0)))\n";
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build_output = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            output_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        build_output.status.success(),
+        "native build should succeed\nstderr:\n{}",
+        String::from_utf8_lossy(&build_output.stderr)
+    );
+    let run_output = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    assert!(run_output.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_output.stdout), "3.0x0.4\n");
+    let _ = fs::remove_file(source_path);
+    let _ = fs::remove_file(output_path);
 }
 
 /// Direct `println` of a Double extracted from a `match` (the
@@ -30887,4 +30926,35 @@ fn native_build_reads_constant_paths_at_run_time() {
     fs::remove_file(&data_path).expect("data file should delete");
     assert_eq!(run(&bin_path), "false\nfalse\n2\n");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `std.list`'s methods use the free functions' names, and the older
+/// suffixed names still work with a deprecation warning. `count` is
+/// declared on both `String` and `List`, so the receiver picks the method.
+#[test]
+fn std_list_methods_use_free_function_names() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.list\nimport std.string\n\
+             val xs = [3, 1, 4, 1, 5]\n\
+             println(xs.take(2))\n\
+             println(xs.count((x) => x == 1))\n\
+             println(\"a,b,c\".count(\",\"))\n\
+             println(xs.reverse())\n\
+             println(xs.sum() + xs.max())\n\
+             println(xs.takeN(1))",
+        ])
+        .output()
+        .expect("binary should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[3, 1]\n2\n2\n[5, 1, 4, 1, 3]\n19\n[3]\n()\n"
+    );
+    assert!(
+        stderr.contains(":9:9: warning: `takeN` is deprecated: use .take(n)"),
+        "stderr:\n{stderr}"
+    );
 }

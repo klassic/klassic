@@ -3322,6 +3322,8 @@ New `std.random` module: a Park-Miller generator (`state * 48271 mod 2^31 - 1`) 
 
 A `List<String>` that reaches a real function as a `RuntimeLinesList` is newline-separated text whose final newline only terminates the last element, so the producers now encode a trailing empty element with one extra newline (`["a", ""]` is `"a\n\n"`, `[""]` is `"\n"`): the static encoder `lines_list_content`, the run-time list join used for line-list arguments, and `cons` of an empty head onto an empty tail. A static element that itself contains a newline has no encoding in this layout and is refused at build time instead of being split; `FileOutput#writeLines` keeps its plain `\n` join.
 
+An extension method declared on more than one type (for example `count` on both `String` and `List`) is no longer rejected by the x86_64 backend when the receiver is not an enum: `ambiguous_extension_receiver_type` picks `__ext_String_<m>` or `__ext_List_<m>` from whether the receiver yields a string or a list. With that, `std.list`'s methods take the names of the free functions they call (`.take`, `.count`, `.sum`, ...), and the older suffixed names are kept as `@deprecated` aliases.
+
 The `--gc-log` exit report reads the delayed-uncommit counters one field at a time, with a `write` between fields, while the reclamation worker may still be releasing an idle region. A late collection could therefore print `committed_bytes` for a fully committed heap and then an `uncommitted_pages` that already counted the next release. `summarize_old_mark` now freezes uncommit under the collector lock (`uncommit::freeze`): it sets `frozen` and clears `due`, and `uncommit_step` releases nothing once `frozen` is set, so the printed counters agree with each other.
 
 On AArch64 a lambda has no run-time representation: a lambda argument of a specialised function is compiled inside the callee. Its captured values were frame-slot offsets of the frame it was written in, so inside the callee they read the callee's own frame at the same offset. That was stale data from an earlier activation (`std.list`'s `contains(xs, 99)` answered `true` right after `contains(xs, 2)`). Each `CapturedEnv` now records the activation it belongs to (`Emitter::frame_id`). A call that hands a lambda to a specialised function also passes the captured values that the lambda's body reads, as hidden trailing arguments (`FunctionInfo::capture_params`). The callee binds them to its own slots (`capture_slots`), and a recursive call forwards them. A lambda that would still read a slot of a frame it is not compiled in is refused at build time.
@@ -3333,6 +3335,8 @@ Run-time `Double` text comes from one formatter shared by both backends. `double
 - NaN and the infinities print as `NaN`, `inf` and `-inf`.
 
 The routine keeps its state in a caller-provided 1152-byte scratch area: a data cell on x86-64, the machine stack on AArch64. It returns the length.
+
+`toString` of a run-time Double (for example one read from an enum payload) now formats through the shared `double_format.rs` routine into a runtime string, instead of failing the build with "native toString for non-static value". This makes the front-page `describe` example in the book compile.
 
 Filesystem builtins never read the build machine's filesystem. `FileInput#all`,
 `FileInput#lines`, `FileOutput#exists`, `Dir#exists`, `Dir#isFile`,
