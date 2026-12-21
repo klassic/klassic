@@ -22563,6 +22563,10 @@ impl NativeCodeGenerator {
             }
             NativeValue::Bool => self
                 .emit_bool_rax_to_runtime_string_ref(span, "toString result exceeds 65536 bytes"),
+            NativeValue::RuntimeDouble => self.emit_runtime_double_rax_to_runtime_string_ref(
+                span,
+                "toString result exceeds 65536 bytes",
+            ),
             NativeValue::RuntimeMapCallableDispatch(label) => {
                 return Ok(
                     self.emit_runtime_map_callable_dispatch_display_runtime_string(
@@ -37813,6 +37817,32 @@ impl NativeCodeGenerator {
         let offset = self.asm.data_label_with_i64s(&[0]);
         self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_append_i64_rax_to_runtime_buffer_offset_label(
+            data,
+            offset,
+            span,
+            overflow_message,
+        );
+        self.emit_store_runtime_string_len_from_offset(len, offset);
+        NativeStringRef {
+            data,
+            len: NativeStringLen::Runtime(len),
+        }
+    }
+
+    /// The `RuntimeDouble` sibling of `emit_i64_rax_to_runtime_string_ref`:
+    /// raw bits in Rax in, a runtime string holding the shared formatter's
+    /// text out.
+    fn emit_runtime_double_rax_to_runtime_string_ref(
+        &mut self,
+        span: Span,
+        overflow_message: &str,
+    ) -> NativeStringRef {
+        const RUNTIME_STRING_CAP: usize = 65_536;
+        let data = self.asm.data_label_with_bytes(&vec![0; RUNTIME_STRING_CAP]);
+        let len = self.asm.data_label_with_i64s(&[0]);
+        let offset = self.asm.data_label_with_i64s(&[0]);
+        self.emit_reset_runtime_buffer_offset_label(offset);
+        self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
             data,
             offset,
             span,
