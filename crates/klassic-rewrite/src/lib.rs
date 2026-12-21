@@ -104,6 +104,7 @@ fn rewrite(expr: Expr) -> Expr {
             span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -113,6 +114,7 @@ fn rewrite(expr: Expr) -> Expr {
             body,
             span,
         } => Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -369,6 +371,7 @@ fn replace_placeholders(expr: Expr, counter: &mut usize) -> Expr {
             span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -378,6 +381,7 @@ fn replace_placeholders(expr: Expr, counter: &mut usize) -> Expr {
             body,
             span,
         } => Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,

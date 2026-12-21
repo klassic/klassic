@@ -1957,12 +1957,24 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::PegRuleBlock { .. } => Ok(Type::Unit),
-            Expr::EnumDeclaration { .. } => {
-                // Real enum typecheck would register constructor
-                // signatures + a sum type, but the MVP only adds
-                // the constructors to the runtime scope via eval.
-                // Typecheck accepts the declaration as Unit so the
-                // syntax flows through.
+            Expr::EnumDeclaration { name, span, .. } => {
+                // Reject names that shadow builtin collection types.
+                // Those names are hard-wired in several type-annotation
+                // parsers and in substitute_generics, so a user-defined
+                // enum with the same name produces an irreconcilable
+                // Type::List / Type::Enum("List", ...) mismatch that
+                // appears as a confusing unification error rather than a
+                // clear declaration error.
+                const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map"];
+                if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) {
+                    return Err(type_error(
+                        *span,
+                        format!(
+                            "enum name `{name}` conflicts with the built-in `{name}` \
+                             collection type; choose a different name (e.g., `Linked{name}`)"
+                        ),
+                    ));
+                }
                 self.register_enum_declaration(expr);
                 Ok(Type::Unit)
             }
@@ -2070,6 +2082,7 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::DefDecl {
+                deprecated: _,
                 name,
                 type_params,
                 constraints,
@@ -5666,6 +5679,19 @@ fn parse_type_annotation_with_named_vars(
             if let Some(ty) = named.get(other) {
                 return ty.clone();
             }
+            // Convention: a bare lowercase identifier in an annotation
+            // is an implicit type variable — user-defined types always
+            // start with uppercase. Auto-register it so every
+            // occurrence of the same name within this annotation shares
+            // one unification variable, matching the behaviour of an
+            // explicit `def f<a>(x: a): a` declaration.
+            if other.starts_with(|c: char| c.is_lowercase()) {
+                let id = *next_var;
+                *next_var += 1;
+                let ty = Type::Var(id);
+                named.insert(other.to_string(), ty.clone());
+                return ty;
+            }
             Type::Named(other.to_string())
         }
     }
@@ -6551,6 +6577,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -6560,6 +6587,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             body,
             span,
         } => Expr::DefDecl {
+            deprecated: deprecated.clone(),
             name: name.clone(),
             type_params: type_params.clone(),
             constraints: constraints.clone(),
