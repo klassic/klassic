@@ -26625,7 +26625,10 @@ fn string_parse_double_or() {
 }
 
 #[test]
-#[ignore = "native gap: Process#run"]
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "native gap: Process#run is only built for Linux x86-64"
+)]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
     // invoking it and the builtin `no_such_cmd_xyz` failure path.
@@ -30954,5 +30957,38 @@ fn std_list_methods_use_free_function_names() {
     assert!(
         stderr.contains(":9:9: warning: `takeN` is deprecated: use .take(n)"),
         "stderr:\n{stderr}"
+    );
+}
+
+/// `Process#run` drains stdout and stderr together, so a child that fills
+/// one pipe while the parent would be blocked reading the other finishes;
+/// it reports the exit code, `-1` for a signal, and finds programs on PATH
+/// as well as by path.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn process_run_drains_both_pipes_and_reports_exit_status() {
+    let snippet = concat!(
+        "val sh = Process#run(\"/bin/sh\", [\"-c\", \"echo out; echo err 1>&2; exit 3\"])\n",
+        "println(sh.stdout + \"|\" + sh.stderr + \"|\" + sh.exitCode)\n",
+        "val killed = Process#run(\"sh\", [\"-c\", \"kill -9 $$\"])\n",
+        "println(killed.exitCode)\n",
+        "val big = Process#run(\"sh\", [\"-c\", \"head -c 60000 /dev/zero | tr '\\\\0' a; head -c 50000 /dev/zero | tr '\\\\0' b 1>&2\"])\n",
+        "println(big.stdout.length())\n",
+        "println(big.stderr.length())\n",
+        "val args = [\"a\", \"b\"]\n",
+        "println(Process#run(\"echo\", args).stdout)\n",
+    );
+    let output = Command::new(klassic_bin())
+        .args(["-e", snippet])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "out\n|err\n|3\n-1\n60000\n50000\na b\n\n()\n"
     );
 }
