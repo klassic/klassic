@@ -9,7 +9,7 @@ pub(super) struct UserTypesGuard {
     bindings: HashMap<String, StoredType>,
     classes: HashMap<String, TypeClassInfo>,
     instances: Vec<InstanceInfo>,
-    extensions: HashMap<(String, String), StoredType>,
+    extensions: ExtensionMethods,
 }
 impl UserTypesGuard {
     pub(super) fn enter() -> Self {

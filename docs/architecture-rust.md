@@ -3396,7 +3396,7 @@ no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
 
-String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
+String ordering (`<`, `<=`, `>`, `>=`) compares run-time strings byte by byte on x86-64 (`compile_string_ordering`) and folds at compile time when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
 
 On AArch64 a top-level def passed by name to a def that is compiled per call site (`apply(g, 5)`) is wrapped in a forwarding lambda and bound like a written-out lambda argument, so the callee can call its function parameter.
 
@@ -3413,5 +3413,13 @@ Sized numeric types (`Int8`..`UInt64`, `Float32`, `Float64`) are resolved by the
 On AArch64 a nullable result (`Map#get`) that flows into an `Int`, `Boolean` or `Double` parameter, return value, variable, record field or fold is unboxed (`unbox_nullable_for`); it used to be read as a pointer.
 
 x86-64 joins `null` with a string in an `if` as a heap string whose pointer may be zero (`std.cli`'s `option`). Printing it writes `null` on both collectors, `== null` tests the pointer, concatenation renders `null`, and `length` or a copy into a run-time buffer stops with "a string operation was given null". `std.cli`'s `positionals` is two list-accumulator folds instead of a recursive higher-order filter, which builds over the run-time argument list.
+
+The x86-64 backend has managed lists and records beside its per-call-site buffers: `NativeValue::Heap` (`heap_values.rs`) is a chain of `[element][rest]` pointer records (null when empty) or a pointer record per record value, with scalars boxed and the element type interned at compile time. Recursive functions, `List<String>` parameters and returns, and `mutable` lists assigned in control flow use it, so none of them has a fixed capacity (#433). An operation whose fixed-representation lowering refuses is rolled back and compiled again over heap lists (`compile_or_on_heap`), and a loop is recompiled until the element types of the lists it assigns settle; `klassic-types` also reports the type of each unannotated `mutable` list (`typecheck_program_mutable_types`).
+
+A recursive function with function-typed parameters is a template on x86-64: each distinct function argument gets an instance, and what a lambda captured becomes extra parameters (`callable_params.rs`). The same lifting stores a closure in a heap list as a record of its captures. A closure no longer captures the compile-time value a `mutable` variable has when the closure is made.
+
+On x86-64 an arithmetic or ordering operator accepts any mix of constant `Double`, run-time `Double` and `Int` operands, converting the `Int`; a `mutable` Double assigned in a loop is kept as its bits.
+
+`monomorphize.rs` also copies extension methods: the checker reports each method use at its concrete receiver, argument and result types (records included), and a method that reaches a specialised function becomes `__method_<name>__at_<n>(receiver, ...)`, so `xs.filter(p).sorted()` works over run-time lists. When two extensions of one type constructor declare the same method, the one written for exactly the receiver's type is used (`List<Int>.sorted()` is not `List<Double>`'s). A recursive curried `def` gets a companion that takes every argument at once (`uncurry_recursive_functions`), and calls passing all of them go there.
 
 The `klassic` executable runs the compiler on a thread with a 64 MiB stack: the passes recurse over the syntax tree, and a debug build of the `std.time` examples no longer fit the 1 MiB main-thread stack on Windows.

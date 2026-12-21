@@ -570,9 +570,7 @@ fn static_storage_is_private_to_each_thread() {
 
 #[test]
 fn a_string_variable_of_the_main_program_stays_shared() {
-    // The mutable string uses a shared heap box. Mutable lists use the
-    // static aggregate representation and assignments across a capture
-    // are diagnosed. The
+    // The mutable string uses a shared heap box. The
     // sleeps are 800 ms apart: 200 ms let the evaluator thread start late on
     // a busy host.
     let source = "mutable label = \"m\"\n\
@@ -593,30 +591,27 @@ fn a_string_variable_of_the_main_program_stays_shared() {
         "thread m+t\n[1, 2]\nmain m+t+m\nthread again m+t+m\n"
     );
 
-    for (source, name) in [
-        (
-            "mutable xs = [1, 2]\n\
-             thread(() => { sleep(100); println(xs) })\n\
-             xs = [3]\n\
-             sleep(300)\n",
-            "xs",
-        ),
-        (
-            "mutable xs = [1, 2]\n\
-             thread(() => { xs = [3] })\n\
-             sleep(300)\n\
-             println(xs)\n",
-            "xs",
-        ),
-    ] {
-        let stderr = build_failure_stderr("thr_frozen", &["--gc=generational"], source);
-        assert!(
-            stderr.contains(&format!(
-                "assigning `{name}` once a native thread shares it"
-            )),
-            "stderr: {stderr}"
-        );
-    }
+    // A mutable list lives on the heap and is shared the same way.
+    let source = "mutable xs = [1, 2]\n\
+                  thread(() => { sleep(800); println(xs); xs = cons(4)(xs) })\n\
+                  xs = [3]\n\
+                  sleep(1600)\n\
+                  println(xs)\n";
+    assert_eq!(
+        matches_evaluator("thr_shared_list", source),
+        "[3]\n[4, 3]\n"
+    );
+
+    // A map is still a fixed aggregate, which cannot be shared.
+    let source = "mutable m = %[\"a\": 1]\n\
+                  thread(() => { sleep(100); println(m) })\n\
+                  m = %[\"b\": 2]\n\
+                  sleep(300)\n";
+    let stderr = build_failure_stderr("thr_frozen", &["--gc=generational"], source);
+    assert!(
+        stderr.contains("assigning `m` once a native thread shares it"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

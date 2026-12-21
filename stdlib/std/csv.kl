@@ -9,10 +9,8 @@ module std.csv
 //   // rows == [["name", "age"], ["Smith, J", "42"]]
 //   println(format(rows))
 //
-// `field`, `fieldCount`, `escapeField`, `formatLine` and `format` work on
-// every native backend, also with text known only at run time. `parse` and
-// `parseLine` build lists of strings; the x86-64 backend cannot build those
-// yet, while AArch64 can.
+// Everything here works on every native backend, also with text known only
+// at run time. `field` and `fieldCount` read a record without building a list.
 
 // The character at `i`, or "" past the end.
 def csvCharAt(text: String, i: Int): String = if (i < length(text)) substring(text, i, i + 1) else ""
@@ -74,9 +72,8 @@ def csvNextComma(text: String, from: Int, end: Int): Int = {
   found
 }
 
-// The fields of the record in `text[from, end)`. Built with a loop rather
-// than recursion: the x86-64 backend can grow a flat list of strings at run
-// time only inside a loop.
+// The fields of the record in `text[from, end)`. Built with a loop, so
+// a long record does not cost stack.
 def csvFields(text: String, from: Int, end: Int): List<String> = {
   mutable reversed: List<String> = []
   mutable i = from

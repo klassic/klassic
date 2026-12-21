@@ -20,9 +20,7 @@ def option(args: List<String>, name: String): String = if(isEmpty(args)) null el
 // on the original arg list directly.
 def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else if((substring(tok, 0, 2) == "--")) true else false
 
-// Two folds rather than a recursive filter: the first keeps the
-// non-flag tokens in reverse, the second turns them back around. A fold
-// with a list accumulator builds natively over the run-time argument
-// list, which a recursive function returning a list does not yet.
+// The first fold keeps the non-flag tokens in reverse, the second turns
+// them back around.
 def positionals(args: List<String>): List<String> =
   foldLeft(foldLeft(args)([])((acc, tok) => if(isFlagToken(tok)) acc else cons(tok)(acc)))([])((acc, tok) => cons(tok)(acc))

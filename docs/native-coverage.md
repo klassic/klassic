@@ -44,14 +44,21 @@ site or annotated as `String` / `List<String>` also bind actual runtime
 `String` and `List<String>` arguments directly, so small pass-through and
 string-literal concatenation helpers do not require parameter annotations.
 
-Recursive scalar-returning native functions can also accept annotated
-`String` and `List<String>` parameters. Call sites stage runtime strings or
-static / runtime line lists into fresh buffers before copying them into fixed
-function-parameter buffers immediately before the scalar call ABI is invoked,
-so reentrant and self-recursive calls preserve left-to-right argument
-evaluation. Annotated `String` and `List<String>` function returns use fixed
-return buffers that are copied into call-site buffers so adjacent calls do
-not overwrite each other.
+A function compiled out of line takes and returns `String` and
+`List<String>` as references to managed heap values. A recursive function
+does the same for every list type and passes a `Double` as its bits, so it
+can build and return lists of numbers, strings, lists, records or enum values
+of any length. A list on the heap is a chain of two-slot cells; see
+`crates/klassic-native/src/heap_values.rs`. Any other list representation
+converts to it where the two meet (a call, `cons`, an `if`, `==`).
+
+A recursive function with a function-typed parameter is compiled once per
+distinct function it is given, and the variables that function captured are
+passed along as extra arguments (`callable_params.rs`). A lambda that assigns
+a captured variable cannot be passed this way.
+
+Recursive generic functions, and generic functions that call one, get one
+copy per concrete type they are used at (`monomorphize.rs`).
 
 Annotated record parameters and returns whose fields lower to runtime
 `String`, `List<String>`, `Int`, `Boolean`, or nested supported records use
@@ -227,8 +234,11 @@ static helper calls such as `size`, `head`, and method-style `parts.size()`.
 Runtime string concatenation also accepts dynamic native `Int` / `Boolean`
 operands by formatting them into the fixed string buffer.
 
-Mutable runtime string and runtime line-list bindings copy assignments into
-fixed buffers, so loops can update string accumulators and line-list cursors.
+Mutable runtime string bindings copy assignments into fixed buffers, so loops
+can update string accumulators. A mutable list that a loop, branch or closure
+assigns is a heap list and has no fixed capacity; a mutable `Double` assigned
+there is a run-time `Double`. Lists of functions assigned in a loop keep the
+fixed representation.
 Closures that capture those fixed buffers stay on the native inline-call
 path instead of being mistaken for statically foldable lambdas. Effectful
 callee expressions that return string / list helper builtin values, such as
@@ -420,12 +430,12 @@ static-list branches and record fields that carry runtime-list values, and
 preserve selected runtime lengths whenever a runtime-list branch
 participates in the merge.
 
-Annotated `List<String>` function parameters and returns can consume
-compatible runtime-list values by copying the selected string-element prefix
-into fixed line-list buffers. Mutable bindings can rebind runtime-list
-values in straight-line native code and in dynamic `while` loops when
-assigned lists fit the materialized runtime-list capacity; each assignment
-updates the selected list length.
+Annotated `List<String>` function parameters and returns consume compatible
+runtime-list values by converting them to heap lists.
+
+`map` and `foldLeft` over a heap list can produce functions. Each element
+stores copies of the variables its function captured, so a captured `mutable`
+variable is refused.
 
 List literal `foldLeft` reduces runtime native values into native scalar,
 string, line-list, runtime-list, or record accumulators on the same
