@@ -422,43 +422,36 @@ fn binary_expression_specs_are_covered() {
     check(&[
         Case {
             source: "1 & 0",
-            aarch64_gap: true,
             expect: Expect::Value("0"),
             ..Case::DEFAULT
         },
         Case {
             source: "1 & 1",
-            aarch64_gap: true,
             expect: Expect::Value("1"),
             ..Case::DEFAULT
         },
         Case {
             source: "1 | 0",
-            aarch64_gap: true,
             expect: Expect::Value("1"),
             ..Case::DEFAULT
         },
         Case {
             source: "0 | 0",
-            aarch64_gap: true,
             expect: Expect::Value("0"),
             ..Case::DEFAULT
         },
         Case {
             source: "1 ^ 0",
-            aarch64_gap: true,
             expect: Expect::Value("1"),
             ..Case::DEFAULT
         },
         Case {
             source: "1 ^ 1",
-            aarch64_gap: true,
             expect: Expect::Value("0"),
             ..Case::DEFAULT
         },
         Case {
             source: "0 ^ 0",
-            aarch64_gap: true,
             expect: Expect::Value("0"),
             ..Case::DEFAULT
         },
@@ -791,149 +784,155 @@ fn instance_method_signature_is_checked_against_the_class() {
 fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries() {
     check(&[
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(9223372036854775807, 9223372036854775806)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(9223372036854775807, 9223372036854775806)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9223372036854775807, 9223372036854775806)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(9223372036854775807, 9223372036854775806)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(9223372036854775807, 9223372036854775806)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(9223372036854775807, 9223372036854775806)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9223372036854775807, 9223372036854775806)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(9223372036854775807, 9223372036854775806)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, -9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(-9223372036854775808, -9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, -9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(-9223372036854775808, -9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, -9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(-9223372036854775808, -9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, -9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(-9223372036854775808, -9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(9007199254740993, 9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(9007199254740993, 9007199254740992)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9007199254740993, 9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(9007199254740993, 9007199254740992)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(9007199254740993, 9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(9007199254740993, 9007199254740992)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9007199254740993, 9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(9007199254740993, 9007199254740992)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9007199254740993, -9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(-9007199254740993, -9007199254740992)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9007199254740993, -9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(-9007199254740993, -9007199254740992)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9007199254740993, -9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(-9007199254740993, -9007199254740992)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9007199254740993, -9007199254740992)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(-9007199254740993, -9007199254740992)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(-9223372036854775808, 9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(-9223372036854775808, 9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(-9223372036854775808, 9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(-9223372036854775808, 9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(9223372036854775807, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(9223372036854775807, 9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(9223372036854775807, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(9223372036854775807, 9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(9223372036854775807, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(9223372036854775807, 9223372036854775807)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(9223372036854775807, 9223372036854775807)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(9223372036854775807, 9223372036854775807)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a < b\norder(-9223372036854775808, -9223372036854775808)",
+            source: "def order(a: Long, b: Long): Bool = a < b\norder(-9223372036854775808, -9223372036854775808)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a <= b\norder(-9223372036854775808, -9223372036854775808)",
+            source: "def order(a: Long, b: Long): Bool = a <= b\norder(-9223372036854775808, -9223372036854775808)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a > b\norder(-9223372036854775808, -9223372036854775808)",
+            source: "def order(a: Long, b: Long): Bool = a > b\norder(-9223372036854775808, -9223372036854775808)",
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },
         Case {
-            source: "def order(a: Int, b: Int): Bool = a >= b\norder(-9223372036854775808, -9223372036854775808)",
+            source: "def order(a: Long, b: Long): Bool = a >= b\norder(-9223372036854775808, -9223372036854775808)",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
         Case {
             source: "9007199254740993 > 9007199254740992.0",
-            aarch64_gap: true,
-            expect: Expect::Value("false"),
+            expect: Expect::Error(
+                ":1:1: integer literal 9007199254740993 is out of range for Int; write `9007199254740993L` for a Long",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "9007199254740993L > 9007199254740992.0",
+            expect: Expect::Error(":1:1: type mismatch: Long is not compatible with Double"),
             ..Case::DEFAULT
         },
         Case {
@@ -943,24 +942,21 @@ fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries(
             ..Case::DEFAULT
         },
         Case {
+            source: "16777217 > 16777216.0F",
+            expect: Expect::Error(":1:1: Float cannot represent 16777217 exactly"),
+            ..Case::DEFAULT
+        },
+        Case {
             source: "16777217.0F < 16777217.0",
-            aarch64_gap: true,
+            expect: Expect::Value("false"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "double(16777217.0F) < 16777217.0",
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
     ]);
-}
-
-/// Programs the former evaluator ran that the native compiler does not
-/// handle (or handles differently) yet. Run with `--ignored` to track them.
-#[test]
-#[ignore = "native gap"]
-fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries_native_gaps() {
-    check(&[Case {
-        source: "16777217 > 16777216.0F",
-        expect: Expect::Value("false"),
-        ..Case::DEFAULT
-    }]);
 }
 
 #[test]
@@ -1601,7 +1597,7 @@ fn typechecker_specs_are_covered_more_directly() {
             ..Case::DEFAULT
         },
         Case {
-            source: "val a = 1\nval b = 2L\n1 + 2L",
+            source: "val a = 1\nval b = 2L\na + b",
             expect: Expect::Error(":3:1: type mismatch: Int is not compatible with Long"),
             ..Case::DEFAULT
         },

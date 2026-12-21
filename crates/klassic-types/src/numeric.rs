@@ -1,0 +1,1649 @@
+//! The numeric types, and their lowering to the two kinds the backends know.
+//!
+//! Klassic has `Int8` .. `Int64`, `UInt8` .. `UInt64`, `Float32` and
+//! `Float64`, with the aliases `Byte` = `UInt8`, `Int` = `Int32`, `Long` =
+//! `Int64`, `Float` = `Float32` and `Double` = `Float64`. The backends keep
+//! every number in one 64-bit word and tell only two kinds apart: a signed
+//! integer whose plain arithmetic is checked as `Int32`, and a `Float64`.
+//! [`lower`] rewrites a checked program to those two:
+//!
+//! - an integer is its value, sign- or zero-extended; a `UInt64` is its bits;
+//! - a `Float32` is the `Float64` of the same value, rounded after every
+//!   operation. Rounding a `Float64` result of `+ - * /` over `Float32`
+//!   operands once more gives the correctly rounded `Float32` result, because
+//!   53 bits are more than twice 24 plus two;
+//! - arithmetic on the other integer types becomes 64-bit arithmetic with an
+//!   explicit range check, and every conversion becomes explicit;
+//! - showing a `UInt64` or a `Float32`, alone or inside a collection, record
+//!   or enum, becomes an explicit conversion to `String`, since the word alone
+//!   no longer says how to print it.
+//!
+//! The lowering reads the type of each expression off the checker, so a
+//! generic body must first be copied per numeric type it is used at
+//! (`klassic_native::monomorphize`), and extension and type class methods on
+//! these types must be resolved to plain functions ([`resolve_dispatch`]).
+
+use super::*;
+use klassic_syntax::{ArithOp, BinaryOp, NarrowKind, UnaryOp};
+
+/// Every spelling of a numeric type. The first one listed for a type is the
+/// one diagnostics use.
+const NAMES: &[(&str, Type)] = &[
+    ("Int", Type::Int),
+    ("Int32", Type::Int),
+    ("Double", Type::Double),
+    ("Float64", Type::Double),
+    ("Long", Type::Int64),
+    ("Int64", Type::Int64),
+    ("Byte", Type::UInt8),
+    ("UInt8", Type::UInt8),
+    ("Float", Type::Float32),
+    ("Float32", Type::Float32),
+    ("Int8", Type::Int8),
+    ("Int16", Type::Int16),
+    ("UInt16", Type::UInt16),
+    ("UInt32", Type::UInt32),
+    ("UInt64", Type::UInt64),
+];
+
+/// The conversion functions. Each takes any numeric type; an integer result
+/// that cannot hold the value is an `integer overflow` error, and a fraction
+/// is dropped.
+const CONVERSIONS: &[(&str, Type)] = &[
+    ("int8", Type::Int8),
+    ("int16", Type::Int16),
+    ("int32", Type::Int),
+    ("int64", Type::Int64),
+    ("uint8", Type::UInt8),
+    ("uint16", Type::UInt16),
+    ("uint32", Type::UInt32),
+    ("uint64", Type::UInt64),
+    ("float32", Type::Float32),
+    ("float64", Type::Double),
+    ("byte", Type::UInt8),
+    ("int", Type::Int),
+    ("long", Type::Int64),
+    ("float", Type::Float32),
+    ("double", Type::Double),
+];
+
+/// Prefix of the name an expression the lowering cannot express is replaced
+/// by. A backend that reaches such an identifier reports the rest of the name
+/// as an unsupported feature; one inside a function that is never called does
+/// no harm.
+pub const UNSUPPORTED_PREFIX: &str = "__unsupported:";
+
+pub(crate) fn type_named(name: &str) -> Option<Type> {
+    NAMES
+        .iter()
+        .find(|(spelling, _)| *spelling == name)
+        .map(|(_, ty)| ty.clone())
+}
+
+/// The name diagnostics use for a numeric type.
+pub(crate) fn type_name(ty: &Type) -> Option<&'static str> {
+    NAMES
+        .iter()
+        .find(|(_, named)| named == ty)
+        .map(|(spelling, _)| *spelling)
+}
+
+/// The inclusive value range of an integer type.
+pub(crate) fn int_range(ty: &Type) -> Option<(i128, i128)> {
+    Some(match ty {
+        Type::Int8 => (i8::MIN.into(), i8::MAX.into()),
+        Type::Int16 => (i16::MIN.into(), i16::MAX.into()),
+        Type::Int => (i32::MIN.into(), i32::MAX.into()),
+        Type::Int64 => (i64::MIN.into(), i64::MAX.into()),
+        Type::UInt8 => (0, u8::MAX.into()),
+        Type::UInt16 => (0, u16::MAX.into()),
+        Type::UInt32 => (0, u32::MAX.into()),
+        Type::UInt64 => (0, u64::MAX.into()),
+        _ => return None,
+    })
+}
+
+pub(crate) fn is_unsigned(ty: &Type) -> bool {
+    int_range(ty).is_some_and(|(min, _)| min == 0)
+}
+
+/// A numeric type other than the backends' own two.
+fn is_sized(ty: &Type) -> bool {
+    ty.is_numeric() && !matches!(ty, Type::Int | Type::Double)
+}
+
+/// A type the backends would print wrongly from its word.
+fn needs_own_display(ty: &Type) -> bool {
+    matches!(ty, Type::UInt64 | Type::Float32)
+}
+
+/// Types of expressions, keyed by address. The checker borrows the program
+/// for as long as the addresses are used, and the lowering edits it in place,
+/// so an address keeps naming the same slot.
+#[derive(Default)]
+pub(super) struct NodeInfo {
+    types: HashMap<usize, Type>,
+    /// Literal expressions given a type by their context.
+    adapted: HashMap<usize, Type>,
+    /// Identifiers that name a builtin rather than a program's binding.
+    builtins: HashSet<usize>,
+    /// Unsuffixed integer literals: value (negated under a unary minus) and
+    /// where to report one no context gave a wider type.
+    literals: HashMap<usize, (i128, Span)>,
+}
+
+fn key(expr: &Expr) -> usize {
+    std::ptr::from_ref(expr) as usize
+}
+
+impl NodeInfo {
+    pub(super) fn record(&mut self, expr: &Expr, ty: &Type) {
+        self.types.insert(key(expr), ty.clone());
+        if let Expr::Int {
+            value,
+            kind: IntLiteralKind::Int,
+            span,
+        } = expr
+        {
+            self.literals.insert(key(expr), (i128::from(*value), *span));
+        }
+    }
+
+    pub(super) fn mark_builtin(&mut self, expr: &Expr) {
+        self.builtins.insert(key(expr));
+    }
+
+    pub(super) fn negate_literal(&mut self, expr: &Expr) {
+        if let Some((value, _)) = self.literals.get_mut(&key(expr)) {
+            *value = -*value;
+        }
+    }
+
+    fn get(&self, expr: &Expr) -> Option<&Type> {
+        self.adapted
+            .get(&key(expr))
+            .or_else(|| self.types.get(&key(expr)))
+    }
+}
+
+impl TypeChecker {
+    pub(super) fn install_numeric_conversions(&mut self) {
+        for (name, ty) in CONVERSIONS {
+            self.declare_mono(
+                (*name).to_string(),
+                false,
+                Type::Function(vec![Type::Dynamic], Box::new(ty.clone())),
+            );
+        }
+        for (name, params, result) in [
+            ("String#parseLong", vec![Type::String], Type::Int64),
+            ("String#isLong", vec![Type::String], Type::Bool),
+        ] {
+            self.declare_mono(
+                name.to_string(),
+                false,
+                Type::Function(params, Box::new(result)),
+            );
+        }
+    }
+
+    fn node_type(&self, expr: &Expr) -> Option<Type> {
+        self.numeric.get(expr).map(|ty| self.resolve(ty))
+    }
+
+    /// Whether `pred` holds for `ty` or a type a value of it can contain.
+    fn mentions(&self, ty: &Type, pred: fn(&Type) -> bool) -> bool {
+        self.mentions_within(ty, pred, &mut Vec::new())
+    }
+
+    fn mentions_within(&self, ty: &Type, pred: fn(&Type) -> bool, seen: &mut Vec<String>) -> bool {
+        let ty = self.resolve(ty);
+        if pred(&ty) {
+            return true;
+        }
+        match &ty {
+            Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
+                self.mentions_within(inner, pred, seen)
+            }
+            Type::Map(key, value) => {
+                self.mentions_within(key, pred, seen) || self.mentions_within(value, pred, seen)
+            }
+            Type::RowExtend(_, field, rest) => {
+                self.mentions_within(field, pred, seen) || self.mentions_within(rest, pred, seen)
+            }
+            Type::Function(params, result) => {
+                params
+                    .iter()
+                    .any(|param| self.mentions_within(param, pred, seen))
+                    || self.mentions_within(result, pred, seen)
+            }
+            Type::Applied(head, args) => {
+                self.mentions_within(head, pred, seen)
+                    || args.iter().any(|arg| self.mentions_within(arg, pred, seen))
+            }
+            Type::Record(name, args) | Type::Enum(name, args) => {
+                if args.iter().any(|arg| self.mentions_within(arg, pred, seen)) {
+                    return true;
+                }
+                if seen.contains(name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                let fields: Vec<Type> = if matches!(ty, Type::Enum(_, _)) {
+                    self.enum_schemas
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|schema| &schema.variants)
+                        .flat_map(|(_, fields)| fields.clone())
+                        .collect()
+                } else {
+                    self.record_schemas
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|schema| &schema.fields)
+                        .map(|(_, field)| field.clone())
+                        .collect()
+                };
+                fields
+                    .iter()
+                    .any(|field| self.mentions_within(field, pred, seen))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn mentions_sized_type(&self, ty: &Type) -> bool {
+        self.mentions(ty, is_sized)
+    }
+
+    /// An integer literal pattern takes its scrutinee's integer type.
+    pub(super) fn check_integer_pattern(
+        &mut self,
+        scrutinee: &Type,
+        value: i64,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let resolved = self.resolve(scrutinee);
+        let ty = if resolved.is_integral() {
+            resolved
+        } else {
+            self.unify(resolved, Type::Int, span)?;
+            Type::Int
+        };
+        check_literal_range(i128::from(value), &ty, span)
+    }
+
+    /// Give `expr` the type `expected` when it is built only from unsuffixed
+    /// literals that `expected` can hold, and return its resulting type.
+    pub(super) fn fit(
+        &mut self,
+        expr: &Expr,
+        actual: Type,
+        expected: &Type,
+    ) -> Result<Type, Diagnostic> {
+        let expected = self.resolve(expected);
+        let actual = self.resolve(&actual);
+        if actual == expected || !self.can_adapt(expr, &expected) {
+            return Ok(actual);
+        }
+        self.adapt(expr, &expected)?;
+        Ok(expected)
+    }
+
+    /// Like `fit`, for two expressions of which neither is the declared one.
+    /// `Int` next to `Double` stays as it is: that pair widens at run time.
+    pub(super) fn fit_sibling(
+        &mut self,
+        expr: &Expr,
+        actual: Type,
+        other: &Type,
+    ) -> Result<Type, Diagnostic> {
+        if self.mentions_sized_type(other) {
+            self.fit(expr, actual, other)
+        } else {
+            Ok(actual)
+        }
+    }
+
+    pub(super) fn infer_siblings<'a>(
+        &mut self,
+        elements: impl Iterator<Item = &'a Expr>,
+    ) -> Result<Vec<(&'a Expr, Type)>, Diagnostic> {
+        let mut inferred = Vec::new();
+        for element in elements {
+            inferred.push((element, self.infer_expr(element)?));
+        }
+        self.fit_siblings(inferred)
+    }
+
+    pub(super) fn fit_siblings<'a>(
+        &mut self,
+        siblings: Vec<(&'a Expr, Type)>,
+    ) -> Result<Vec<(&'a Expr, Type)>, Diagnostic> {
+        let Some(target) = siblings
+            .iter()
+            .map(|(_, ty)| self.resolve(ty))
+            .find(|ty| self.mentions_sized_type(ty))
+        else {
+            return Ok(siblings);
+        };
+        siblings
+            .into_iter()
+            .map(|(expr, ty)| Ok((expr, self.fit(expr, ty, &target)?)))
+            .collect()
+    }
+
+    fn can_adapt(&self, expr: &Expr, target: &Type) -> bool {
+        if self.node_type(expr).as_ref() == Some(target) {
+            return true;
+        }
+        match expr {
+            Expr::Int {
+                kind: IntLiteralKind::Int,
+                ..
+            } => target.is_numeric(),
+            Expr::Double {
+                kind: FloatLiteralKind::Double,
+                ..
+            } => matches!(target, Type::Float32 | Type::Double),
+            Expr::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus,
+                expr,
+                ..
+            } => target.is_numeric() && self.can_adapt(expr, target),
+            Expr::Binary { lhs, op, rhs, .. } => {
+                let allowed = match op {
+                    BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
+                        target.is_numeric()
+                    }
+                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => target.is_integral(),
+                    _ => false,
+                };
+                allowed && self.can_adapt(lhs, target) && self.can_adapt(rhs, target)
+            }
+            Expr::Block { expressions, .. } => expressions
+                .last()
+                .is_some_and(|last| self.can_adapt(last, target)),
+            Expr::Cleanup { body, .. } => self.can_adapt(body, target),
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => self.can_adapt(then_branch, target) && self.can_adapt(else_branch, target),
+            Expr::Match { arms, .. } => arms.iter().all(|arm| self.can_adapt(&arm.body, target)),
+            Expr::ListLiteral { elements, .. } => {
+                matches!(target, Type::List(inner)
+                    if elements.iter().all(|element| self.can_adapt(element, inner)))
+            }
+            Expr::SetLiteral { elements, .. } => {
+                matches!(target, Type::Set(inner)
+                    if elements.iter().all(|element| self.can_adapt(element, inner)))
+            }
+            Expr::MapLiteral { entries, .. } => {
+                matches!(target, Type::Map(key_type, value_type)
+                if entries.iter().all(|(key, value)| {
+                    self.can_adapt(key, key_type) && self.can_adapt(value, value_type)
+                }))
+            }
+            Expr::Identifier { .. } => self.constructor_fields(expr, &[], target).is_some(),
+            Expr::Call {
+                callee, arguments, ..
+            } => self
+                .constructor_fields(callee, arguments, target)
+                .is_some_and(|fields| {
+                    arguments
+                        .iter()
+                        .zip(&fields)
+                        .all(|(argument, field)| self.can_adapt(argument, field))
+                }),
+            _ => false,
+        }
+    }
+
+    /// The field types of the enum value `callee(arguments)` when `target` is
+    /// its enum, so that `val x: Option<Long> = Some(5)` holds a `Long`.
+    fn constructor_fields(
+        &self,
+        callee: &Expr,
+        arguments: &[Expr],
+        target: &Type,
+    ) -> Option<Vec<Type>> {
+        let (Expr::Identifier { name, .. }, Type::Enum(owner, type_arguments)) = (callee, target)
+        else {
+            return None;
+        };
+        let schema = self.enum_schemas.get(owner)?;
+        let (_, fields) = schema
+            .variants
+            .iter()
+            .find(|(variant, _)| variant == name)?;
+        if fields.len() != arguments.len() {
+            return None;
+        }
+        let substitutions = schema
+            .type_params
+            .iter()
+            .cloned()
+            .zip(type_arguments.iter().cloned())
+            .collect();
+        Some(
+            fields
+                .iter()
+                .map(|field| self.resolve(&substitute_generics(field, &substitutions)))
+                .collect(),
+        )
+    }
+
+    /// Record `target` for an expression `can_adapt` accepted.
+    fn adapt(&mut self, expr: &Expr, target: &Type) -> Result<(), Diagnostic> {
+        if self.node_type(expr).as_ref() == Some(target) {
+            return Ok(());
+        }
+        self.numeric.adapted.insert(key(expr), target.clone());
+        match expr {
+            Expr::Int { value, span, .. } => {
+                let value = self
+                    .numeric
+                    .literals
+                    .get(&key(expr))
+                    .map_or(i128::from(*value), |(value, _)| *value);
+                check_literal_range(value, target, *span)
+            }
+            Expr::Unary {
+                op: UnaryOp::Minus,
+                expr: inner,
+                span,
+            } if is_unsigned(target) && !matches!(inner.as_ref(), Expr::Int { .. }) => {
+                Err(type_error(
+                    *span,
+                    format!("{} has no negative values", display_type(target)),
+                ))
+            }
+            Expr::Unary { expr, .. } => self.adapt(expr, target),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.adapt(lhs, target)?;
+                self.adapt(rhs, target)
+            }
+            Expr::Block { expressions, .. } => match expressions.last() {
+                Some(last) => self.adapt(last, target),
+                None => Ok(()),
+            },
+            Expr::Cleanup { body, .. } => self.adapt(body, target),
+            Expr::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.adapt(then_branch, target)?;
+                match else_branch {
+                    Some(branch) => self.adapt(branch, target),
+                    None => Ok(()),
+                }
+            }
+            Expr::Match { arms, .. } => arms
+                .iter()
+                .try_for_each(|arm| self.adapt(&arm.body, target)),
+            Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+                let (Type::List(inner) | Type::Set(inner)) = target else {
+                    return Ok(());
+                };
+                elements
+                    .iter()
+                    .try_for_each(|element| self.adapt(element, inner))
+            }
+            Expr::MapLiteral { entries, .. } => {
+                let Type::Map(key_type, value_type) = target else {
+                    return Ok(());
+                };
+                entries.iter().try_for_each(|(key, value)| {
+                    self.adapt(key, key_type)?;
+                    self.adapt(value, value_type)
+                })
+            }
+            Expr::Call {
+                callee, arguments, ..
+            } => match self.constructor_fields(callee, arguments, target) {
+                Some(fields) => arguments
+                    .iter()
+                    .zip(&fields)
+                    .try_for_each(|(argument, field)| self.adapt(argument, field)),
+                None => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Reject the unsuffixed integer literals that stayed `Int` and do not
+    /// fit it.
+    pub(super) fn check_pending_literals(&mut self) -> Result<(), Diagnostic> {
+        let literals = std::mem::take(&mut self.numeric.literals);
+        literals
+            .iter()
+            .filter(|(key, _)| !self.numeric.adapted.contains_key(key))
+            .filter_map(|(_, (value, span))| {
+                check_literal_range(*value, &Type::Int, *span)
+                    .err()
+                    .map(|error| (span.start, error))
+            })
+            .min_by_key(|(start, _)| *start)
+            .map_or(Ok(()), |(_, error)| Err(error))
+    }
+
+    /// Sharpen the result of a builtin whose declared type is `Dynamic`, so
+    /// the type of a sized number is not lost on its way through.
+    pub(super) fn refine_numeric_call(
+        &mut self,
+        callee: &Expr,
+        arguments: &[Expr],
+        result: Type,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        if let Expr::FieldAccess { target, field, .. } = callee {
+            if field == "get"
+                && let Some(Type::Map(_, value)) = self.node_type(target)
+                && self.mentions_sized_type(&value)
+            {
+                return Ok(*value);
+            }
+            return Ok(result);
+        }
+        let Expr::Identifier { name, .. } = callee else {
+            return Ok(result);
+        };
+        if !self.numeric.builtins.contains(&key(callee)) {
+            return Ok(result);
+        }
+        let types: Vec<Type> = arguments
+            .iter()
+            .map(|argument| self.node_type(argument).unwrap_or(Type::Dynamic))
+            .collect();
+        if let ([argument], [actual]) = (arguments, types.as_slice())
+            && let Some((_, target)) = CONVERSIONS.iter().find(|(known, _)| known == name)
+        {
+            if target.is_integral() && self.can_adapt(argument, target) {
+                self.adapt(argument, target)?;
+            } else if let Type::Var(_) = actual {
+                self.inferred_constraints.push(Constraint {
+                    class_name: "Num".to_string(),
+                    arguments: vec![actual.clone()],
+                });
+            } else if !actual.is_numeric()
+                && !actual.is_dynamic_like()
+                && !matches!(name.as_str(), "int" | "double")
+            {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "`{name}` expects a number, but got {}",
+                        display_type(actual)
+                    ),
+                ));
+            }
+            return Ok(result);
+        }
+        if name == "abs" && types.first().is_some_and(is_sized) {
+            return Ok(types[0].clone());
+        }
+        let Some(container) = types
+            .first()
+            .filter(|ty| self.mentions_sized_type(ty))
+            .cloned()
+        else {
+            return Ok(result);
+        };
+        let (expected, refined) = match (name.as_str(), &container) {
+            ("Map#get", Type::Map(k, v)) => (vec![k], (**v).clone()),
+            ("Map#getOrElse", Type::Map(k, v)) => (vec![k, v], (**v).clone()),
+            ("Map#put", Type::Map(k, v)) => (vec![k, v], container.clone()),
+            ("Map#remove", Type::Map(k, _)) => (vec![k], container.clone()),
+            ("Map#containsKey", Type::Map(k, _)) => (vec![k], result),
+            ("Map#containsValue", Type::Map(_, v)) => (vec![v], result),
+            ("Set#add" | "Set#remove", Type::Set(element)) => (vec![element], container.clone()),
+            ("Set#contains" | "contains", Type::Set(element) | Type::List(element)) => {
+                (vec![element], result)
+            }
+            ("Set#union" | "Set#intersect" | "Set#subtract", Type::Set(_)) => {
+                (vec![], container.clone())
+            }
+            ("Set#fromList", Type::List(element)) => (vec![], Type::Set(element.clone())),
+            ("Set#toList", Type::Set(element)) => (vec![], Type::List(element.clone())),
+            _ => return Ok(result),
+        };
+        for ((argument, actual), expected) in arguments.iter().zip(&types).skip(1).zip(expected) {
+            let actual = self.fit(argument, actual.clone(), expected)?;
+            self.enforce_assignable((**expected).clone(), actual, argument.span())?;
+        }
+        Ok(refined)
+    }
+}
+
+fn check_literal_range(value: i128, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+    match int_range(ty) {
+        Some((min, max)) if value < min || value > max => {
+            let hint = if matches!(ty, Type::Int) && i64::try_from(value).is_ok() {
+                format!("; write `{value}L` for a Long")
+            } else {
+                String::new()
+            };
+            Err(type_error(
+                span,
+                format!(
+                    "integer literal {value} is out of range for {}{hint}",
+                    display_type(ty)
+                ),
+            ))
+        }
+        Some(_) => Ok(()),
+        None => {
+            let exact = match ty {
+                Type::Float32 => (value as f32) as i128 == value,
+                _ => (value as f64) as i128 == value,
+            };
+            if exact {
+                Ok(())
+            } else {
+                Err(type_error(
+                    span,
+                    format!("{} cannot represent {value} exactly", display_type(ty)),
+                ))
+            }
+        }
+    }
+}
+
+/// Reject a use of the removed `Short` type, unless the program declares one.
+pub(super) fn reject_removed_types(expr: &Expr) -> Result<(), Diagnostic> {
+    fn visit(expr: &mut Expr, declared: &mut bool, found: &mut Option<Span>) {
+        if let Expr::EnumDeclaration { name, .. } | Expr::RecordDeclaration { name, .. } = expr {
+            *declared |= name == "Short";
+        }
+        expr.for_each_annotation_mut(&mut |annotation| {
+            if found.is_none() && type_words(&annotation.text).any(|word| word == "Short") {
+                *found = Some(annotation.span);
+            }
+        });
+        expr.for_each_child_mut(&mut |child| visit(child, declared, found));
+    }
+    let (mut declared, mut found) = (false, None);
+    visit(&mut expr.clone(), &mut declared, &mut found);
+    match found {
+        Some(span) if !declared => Err(type_error(
+            span,
+            "the `Short` type was removed; use `Int16`",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn type_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+}
+
+/// `text` with each numeric type name replaced by the backend's name for it.
+fn erase_annotation(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let word = rest
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len());
+        if word == 0 {
+            let next = rest.chars().next().map_or(1, char::len_utf8);
+            out.push_str(&rest[..next]);
+            rest = &rest[next..];
+            continue;
+        }
+        let name = &rest[..word];
+        out.push_str(match type_named(name) {
+            Some(ty) if ty.is_integral() => "Int",
+            Some(_) => "Double",
+            None => name,
+        });
+        rest = &rest[word..];
+    }
+    out
+}
+
+fn check(expr: &Expr) -> Result<TypeChecker, Diagnostic> {
+    let mut checker = TypeChecker::default();
+    checker.push_scope();
+    checker.install_builtins();
+    checker.infer_program(expr)?;
+    Ok(checker)
+}
+
+fn identifier(name: impl Into<String>, span: Span) -> Expr {
+    Expr::Identifier {
+        name: name.into(),
+        span,
+    }
+}
+
+fn call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+    apply(identifier(name, span), arguments, span)
+}
+
+fn apply(callee: Expr, arguments: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(callee),
+        arguments,
+        span,
+    }
+}
+
+fn int(value: i64, span: Span) -> Expr {
+    Expr::Int {
+        value,
+        kind: IntLiteralKind::Int,
+        span,
+    }
+}
+
+fn string(value: impl Into<String>, span: Span) -> Expr {
+    Expr::String {
+        value: value.into(),
+        span,
+    }
+}
+
+fn binary(lhs: Expr, op: BinaryOp, rhs: Expr, span: Span) -> Expr {
+    Expr::Binary {
+        lhs: Box::new(lhs),
+        op,
+        rhs: Box::new(rhs),
+        span,
+    }
+}
+
+fn concat(parts: Vec<Expr>, span: Span) -> Expr {
+    parts
+        .into_iter()
+        .reduce(|lhs, rhs| binary(lhs, BinaryOp::Add, rhs, span))
+        .unwrap_or_else(|| string("", span))
+}
+
+fn narrow(kind: NarrowKind, expr: Expr) -> Expr {
+    let span = expr.span();
+    Expr::Unary {
+        op: UnaryOp::Narrow(kind),
+        expr: Box::new(expr),
+        span,
+    }
+}
+
+const NON_NEGATIVE: NarrowKind = NarrowKind::Range {
+    min: 0,
+    max: i64::MAX,
+};
+
+/// The check that a signed 64-bit value belongs to `ty`.
+fn range_check(ty: &Type) -> NarrowKind {
+    match int_range(ty) {
+        Some((min, max)) => NarrowKind::Range {
+            min: min as i64,
+            max: i64::try_from(max).unwrap_or(i64::MAX),
+        },
+        None => NarrowKind::Float32,
+    }
+}
+
+fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
+    identifier(format!("{UNSUPPORTED_PREFIX}{what}"), span)
+}
+
+/// Rewrite extension method calls and type class method calls on receivers
+/// that involve a sized numeric type into calls of plain top-level functions,
+/// adding a copy of each method used that way. The backends dispatch on the
+/// kind of the value they see, which cannot tell an `Int64` from an `Int32`.
+/// Returns whether anything changed.
+pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
+    let _scope = isolated::UserTypesGuard::enter();
+    let checker = check(expr)?;
+    let Expr::Block { expressions, .. } = expr else {
+        return Ok(false);
+    };
+    let mut methods = HashMap::new();
+    let mut existing = HashSet::new();
+    for (index, declaration) in expressions.iter().enumerate() {
+        match declaration {
+            Expr::ExtensionDeclaration {
+                type_params,
+                this_name,
+                receiver_type,
+                methods: declared,
+                ..
+            } => {
+                let receiver = normalise_receiver_annotation(receiver_type);
+                for method in declared {
+                    let mut function = method.clone();
+                    if let Expr::DefDecl {
+                        name,
+                        type_params: own_type_params,
+                        params,
+                        param_annotations,
+                        ..
+                    } = &mut function
+                    {
+                        let method = name.clone();
+                        *name = format!("klassicSizedExt{receiver}__{method}");
+                        own_type_params.splice(0..0, type_params.iter().cloned());
+                        params.insert(0, this_name.clone());
+                        param_annotations.insert(0, Some(receiver_type.clone()));
+                        methods.insert(
+                            (receiver.clone(), method),
+                            vec![Candidate {
+                                index,
+                                receiver: None,
+                                function,
+                            }],
+                        );
+                    }
+                }
+            }
+            Expr::InstanceDeclaration {
+                class_name,
+                for_type_annotation,
+                constraints,
+                methods: declared,
+                ..
+            } if checker.typeclasses.contains_key(class_name) => {
+                for method in declared {
+                    let mut function = method.clone();
+                    if let Expr::DefDecl {
+                        name,
+                        constraints: own_constraints,
+                        ..
+                    } = &mut function
+                    {
+                        let method = name.clone();
+                        *name = format!("klassicSizedInstance{index}__{method}");
+                        own_constraints.extend(constraints.iter().cloned());
+                        let receiver = checker.normalize_constraint_type(
+                            parse_schema_type_annotation(&for_type_annotation.text, &[]),
+                        );
+                        methods
+                            .entry((String::new(), method))
+                            .or_insert_with(Vec::new)
+                            .push(Candidate {
+                                index,
+                                receiver: Some(checker.resolve(&receiver)),
+                                function,
+                            });
+                    }
+                }
+            }
+            Expr::DefDecl { name, .. } => {
+                existing.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut dispatch = Dispatch {
+        checker: &checker,
+        methods,
+        used: Vec::new(),
+        changed: false,
+    };
+    for expression in expressions.iter_mut() {
+        dispatch.visit(expression);
+    }
+    let changed = dispatch.changed;
+    let mut added = dispatch.used;
+    // Insert from the back so the earlier indexes stay valid.
+    added.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+    for (index, function) in added {
+        if let Expr::DefDecl { name, .. } = &function
+            && existing.insert(name.clone())
+        {
+            expressions.insert(index + 1, function);
+        }
+    }
+    Ok(changed)
+}
+
+struct Candidate {
+    /// Position of the declaration the method comes from.
+    index: usize,
+    /// The instance's type; `None` for an extension method, whose receiver
+    /// was already matched by name.
+    receiver: Option<Type>,
+    function: Expr,
+}
+
+struct Dispatch<'a> {
+    checker: &'a TypeChecker,
+    /// (receiver type name, method) for extensions, ("", method) for
+    /// instances.
+    methods: HashMap<(String, String), Vec<Candidate>>,
+    used: Vec<(usize, Expr)>,
+    changed: bool,
+}
+
+impl Dispatch<'_> {
+    fn visit(&mut self, expr: &mut Expr) {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = expr
+        {
+            let found = match callee.as_ref() {
+                Expr::FieldAccess { target, field, .. } => {
+                    self.checker.node_type(target).and_then(|receiver| {
+                        let key = dispatch_key_for_type(&receiver)?;
+                        self.find(key, field, &receiver)
+                    })
+                }
+                Expr::Identifier { name, .. } => arguments
+                    .first()
+                    .and_then(|argument| self.checker.node_type(argument))
+                    .and_then(|receiver| self.find(String::new(), name, &receiver)),
+                _ => None,
+            };
+            if let Some((index, function)) = found
+                && let Expr::DefDecl { name, .. } = &function
+            {
+                let span = callee.span();
+                if let Expr::FieldAccess { target, .. } = callee.as_mut() {
+                    let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
+                    // The receiver moves, so its own calls are resolved in the
+                    // next round, from fresh addresses.
+                    arguments.insert(0, target);
+                    **callee = identifier(name.clone(), span);
+                    self.used.push((index, function));
+                    self.changed = true;
+                    return;
+                }
+                **callee = identifier(name.clone(), span);
+                self.used.push((index, function));
+                self.changed = true;
+            }
+        }
+        expr.for_each_child_mut(&mut |child| self.visit(child));
+    }
+
+    fn find(&self, key: String, method: &str, receiver: &Type) -> Option<(usize, Expr)> {
+        if !self.checker.mentions_sized_type(receiver) {
+            return None;
+        }
+        self.methods
+            .get(&(key, method.to_string()))?
+            .iter()
+            .rev()
+            .find(|candidate| {
+                candidate.receiver.as_ref().is_none_or(|expected| {
+                    match_type_pattern(expected, receiver, &mut HashMap::new())
+                })
+            })
+            .map(|candidate| (candidate.index, candidate.function.clone()))
+    }
+}
+
+/// Replace every reference listed in `sites` (enclosing top-level def, span)
+/// by an unsupported marker: a generic function whose body could not be
+/// copied for the sized numeric type it is used at there.
+pub fn mark_unsupported_uses(expr: &mut Expr, uses: &[FunctionUse], declared: &HashSet<String>) {
+    fn visit(expr: &mut Expr, enclosing: Option<&str>, uses: &[&FunctionUse]) {
+        if let Expr::Identifier { name, span } = expr
+            && uses.iter().any(|usage| {
+                usage.name == *name
+                    && usage.span == *span
+                    && usage.enclosing_def.as_deref() == enclosing
+            })
+        {
+            *expr = unsupported(
+                format_args!("using the generic `{name}` at this numeric type"),
+                *span,
+            );
+            return;
+        }
+        expr.for_each_child_mut(&mut |child| visit(child, enclosing, uses));
+    }
+    let uses: Vec<&FunctionUse> = uses
+        .iter()
+        .filter(|usage| usage.generic_at_sized_type && declared.contains(&usage.name))
+        .collect();
+    let Expr::Block { expressions, .. } = expr else {
+        return;
+    };
+    if uses.is_empty() {
+        return;
+    }
+    for expression in expressions {
+        let enclosing = match expression {
+            Expr::DefDecl { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        visit(expression, enclosing.as_deref(), &uses);
+    }
+}
+
+/// Lower a program that passed the type checker to one that only uses `Int`
+/// and `Double`. See the module documentation.
+pub fn lower(expr: &mut Expr) -> Result<(), Diagnostic> {
+    let _scope = isolated::UserTypesGuard::enter();
+    let checker = check(expr)?;
+    let mut lowering = Lowering {
+        checker: &checker,
+        next_name: 0,
+    };
+    lowering.visit(expr);
+    Ok(())
+}
+
+struct Lowering<'a> {
+    checker: &'a TypeChecker,
+    next_name: usize,
+}
+
+impl Lowering<'_> {
+    fn ty(&self, expr: &Expr) -> Type {
+        self.checker.node_type(expr).unwrap_or(Type::Dynamic)
+    }
+
+    /// Children first; a child is replaced in its own slot, so its recorded
+    /// type can still be read when its parent is lowered.
+    fn visit(&mut self, expr: &mut Expr) {
+        let dropped = match expr {
+            Expr::ExtensionDeclaration { receiver_type, .. } => {
+                type_named(&normalise_receiver_annotation(receiver_type))
+                    .is_some_and(|ty| is_sized(&ty))
+            }
+            Expr::InstanceDeclaration {
+                for_type_annotation,
+                ..
+            } => type_words(&for_type_annotation.text)
+                .any(|word| type_named(word).is_some_and(|ty| is_sized(&ty))),
+            _ => false,
+        };
+        if dropped {
+            // Every use was resolved to a plain function.
+            *expr = Expr::Block {
+                expressions: Vec::new(),
+                span: expr.span(),
+            };
+            return;
+        }
+        expr.for_each_child_mut(&mut |child| self.visit(child));
+        expr.for_each_annotation_mut(&mut |annotation| {
+            annotation.text = erase_annotation(&annotation.text);
+        });
+        if let Expr::InstanceDeclaration { for_type, .. } = expr {
+            *for_type = erase_annotation(for_type);
+        }
+        if let Some(lowered) = self.lowered(expr) {
+            *expr = lowered;
+        }
+    }
+
+    fn lowered(&mut self, expr: &mut Expr) -> Option<Expr> {
+        let span = expr.span();
+        let ty = self.checker.node_type(expr);
+        let builtin = self.checker.numeric.builtins.contains(&key(expr));
+        match expr {
+            Expr::Int { value, kind, .. } => Some(match ty {
+                Some(Type::Float32) => Expr::Double {
+                    value: f64::from(*value as f32),
+                    kind: FloatLiteralKind::Double,
+                    span,
+                },
+                Some(Type::Double) => Expr::Double {
+                    value: *value as f64,
+                    kind: FloatLiteralKind::Double,
+                    span,
+                },
+                _ => {
+                    *kind = IntLiteralKind::Int;
+                    return None;
+                }
+            }),
+            Expr::Double { value, kind, .. } => {
+                if ty == Some(Type::Float32) {
+                    *value = f64::from(*value as f32);
+                }
+                *kind = FloatLiteralKind::Double;
+                None
+            }
+            Expr::StringInterpolation { parts, .. } => {
+                for part in parts {
+                    if let klassic_syntax::StringPart::Interpolation(hole) = part {
+                        self.show_in_place(hole);
+                    }
+                }
+                None
+            }
+            Expr::Unary {
+                op: UnaryOp::Minus, ..
+            } => self.lower_negation(expr, span),
+            Expr::Binary { .. } => self.lower_binary(expr, span),
+            Expr::Call { .. } => self.lower_call(expr, span),
+            // A displaying builtin passed as a value: `map(xs)(toString)`.
+            Expr::Identifier { name, .. }
+                if builtin && matches!(name.as_str(), "toString" | "println" | "printlnError") =>
+            {
+                let Type::Function(params, _) = ty? else {
+                    return None;
+                };
+                let param = params.first()?;
+                if !self.checker.mentions(param, needs_own_display) {
+                    return None;
+                }
+                let name = name.clone();
+                let bound = self.fresh_name();
+                let shown = self.show(param, identifier(&bound, span), span);
+                Some(Expr::Lambda {
+                    params: vec![bound],
+                    param_annotations: vec![None],
+                    body: Box::new(if name == "toString" {
+                        shown
+                    } else {
+                        call(&name, vec![shown], span)
+                    }),
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_negation(&mut self, expr: &mut Expr, span: Span) -> Option<Expr> {
+        let ty = self.ty(expr);
+        let Expr::Unary { expr: inner, .. } = expr else {
+            return None;
+        };
+        if let Expr::Int { value, .. } = inner.as_ref()
+            && ty.is_integral()
+            && (ty != Type::Int || *value > i64::from(i32::MAX))
+        {
+            return Some(int(value.wrapping_neg(), span));
+        }
+        if !is_sized(&ty) || !ty.is_integral() {
+            return None;
+        }
+        let inner = std::mem::replace(inner.as_mut(), Expr::Unit { span });
+        let negated = binary(int(0, span), BinaryOp::Long(ArithOp::Subtract), inner, span);
+        Some(if ty == Type::Int64 {
+            negated
+        } else {
+            narrow(range_check(&ty), negated)
+        })
+    }
+
+    fn lower_binary(&mut self, expr: &mut Expr, span: Span) -> Option<Expr> {
+        let ty = self.ty(expr);
+        let Expr::Binary { lhs, op, rhs, .. } = expr else {
+            return None;
+        };
+        let arith = match op {
+            BinaryOp::Add => ArithOp::Add,
+            BinaryOp::Subtract => ArithOp::Subtract,
+            BinaryOp::Multiply => ArithOp::Multiply,
+            BinaryOp::Divide => ArithOp::Divide,
+            BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
+                if self.ty(lhs) == Type::UInt64 {
+                    // Flipping the top bit turns unsigned order into signed.
+                    for side in [lhs, rhs] {
+                        let operand = std::mem::replace(side.as_mut(), Expr::Unit { span });
+                        **side = match operand {
+                            Expr::Int { value, span, .. } => int(value ^ i64::MIN, span),
+                            operand => binary(operand, BinaryOp::BitXor, int(i64::MIN, span), span),
+                        };
+                    }
+                }
+                return None;
+            }
+            _ => return None,
+        };
+        match &ty {
+            Type::String => {
+                self.show_in_place(lhs);
+                self.show_in_place(rhs);
+                None
+            }
+            Type::Float32 => {
+                let sum = std::mem::replace(expr, Expr::Unit { span });
+                Some(narrow(NarrowKind::Float32, sum))
+            }
+            Type::Int64 => {
+                *op = BinaryOp::Long(arith);
+                None
+            }
+            Type::UInt64 => {
+                *op = BinaryOp::ULong(arith);
+                None
+            }
+            ty if is_sized(ty) => {
+                *op = BinaryOp::Long(arith);
+                let sum = std::mem::replace(expr, Expr::Unit { span });
+                Some(narrow(range_check(ty), sum))
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_call(&mut self, expr: &mut Expr, span: Span) -> Option<Expr> {
+        let result = self.ty(expr);
+        let Expr::Call {
+            callee, arguments, ..
+        } = expr
+        else {
+            return None;
+        };
+        if let Expr::FieldAccess { target, field, .. } = callee.as_mut() {
+            let receiver = self.ty(target);
+            if !self.checker.mentions(&receiver, needs_own_display) {
+                return None;
+            }
+            return match (field.as_str(), &receiver) {
+                ("toString", _) if arguments.is_empty() => {
+                    let value = std::mem::replace(target.as_mut(), Expr::Unit { span });
+                    Some(self.show(&receiver, value, span))
+                }
+                ("join", Type::List(element)) => {
+                    let list = std::mem::replace(target.as_mut(), Expr::Unit { span });
+                    **target = self.map_shown(list, element, span);
+                    None
+                }
+                _ => None,
+            };
+        }
+        if !self.checker.numeric.builtins.contains(&key(callee)) {
+            return None;
+        }
+        let Expr::Identifier { name, .. } = callee.as_mut() else {
+            return None;
+        };
+        match name.as_str() {
+            "println" | "printlnError" => {
+                arguments.iter_mut().for_each(|it| self.show_in_place(it));
+                None
+            }
+            "toString" => {
+                let argument = arguments.first_mut()?;
+                let ty = self.ty(argument);
+                if !self.checker.mentions(&ty, needs_own_display) {
+                    return None;
+                }
+                let value = std::mem::replace(argument, Expr::Unit { span });
+                Some(self.show(&ty, value, span))
+            }
+            "format" => {
+                match arguments.get_mut(1) {
+                    Some(Expr::ListLiteral { elements, .. }) => {
+                        elements.iter_mut().for_each(|it| self.show_in_place(it));
+                    }
+                    Some(list) => {
+                        if let Type::List(element) = self.ty(list)
+                            && self.checker.mentions(&element, needs_own_display)
+                        {
+                            let value = std::mem::replace(list, Expr::Unit { span });
+                            *list = self.map_shown(value, &element, span);
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            "abs" if is_sized(&result) && result.is_integral() => {
+                let value = std::mem::replace(arguments.first_mut()?, Expr::Unit { span });
+                Some(match &result {
+                    ty if is_unsigned(ty) => value,
+                    Type::Int64 => call("klassicNumericAbs", vec![value], span),
+                    ty => narrow(
+                        range_check(ty),
+                        call("klassicNumericAbs", vec![value], span),
+                    ),
+                })
+            }
+            "String#parseLong" => {
+                *name = "__parseInt64".to_string();
+                None
+            }
+            "String#isLong" => {
+                *name = "__isInt64".to_string();
+                None
+            }
+            // These take any number, and see an unsigned word as signed.
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+            | "pow" | "atan2" | "floor" | "ceil" | "round" => {
+                for argument in arguments {
+                    let ty = self.ty(argument);
+                    if ty == Type::UInt64 || (is_sized(&ty) && result == Type::Int) {
+                        let value = std::mem::replace(argument, Expr::Unit { span });
+                        *argument = convert(value, &ty, &Type::Double, span);
+                    }
+                }
+                None
+            }
+            name => {
+                let (_, target) = CONVERSIONS.iter().find(|(known, _)| *known == name)?;
+                let from = self.ty(arguments.first()?);
+                let argument = arguments.first_mut()?;
+                if !from.is_numeric() {
+                    // Generic or untyped: the backends choose by operand kind.
+                    let generic = match target {
+                        Type::Int => "int",
+                        Type::Double => "double",
+                        _ => {
+                            return Some(unsupported(
+                                format_args!("`{name}` of a value of unknown numeric type"),
+                                span,
+                            ));
+                        }
+                    };
+                    let value = std::mem::replace(argument, Expr::Unit { span });
+                    return Some(call(generic, vec![value], span));
+                }
+                let value = std::mem::replace(argument, Expr::Unit { span });
+                Some(convert(value, &from, target, span))
+            }
+        }
+    }
+
+    fn fresh_name(&mut self) -> String {
+        self.next_name += 1;
+        format!("klassicNumeric{}", self.next_name)
+    }
+
+    fn show_in_place(&mut self, expr: &mut Expr) {
+        let ty = self.ty(expr);
+        if self.checker.mentions(&ty, needs_own_display) {
+            let span = expr.span();
+            let value = std::mem::replace(expr, Expr::Unit { span });
+            *expr = self.show(&ty, value, span);
+        }
+    }
+
+    /// `map(list)((x) => <x shown>)`
+    fn map_shown(&mut self, list: Expr, element: &Type, span: Span) -> Expr {
+        let name = self.fresh_name();
+        let body = self.show(element, identifier(&name, span), span);
+        apply(
+            call("map", vec![list], span),
+            vec![Expr::Lambda {
+                params: vec![name],
+                param_annotations: vec![None],
+                body: Box::new(body),
+                span,
+            }],
+            span,
+        )
+    }
+
+    /// An expression of type `String` that reads as `value` would print.
+    fn show(&mut self, ty: &Type, value: Expr, span: Span) -> Expr {
+        self.show_within(ty, value, span, &mut Vec::new())
+    }
+
+    fn show_within(
+        &mut self,
+        ty: &Type,
+        value: Expr,
+        span: Span,
+        inside: &mut Vec<String>,
+    ) -> Expr {
+        let ty = self.checker.resolve(ty);
+        if !self.checker.mentions(&ty, needs_own_display) {
+            return match ty {
+                Type::String => value,
+                _ => call("toString", vec![value], span),
+            };
+        }
+        match &ty {
+            Type::UInt64 => call("klassicNumericUInt64ToString", vec![value], span),
+            Type::Float32 => call("__float32ToString", vec![value], span),
+            Type::List(element) => concat(
+                vec![
+                    string("[", span),
+                    self.joined(value, element, span),
+                    string("]", span),
+                ],
+                span,
+            ),
+            Type::Set(element) => {
+                let list = call("Set#toList", vec![value], span);
+                concat(
+                    vec![
+                        string("%(", span),
+                        self.joined(list, element, span),
+                        string(")", span),
+                    ],
+                    span,
+                )
+            }
+            Type::Map(key_type, value_type) => {
+                let map = self.fresh_name();
+                let bound = self.fresh_name();
+                let entry = concat(
+                    vec![
+                        self.show_within(key_type, identifier(&bound, span), span, inside),
+                        string(": ", span),
+                        self.show_within(
+                            value_type,
+                            call(
+                                "Map#get",
+                                vec![identifier(&map, span), identifier(&bound, span)],
+                                span,
+                            ),
+                            span,
+                            inside,
+                        ),
+                    ],
+                    span,
+                );
+                let entries = apply(
+                    call(
+                        "map",
+                        vec![call("Map#keys", vec![identifier(&map, span)], span)],
+                        span,
+                    ),
+                    vec![Expr::Lambda {
+                        params: vec![bound],
+                        param_annotations: vec![None],
+                        body: Box::new(entry),
+                        span,
+                    }],
+                    span,
+                );
+                let text = concat(
+                    vec![
+                        string("%[", span),
+                        call("join", vec![entries, string(", ", span)], span),
+                        string("]", span),
+                    ],
+                    span,
+                );
+                bind(map, value, text, span)
+            }
+            Type::Record(name, args) => {
+                let fields: Vec<(String, Type)> =
+                    self.checker
+                        .record_schemas
+                        .get(name)
+                        .map_or(Vec::new(), |schema| {
+                            let substitutions = schema
+                                .type_params
+                                .iter()
+                                .cloned()
+                                .zip(args.iter().cloned())
+                                .collect();
+                            schema
+                                .fields
+                                .iter()
+                                .map(|(field, ty)| {
+                                    (field.clone(), substitute_generics(ty, &substitutions))
+                                })
+                                .collect()
+                        });
+                self.show_record(name, fields, value, span, inside)
+            }
+            Type::StructuralRecord(row) => {
+                let mut fields = Vec::new();
+                let mut row = row.as_ref();
+                while let Type::RowExtend(name, field, rest) = row {
+                    fields.push((name.clone(), field.as_ref().clone()));
+                    row = rest;
+                }
+                self.show_record("", fields, value, span, inside)
+            }
+            Type::Enum(name, args) => {
+                if inside.contains(name) {
+                    return unsupported(
+                        format_args!(
+                            "displaying the recursive enum `{name}` with a UInt64 or Float inside"
+                        ),
+                        span,
+                    );
+                }
+                let Some(schema) = self.checker.enum_schemas.get(name).cloned() else {
+                    return unsupported(format_args!("displaying `{name}`"), span);
+                };
+                inside.push(name.clone());
+                let substitutions = schema
+                    .type_params
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect();
+                let arms = schema
+                    .variants
+                    .iter()
+                    .map(|(variant, fields)| {
+                        let names: Vec<String> = fields.iter().map(|_| self.fresh_name()).collect();
+                        let mut parts = vec![string(variant.clone(), span)];
+                        for (index, (field, bound)) in fields.iter().zip(&names).enumerate() {
+                            parts.push(string(if index == 0 { "(" } else { ", " }, span));
+                            let field = substitute_generics(field, &substitutions);
+                            parts.push(self.show_within(
+                                &field,
+                                identifier(bound, span),
+                                span,
+                                inside,
+                            ));
+                        }
+                        if !fields.is_empty() {
+                            parts.push(string(")", span));
+                        }
+                        klassic_syntax::MatchArm {
+                            pattern: klassic_syntax::Pattern::Constructor {
+                                name: variant.clone(),
+                                args: names
+                                    .into_iter()
+                                    .map(|name| klassic_syntax::Pattern::Variable { name, span })
+                                    .collect(),
+                                span,
+                            },
+                            guard: None,
+                            body: concat(parts, span),
+                            span,
+                        }
+                    })
+                    .collect();
+                inside.pop();
+                Expr::Match {
+                    scrutinee: Box::new(value),
+                    arms,
+                    span,
+                }
+            }
+            other => unsupported(
+                format_args!("displaying a value of type {}", display_type(other)),
+                span,
+            ),
+        }
+    }
+
+    fn show_record(
+        &mut self,
+        name: &str,
+        fields: Vec<(String, Type)>,
+        value: Expr,
+        span: Span,
+        inside: &mut Vec<String>,
+    ) -> Expr {
+        let bound = self.fresh_name();
+        let mut parts = vec![string(format!("#{name}("), span)];
+        for (index, (field, ty)) in fields.into_iter().enumerate() {
+            if index > 0 {
+                parts.push(string(", ", span));
+            }
+            let access = Expr::FieldAccess {
+                target: Box::new(identifier(&bound, span)),
+                field,
+                span,
+            };
+            parts.push(self.show_within(&ty, access, span, inside));
+        }
+        parts.push(string(")", span));
+        bind(bound, value, concat(parts, span), span)
+    }
+
+    fn joined(&mut self, list: Expr, element: &Type, span: Span) -> Expr {
+        let shown = self.map_shown(list, element, span);
+        call("join", vec![shown, string(", ", span)], span)
+    }
+}
+
+/// `{ val name = value; body }`
+fn bind(name: String, value: Expr, body: Expr, span: Span) -> Expr {
+    Expr::Block {
+        expressions: vec![
+            Expr::VarDecl {
+                mutable: false,
+                name,
+                annotation: None,
+                value: Box::new(value),
+                span,
+            },
+            body,
+        ],
+        span,
+    }
+}
+
+/// `value` of type `from`, already lowered, converted to `to`.
+fn convert(value: Expr, from: &Type, to: &Type, span: Span) -> Expr {
+    if from == to {
+        return value;
+    }
+    match (int_range(from), int_range(to)) {
+        (Some((from_min, from_max)), Some((to_min, to_max))) => {
+            if from_min >= to_min && from_max <= to_max {
+                value
+            } else if *from == Type::UInt64 {
+                // A word with the top bit set is above every other type.
+                let value = narrow(NON_NEGATIVE, value);
+                if *to == Type::Int64 {
+                    value
+                } else {
+                    narrow(range_check(to), value)
+                }
+            } else {
+                narrow(range_check(to), value)
+            }
+        }
+        (Some(_), None) => {
+            let double = if *from == Type::UInt64 {
+                call("klassicNumericUInt64ToDouble", vec![value], span)
+            } else {
+                call("double", vec![value], span)
+            };
+            if *to == Type::Float32 {
+                narrow(NarrowKind::Float32, double)
+            } else {
+                double
+            }
+        }
+        (None, Some(_)) => match to {
+            Type::Int => call("int", vec![value], span),
+            Type::UInt64 => call("klassicNumericDoubleToUInt64", vec![value], span),
+            Type::Int64 => call("__float64ToInt64", vec![value], span),
+            _ => narrow(range_check(to), call("__float64ToInt64", vec![value], span)),
+        },
+        (None, None) => {
+            if *to == Type::Float32 {
+                narrow(NarrowKind::Float32, value)
+            } else {
+                value
+            }
+        }
+    }
+}

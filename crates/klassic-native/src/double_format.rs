@@ -15,12 +15,25 @@
 //! not needed, only the one for the lower bound. Integral values >= 2^63
 //! are printed exactly by doubling a base-10^9 big number.
 //!
+//! A `Float32` travels as the `Double` holding the same value, so its
+//! routine ([`Precision::Single`]) differs only in the interval the digits
+//! have to stay inside: half a `Float32` step either way instead of half a
+//! `Double` step, which makes `0.1F` print `0.1` and not the seventeen digits
+//! of the nearest double.
+//!
 //! Contract: V7 = the double's bits, V6 = a writable scratch buffer of
 //! `SCRATCH_BYTES` bytes (8-aligned) whose first bytes receive the text,
 //! V2 = the address of the `pow5_table` data. Returns the length in V0.
 //! Clobbers V0, V1, V2, V7-V11 and flags; preserves V3, V6 and the frame
 //! and stack registers.
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+
+/// Which type's round trip decides how many digits are enough.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Precision {
+    Double,
+    Single,
+}
 
 /// Bytes the caller provides at V6.
 pub(crate) const SCRATCH_BYTES: usize = 1152;
@@ -50,6 +63,9 @@ const POINT: i32 = 592;
 const NLIMB: i32 = 600;
 const COUNT: i32 = 608;
 const MUL_LO: i32 = 616;
+/// `Single` only, once EXP / MAN have been read: the scaled interval ends.
+const UPPER: i32 = EXP;
+const LOWER: i32 = MAN;
 const MUL_HI: i32 = 624;
 const IDX: i32 = 632;
 /// Digits, least significant first, one per qword (at most 20).
@@ -190,10 +206,94 @@ impl<E: PortableAsm> F<'_, E> {
         self.a.shl_reg_count(R::V2);
         self.a.or_reg_reg(R::V0, R::V2);
     }
+
+    /// The interval a `Float32` rounds from, in units of 2^E2 (four per step
+    /// of the double's own mantissa): UPPER, LOWER, and whether the ends
+    /// themselves round to the value (ACCEPT). Half a step is `2^k` units,
+    /// `k = 30` for a normal `Float32` and more once the value is below
+    /// 2^-126, where the steps stop shrinking; below a power of two the step
+    /// is half as wide.
+    fn single_interval(&mut self) {
+        let k_ready = self.label();
+        self.a.mov_imm64(R::V1, (-150i64) as u64);
+        self.ld(R::V0, E2);
+        self.a.sub_reg_reg(R::V1, R::V0);
+        self.a.cmp_reg_imm32(R::V1, 30);
+        self.a.jcc_label(C::GreaterEqual, k_ready);
+        self.a.mov_imm64(R::V1, 30);
+        self.bind(k_ready);
+        self.a.mov_imm64(R::V9, 1);
+        self.a.shl_reg_count(R::V9); // half a step up
+        self.a.mov_reg_reg(R::V11, R::V9); // half a step down
+        let same_step = self.label();
+        self.ld(R::V0, MAN);
+        self.a.test_reg_reg(R::V0, R::V0);
+        self.a.jcc_label(C::NotEqual, same_step);
+        self.ld(R::V0, E2);
+        self.a.cmp_reg_imm32(R::V0, -180);
+        self.a.jcc_label(C::LessEqual, same_step);
+        self.a.shr_reg_imm8(R::V11, 1);
+        self.bind(same_step);
+        self.ld(R::V0, M2);
+        self.a.shl_reg_imm8(R::V0, 2);
+        self.a.mov_reg_reg(R::V8, R::V0);
+        self.a.add_reg_reg(R::V8, R::V9);
+        self.st(UPPER, R::V8);
+        self.a.mov_reg_reg(R::V8, R::V0);
+        self.a.sub_reg_reg(R::V8, R::V11);
+        self.st(LOWER, R::V8);
+        // The ends belong to the value when its own last bit, worth 2^(k+1)
+        // units, is clear.
+        self.a.shr_reg_count(R::V0);
+        self.a.shr_reg_imm8(R::V0, 1);
+        self.a.and_reg_imm32(R::V0, 1);
+        self.a.mov_imm64(R::V1, 1);
+        self.a.xor_reg_reg(R::V0, R::V1);
+        self.st(ACCEPT, R::V0);
+    }
+
+    /// Jump to `inexact` unless the interval end in `var` is a whole number
+    /// of 10^Q, which it is exactly when 2^Q divides it.
+    fn unless_exact(&mut self, var: i32, inexact: E::TextLabel) {
+        self.ld(R::V1, Q);
+        self.a.cmp_reg_imm32(R::V1, 63);
+        self.a.jcc_label(C::GreaterEqual, inexact);
+        self.ld(R::V0, var);
+        self.a.mov_reg_reg(R::V8, R::V0);
+        self.a.shr_reg_count(R::V0);
+        self.a.shl_reg_count(R::V0);
+        self.a.cmp_reg_reg(R::V0, R::V8);
+        self.a.jcc_label(C::NotEqual, inexact);
+    }
+
+    /// VP and VM from UPPER and LOWER, with an end that is exact but does not
+    /// belong to the value stepped inside, and VM_TZ.
+    fn single_bounds(&mut self) {
+        for (end, scaled) in [(UPPER, VP), (LOWER, VM)] {
+            self.ld(R::V0, end);
+            self.mul_shift();
+            self.st(scaled, R::V0);
+        }
+        self.set(VM_TZ, 0);
+        let reject = self.label();
+        let done = self.label();
+        self.ld(R::V0, ACCEPT);
+        self.a.test_reg_reg(R::V0, R::V0);
+        self.a.jcc_label(C::Equal, reject);
+        self.unless_exact(LOWER, done);
+        self.set(VM_TZ, 1);
+        self.a.jmp_label(done);
+        self.bind(reject);
+        self.unless_exact(UPPER, done);
+        self.ld(R::V0, VP);
+        self.a.sub_reg_imm32(R::V0, 1);
+        self.st(VP, R::V0);
+        self.bind(done);
+    }
 }
 
 /// Emit the routine at `entry`.
-pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel) {
+pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Precision) {
     let put_byte = a.create_text_label();
     let to_digits = a.create_text_label();
     let put_digits = a.create_text_label();
@@ -406,25 +506,30 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel) {
     f.ld(R::V0, E2);
     f.a.sub_reg_imm32(R::V0, 2);
     f.st(E2, R::V0);
-    // accept = m2 even; mm_shift = man != 0 || exp <= 1
-    f.ld(R::V0, M2);
-    f.a.and_reg_imm32(R::V0, 1);
-    f.a.mov_imm64(R::V1, 1);
-    f.a.xor_reg_reg(R::V0, R::V1);
-    f.st(ACCEPT, R::V0);
-    let shift_one = f.label();
-    let shift_set = f.label();
-    f.ld(R::V0, MAN);
-    f.a.test_reg_reg(R::V0, R::V0);
-    f.a.jcc_label(C::NotEqual, shift_one);
-    f.ld(R::V0, EXP);
-    f.a.cmp_reg_imm32(R::V0, 1);
-    f.a.jcc_label(C::LessEqual, shift_one);
-    f.set(MM_SHIFT, 0);
-    f.a.jmp_label(shift_set);
-    f.bind(shift_one);
-    f.set(MM_SHIFT, 1);
-    f.bind(shift_set);
+    match precision {
+        Precision::Double => {
+            // accept = m2 even; mm_shift = man != 0 || exp <= 1
+            f.ld(R::V0, M2);
+            f.a.and_reg_imm32(R::V0, 1);
+            f.a.mov_imm64(R::V1, 1);
+            f.a.xor_reg_reg(R::V0, R::V1);
+            f.st(ACCEPT, R::V0);
+            let shift_one = f.label();
+            let shift_set = f.label();
+            f.ld(R::V0, MAN);
+            f.a.test_reg_reg(R::V0, R::V0);
+            f.a.jcc_label(C::NotEqual, shift_one);
+            f.ld(R::V0, EXP);
+            f.a.cmp_reg_imm32(R::V0, 1);
+            f.a.jcc_label(C::LessEqual, shift_one);
+            f.set(MM_SHIFT, 0);
+            f.a.jmp_label(shift_set);
+            f.bind(shift_one);
+            f.set(MM_SHIFT, 1);
+            f.bind(shift_set);
+        }
+        Precision::Single => f.single_interval(),
+    }
     // ne = -e2; q = log10Pow5(ne) - (ne > 1)
     f.a.mov_imm64(R::V0, 0);
     f.ld(R::V1, E2);
@@ -468,38 +573,43 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel) {
     f.a.shl_reg_imm8(R::V0, 2);
     f.mul_shift();
     f.st(VR, R::V0);
-    f.ld(R::V0, M2);
-    f.a.shl_reg_imm8(R::V0, 2);
-    f.a.add_reg_imm32(R::V0, 2);
-    f.mul_shift();
-    f.st(VP, R::V0);
-    f.ld(R::V0, M2);
-    f.a.shl_reg_imm8(R::V0, 2);
-    f.a.sub_reg_imm32(R::V0, 1);
-    f.ld(R::V1, MM_SHIFT);
-    f.a.sub_reg_reg(R::V0, R::V1);
-    f.mul_shift();
-    f.st(VM, R::V0);
-    // q <= 1: if accept, vm_tz = mm_shift == 1, else vp -= 1. Ryu also
-    // sets vr_tz there and for q < 63; with exact ties rounding up, vr_tz
-    // never changes the result, so it is not tracked.
-    f.set(VM_TZ, 0);
-    let tz_done = f.label();
-    f.ld(R::V0, Q);
-    f.a.cmp_reg_imm32(R::V0, 1);
-    f.a.jcc_label(C::Above, tz_done);
-    let reject = f.label();
-    f.ld(R::V0, ACCEPT);
-    f.a.test_reg_reg(R::V0, R::V0);
-    f.a.jcc_label(C::Equal, reject);
-    f.ld(R::V0, MM_SHIFT);
-    f.st(VM_TZ, R::V0);
-    f.a.jmp_label(tz_done);
-    f.bind(reject);
-    f.ld(R::V0, VP);
-    f.a.sub_reg_imm32(R::V0, 1);
-    f.st(VP, R::V0);
-    f.bind(tz_done);
+    match precision {
+        Precision::Double => {
+            f.ld(R::V0, M2);
+            f.a.shl_reg_imm8(R::V0, 2);
+            f.a.add_reg_imm32(R::V0, 2);
+            f.mul_shift();
+            f.st(VP, R::V0);
+            f.ld(R::V0, M2);
+            f.a.shl_reg_imm8(R::V0, 2);
+            f.a.sub_reg_imm32(R::V0, 1);
+            f.ld(R::V1, MM_SHIFT);
+            f.a.sub_reg_reg(R::V0, R::V1);
+            f.mul_shift();
+            f.st(VM, R::V0);
+            // q <= 1: if accept, vm_tz = mm_shift == 1, else vp -= 1. Ryu also
+            // sets vr_tz there and for q < 63; with exact ties rounding up, vr_tz
+            // never changes the result, so it is not tracked.
+            f.set(VM_TZ, 0);
+            let tz_done = f.label();
+            f.ld(R::V0, Q);
+            f.a.cmp_reg_imm32(R::V0, 1);
+            f.a.jcc_label(C::Above, tz_done);
+            let reject = f.label();
+            f.ld(R::V0, ACCEPT);
+            f.a.test_reg_reg(R::V0, R::V0);
+            f.a.jcc_label(C::Equal, reject);
+            f.ld(R::V0, MM_SHIFT);
+            f.st(VM_TZ, R::V0);
+            f.a.jmp_label(tz_done);
+            f.bind(reject);
+            f.ld(R::V0, VP);
+            f.a.sub_reg_imm32(R::V0, 1);
+            f.st(VP, R::V0);
+            f.bind(tz_done);
+        }
+        Precision::Single => f.single_bounds(),
+    }
 
     // Drop digits while vp / 10 > vm / 10, tracking whether vm stays a
     // multiple of ten.

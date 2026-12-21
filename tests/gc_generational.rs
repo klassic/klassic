@@ -1637,7 +1637,7 @@ println(total)
 fn blocked_integer_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output(
         "",
-        "println(1000000000000000000 + writes)",
+        "println(1000000000000000000 + long(writes))",
         false,
     );
 }

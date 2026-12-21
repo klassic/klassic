@@ -6,12 +6,12 @@ def total(tree: Tree): Int = tree match {
 def build(depth: Int, seed: Int): Tree =
   if (depth <= 0) Leaf(seed) else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
 
-def churn(input: String, count: Int): Int = {
+def churn(input: String, count: Int): Long = {
   mutable i = 0
-  mutable bytes = 0
+  mutable bytes = 0L
   while (i < count) {
     val chunk = input + input
-    bytes += length(chunk)
+    bytes += long(length(chunk))
     i += 1
   }
   bytes
@@ -22,9 +22,9 @@ mutable seed = "x"
 mutable n = 0
 while (n < 15) { seed = seed + seed; n += 1 }
 val input = seed
-mutable a = 0
-mutable b = 0
-mutable c = 0
+mutable a = 0L
+mutable b = 0L
+mutable c = 0L
 // A shared box that outlives the first Young cycles and is promoted. The
 // writer stores a fresh Young tree into it until the churn ends: a constant
 // stream of Old->Young stores during every Old mark.

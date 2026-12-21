@@ -10,6 +10,10 @@
 //! `def filter__at_0(xs: List<Int>, p: (Int) => Boolean): List<Int>`, its
 //! recursive calls renamed to match.
 //!
+//! A generic function used at a numeric type other than `Int` and `Double`
+//! gets a copy too, recursive or not: which arithmetic a body needs follows
+//! from its types, and the backends only tell those two apart.
+//!
 //! The pass runs a few rounds, because a specialized body can itself call
 //! another recursive generic function at concrete types only once it exists.
 //! Anything it cannot make concrete is left alone, so the backend reports it
@@ -17,15 +21,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use klassic_span::Span;
+use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
-    FunctionUse, ProgramUses, typecheck_program_function_uses, typecheck_program_mutable_types,
+    FunctionUse, ProgramUses, numeric, typecheck_program_function_uses,
+    typecheck_program_mutable_types,
 };
 
-/// Each round specializes one more level of a chain of generic functions; a
-/// polymorphically recursive one would otherwise never settle.
-const MAX_ROUNDS: usize = 8;
+/// A round reaches one call deeper into generic functions that call generic
+/// functions, so this bounds that nesting, not the size of the program.
+const MAX_ROUNDS: usize = 16;
 
 /// Give every recursive curried function a companion that takes all of its
 /// arguments at once. `def fold(xs) = (z) => (f) => ... fold(tail(xs))(...)(f)`
@@ -33,7 +38,7 @@ const MAX_ROUNDS: usize = 8;
 /// value where it is called cannot express; `fold__uncurried(xs, z, f)` is an
 /// ordinary recursive function. Calls that pass every argument go to the
 /// companion, and the curried definition stays for the others.
-pub(crate) fn uncurry_recursive_functions(expr: Expr) -> Expr {
+fn uncurry_recursive_functions(expr: Expr) -> Expr {
     let Expr::Block { expressions, .. } = &expr else {
         return expr;
     };
@@ -190,11 +195,33 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     Some((curried, companion))
 }
 
-/// Specialize every recursive generic function in `expr` that is used at
-/// concrete types. Returns `expr` unchanged when nothing applies, or when
-/// the specialized program would not type-check (a polymorphically
-/// recursive function, for example), so the original diagnostic stands.
-pub(crate) fn specialize_recursive_functions(expr: Expr) -> Expr {
+/// Turn a checked program into the one the backends compile: generic
+/// functions copied where they have to be, and every numeric type expressed
+/// through `Int` and `Double` (see `klassic_types::numeric`).
+pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnostic> {
+    let expr = uncurry_recursive_functions(expr);
+    let expr = specialize_generic_functions(expr)?;
+    let mut expr = annotate_mutable_lists(expr);
+    let uses = typecheck_program_function_uses(&expr)?;
+    let mut declared = HashSet::new();
+    collect_declared(&mut expr, &mut declared);
+    numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
+    numeric::lower(&mut expr)?;
+    Ok(expr)
+}
+
+fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
+    if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &*expr {
+        out.insert(name.clone());
+    }
+    expr.for_each_child_mut(&mut |child| collect_declared(child, out));
+}
+
+/// Specialize the generic functions in `expr` that need it. Leaves `expr`
+/// unchanged when nothing applies, or when the specialized program would not
+/// type-check (a polymorphically recursive function, for example), so the
+/// original diagnostic stands.
+fn specialize_generic_functions(expr: Expr) -> Result<Expr, Diagnostic> {
     let mut current = expr.clone();
     let mut next_id = 0usize;
     let mut changed = false;
@@ -202,22 +229,29 @@ pub(crate) fn specialize_recursive_functions(expr: Expr) -> Expr {
         let Ok(uses) = typecheck_program_function_uses(&current) else {
             break;
         };
-        let Some(specialized) = specialize_round(&current, &uses, &mut next_id) else {
+        let specialized = specialize_round(&current, &uses, &mut next_id);
+        let copied = specialized.is_some();
+        if let Some(specialized) = specialized {
+            current = specialized;
+        }
+        // Extension and type class methods become plain functions, which the
+        // next round can copy, once their receiver's type is concrete.
+        let resolved = numeric::resolve_dispatch(&mut current).unwrap_or(false);
+        if !copied && !resolved {
             break;
-        };
-        current = specialized;
+        }
         changed = true;
     }
     if changed && typecheck_program_function_uses(&current).is_err() {
-        return expr;
+        return Ok(expr);
     }
-    current
+    Ok(current)
 }
 
 /// Write the element type of each `mutable` list the program declares
 /// without one into the declaration. `mutable xs = []` does not say what the
 /// list holds, and a loop can read it above the assignment that does.
-pub(crate) fn annotate_mutable_lists(mut expr: Expr) -> Expr {
+fn annotate_mutable_lists(mut expr: Expr) -> Expr {
     let mut unannotated = false;
     walk(&mut expr, &HashSet::new(), &mut |site, _locals| {
         unannotated |= matches!(
@@ -289,16 +323,29 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let Expr::Block { expressions, span } = expr else {
         return None;
     };
-    let mut candidates: HashMap<&str, &Expr> = expressions
+    let definitions = || {
+        expressions
+            .iter()
+            .filter_map(|expression| match expression {
+                Expr::DefDecl { name, .. } => Some((name.as_str(), expression)),
+                _ => None,
+            })
+    };
+    let used_at_sized_type: HashSet<&str> = uses
+        .functions
         .iter()
-        .filter_map(|expression| match expression {
-            Expr::DefDecl { name, .. } if is_candidate(expression) => {
-                Some((name.as_str(), expression))
-            }
-            _ => None,
-        })
+        .filter(|usage| usage.generic_at_sized_type)
+        .map(|usage| usage.name.as_str())
         .collect();
-    if candidates.is_empty() {
+    // Worth a copy at a sized numeric type only.
+    let sized_candidates: HashMap<&str, &Expr> = definitions()
+        .filter(|(name, _)| used_at_sized_type.contains(name))
+        .collect();
+    // Worth a copy at any concrete type.
+    let mut candidates: HashMap<&str, &Expr> = definitions()
+        .filter(|(_, definition)| is_candidate(definition))
+        .collect();
+    if candidates.is_empty() && sized_candidates.is_empty() {
         return None;
     }
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
@@ -312,7 +359,12 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let mut specializations: HashMap<(String, Vec<String>, String), String> = HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
     for usage in &uses.functions {
-        let Some(original) = candidates.get(usage.name.as_str()) else {
+        let candidate = candidates.get(usage.name.as_str()).or_else(|| {
+            sized_candidates
+                .get(usage.name.as_str())
+                .filter(|_| usage.generic_at_sized_type)
+        });
+        let Some(original) = candidate else {
             continue;
         };
         if usage.enclosing_def.as_deref() == Some(usage.name.as_str()) {

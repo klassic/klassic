@@ -127,13 +127,13 @@ println((-7).signOf())        // -1
 println(15.clampTo(0, 10))    // 10
 ```
 
-The dispatch key normalises Byte / Short / Int / Long to the same
-`Int` bucket, so the extension methods apply to all four widths.
+`Long` receivers have the same methods. For another integer type,
+convert the receiver first: `int(b).isEvenN()`.
 
 The module also carries the math constants `pi()` and `e()`, the
 angle conversions `degreesToRadians(d)` / `radiansToDegrees(r)`, and
-the integer helpers `lcm(a, b)`, `hypot(x, y)`, `factorial(n)`, and
-`isPrime(n)`:
+the integer helpers `lcm(a, b)`, `hypot(x, y)`, `factorial(n)` (which
+returns a `Long`), and `isPrime(n)`:
 
 ```klassic
 import std.math.{pi, degreesToRadians, lcm, hypot, factorial, isPrime}
@@ -538,7 +538,7 @@ The value ADT:
 enum Json {
   case JNull
   case JBool(b: Bool)
-  case JNum(n: Int)
+  case JNum(n: Long)
   case JStr(s: String)
   case JArr(items: JsonValues)
   case JObj(entries: JsonMembers)
@@ -549,14 +549,15 @@ Arrays and objects hold their elements in cons-style enums
 (`JsonValues` / `JsonMembers`) rather than `List<Json>` so that the
 module compiles natively on every target.
 
-v1 boundaries: numbers are integers, and `\uXXXX` escapes report an
+v1 boundaries: numbers are integers in the `Long` range, and `\uXXXX` escapes report an
 error rather than decoding.
 
 ## std.time
 
 Wall-clock helpers over the `Time#nowMillis` builtin. `formatIso`
 renders UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`) for non-negative epoch
-milliseconds using integer-only civil-date conversion.
+milliseconds using integer-only civil-date conversion. A time in
+milliseconds is a `Long`; the date components are `Int`.
 
 ```klassic
 import std.time.{nowMillis, nowIso, formatIso, durationMillis}
@@ -577,7 +578,7 @@ string back into epoch milliseconds:
 ```klassic
 import std.time.{year, month, day, toDate, formatHuman, parseIso}
 
-val ms = 1718000000123
+val ms = 1718000000123L
 println(year(ms))                              // 2024
 println(month(ms))                             // 6
 println(day(ms))                               // 10

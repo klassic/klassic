@@ -2,10 +2,28 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
+    /// `42BY`: `UInt8`.
     Byte,
-    Short,
+    /// `42U`: `UInt32`.
+    UInt32,
+    /// No suffix: `Int32`, unless the context asks for another numeric type.
     Int,
+    /// `42L`: `Int64`.
     Long,
+    /// `42UL`: `UInt64`. The value's bits are kept in the literal's `i64`.
+    UInt64,
+}
+
+impl IntLiteralKind {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Byte => "BY",
+            Self::UInt32 => "U",
+            Self::Int => "",
+            Self::Long => "L",
+            Self::UInt64 => "UL",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +128,29 @@ pub enum UnaryOp {
     Plus,
     Minus,
     Not,
+    /// Keep the operand if it is a value of the given numeric type, and fail
+    /// with `integer overflow` otherwise. Never parsed: the type checker's
+    /// numeric lowering inserts it (see `klassic_types::numeric`).
+    Narrow(NarrowKind),
+}
+
+/// The value set a [`UnaryOp::Narrow`] checks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NarrowKind {
+    /// `min..=max`, over a 64-bit signed operand.
+    Range { min: i64, max: i64 },
+    /// Round a `Double` to the nearest `Float32` value, kept as a `Double`.
+    /// This one never fails.
+    Float32,
+}
+
+/// The four arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +170,12 @@ pub enum BinaryOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// Checked arithmetic over 64-bit signed operands. The plain operators
+    /// above are 32-bit (`Int32`) when their operands are integers. Never
+    /// parsed: inserted by `klassic_types::numeric`.
+    Long(ArithOp),
+    /// Checked arithmetic over 64-bit unsigned operands.
+    ULong(ArithOp),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -352,6 +399,172 @@ pub enum Expr {
     },
 }
 
+impl Expr {
+    /// Call `f` on each direct child expression, in evaluation order.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Self::Int { .. }
+            | Self::Double { .. }
+            | Self::Bool { .. }
+            | Self::String { .. }
+            | Self::Null { .. }
+            | Self::Unit { .. }
+            | Self::Identifier { .. }
+            | Self::ModuleHeader { .. }
+            | Self::Import { .. }
+            | Self::RecordDeclaration { .. }
+            | Self::TypeClassDeclaration { .. }
+            | Self::EnumDeclaration { .. }
+            | Self::PegRuleBlock { .. } => {}
+            Self::StringInterpolation { parts, .. } => {
+                for part in parts {
+                    if let StringPart::Interpolation(hole) = part {
+                        f(hole);
+                    }
+                }
+            }
+            Self::RecordLiteral { fields, .. } => {
+                for (_, value) in fields {
+                    f(value);
+                }
+            }
+            Self::InstanceDeclaration { methods, .. }
+            | Self::ExtensionDeclaration { methods, .. } => methods.iter_mut().for_each(f),
+            Self::TheoremDeclaration {
+                proposition, body, ..
+            } => {
+                f(proposition);
+                f(body);
+            }
+            Self::AxiomDeclaration { proposition, .. } => f(proposition),
+            Self::Match {
+                scrutinee, arms, ..
+            } => {
+                f(scrutinee);
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        f(guard);
+                    }
+                    f(&mut arm.body);
+                }
+            }
+            Self::VarDecl { value, .. } | Self::Assign { value, .. } => f(value),
+            Self::DefDecl { body, .. } | Self::Lambda { body, .. } => f(body),
+            Self::Unary { expr, .. } => f(expr),
+            Self::Binary { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Self::Call {
+                callee, arguments, ..
+            } => {
+                f(callee);
+                arguments.iter_mut().for_each(f);
+            }
+            Self::FieldAccess { target, .. } => f(target),
+            Self::Cleanup { body, cleanup, .. } => {
+                f(body);
+                f(cleanup);
+            }
+            Self::RecordConstructor { arguments, .. } => arguments.iter_mut().for_each(f),
+            Self::ListLiteral { elements, .. } | Self::SetLiteral { elements, .. } => {
+                elements.iter_mut().for_each(f);
+            }
+            Self::MapLiteral { entries, .. } => {
+                for (key, value) in entries {
+                    f(key);
+                    f(value);
+                }
+            }
+            Self::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                f(condition);
+                f(then_branch);
+                if let Some(branch) = else_branch {
+                    f(branch);
+                }
+            }
+            Self::While {
+                condition, body, ..
+            } => {
+                f(condition);
+                f(body);
+            }
+            Self::Foreach { iterable, body, .. } => {
+                f(iterable);
+                f(body);
+            }
+            Self::Block { expressions, .. } => expressions.iter_mut().for_each(f),
+        }
+    }
+
+    /// Call `f` on each type annotation written directly on this expression
+    /// (not on its children).
+    pub fn for_each_annotation_mut(&mut self, f: &mut dyn FnMut(&mut TypeAnnotation)) {
+        fn constraints(
+            constraints: &mut [TypeClassConstraint],
+            f: &mut dyn FnMut(&mut TypeAnnotation),
+        ) {
+            for constraint in constraints {
+                constraint.arguments.iter_mut().for_each(&mut *f);
+            }
+        }
+        match self {
+            Self::RecordDeclaration { fields, .. } => {
+                for field in fields {
+                    field.annotation.iter_mut().for_each(&mut *f);
+                }
+            }
+            Self::TypeClassDeclaration { methods, .. } => {
+                for method in methods {
+                    f(&mut method.annotation);
+                }
+            }
+            Self::InstanceDeclaration {
+                for_type_annotation,
+                constraints: required,
+                ..
+            } => {
+                f(for_type_annotation);
+                constraints(required, f);
+            }
+            Self::ExtensionDeclaration { receiver_type, .. } => f(receiver_type),
+            Self::EnumDeclaration { variants, .. } => {
+                for variant in variants {
+                    for (_, annotation) in &mut variant.params {
+                        f(annotation);
+                    }
+                }
+            }
+            Self::VarDecl { annotation, .. } => annotation.iter_mut().for_each(f),
+            Self::DefDecl {
+                constraints: required,
+                param_annotations,
+                return_annotation,
+                ..
+            } => {
+                param_annotations.iter_mut().flatten().for_each(&mut *f);
+                return_annotation.iter_mut().for_each(&mut *f);
+                constraints(required, f);
+            }
+            Self::TheoremDeclaration {
+                param_annotations, ..
+            }
+            | Self::AxiomDeclaration {
+                param_annotations, ..
+            }
+            | Self::Lambda {
+                param_annotations, ..
+            } => param_annotations.iter_mut().flatten().for_each(f),
+            _ => {}
+        }
+    }
+}
+
 /// One piece of an interpolated string: either literal text or an
 /// expression hole (`#{ ... }`) parsed with the full grammar.
 #[derive(Clone, Debug, PartialEq)]
@@ -497,6 +710,15 @@ enum TokenKind {
 /// minus can turn into a value, which is why the range check waits for the
 /// sign rather than happening in the lexer.
 const I64_MIN_MAGNITUDE: u128 = 1u128 << 63;
+
+fn out_of_range_message(magnitude: Option<u128>) -> &'static str {
+    match magnitude {
+        Some(magnitude) if magnitude <= u128::from(u64::MAX) => {
+            "integer literal is out of range; a `UInt64` literal takes the suffix `UL`"
+        }
+        _ => "integer literal is out of range",
+    }
+}
 
 fn negate_out_of_range_literal(magnitude: u128, span: Span) -> Result<i64, Diagnostic> {
     if magnitude == I64_MIN_MAGNITUDE {
@@ -761,23 +983,17 @@ impl<'a> Lexer<'a> {
                 self.bump_char();
             }
             let digits_end = self.position;
-            let kind = if self.input[self.position..].starts_with("BY") {
-                self.position += 2;
-                IntLiteralKind::Byte
-            } else if matches!(self.peek_char(), Some('S')) {
-                self.bump_char();
-                IntLiteralKind::Short
-            } else if matches!(self.peek_char(), Some('L')) {
-                self.bump_char();
-                IntLiteralKind::Long
-            } else {
-                IntLiteralKind::Int
-            };
+            let kind = self.lex_int_suffix(start)?;
             let text = self.input[digits_start..digits_end].replace('_', "");
-            let value = i64::from_str_radix(&text, 16).map_err(|_| {
+            let value = if kind == IntLiteralKind::UInt64 {
+                u64::from_str_radix(&text, 16).map(|value| value as i64)
+            } else {
+                i64::from_str_radix(&text, 16)
+            }
+            .map_err(|_| {
                 Diagnostic::parse(
                     Span::new(start, digits_end),
-                    "integer literal is out of range",
+                    out_of_range_message(u128::from_str_radix(&text, 16).ok()),
                 )
             })?;
             return Ok(Token {
@@ -832,7 +1048,12 @@ impl<'a> Lexer<'a> {
                 (self.position, FloatLiteralKind::Double)
             };
             let text = self.input[start..text_end].replace('_', "");
-            let value = text.parse::<f64>().map_err(|_| {
+            // A `Float` literal is rounded once, straight to 32 bits.
+            let value = match kind {
+                FloatLiteralKind::Float => text.parse::<f32>().map(f64::from),
+                FloatLiteralKind::Double => text.parse::<f64>(),
+            }
+            .map_err(|_| {
                 Diagnostic::parse(Span::new(start, text_end), "invalid floating point literal")
             })?;
             return Ok(Token {
@@ -841,24 +1062,8 @@ impl<'a> Lexer<'a> {
             });
         }
 
-        let kind = if self.input[self.position..].starts_with("BY") {
-            self.position += 2;
-            IntLiteralKind::Byte
-        } else if matches!(self.peek_char(), Some('S')) {
-            self.bump_char();
-            IntLiteralKind::Short
-        } else if matches!(self.peek_char(), Some('L')) {
-            self.bump_char();
-            IntLiteralKind::Long
-        } else {
-            IntLiteralKind::Int
-        };
-
-        let text_end = match kind {
-            IntLiteralKind::Byte => self.position - 2,
-            IntLiteralKind::Short | IntLiteralKind::Long => self.position - 1,
-            IntLiteralKind::Int => self.position,
-        };
+        let text_end = self.position;
+        let kind = self.lex_int_suffix(start)?;
 
         let text = self.input[start..text_end].replace('_', "");
         // Out of range is not decided here: `-9223372036854775808` reaches the
@@ -868,6 +1073,12 @@ impl<'a> Lexer<'a> {
         // under every sign.
         let kind_token = match text.parse::<i64>() {
             Ok(value) => TokenKind::Int(value, kind),
+            Err(_)
+                if kind == IntLiteralKind::UInt64
+                    && let Ok(value) = text.parse::<u64>() =>
+            {
+                TokenKind::Int(value as i64, kind)
+            }
             Err(_) => TokenKind::IntOutOfRange(text.parse::<u128>().unwrap_or(u128::MAX), kind),
         };
 
@@ -875,6 +1086,31 @@ impl<'a> Lexer<'a> {
             kind: kind_token,
             span: Span::new(start, self.position),
         })
+    }
+
+    /// The type suffix of the integer literal that began at `start`.
+    fn lex_int_suffix(&mut self, start: usize) -> Result<IntLiteralKind, Diagnostic> {
+        let rest = &self.input[self.position..];
+        if rest.starts_with('S') {
+            return Err(Diagnostic::parse(
+                Span::new(start, self.position + 1),
+                "the `S` literal suffix was removed with the `Short` type; \
+                 annotate the binding as `Int16` or write `int16(...)`",
+            ));
+        }
+        let kind = if rest.starts_with("BY") {
+            IntLiteralKind::Byte
+        } else if rest.starts_with("UL") {
+            IntLiteralKind::UInt64
+        } else if rest.starts_with('U') {
+            IntLiteralKind::UInt32
+        } else if rest.starts_with('L') {
+            IntLiteralKind::Long
+        } else {
+            IntLiteralKind::Int
+        };
+        self.position += kind.suffix().len();
+        Ok(kind)
     }
 
     fn lex_identifier(&mut self) -> Result<Token, Diagnostic> {
@@ -1860,7 +2096,7 @@ impl Parser {
                     TokenKind::Int(value, _) => {
                         let int_span = self.bump().span;
                         Ok(Pattern::LiteralInt {
-                            value: -value,
+                            value: value.wrapping_neg(),
                             span: start.merge(int_span),
                         })
                     }
@@ -2935,9 +3171,9 @@ impl Parser {
                     span: token,
                 })
             }
-            TokenKind::IntOutOfRange(..) => Err(Diagnostic::parse(
+            TokenKind::IntOutOfRange(magnitude, _) => Err(Diagnostic::parse(
                 self.peek().span,
-                "integer literal is out of range",
+                out_of_range_message(Some(magnitude)),
             )),
             TokenKind::Double(value, kind) => {
                 let token = self.bump().span;
@@ -4214,18 +4450,11 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::StringStart(value) => format!("\"{value}#{{"),
         TokenKind::StringMid(value) => format!("}}{value}#{{"),
         TokenKind::StringEnd(value) => format!("}}{value}\""),
-        TokenKind::Int(value, kind) => match kind {
-            IntLiteralKind::Byte => format!("{value}BY"),
-            IntLiteralKind::Short => format!("{value}S"),
-            IntLiteralKind::Int => value.to_string(),
-            IntLiteralKind::Long => format!("{value}L"),
-        },
-        TokenKind::IntOutOfRange(magnitude, kind) => match kind {
-            IntLiteralKind::Byte => format!("{magnitude}BY"),
-            IntLiteralKind::Short => format!("{magnitude}S"),
-            IntLiteralKind::Int => magnitude.to_string(),
-            IntLiteralKind::Long => format!("{magnitude}L"),
-        },
+        TokenKind::Int(value, kind) if *kind == IntLiteralKind::UInt64 => {
+            format!("{}{}", *value as u64, kind.suffix())
+        }
+        TokenKind::Int(value, kind) => format!("{value}{}", kind.suffix()),
+        TokenKind::IntOutOfRange(magnitude, kind) => format!("{magnitude}{}", kind.suffix()),
         TokenKind::Double(value, kind) => match kind {
             FloatLiteralKind::Float => format!("{value}F"),
             FloatLiteralKind::Double => value.to_string(),

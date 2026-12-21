@@ -121,7 +121,8 @@ println("foobar".withoutPrefix("foo"))     // bar
 `String#parseInt` / `String#parseDouble` parse a string or abort on
 bad input. The recoverable variants never crash: `toIntOr(d)` /
 `toDoubleOr(d)` fall back to `d`, and `isInteger()` / `isFloat()`
-report whether a parse would succeed.
+report whether a parse would succeed. `String#parseLong`,
+`toLongOr(d)` and `isLong()` do the same for the `Long` range.
 
 ```klassic
 println(String#parseInt("42"))      // 42
@@ -135,10 +136,13 @@ println("nope".toDoubleOr(0.0))     // 0.0
 println("42".isInteger())           // true
 println("4.2".isFloat())            // true
 println("x".isInteger())            // false
+
+println("3000000000".isInteger())   // false
+println("3000000000".toLongOr(0L))  // 3000000000
 ```
 
 The same operations are available as free functions under
-`import std.string.{parseInt, parseDouble, parseIntOr, parseDoubleOr}`.
+`import std.string.{parseInt, parseLong, parseDouble, parseIntOr, parseLongOr, parseDoubleOr}`.
 
 ## Building strings at runtime
 

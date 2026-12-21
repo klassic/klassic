@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::callable_params::{LiftedArguments, LiftedCallable};
+use crate::double_format::Precision;
 use crate::gc_shape::BuiltinShape;
 
 /// An index into `NativeCodeGenerator::heap_types`.
@@ -1501,7 +1502,11 @@ impl NativeCodeGenerator {
                         data, offset, span, message,
                     ),
                     _ => self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
-                        data, offset, span, message,
+                        Precision::Double,
+                        data,
+                        offset,
+                        span,
+                        message,
                     ),
                 }
                 self.emit_runtime_string_to_heap_string(data, offset);
