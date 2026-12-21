@@ -568,6 +568,28 @@ println(formatHuman(ms))                       // 2024-06-10 06:13:20
 println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
 ```
 
+## std.random
+
+Deterministic pseudo-random numbers over `Int`, using Park-Miller's
+minimal standard generator (`state * 48271 mod 2^31 - 1`). You keep
+the state yourself: `seed` makes one from any `Int`, `next` advances
+it, and `below` / `between` / `chance` read a value from a state
+without advancing it. The same seed always gives the same sequence,
+on every backend. It is not meant for cryptography.
+
+```klassic
+import std.random.{seed, next, below, between, chance, skip, seedFromTime}
+
+mutable r = seed(42)
+r = next(r)
+println(below(r, 6) + 1)        // 1: a die roll in 1..6
+r = next(r)
+println(between(r, 10, 20))     // a value in 10..20
+println(chance(r, 50))          // true about half the time
+println(skip(1, 3))             // 1291394886: three steps on from state 1
+val fresh = seedFromTime()      // seeded from the wall clock
+```
+
 ## Native availability
 
 All stdlib modules compile natively: `import std.<X>` splices
