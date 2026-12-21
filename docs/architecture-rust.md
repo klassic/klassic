@@ -3396,4 +3396,6 @@ no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
 
+String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
+
 The AArch64 backend's argument-only typing (`static_type_of`) now knows a record field's declared type, so an overloaded typeclass method called on `p.x` inside an instance (`show(p.x)` in `instance Show<Point>`) picks the instance for the field's type instead of the innermost one.
