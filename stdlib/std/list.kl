@@ -227,6 +227,7 @@ extension <a>(this: List<a>) {
   def takeN(n) = take(this, n)
   def dropN(n) = drop(this, n)
   def filterBy(p) = filter(this, p)
+  def filter(p) = this.filterBy(p)
   def findBy(p) = find(this, p)
   def anyMatch(p) = any(this, p)
   def allMatch(p) = all(this, p)
