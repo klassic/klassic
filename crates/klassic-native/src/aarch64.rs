@@ -10069,7 +10069,10 @@ impl Emitter {
                 }
                 Ok(Some(ValueType::Unit))
             }
-            ("__gc_read", 2) | ("__gc_read_ptr", 2) | ("__gc_read_string", 2) => {
+            ("__gc_read", 2)
+            | ("__gc_read_double", 2)
+            | ("__gc_read_ptr", 2)
+            | ("__gc_read_string", 2) => {
                 if !is_lowering_pointer(self.expression(&arguments[0])?) {
                     return Err(unsupported(span, &format!("{name} of a non-pointer")));
                 }
@@ -10079,15 +10082,17 @@ impl Emitter {
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                if name == "__gc_read" {
+                if matches!(name, "__gc_read" | "__gc_read_double") {
                     // A scalar out of a RAW_BYTES box: no barrier (the box
-                    // pointer itself was read through one).
+                    // pointer itself was read through one). A Double's
+                    // cell holds its raw bits, which is how Doubles travel.
                     self.asm.ldr_reg_offset(Reg::X0, Reg::X0, Reg::X1);
                 } else {
                     self.emit_gc_load_ptr_reg_offset(Reg::X0, Reg::X1);
                 }
                 Ok(Some(match name {
                     "__gc_read" => ValueType::Int,
+                    "__gc_read_double" => ValueType::Double,
                     "__gc_read_string" => ValueType::Str,
                     _ => ValueType::Ptr,
                 }))
@@ -11645,6 +11650,20 @@ impl Emitter {
                     }
                 }
             },
+            // A structural record literal: its fields' types, interned the
+            // way compiling it would, so a def that returns
+            // `[record { key: k; items: [x] }]` has a result type.
+            Expr::RecordLiteral { fields, .. } => {
+                let mut typed = Vec::with_capacity(fields.len());
+                for (field_name, value) in fields {
+                    let ty = self.static_type_under(value, locals, depth + 1)?;
+                    if matches!(ty, ValueType::Unit | ValueType::Never) {
+                        return None;
+                    }
+                    typed.push((field_name.clone(), ty));
+                }
+                Some(ValueType::Record(self.intern_structural_record(typed)))
+            }
             Expr::FieldAccess { target, field, .. } => {
                 let ValueType::Record(index) = self.static_type_under(target, locals, depth + 1)?
                 else {
@@ -12026,6 +12045,15 @@ impl Emitter {
                     // The enum lowering's allocators. A constructor call like
                     // `Some(x)` becomes one of these, so without them a
                     // function that just wraps a constructor cannot be typed.
+                    // The enum lowering's payload reads, typed the way
+                    // `builtin_call` types them, so a def whose result is a
+                    // payload field (`case P(0, y) => y`) has a result type.
+                    "__gc_read" if arguments.len() == 2 => return Some(ValueType::Int),
+                    "__gc_read_double" if arguments.len() == 2 => {
+                        return Some(ValueType::Double);
+                    }
+                    "__gc_read_string" if arguments.len() == 2 => return Some(ValueType::Str),
+                    "__gc_read_ptr" if arguments.len() == 2 => return Some(ValueType::Ptr),
                     "__gc_record" | "__gc_alloc" | "__gc_string" => {
                         return Some(ValueType::Ptr);
                     }

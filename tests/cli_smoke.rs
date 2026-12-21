@@ -26199,10 +26199,6 @@ fn match_supports_string_literal_patterns() {
 /// another, exercising recursive pattern walks against `Value::Enum`
 /// fields of different shapes.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: calls whose result type is inferred from a match"
-)]
 fn match_supports_mixed_payload_patterns() {
     let output = Command::new(klassic_bin())
         .args([
@@ -26292,10 +26288,6 @@ fn deep_recursion_survives_stack_growth() {
 /// (issue #437). All six free functions and their method aliases are
 /// exercised here through the evaluator.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: groupBy (a call whose result type cannot be determined)"
-)]
 fn std_list_sort_zip_partition_group_mkstring() {
     // Build the Klassic snippet as a single &str so newlines are literal.
     let snippet = concat!(
