@@ -3343,3 +3343,6 @@ Run-time `Double` text comes from one formatter shared by both backends. `double
 - NaN and the infinities print as `NaN`, `inf` and `-inf`.
 
 The routine keeps its state in a caller-provided 1152-byte scratch area: a data cell on x86-64, the machine stack on AArch64. It returns the length.
+
+The x86-64 backend accepts the uncurried builtin call `map(xs, f)` and lowers it
+exactly like `map(xs)(f)`, unless a user `def map` shadows the builtin.
