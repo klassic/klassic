@@ -25911,7 +25911,6 @@ fn evaluator_match_wildcard_arm_catches_unmatched_variant() {
 /// `Option<a>` and `Result<a, e>` work via either the function-style
 /// helpers or the extension-method form.
 #[test]
-#[ignore = "native gap: if branches with different value types"]
 fn evaluator_enum_extension_methods_round_trip() {
     let output = Command::new(klassic_bin())
         .args([
