@@ -109,6 +109,7 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#28",
     "reference/stdlib-modules.md#30",
     "reference/stdlib-modules.md#31",
+    "reference/stdlib-modules.md#35",
 ];
 
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend

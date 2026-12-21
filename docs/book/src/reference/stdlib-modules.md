@@ -566,6 +566,43 @@ println(formatHuman(ms))                       // 2024-06-10 06:13:20
 println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
 ```
 
+## std.csv
+
+Reads and writes CSV (RFC 4180). A field may be quoted with `"`;
+inside quotes a doubled `""` is a literal quote, and commas and line
+breaks belong to the field. Records end at `\n` or `\r\n`.
+
+`fieldCount` and `field` read one record without building a list, so
+they work on every backend, also on text read at run time.
+`escapeField`, `formatLine` and `format` write CSV:
+
+```klassic
+import std.csv.{field, fieldCount, escapeField, formatLine, format}
+
+val line = "name,\"Smith, J\",42"
+println(fieldCount(line))                  // 3
+println(field(line, 1))                    // Smith, J
+println(field(line, 9) == "")              // true
+println(escapeField("say \"hi\""))          // "say ""hi"""
+println(formatLine(["a", "", "b,c"]))      // a,,"b,c"
+println(format([["x", "y"], ["1", "2"]]))  // x,y / 1,2, each line ending in \n
+```
+
+`parse` turns a whole document into rows, and `parseLine` turns one
+record into its fields. A final line break does not start an empty
+row:
+
+```klassic
+import std.csv.{parse, parseLine}
+
+println(parse("name,age\r\n\"Smith, J\",42\n"))  // [[name, age], [Smith, J, 42]]
+println(parseLine("a,,\"b\"\"c\""))               // [a, , b"c]
+```
+
+The x86-64 backend cannot build `parse` and `parseLine` yet (they
+build lists of strings); AArch64 can. On x86-64, loop over the lines
+and read each with `fieldCount` / `field`.
+
 ## Native availability
 
 Nearly every stdlib module compiles natively: `import std.<X>` splices
