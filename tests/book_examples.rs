@@ -111,7 +111,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
 /// backend already builds.
 const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
-    "reference/stdlib-modules.md#28",
     "reference/stdlib-modules.md#30",
     "reference/stdlib-modules.md#31",
 ];
