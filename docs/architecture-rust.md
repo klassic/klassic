@@ -3413,3 +3413,5 @@ Sized numeric types (`Int8`..`UInt64`, `Float32`, `Float64`) are resolved by the
 On AArch64 a nullable result (`Map#get`) that flows into an `Int`, `Boolean` or `Double` parameter, return value, variable, record field or fold is unboxed (`unbox_nullable_for`); it used to be read as a pointer.
 
 x86-64 joins `null` with a string in an `if` as a heap string whose pointer may be zero (`std.cli`'s `option`). Printing it writes `null` on both collectors, `== null` tests the pointer, concatenation renders `null`, and `length` or a copy into a run-time buffer stops with "a string operation was given null". `std.cli`'s `positionals` is two list-accumulator folds instead of a recursive higher-order filter, which builds over the run-time argument list.
+
+The `klassic` executable runs the compiler on a thread with a 64 MiB stack: the passes recurse over the syntax tree, and a debug build of the `std.time` examples no longer fit the 1 MiB main-thread stack on Windows.

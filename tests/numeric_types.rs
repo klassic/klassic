@@ -157,7 +157,9 @@ fn integer_matrix() -> (String, String, Vec<(usize, String)>) {
                 let operands = format!("({}, {})", ty.literal(a), ty.literal(b));
                 check(format!("add{}{operands}", ty.name), a + b, ty);
                 check(format!("sub{}{operands}", ty.name), a - b, ty);
-                check(format!("mul{}{operands}", ty.name), a * b, ty);
+                // The square of the largest UInt64 does not fit i128 either.
+                let product = a.saturating_mul(b);
+                check(format!("mul{}{operands}", ty.name), product, ty);
                 if b != 0 {
                     check(format!("div{}{operands}", ty.name), a / b, ty);
                 }

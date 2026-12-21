@@ -49,6 +49,9 @@ fn strip_shebang(text: String) -> String {
     String::from_utf8(bytes).expect("replacing two ASCII bytes preserves UTF-8")
 }
 
+/// Stack for the thread that compiles; only the pages used are committed.
+const COMPILER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let command = match parse_command_line(&args) {
@@ -59,9 +62,21 @@ fn main() -> ExitCode {
         }
     };
 
-    match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(code) => ExitCode::from(code),
+    // The compiler recurses over the syntax tree, and the main thread's stack
+    // is only 1 MiB on Windows, so compile on a thread of a known size.
+    let compiler = std::thread::Builder::new()
+        .name("klassic".to_string())
+        .stack_size(COMPILER_STACK_BYTES)
+        .spawn(move || run(command));
+    match compiler.map(|thread| thread.join()) {
+        Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
+        Ok(Ok(Err(code))) => ExitCode::from(code),
+        // The panic message is already on stderr; 101 is Rust's own status.
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(error) => {
+            eprintln!("klassic: failed to start the compiler thread: {error}");
+            ExitCode::from(1)
+        }
     }
 }
 
