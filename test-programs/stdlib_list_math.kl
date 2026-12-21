@@ -1,0 +1,35 @@
+// Smoke test for the list and math helpers of the standard library, used
+// through their modules. Every helper is exercised once; keep the prints in
+// this order so the expected output in tests/sample_programs.rs stays
+// readable.
+
+import std.list
+import std.math
+
+println(range(0, 5))
+println(rangeInclusive(1, 4))
+println(take([10, 20, 30, 40, 50], 3))
+println(drop([10, 20, 30, 40, 50], 2))
+println(filter([1, 2, 3, 4, 5, 6], (x) => isEven(x)))
+println(find([1, 2, 3, 4], (x) => x > 2))
+println(any([1, 2, 3], (x) => x > 2))
+println(all([2, 4, 6], (x) => isEven(x)))
+println(count([1, 2, 3, 4, 5], (x) => isEven(x)))
+println(replicate(3, 7))
+println(last([1, 2, 3]))
+println(sum([1, 2, 3, 4, 5]))
+println(product([1, 2, 3, 4]))
+println(max(10, 20))
+println(min(10, 20))
+println(mod(17, 5))
+println(isEven(4))
+println(isOdd(7))
+println(reverse([1, 2, 3]))
+println(map([1, 2, 3], (x) => x * 2))
+println(foldRight([1, 2, 3], 0, (x, acc) => x + acc))
+println(concat([1, 2], [3, 4]))
+println(flatten([[1, 2], [3], [4, 5]]))
+println(contains([1, 2, 3], 2))
+println(contains([1, 2, 3], 99))
+println(indexOf([10, 20, 30, 40], 30))
+println(indexOf([10, 20, 30], 99))

@@ -1145,15 +1145,15 @@ fn list_foldleft_is_element_typed() {
     );
 }
 
-/// Regressions for three stdlib correctness bugs: `stdlibIsOdd` returned
+/// Regressions for three stdlib correctness bugs: `isOdd` returned
 /// false for negative odd numbers, `sortBy`/`sort` reversed the relative
 /// order of equal-key elements (unstable sort), and `indent("")` produced
 /// bare indentation spaces instead of an empty string.
 #[test]
 fn stdlib_correctness_regressions() {
     let cases = [
-        ("println(stdlibIsOdd(-3))", "true\n()\n"),
-        ("println(stdlibIsOdd(-4))", "false\n()\n"),
+        ("import std.math.{isOdd}\nprintln(isOdd(-3))", "true\n()\n"),
+        ("import std.math.{isOdd}\nprintln(isOdd(-4))", "false\n()\n"),
         // Equal keys keep their input order (stable sort).
         (
             "import std.list.{sortBy}\nprintln(sortBy([[1 100] [1 200] [1 300]], (p) => head(p)))",
@@ -30361,6 +30361,106 @@ fn to_int_or_extension_method_works_natively() {
     );
 }
 
+/// Runs `source` with `klassic -e`, feeding `input` on stdin.
+fn run_expression_with_stdin(source: &str, input: &str) -> std::process::Output {
+    use std::io::Write;
+    let mut child = Command::new(klassic_bin())
+        .args(["-e", source])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    child
+        .stdin
+        .take()
+        .expect("stdin should be piped")
+        .write_all(input.as_bytes())
+        .expect("stdin should accept the input");
+    child.wait_with_output().expect("binary should finish")
+}
+
+/// `std.csv`'s field access works on Int and String only, so it reads CSV
+/// text known only at run time on every backend.
+#[test]
+fn std_csv_reads_fields_of_run_time_text() {
+    let source = "import std.csv\n\
+        def show(line: String): String = {\n\
+          val n = fieldCount(line)\n\
+          mutable i = 0\n\
+          mutable out = \"\"\n\
+          while (i < n) {\n\
+            out = out + \"[\" + field(line, i) + \"]\"\n\
+            i = i + 1\n\
+          }\n\
+          toString(n) + \" \" + out + \" \" + escapeField(field(line, 1))\n\
+        }\n\
+        foreach (l in split(StandardInput#all(), \"\\n\")) {\n\
+          if (length(l) > 0) {\n\
+            println(show(l))\n\
+          }\n\
+        }\n\
+        println(field(\"a,b\", 5) == \"\")";
+    let output = run_expression_with_stdin(source, "a,\"b,c\",,d\n\"x\"\"y\",2\nsolo\n");
+    assert!(
+        output.status.success(),
+        "std.csv field access should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "4 [a][b,c][][d] \"b,c\"\n2 [x\"y][2] 2\n1 [solo] \ntrue\n()\n"
+    );
+}
+
+/// `std.csv`'s writer works on every backend, also on run-time fields.
+#[test]
+fn std_csv_formats_records() {
+    let source = "import std.csv\n\
+        foreach (l in split(StandardInput#all(), \"\\n\")) {\n\
+          if (length(l) > 0) println(formatLine(split(l, \" \")))\n\
+        }\n\
+        println(format([[\"name\", \"note\"], [\"Smith, J\", \"say \\\"hi\\\"\"]]))\n\
+        println(formatLine([\"a\", \"\", \"b\"]))";
+    let output = run_expression_with_stdin(source, "p q,r\n");
+    assert!(
+        output.status.success(),
+        "std.csv format should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "p,\"q,r\"\nname,note\n\"Smith, J\",\"say \"\"hi\"\"\"\n\na,,b\n()\n"
+    );
+}
+
+/// `std.csv`'s parser builds lists of lists.
+
+#[test]
+#[cfg_attr(
+    target_arch = "x86_64",
+    ignore = "native gap: the x86-64 backend cannot build lists of run-time strings inside a function"
+)]
+fn std_csv_parses_and_formats_documents() {
+    let source = "import std.csv\n\
+        val rows = parse(StandardInput#all())\n\
+        println(rows)\n\
+        println(parseLine(\"a,,\\\"b\\\"\\\"c\\\",\"))\n\
+        println(formatLine([\"a\", \"b,c\", \"\"]))\n\
+        println(format(rows))";
+    let output =
+        run_expression_with_stdin(source, "name,age\r\n\"Smith, J\",42\r\n\"multi\nline\",x\n");
+    assert!(
+        output.status.success(),
+        "std.csv parse/format should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[[name, age], [Smith, J, 42], [multi\nline, x]]\n[a, , b\"c, ]\na,\"b,c\",\nname,age\n\"Smith, J\",42\n\"multi\nline\",x\n\n()\n"
+    );
+}
+
 /// `@deprecated` defs build and run, and each use in the user's code is
 /// reported on stderr with its position and message. Bodies of other
 /// deprecated defs and shadowing user bindings are not reported.
@@ -30621,5 +30721,42 @@ fn runtime_double_specials_print_like_rust_display() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "inf\n-inf\nNaN\n-0.0\n0.0\n"
+/// `std.random` is a deterministic Park-Miller generator over Int, so a
+/// fixed seed gives a fixed sequence on every backend. Expected values
+/// were cross-checked against a Python model of the same recurrence.
+#[test]
+fn std_random_is_deterministic_for_a_seed() {
+    let source = "import std.random\n\
+        mutable r = seed(42)\n\
+        mutable i = 0\n\
+        mutable out = \"\"\n\
+        while (i < 5) {\n\
+          r = next(r)\n\
+          out = out + toString(below(r, 6) + 1) + \" \"\n\
+          i = i + 1\n\
+        }\n\
+        println(out)\n\
+        println(seed(42))\n\
+        println(seed(-5))\n\
+        println(seed(0))\n\
+        println(next(1))\n\
+        println(skip(1, 3))\n\
+        println(between(next(seed(7)), 10, 20))\n\
+        println(chance(next(seed(7)), 100))\n\
+        println(chance(next(seed(7)), 0))\n\
+        val t = seedFromTime()\n\
+        println((t >= 1) && (t <= 2147483646))";
+    let output = Command::new(klassic_bin())
+        .args(["-e", source])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "std.random should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1 3 5 5 2 \n43\n2147483642\n1\n48271\n1291394886\n11\ntrue\nfalse\ntrue\n()\n"
     );
 }

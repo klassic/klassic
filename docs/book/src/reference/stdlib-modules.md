@@ -1,8 +1,7 @@
-# Standard Library Modules (v0.3)
+# Standard Library Modules
 
-The v0.3 standard library splits the historic `stdlib*` prelude
-helpers into module-qualified namespaces. Modules ship as embedded
-Klassic sources (see
+The standard library is a set of `std.*` modules written in Klassic.
+They ship as embedded sources (see
 [`stdlib/std/`](https://github.com/klassic/klassic/tree/main/stdlib/std)),
 are loaded as separate translation units before user code runs, and
 expose their members through `import` statements:
@@ -13,13 +12,12 @@ import std.list.{range, filter, sum}
 import std.path.{basename, join}
 ```
 
-The v0.1 `stdlibFoo` aliases stay available without an import —
-nothing has been removed.
+Only `Option` (`Some` / `None`) is in scope without an import; see
+[Standard Prelude](./stdlib-prelude.md).
 
 ## std.list
 
-Plain-Klassic list helpers. Members mirror the v0.1 `stdlib*`
-prelude names without the prefix.
+Plain-Klassic list helpers.
 
 | Member | Example |
 | --- | --- |
@@ -568,6 +566,65 @@ val d = toDate(ms)
 println(toString(d.hour) + ":" + toString(d.minute)) // 6:13
 println(formatHuman(ms))                       // 2024-06-10 06:13:20
 println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
+```
+
+## std.csv
+
+Reads and writes CSV (RFC 4180). A field may be quoted with `"`;
+inside quotes a doubled `""` is a literal quote, and commas and line
+breaks belong to the field. Records end at `\n` or `\r\n`.
+
+`fieldCount` and `field` read one record without building a list, so
+they work on every backend, also on text read at run time.
+`escapeField`, `formatLine` and `format` write CSV:
+
+```klassic
+import std.csv.{field, fieldCount, escapeField, formatLine, format}
+
+val line = "name,\"Smith, J\",42"
+println(fieldCount(line))                  // 3
+println(field(line, 1))                    // Smith, J
+println(field(line, 9) == "")              // true
+println(escapeField("say \"hi\""))          // "say ""hi"""
+println(formatLine(["a", "", "b,c"]))      // a,,"b,c"
+println(format([["x", "y"], ["1", "2"]]))  // x,y / 1,2, each line ending in \n
+```
+
+`parse` turns a whole document into rows, and `parseLine` turns one
+record into its fields. A final line break does not start an empty
+row:
+
+```klassic
+import std.csv.{parse, parseLine}
+
+println(parse("name,age\r\n\"Smith, J\",42\n"))  // [[name, age], [Smith, J, 42]]
+println(parseLine("a,,\"b\"\"c\""))               // [a, , b"c]
+```
+
+The x86-64 backend cannot build `parse` and `parseLine` yet (they
+build lists of strings); AArch64 can. On x86-64, loop over the lines
+and read each with `fieldCount` / `field`.
+
+## std.random
+
+Deterministic pseudo-random numbers over `Int`, using Park-Miller's
+minimal standard generator (`state * 48271 mod 2^31 - 1`). You keep
+the state yourself: `seed` makes one from any `Int`, `next` advances
+it, and `below` / `between` / `chance` read a value from a state
+without advancing it. The same seed always gives the same sequence,
+on every backend. It is not meant for cryptography.
+
+```klassic
+import std.random.{seed, next, below, between, chance, skip, seedFromTime}
+
+mutable r = seed(42)
+r = next(r)
+println(below(r, 6) + 1)        // 1: a die roll in 1..6
+r = next(r)
+println(between(r, 10, 20))     // a value in 10..20
+println(chance(r, 50))          // true about half the time
+println(skip(1, 3))             // 1291394886: three steps on from state 1
+val fresh = seedFromTime()      // seeded from the wall clock
 ```
 
 ## Native availability
