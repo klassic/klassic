@@ -3378,3 +3378,11 @@ The AArch64 backend now raises the same run-time errors as x86-64 for
 `Math#powInt` with a negative exponent, `Math#sqrtInt` of a negative number and
 `Random#nextInt` with a non-positive bound (message on stderr, exit 1), and
 `at(s, i)` clamps a negative index to 0 before taking one character.
+
+AArch64 method calls: `xs.contains(x)` on a list walks it with the set
+membership routine (a list and a set are the same chain); `m.keys()`,
+`m.values()` and `s.toList()` reach the `Map#` / `Set#` builtins;
+`xs.foldLeft(init, f)` compiles like the curried `foldLeft(xs)(init)(f)`; and an
+extension method on the receiver's own type (except `String`) wins over a
+builtin of the same name, so `std.result`'s `.contains(x)` on a `Result` is the
+extension, not the set builtin.

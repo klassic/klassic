@@ -4481,11 +4481,28 @@ impl Emitter {
                     let mut all = Vec::with_capacity(arguments.len() + 1);
                     all.push((**target).clone());
                     all.extend(arguments.iter().cloned());
+                    // `xs.foldLeft(init, (acc, x) => ...)`: the builtin's
+                    // two-argument method form, compiled as the curried one.
+                    if field == "foldLeft"
+                        && arguments.len() == 2
+                        && let Some((params, body)) = self.lambda_argument(&arguments[1])
+                        && params.len() == 2
+                    {
+                        return self.emit_list_fold_left(
+                            target,
+                            &arguments[0],
+                            &params[0],
+                            &params[1],
+                            &body,
+                            *span,
+                        );
+                    }
                     // An extension on the receiver's own type wins over a
                     // builtin of the same name: `std.list`'s `.reverse()`
-                    // on a list, while a string keeps the builtin.
+                    // on a list, and `std.result`'s `.contains(x)` on a
+                    // `Result`, while a string keeps the builtin.
                     if let Some(key) = self.extension_type_key_of(target)
-                        && key == "List"
+                        && key != "String"
                     {
                         let mangled = format!("__ext_{key}_{field}");
                         if self.function_exists(&mangled, all.len()) {
@@ -9069,7 +9086,7 @@ impl Emitter {
             }
             // `Map#keys(m)` / `Map#values(m)`: one half of every entry, in
             // insertion order.
-            ("Map#keys", 1) | ("Map#values", 1) => {
+            ("Map#keys", 1) | ("Map#values", 1) | ("keys", 1) | ("values", 1) => {
                 let mark = self.open_temp_roots();
                 let map_ty = self.expression(&arguments[0])?;
                 let (key_elem, value_elem) = match map_ty {
@@ -9625,9 +9642,11 @@ impl Emitter {
                     self.asm.cset(Reg::X0, Cond::Ge);
                     return Ok(Some(ValueType::Bool));
                 }
+                // A list is the same insertion-ordered chain a set is, so
+                // `xs.contains(x)` walks it with the same membership routine.
                 let elem = match set_ty {
-                    ValueType::Set(elem) => Some(elem),
-                    ValueType::EmptySet => None,
+                    ValueType::Set(elem) | ValueType::List(elem) => Some(elem),
+                    ValueType::EmptySet | ValueType::EmptyList => None,
                     _ => return Err(unsupported(span, "contains on a non-set")),
                 };
                 self.push_rooted(Reg::X0); // the set survives the candidate eval
@@ -9657,7 +9676,7 @@ impl Emitter {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::EmptySet))
             }
-            ("Set#toList", 1) => {
+            ("Set#toList", 1) | ("toList", 1) => {
                 let ty = self.expression(&arguments[0])?;
                 match ty {
                     ValueType::Set(elem) => Ok(Some(ValueType::List(elem))),

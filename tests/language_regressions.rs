@@ -1038,7 +1038,6 @@ fn list_function_specs_are_covered_more_fully() {
         },
         Case {
             source: "val xs = [\"a\", \"b\"]\nxs.contains(\"c\")",
-            aarch64_gap: true,
             expect: Expect::Value("false"),
             ..Case::DEFAULT
         },

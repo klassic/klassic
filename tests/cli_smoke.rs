@@ -640,10 +640,6 @@ fn runtime_error_through_wrapper_names_innermost_def() {
 /// `exists` predicates on both Option and Result (dispatching by
 /// receiver when co-imported), and `List.atIndex` / `sumBy` / `foldRight`.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: contains on a list"
-)]
 fn stdlib_consistency_helpers() {
     let output = Command::new(klassic_bin())
         .args([
@@ -978,10 +974,6 @@ fn list_map_is_element_typed() {
 /// still works but a cross-type one (`[1 2 3].contains("s")`) is a type
 /// error rather than a silently-accepted always-false test.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: contains on a list"
-)]
 fn collection_contains_is_element_typed() {
     let good = Command::new(klassic_bin())
         .args([
@@ -1111,7 +1103,6 @@ fn map_literal_duplicate_key_is_last_wins() {
 /// `(acc, a) -> acc` — so a valid numeric/string fold works but a folder
 /// that treats the `Int` element as a `String` is a type error.
 #[test]
-#[cfg_attr(target_arch = "aarch64", ignore = "aarch64 native gap: List#foldLeft")]
 fn list_foldleft_is_element_typed() {
     let good = Command::new(klassic_bin())
         .args([
@@ -2492,7 +2483,6 @@ fn floating_point_math_builtins() {
 /// `xs.fold(init)(f)` reads Scala-style; the builtin
 /// `xs.foldLeft(init, f)` still takes both args at once.
 #[test]
-#[cfg_attr(target_arch = "aarch64", ignore = "aarch64 native gap: List#foldLeft")]
 fn std_list_higher_order_helpers() {
     let output = Command::new(klassic_bin())
         .args([
@@ -2517,10 +2507,6 @@ fn std_list_higher_order_helpers() {
 /// precisely (`keys()` is `List<K>`, `values()` is `List<V>`), so the
 /// keys flow straight into a `foreach`.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Map#keys and Map#values"
-)]
 fn map_keys_values_get_or_else() {
     let output = Command::new(klassic_bin())
         .args([
