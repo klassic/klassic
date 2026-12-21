@@ -1225,9 +1225,9 @@ cargo run -- -e "1 + 2"
   `thread { ... }` needs no gate of its own: a queued thread body is
   compiled into the tail of `main` via the same `compile_expr`
   dispatch as any other call site (no real OS thread, no syscall of
-  its own). `Process#run`/`#nrun` (process spawning) has no
-  native-backend implementation on any target yet, so there is
-  nothing Windows-specific to gate there.
+  its own). `Process#run` (process spawning) is built for Linux x86-64 only
+  (fork + execve, see the note at the end); Windows refuses it at build
+  time.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
   region-based, moving collector (the earlier stop-the-world segment/free-list
@@ -3353,3 +3353,15 @@ The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
 `Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'
 static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
 pair replaces an earlier one with the same key in place).
+
+`Process#run` is built for Linux x86-64. The parent makes three close-on-exec
+pipes (stdout, stderr, exec status) and forks. The child dup2s the first two
+onto fds 1 and 2 and execs the program: directly when the name holds a `/`,
+otherwise from each `PATH` directory (default `/usr/local/bin:/usr/bin:/bin`).
+On failure it writes its errno to the status pipe and exits 127. The parent
+reads the status pipe: 8 bytes mean the exec failed (`exitCode = -1`, OS error
+text in `stderr`). Otherwise it drains both output pipes with `poll` into
+64 KiB run-time strings, then reaps the child with `wait4`. A signal also
+reports `-1`. The arguments are a list literal of static or run-time strings,
+or a static list. Note: the x86 `Assembler`'s `*_disp32` helpers emit no SIB
+byte, so `rsp` / `r12` must not be used as their base register.

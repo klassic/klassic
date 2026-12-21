@@ -9227,6 +9227,7 @@ impl NativeCodeGenerator {
             "Environment#exists" => self.compile_environment_exists(arguments, span),
             "CommandLine#args" => self.compile_command_line_args(arguments, span),
             "Process#exit" => self.compile_process_exit(arguments, span),
+            "Process#run" => self.compile_process_run(arguments, span),
             "FileInput#open" => self.compile_file_input_open(arguments, span),
             "FileInput#all" => self.compile_file_input_all(arguments, span),
             "FileInput#lines" => self.compile_file_input_lines(arguments, span),
@@ -10226,6 +10227,7 @@ impl NativeCodeGenerator {
             "Environment#exists" => self.compile_environment_exists(arguments, span).map(Some),
             "CommandLine#args" => self.compile_command_line_args(arguments, span).map(Some),
             "Process#exit" => self.compile_process_exit(arguments, span).map(Some),
+            "Process#run" => self.compile_process_run(arguments, span).map(Some),
             "FileInput#open" => self.compile_file_input_open(arguments, span).map(Some),
             "FileInput#all" | "FileInput#readAll" => {
                 self.compile_file_input_all(arguments, span).map(Some)
@@ -22994,6 +22996,512 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(done);
         self.emit_store_runtime_string_len_from_offset(len, offset);
         NativeValue::RuntimeLinesList { data, len }
+    }
+
+    /// `Process#run(program, args)` on Linux: fork, point the child's stdout
+    /// and stderr at two pipes, and exec `program` -- directly when it holds
+    /// a `/`, otherwise from each `PATH` directory in turn. The parent drains
+    /// both pipes with `poll` (so a child filling one pipe never deadlocks
+    /// against a parent blocked on the other), waits for the child, and
+    /// returns `record { stdout; stderr; exitCode }`.
+    ///
+    /// A third, close-on-exec pipe reports a failed exec: the child writes
+    /// its errno there and exits, and the parent answers `exitCode = -1` with
+    /// the error text in `stderr`, which is what the evaluator did when the
+    /// program could not be started. A child killed by a signal also reports
+    /// `-1`, as Rust's `ExitStatus::code()` does.
+    fn compile_process_run(
+        &mut self,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        const NAME: &str = "Process#run";
+        const OUTPUT_CAP: usize = 65_536;
+        const PATH_CAP: i32 = 8_192;
+        const SYS_READ: u64 = 0;
+        const SYS_WRITE: u64 = 1;
+        const SYS_CLOSE: u64 = 3;
+        const SYS_POLL: u64 = 7;
+        const SYS_DUP2: u64 = 33;
+        const SYS_FORK: u64 = 57;
+        const SYS_EXECVE: u64 = 59;
+        const SYS_WAIT4: u64 = 61;
+        const SYS_EXIT_GROUP: u64 = 231;
+        const SYS_PIPE2: u64 = 293;
+        const O_CLOEXEC: u64 = 0o2_000_000;
+        const EINTR: i8 = -4;
+        const ENOENT: i32 = -2;
+        const ENOTDIR: i32 = -20;
+
+        self.expect_static_arity(NAME, arguments, 2, span)?;
+        if self.is_windows {
+            return Err(unsupported(span, "native Process#run on Windows"));
+        }
+        let program = self.compile_runtime_path_argument(&arguments[0], span, NAME)?;
+        let argument_labels = self.process_run_argument_labels(&arguments[1], span)?;
+
+        let argv = self
+            .asm
+            .data_label_with_i64s(&vec![0; argument_labels.len() + 2]);
+        // Three `int[2]` pipes: stdout at 0, stderr at 8, exec status at 16.
+        let fds = self.asm.data_label_with_i64s(&[0, 0, 0]);
+        let pid = self.asm.data_label_with_i64s(&[0]);
+        let wait_status = self.asm.data_label_with_i64s(&[0]);
+        let exec_errno = self.asm.data_label_with_i64s(&[0]);
+        let path_buffer = self
+            .asm
+            .data_label_with_bytes(&vec![0; PATH_CAP as usize + 8]);
+        let default_path = self.nul_terminated_data_label("/usr/local/bin:/usr/bin:/bin");
+        // Two `struct pollfd` (fd: i32, events: i16, revents: i16).
+        let poll_fds = self.asm.data_label_with_i64s(&[0, 0]);
+        let stdout_data = self.asm.data_label_with_bytes(&vec![0; OUTPUT_CAP]);
+        let stdout_len = self.asm.data_label_with_i64s(&[0]);
+        let stderr_data = self.asm.data_label_with_bytes(&vec![0; OUTPUT_CAP]);
+        let stderr_len = self.asm.data_label_with_i64s(&[0]);
+        let exit_code = self.asm.data_label_with_i64s(&[0]);
+
+        // argv = [program, args..., NULL]
+        self.asm.mov_data_addr(Reg::R10, argv);
+        self.asm.mov_data_addr(Reg::R8, program);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        for (index, label) in argument_labels.iter().enumerate() {
+            self.asm.mov_data_addr(Reg::R8, *label);
+            self.asm
+                .store_ptr_disp32(Reg::R10, 8 * (index as i32 + 1), Reg::R8);
+        }
+
+        for offset in [0, 8, 16] {
+            self.asm.mov_imm64(Reg::Rax, SYS_PIPE2);
+            self.asm.mov_data_addr(Reg::Rdi, fds);
+            self.asm.add_reg_imm32(Reg::Rdi, offset);
+            self.asm.mov_imm64(Reg::Rsi, O_CLOEXEC);
+            self.asm.syscall();
+            self.emit_runtime_error_if_rax_negative(span, "Process#run failed to create a pipe");
+        }
+
+        self.asm.mov_imm64(Reg::Rax, SYS_FORK);
+        self.asm.syscall();
+        self.emit_runtime_error_if_rax_negative(span, "Process#run failed to fork");
+        let parent = self.asm.create_text_label();
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::NotEqual, parent);
+
+        // ---- child: never returns ----
+        for (fd_offset, target) in [(4, 1u64), (12, 2u64)] {
+            self.asm.mov_data_addr(Reg::R10, fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, fd_offset);
+            self.asm.mov_imm64(Reg::Rsi, target);
+            self.asm.mov_imm64(Reg::Rax, SYS_DUP2);
+            self.asm.syscall();
+        }
+        let child_fail = self.asm.create_text_label();
+        let search_path = self.asm.create_text_label();
+        // Does the program name hold a `/`? r9 walks it.
+        self.asm.mov_data_addr(Reg::R9, program);
+        self.asm.mov_imm64(Reg::Rcx, 0);
+        let scan = self.asm.create_text_label();
+        let direct = self.asm.create_text_label();
+        self.asm.bind_text_label(scan);
+        self.asm.movzx_byte_indexed(Reg::Rax, Reg::R9, Reg::Rcx);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::Equal, search_path);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'/' as i8);
+        self.asm.jcc_label(Condition::Equal, direct);
+        self.asm.inc_reg(Reg::Rcx);
+        self.asm.jmp_label(scan);
+
+        self.asm.bind_text_label(direct);
+        self.asm.mov_imm64(Reg::Rax, SYS_EXECVE);
+        self.asm.mov_data_addr(Reg::Rdi, program);
+        self.asm.mov_data_addr(Reg::Rsi, argv);
+        self.asm.mov_data_addr(Reg::R10, self.environment_base);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::R10, 0);
+        self.asm.syscall();
+        self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
+        self.asm.jmp_label(child_fail);
+
+        // PATH search. rbx keeps the errno to report: ENOENT unless some
+        // directory gave a more telling one (EACCES, ENOEXEC, ...).
+        self.asm.bind_text_label(search_path);
+        self.asm.mov_imm64(Reg::Rbx, ENOENT as i64 as u64);
+        self.asm.mov_data_addr(Reg::R10, self.environment_base);
+        self.asm.load_ptr_disp32(Reg::R8, Reg::R10, 0);
+        let env_loop = self.asm.create_text_label();
+        let env_next = self.asm.create_text_label();
+        let no_path = self.asm.create_text_label();
+        let have_path = self.asm.create_text_label();
+        self.asm.bind_text_label(env_loop);
+        self.asm.load_ptr_disp32(Reg::Rsi, Reg::R8, 0);
+        self.asm.test_reg_reg(Reg::Rsi, Reg::Rsi);
+        self.asm.jcc_label(Condition::Equal, no_path);
+        self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rsi, 0);
+        self.asm
+            .mov_imm64(Reg::Rcx, u64::from(u32::from_le_bytes(*b"PATH")));
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.jcc_label(Condition::NotEqual, env_next);
+        self.asm.movzx_byte_disp32(Reg::Rax, Reg::Rsi, 4);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'=' as i8);
+        self.asm.jcc_label(Condition::NotEqual, env_next);
+        self.asm.mov_reg_reg(Reg::R9, Reg::Rsi);
+        self.asm.add_reg_imm32(Reg::R9, 5);
+        self.asm.jmp_label(have_path);
+        self.asm.bind_text_label(env_next);
+        self.asm.add_reg_imm32(Reg::R8, 8);
+        self.asm.jmp_label(env_loop);
+        self.asm.bind_text_label(no_path);
+        self.asm.mov_data_addr(Reg::R9, default_path);
+
+        // One directory per pass: r9 is the start of the current entry,
+        // rdx the write index into the path buffer.
+        self.asm.bind_text_label(have_path);
+        let dir_loop = self.asm.create_text_label();
+        let dir_end = self.asm.create_text_label();
+        let next_dir = self.asm.create_text_label();
+        let skip_dir = self.asm.create_text_label();
+        self.asm.bind_text_label(dir_loop);
+        self.asm.mov_data_addr(Reg::Rdi, path_buffer);
+        self.asm.mov_imm64(Reg::Rdx, 0);
+        let copy_dir = self.asm.create_text_label();
+        self.asm.bind_text_label(copy_dir);
+        self.asm.movzx_byte_disp32(Reg::Rax, Reg::R9, 0);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::Equal, dir_end);
+        self.asm.cmp_reg_imm8(Reg::Rax, b':' as i8);
+        self.asm.jcc_label(Condition::Equal, dir_end);
+        self.asm.cmp_reg_imm32(Reg::Rdx, PATH_CAP - 2);
+        self.asm.jcc_label(Condition::GreaterEqual, skip_dir);
+        self.asm.mov_byte_indexed_reg8(Reg::Rdi, Reg::Rdx, Reg8::Al);
+        self.asm.inc_reg(Reg::Rdx);
+        self.asm.inc_reg(Reg::R9);
+        self.asm.jmp_label(copy_dir);
+        self.asm.bind_text_label(dir_end);
+        // An empty entry means the current directory.
+        let not_empty = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
+        self.asm.jcc_label(Condition::NotEqual, not_empty);
+        self.asm.mov_imm64(Reg::Rax, u64::from(b'.'));
+        self.asm.mov_byte_indexed_reg8(Reg::Rdi, Reg::Rdx, Reg8::Al);
+        self.asm.inc_reg(Reg::Rdx);
+        self.asm.bind_text_label(not_empty);
+        self.asm.mov_imm64(Reg::Rax, u64::from(b'/'));
+        self.asm.mov_byte_indexed_reg8(Reg::Rdi, Reg::Rdx, Reg8::Al);
+        self.asm.inc_reg(Reg::Rdx);
+        self.asm.mov_data_addr(Reg::Rsi, program);
+        let copy_name = self.asm.create_text_label();
+        let name_done = self.asm.create_text_label();
+        self.asm.bind_text_label(copy_name);
+        self.asm.cmp_reg_imm32(Reg::Rdx, PATH_CAP);
+        self.asm.jcc_label(Condition::GreaterEqual, next_dir);
+        self.asm.movzx_byte_disp32(Reg::Rax, Reg::Rsi, 0);
+        self.asm.mov_byte_indexed_reg8(Reg::Rdi, Reg::Rdx, Reg8::Al);
+        self.asm.inc_reg(Reg::Rdx);
+        self.asm.inc_reg(Reg::Rsi);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::NotEqual, copy_name);
+        self.asm.bind_text_label(name_done);
+        self.asm.mov_imm64(Reg::Rax, SYS_EXECVE);
+        self.asm.mov_data_addr(Reg::Rdi, path_buffer);
+        self.asm.mov_data_addr(Reg::Rsi, argv);
+        self.asm.mov_data_addr(Reg::R10, self.environment_base);
+        self.asm.load_ptr_disp32(Reg::Rdx, Reg::R10, 0);
+        self.asm.syscall();
+        // Only "not here" keeps the earlier answer; anything else is the
+        // reason to report if no later directory works.
+        self.asm.cmp_reg_imm32(Reg::Rax, ENOENT);
+        self.asm.jcc_label(Condition::Equal, next_dir);
+        self.asm.cmp_reg_imm32(Reg::Rax, ENOTDIR);
+        self.asm.jcc_label(Condition::Equal, next_dir);
+        self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
+        self.asm.jmp_label(next_dir);
+        // A directory too long for the buffer: skip the rest of it.
+        self.asm.bind_text_label(skip_dir);
+        let skip_loop = self.asm.create_text_label();
+        self.asm.bind_text_label(skip_loop);
+        self.asm.movzx_byte_disp32(Reg::Rax, Reg::R9, 0);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::Equal, next_dir);
+        self.asm.cmp_reg_imm8(Reg::Rax, b':' as i8);
+        self.asm.jcc_label(Condition::Equal, next_dir);
+        self.asm.inc_reg(Reg::R9);
+        self.asm.jmp_label(skip_loop);
+        self.asm.bind_text_label(next_dir);
+        // Advance r9 to the end of this entry, then past a `:`.
+        let advance = self.asm.create_text_label();
+        self.asm.bind_text_label(advance);
+        self.asm.movzx_byte_disp32(Reg::Rax, Reg::R9, 0);
+        self.asm.cmp_reg_imm8(Reg::Rax, 0);
+        self.asm.jcc_label(Condition::Equal, child_fail);
+        self.asm.inc_reg(Reg::R9);
+        self.asm.cmp_reg_imm8(Reg::Rax, b':' as i8);
+        self.asm.jcc_label(Condition::Equal, dir_loop);
+        self.asm.jmp_label(advance);
+
+        // Report the errno (positive) on the status pipe and exit 127.
+        self.asm.bind_text_label(child_fail);
+        self.asm.neg_reg(Reg::Rbx);
+        self.asm.mov_data_addr(Reg::Rsi, exec_errno);
+        self.asm.store_ptr_disp32(Reg::Rsi, 0, Reg::Rbx);
+        self.asm.mov_data_addr(Reg::R10, fds);
+        self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, 20);
+        self.asm.mov_imm64(Reg::Rdx, 8);
+        self.asm.mov_imm64(Reg::Rax, SYS_WRITE);
+        self.asm.syscall();
+        self.asm.mov_imm64(Reg::Rdi, 127);
+        self.asm.mov_imm64(Reg::Rax, SYS_EXIT_GROUP);
+        self.asm.syscall();
+        self.asm.ud2();
+
+        // ---- parent ----
+        self.asm.bind_text_label(parent);
+        self.asm.mov_data_addr(Reg::R10, pid);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        for offset in [4, 12, 20] {
+            self.asm.mov_data_addr(Reg::R10, fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, offset);
+            self.asm.mov_imm64(Reg::Rax, SYS_CLOSE);
+            self.asm.syscall();
+        }
+        for label in [stdout_len, stderr_len, exit_code, exec_errno] {
+            self.asm.mov_data_addr(Reg::R10, label);
+            self.asm.mov_imm64(Reg::R8, 0);
+            self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        }
+        // The status pipe reads 8 bytes on a failed exec and 0 (EOF, the
+        // close-on-exec end vanished) on success.
+        let read_status = self.asm.create_text_label();
+        self.asm.bind_text_label(read_status);
+        self.asm.mov_imm64(Reg::Rax, SYS_READ);
+        self.asm.mov_data_addr(Reg::R10, fds);
+        self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, 16);
+        self.asm.mov_data_addr(Reg::Rsi, exec_errno);
+        self.asm.mov_imm64(Reg::Rdx, 8);
+        self.emit_blocking_syscall();
+        self.asm.cmp_reg_imm8(Reg::Rax, EINTR);
+        self.asm.jcc_label(Condition::Equal, read_status);
+        self.asm.push_reg(Reg::Rax);
+        self.asm.mov_data_addr(Reg::R10, fds);
+        self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, 16);
+        self.asm.mov_imm64(Reg::Rax, SYS_CLOSE);
+        self.asm.syscall();
+        self.asm.pop_reg(Reg::Rax);
+        let drain = self.asm.create_text_label();
+        let reap = self.asm.create_text_label();
+        self.asm.cmp_reg_imm8(Reg::Rax, 8);
+        self.asm.jcc_label(Condition::NotEqual, drain);
+
+        // Exec failed: close the output pipes, reap the child, and put the
+        // OS error text in stderr.
+        for offset in [0, 8] {
+            self.asm.mov_data_addr(Reg::R10, fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, offset);
+            self.asm.mov_imm64(Reg::Rax, SYS_CLOSE);
+            self.asm.syscall();
+        }
+        let messages = [
+            (2, "No such file or directory (os error 2)"),
+            (13, "Permission denied (os error 13)"),
+            (8, "Exec format error (os error 8)"),
+            (20, "Not a directory (os error 20)"),
+        ];
+        let message_done = self.asm.create_text_label();
+        for (errno, message) in messages {
+            let next = self.asm.create_text_label();
+            self.asm.mov_data_addr(Reg::R10, exec_errno);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+            self.asm.cmp_reg_imm8(Reg::Rax, errno);
+            self.asm.jcc_label(Condition::NotEqual, next);
+            self.emit_process_run_copy_message(message, stderr_data, stderr_len);
+            self.asm.jmp_label(message_done);
+            self.asm.bind_text_label(next);
+        }
+        self.emit_process_run_copy_message("failed to start process", stderr_data, stderr_len);
+        self.asm.bind_text_label(message_done);
+        self.asm.mov_data_addr(Reg::R10, exit_code);
+        self.asm.mov_imm64(Reg::R8, u64::MAX);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.jmp_label(reap);
+
+        // Exec succeeded: poll both pipes until each reaches EOF.
+        self.asm.bind_text_label(drain);
+        for (index, fd_offset) in [(0, 0), (1, 8)] {
+            self.asm.mov_data_addr(Reg::R10, fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::R10, fd_offset);
+            self.asm.mov_imm64(Reg::Rcx, 1 << 32); // events = POLLIN
+            self.asm.or_reg_reg(Reg::Rax, Reg::Rcx);
+            self.asm.mov_data_addr(Reg::R10, poll_fds);
+            self.asm.store_ptr_disp32(Reg::R10, 8 * index, Reg::Rax);
+        }
+        let poll_loop = self.asm.create_text_label();
+        let polled = self.asm.create_text_label();
+        self.asm.bind_text_label(poll_loop);
+        // Both closed (fd -1)? Then the child is done writing.
+        self.asm.mov_data_addr(Reg::R10, poll_fds);
+        self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::R10, 0);
+        self.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::R10, 8);
+        self.asm.and_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.mov_imm64(Reg::Rcx, 0xFFFF_FFFF);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.jcc_label(Condition::Equal, reap);
+        self.asm.mov_imm64(Reg::Rax, SYS_POLL);
+        self.asm.mov_data_addr(Reg::Rdi, poll_fds);
+        self.asm.mov_imm64(Reg::Rsi, 2);
+        self.asm.mov_imm64(Reg::Rdx, u64::MAX); // timeout -1: wait
+        self.emit_blocking_syscall();
+        self.asm.cmp_reg_imm8(Reg::Rax, EINTR);
+        self.asm.jcc_label(Condition::Equal, poll_loop);
+        self.emit_runtime_error_if_rax_negative(span, "Process#run failed to poll the child");
+        self.asm.jmp_label(polled);
+        self.asm.bind_text_label(polled);
+        for (index, data, len) in [(0, stdout_data, stdout_len), (1, stderr_data, stderr_len)] {
+            let skip = self.asm.create_text_label();
+            let eof = self.asm.create_text_label();
+            self.asm.mov_data_addr(Reg::R10, poll_fds);
+            self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 8 * index);
+            self.asm.shr_reg_imm8(Reg::Rax, 48); // revents
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, skip);
+            self.asm.mov_imm64(Reg::Rax, SYS_READ);
+            self.asm.mov_data_addr(Reg::R10, poll_fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, 8 * index);
+            self.asm.mov_data_addr(Reg::R10, len);
+            self.asm.load_ptr_disp32(Reg::R8, Reg::R10, 0);
+            self.asm.mov_data_addr(Reg::Rsi, data);
+            self.asm.add_reg_reg(Reg::Rsi, Reg::R8);
+            self.asm.mov_imm64(Reg::Rdx, OUTPUT_CAP as u64);
+            self.asm.sub_reg_reg(Reg::Rdx, Reg::R8);
+            self.emit_blocking_syscall();
+            self.asm.cmp_reg_imm8(Reg::Rax, EINTR);
+            self.asm.jcc_label(Condition::Equal, skip);
+            self.asm.cmp_reg_imm8(Reg::Rax, 0);
+            self.asm.jcc_label(Condition::LessEqual, eof);
+            self.asm.mov_data_addr(Reg::R10, len);
+            self.asm.load_ptr_disp32(Reg::R8, Reg::R10, 0);
+            self.asm.add_reg_reg(Reg::R8, Reg::Rax);
+            self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+            self.asm.mov_imm64(Reg::Rcx, OUTPUT_CAP as u64);
+            self.asm.cmp_reg_reg(Reg::R8, Reg::Rcx);
+            self.asm.jcc_label(Condition::NotEqual, skip);
+            self.emit_runtime_error(
+                span,
+                &format!("Process#run output exceeds {OUTPUT_CAP} bytes"),
+            );
+            self.asm.bind_text_label(eof);
+            self.asm.mov_imm64(Reg::Rax, SYS_CLOSE);
+            self.asm.mov_data_addr(Reg::R10, poll_fds);
+            self.asm.load_u32_ptr_disp32(Reg::Rdi, Reg::R10, 8 * index);
+            self.asm.syscall();
+            self.asm.mov_data_addr(Reg::R10, poll_fds);
+            self.asm.mov_imm64(Reg::R8, 0xFFFF_FFFF); // fd -1, no events
+            self.asm.store_ptr_disp32(Reg::R10, 8 * index, Reg::R8);
+            self.asm.bind_text_label(skip);
+        }
+        self.asm.jmp_label(poll_loop);
+
+        // Reap the child. On a normal exit the code is bits 8-15 of the
+        // status; a signal (low 7 bits non-zero) reports -1.
+        self.asm.bind_text_label(reap);
+        let wait = self.asm.create_text_label();
+        self.asm.bind_text_label(wait);
+        self.asm.mov_imm64(Reg::Rax, SYS_WAIT4);
+        self.asm.mov_data_addr(Reg::R10, pid);
+        self.asm.load_ptr_disp32(Reg::Rdi, Reg::R10, 0);
+        self.asm.mov_data_addr(Reg::Rsi, wait_status);
+        self.asm.mov_imm64(Reg::Rdx, 0);
+        self.asm.mov_imm64(Reg::R10, 0);
+        self.emit_blocking_syscall();
+        self.asm.cmp_reg_imm8(Reg::Rax, EINTR);
+        self.asm.jcc_label(Condition::Equal, wait);
+        self.emit_runtime_error_if_rax_negative(span, "Process#run failed to wait for the child");
+        let done = self.asm.create_text_label();
+        // A failed exec already set exitCode to -1.
+        self.asm.mov_data_addr(Reg::R10, exec_errno);
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::R10, 0);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, done);
+        self.asm.mov_data_addr(Reg::R10, wait_status);
+        self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::R10, 0);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+        self.asm.and_reg_imm32(Reg::Rcx, 0x7f);
+        let signaled = self.asm.create_text_label();
+        self.asm.jcc_label(Condition::NotEqual, signaled);
+        self.asm.shr_reg_imm8(Reg::Rax, 8);
+        self.asm.and_reg_imm32(Reg::Rax, 0xff);
+        self.asm.mov_data_addr(Reg::R10, exit_code);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(signaled);
+        self.asm.mov_data_addr(Reg::R10, exit_code);
+        self.asm.mov_imm64(Reg::R8, u64::MAX);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.bind_text_label(done);
+
+        let fields = vec![
+            (
+                "stdout".to_string(),
+                RuntimeRecordField::Runtime(NativeValue::RuntimeString {
+                    data: stdout_data,
+                    len: stdout_len,
+                }),
+            ),
+            (
+                "stderr".to_string(),
+                RuntimeRecordField::Runtime(NativeValue::RuntimeString {
+                    data: stderr_data,
+                    len: stderr_len,
+                }),
+            ),
+            (
+                "exitCode".to_string(),
+                RuntimeRecordField::Scalar {
+                    value: NativeValue::Int,
+                    slot: exit_code,
+                },
+            ),
+        ];
+        let label = self.intern_runtime_record(String::new(), fields);
+        Ok(NativeValue::RuntimeRecord { label })
+    }
+
+    /// The argument list of `Process#run`: a list literal whose elements are
+    /// each a static or run-time string, or a list known while compiling.
+    fn process_run_argument_labels(
+        &mut self,
+        expr: &Expr,
+        span: Span,
+    ) -> Result<Vec<DataLabel>, Diagnostic> {
+        if let Expr::ListLiteral { elements, .. } = expr {
+            return elements
+                .iter()
+                .map(|element| self.compile_runtime_path_argument(element, span, "Process#run"))
+                .collect();
+        }
+        let value =
+            self.static_value_from_argument_preserving_effects(expr, span, "native Process#run")?;
+        let elements = self
+            .static_list_values_from_value(&value)
+            .ok_or_else(|| unsupported(span, "native Process#run with a run-time argument list"))?;
+        elements
+            .iter()
+            .map(|element| {
+                self.static_string_from_value(element)
+                    .map(|text| self.nul_terminated_data_label(&text))
+                    .ok_or_else(|| {
+                        unsupported(span, "native Process#run with a non-string argument")
+                    })
+            })
+            .collect()
+    }
+
+    /// Copy a fixed message into a run-time string buffer and set its length.
+    fn emit_process_run_copy_message(&mut self, message: &str, data: DataLabel, len: DataLabel) {
+        let source = self.asm.data_label_with_bytes(message.as_bytes());
+        self.asm.mov_data_addr(Reg::Rsi, source);
+        self.asm.mov_data_addr(Reg::Rdi, data);
+        self.asm.mov_imm64(Reg::Rcx, message.len() as u64);
+        self.asm.rep_movsb();
+        self.asm.mov_data_addr(Reg::R10, len);
+        self.asm.mov_imm64(Reg::R8, message.len() as u64);
+        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
     }
 
     fn compile_process_exit(
