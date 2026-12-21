@@ -30721,6 +30721,9 @@ fn runtime_double_specials_print_like_rust_display() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "inf\n-inf\nNaN\n-0.0\n0.0\n"
+    );
+}
+
 /// `std.random` is a deterministic Park-Miller generator over Int, so a
 /// fixed seed gives a fixed sequence on every backend. Expected values
 /// were cross-checked against a Python model of the same recurrence.
