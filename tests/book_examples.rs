@@ -98,13 +98,11 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#2",
     "reference/stdlib-modules.md#3",
     "reference/stdlib-modules.md#4",
-    "reference/stdlib-modules.md#6",
     "reference/stdlib-modules.md#7",
     "reference/stdlib-modules.md#14",
     "reference/stdlib-modules.md#19",
     "reference/stdlib-modules.md#20",
     "introduction.md#0",
-    "reference/pending-builtins.md#0",
     "reference/pending-builtins.md#1",
     "tour/collections.md#6",
     "tour/collections.md#8",
@@ -126,6 +124,8 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
 const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
+    // Runs, but the run-time Double formatter cannot print pi yet.
+    "reference/stdlib-modules.md#6",
     "tour/cleanup.md#0",
     "tour/collections.md#3",
     "tour/collections.md#7",
