@@ -8,7 +8,7 @@ the GC.
 
 ## Literals and interpolation
 
-```kl
+```klassic
 val name = "Klassic"
 val greeting = "Hello, #{name}!"
 println(greeting)   // Hello, Klassic!
@@ -19,14 +19,14 @@ into the surrounding string. A hole is parsed with the full expression
 grammar, so it may contain blocks, `match`, and even nested interpolated
 strings to any depth:
 
-```kl
+```klassic
 val x = 9
 println("outer #{ "inner #{x}" }")   // outer inner 9
 ```
 
 ## Concatenation
 
-```kl
+```klassic
 val parts = "foo" + "bar"
 val mixed = "count = " + 42
 ```
@@ -51,7 +51,7 @@ val mixed = "count = " + 42
 
 Method-style calls work too:
 
-```kl
+```klassic
 val tidy = "  Klassic  ".trim().toUpperCase()
 println(tidy)   // KLASSIC
 ```
@@ -72,14 +72,14 @@ list in order, rendering every element with `toString`. A literal
 brace is written `{{`. `padStart` / `padEnd` widen a string to a
 target width with a chosen pad string; both have method twins.
 
-```kl
+```klassic
 println(format("Hello, {}! You have {} messages.", ["Klassic", "3"]))
                               // Hello, Klassic! You have 3 messages.
 println(format("{{not a slot}} {}", ["filled"]))
                               // {not a slot} filled
 println(padStart("7", 3, "0"))    // 007
 println(padEnd("7", 3, "."))      // 7..
-println("42".padStart(5, " "))    // "   42"
+println("42".padStart(5, " "))    //    42
 ```
 
 The `args` list is homogeneous like every Klassic list, so format an
@@ -95,7 +95,7 @@ inverse of splitting on newlines; `indent(s, n)` prefixes every line
 with `n` spaces; `stripPrefix` / `stripSuffix` remove an affix when it
 is present (and leave the string untouched otherwise).
 
-```kl
+```klassic
 import std.string.{count, capitalize, unlines, indent, stripPrefix, stripSuffix}
 
 println(count("banana", "a"))              // 3
@@ -110,7 +110,7 @@ Each has a method twin so you can chain off a `String` value:
 `.count(sub)`, `.capitalized()`, `.indented(n)`,
 `.withoutPrefix(p)`, and `.withoutSuffix(s)`.
 
-```kl
+```klassic
 println("banana".count("a"))               // 3
 println("hello".capitalized())             // Hello
 println("foobar".withoutPrefix("foo"))     // bar
@@ -123,7 +123,7 @@ bad input. The recoverable variants never crash: `toIntOr(d)` /
 `toDoubleOr(d)` fall back to `d`, and `isInteger()` / `isFloat()`
 report whether a parse would succeed.
 
-```kl
+```klassic
 println(String#parseInt("42"))      // 42
 println(String#parseDouble("3.14")) // 3.14
 
@@ -146,7 +146,7 @@ Growing a string in a loop needs no special API — `+` and
 interpolation both work on a `mutable` binding, and the GC manages
 the result exactly like any other value:
 
-```kl
+```klassic
 mutable greeting = "Hello"
 greeting = greeting + ", world!"
 println(greeting)   // Hello, world!

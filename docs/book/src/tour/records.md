@@ -7,7 +7,7 @@ Records are Klassic's flat data structures. They come in two flavours.
 Declared with `record Name { ... }`, they get a generated constructor
 named after the type:
 
-```kl
+```klassic
 record Point {
   x: Int
   y: Int
@@ -24,7 +24,7 @@ Built inline with `record { ... }`, they don't need a name and are
 typed structurally — any function expecting `{ x: Int; y: Int }`
 accepts them:
 
-```kl
+```klassic
 val p = record { x: 10; y: 20 }
 println(p.x + p.y)   // 30
 
@@ -39,7 +39,7 @@ Klassic's row-polymorphic field types let generic functions accept any
 record that has a particular field, regardless of what other fields it
 also carries:
 
-```kl
+```klassic
 def name_of(o: { name: String }): String = o.name
 println(name_of(record { name: "Klassic" }))
 ```
@@ -51,7 +51,7 @@ mentions and ignores the rest, so you can pass richer records freely.
 
 Records can carry lambda values that are called with the receiver:
 
-```kl
+```klassic
 val counter = record {
   n: 5;
   bump: (self) => self.n + 1
