@@ -30,7 +30,7 @@ println(w(0 + k))
 println(w(1 + k))
 println(w(-1 + k))
 println(w(1000000 + k))
-println(w(-999999999999999 + k))
+println(double(-999999999999999L + long(k)))
 
 // Fractions with an integer part and without one -- the two halves of the
 // assembly step, since a value below one has to grow a leading `0`, and a

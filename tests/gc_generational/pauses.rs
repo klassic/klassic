@@ -325,9 +325,9 @@ fn initializing_stores_into_young_objects_skip_the_slow_path() {
          def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
          def bushy(d: Int, s: Int): Tree = if (d <= 0) Leaf(s) else Branch(bushy(d - 1, s + 1), bushy(d - 1, s + 2))\n\
          mutable i = 0\n\
-         mutable acc = 0\n\
+         mutable acc = 0L\n\
          while(i < 20000) {\n\
-           acc += total(bushy(4, i))\n\
+           acc += long(total(bushy(4, i)))\n\
            i += 1\n\
          }\n\
          println(acc)\n",

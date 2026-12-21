@@ -1,14 +1,19 @@
 // Byte
 println(100BY)
 println(127BY)
-println((-127BY)-1BY)
+println(255BY)
 
-// Short
-println(100S)
-println(200S)
-println(300S)
-println(32767S)
-println((-32767S)-1S)
+// UInt32 and UInt64
+println(4294967295U)
+println(18446744073709551615UL)
+
+// The types without a suffix take a plain literal
+val small: Int8 = -128
+println(small)
+val medium: Int16 = 32767
+println(medium)
+val port: UInt16 = 65535
+println(port)
 
 // Int
 println(2147483647)

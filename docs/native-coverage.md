@@ -237,6 +237,13 @@ string and runtime line-list native helper paths.
 
 ## Numeric Helpers
 
+`klassic_types::numeric::lower` runs before every backend and rewrites the
+sized numeric types onto two machine representations: a 64-bit integer word
+and a `Double`. Range checks after arithmetic and the conversion functions
+(`int8` .. `uint64`, `float32`, `float64`) are explicit operations in the
+lowered tree, so the backends need no per-width value representation. Generic
+functions used at a sized type are copied for that type first.
+
 Integer `abs`, `int`, `floor`, and `ceil` calls are emitted for Int
 arguments. Static Double / Float literals plus static numeric helpers such
 as `double`, `sqrt`, `abs`, `floor`, and `ceil` are folded into printable
@@ -295,8 +302,8 @@ empty `List<String>` fields.
 
 Monomorphic enums lower to GC records with short-circuit tag dispatch:
 each variant is a heap cell whose first slot is the boxed tag and whose
-remaining slots box the payload. Supported payloads are integer (`Int` /
-`Long` / `Short` / `Byte`), `Boolean`, `String`, and nested
+remaining slots box the payload. Supported payloads are integers of any
+width, `Boolean`, `String`, and nested
 monomorphic-enum fields, with distinct variant names. Generic enums
 (`Option<a>`, `Result<a, b>`, self-referential shapes) compile per
 instantiation, with payload shapes tracked through `val` bindings,

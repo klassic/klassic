@@ -19,9 +19,10 @@ use klassic_rewrite::rewrite_expression;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    BinaryOp, EnumVariant, Expr, FloatLiteralKind, IntLiteralKind, MatchArm, Pattern, RecordField,
-    StringPart, TypeAnnotation, TypeClassConstraint, UnaryOp, parse_source,
+    ArithOp, BinaryOp, EnumVariant, Expr, FloatLiteralKind, IntLiteralKind, MatchArm, NarrowKind,
+    Pattern, RecordField, StringPart, TypeAnnotation, TypeClassConstraint, UnaryOp, parse_source,
 };
+use klassic_types::numeric::UNSUPPORTED_PREFIX;
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{typecheck_program, typecheck_program_isolated_typed};
 
@@ -551,6 +552,7 @@ mod gc_shape;
 #[allow(clippy::result_large_err)]
 mod map_chain;
 mod monomorphize;
+mod numeric_fold;
 
 #[allow(clippy::result_large_err)]
 mod aarch64;
@@ -840,8 +842,12 @@ fn compile_internal(
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
     // Recursive generic functions get one monomorphic copy per concrete use;
-    // the backends cannot expand them at each call site.
-    let expr = monomorphize::specialize_recursive_functions(expr);
+    // the backends cannot expand them at each call site. The sized numeric
+    // types are then expressed through `Int` and `Double`, which is all the
+    // backends know.
+    let expr = monomorphize::specialize_and_lower_numerics(expr).map_err(|diagnostic| {
+        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
+    })?;
     // Map every enum variant name to its owning enum — captured before
     // `desugar_enums` erases the monomorphic declarations — so codegen can
     // name the enum behind a receiver's tracked shape when dispatching an
@@ -1995,7 +2001,7 @@ fn native_enum_unsupported_message(name: &str, type_params: &[String]) -> String
 
 fn classify_enum_field(text: &str, supported: &HashSet<String>) -> Option<EnumFieldRepr> {
     match text.trim() {
-        "Int" | "Long" | "Short" | "Byte" => Some(EnumFieldRepr::Scalar),
+        "Int" => Some(EnumFieldRepr::Scalar),
         "Bool" | "Boolean" => Some(EnumFieldRepr::BoolField),
         "String" => Some(EnumFieldRepr::StringField),
         "Double" => Some(EnumFieldRepr::DoubleField),
@@ -4739,6 +4745,8 @@ struct NativeCodeGenerator {
     /// The shared run-time Double formatter (`double_format.rs`) and its
     /// scratch buffer, created on first use and emitted once at the end.
     double_format: Option<(TextLabel, DataLabel, DataLabel)>,
+    /// The same routine for a `Float32`, sharing the scratch and the table.
+    float32_format: Option<TextLabel>,
     command_line_argc: DataLabel,
     command_line_argv1_base: DataLabel,
     environment_base: DataLabel,
@@ -5263,6 +5271,7 @@ impl NativeCodeGenerator {
             colon_space,
             print_i64,
             double_format: None,
+            float32_format: None,
             command_line_argc,
             command_line_argv1_base,
             environment_base,
@@ -5650,7 +5659,7 @@ impl NativeCodeGenerator {
         let trimmed = text.trim();
         let trimmed = trimmed.strip_prefix('#').unwrap_or(trimmed);
         match trimmed {
-            "Int" | "Long" | "Short" | "Byte" => return Some((EnumFieldRepr::Scalar, None)),
+            "Int" => return Some((EnumFieldRepr::Scalar, None)),
             "Bool" | "Boolean" => return Some((EnumFieldRepr::BoolField, None)),
             "String" => return Some((EnumFieldRepr::StringField, None)),
             _ => {}
@@ -6075,7 +6084,10 @@ impl NativeCodeGenerator {
         self.emit_stack_overflow_abort_runtime();
         self.emit_print_i64_runtime();
         if let Some((entry, _, _)) = self.double_format {
-            double_format::emit(&mut self, entry);
+            double_format::emit(&mut self, entry, double_format::Precision::Double);
+        }
+        if let Some(entry) = self.float32_format {
+            double_format::emit(&mut self, entry, double_format::Precision::Single);
         }
         self.emit_gc_mark_visit_runtime();
         if self.gc_gen.is_none() {
@@ -6889,7 +6901,7 @@ impl NativeCodeGenerator {
         visiting: &mut HashSet<String>,
     ) -> Option<RuntimeRecordField> {
         match annotation.trim() {
-            "Byte" | "Short" | "Int" | "Long" => Some(RuntimeRecordField::Scalar {
+            "Int" => Some(RuntimeRecordField::Scalar {
                 value: NativeValue::Int,
                 slot: self.asm.data_label_with_i64s(&[0]),
             }),
@@ -7162,6 +7174,10 @@ impl NativeCodeGenerator {
             | "Dir#delete"
             | "Math#sqrtInt"
             | "String#parseInt"
+            | "__parseInt64"
+            | "__isInt64"
+            | "__float32ToString"
+            | "__float64ToInt64"
             | "Random#seed"
             | "String#isInt"
             | "String#isDouble"
@@ -7420,6 +7436,9 @@ impl NativeCodeGenerator {
                 Ok(NativeValue::StaticLambda { label })
             }
             Expr::Identifier { name, span } => {
+                if let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX) {
+                    return Err(unsupported(*span, what));
+                }
                 let Some(slot) = self.lookup_var(name) else {
                     if let Some(enum_name) = self.generic_variant_enum(name) {
                         return self.compile_generic_enum_construct(&enum_name, name, &[], *span);
@@ -7876,14 +7895,43 @@ impl NativeCodeGenerator {
             }
             (UnaryOp::Minus, NativeValue::Int) => {
                 self.asm.neg_reg(Reg::Rax);
-                // `neg` sets OF exactly when the operand is i64::MIN,
-                // whose negation is unrepresentable; the evaluator
-                // reports this as a checked-arithmetic error.
+                // The one Int whose negation is not an Int is -2^31.
                 let ok = self.asm.create_text_label();
-                self.asm.jcc_label(Condition::NoOverflow, ok);
+                self.asm.movsxd_reg_reg(Reg::R10, Reg::Rax);
+                self.asm.cmp_reg_reg(Reg::R10, Reg::Rax);
+                self.asm.jcc_label(Condition::Equal, ok);
                 self.emit_runtime_error(span, "integer overflow in unary negation");
                 self.asm.bind_text_label(ok);
                 Ok(NativeValue::Int)
+            }
+            (UnaryOp::Narrow(NarrowKind::Range { min, max }), NativeValue::Int) => {
+                let overflow = self.asm.create_text_label();
+                let ok = self.asm.create_text_label();
+                self.asm.mov_imm64(Reg::R10, min as u64);
+                self.asm.cmp_reg_reg(Reg::Rax, Reg::R10);
+                self.asm.jcc_label(Condition::Less, overflow);
+                self.asm.mov_imm64(Reg::R10, max as u64);
+                self.asm.cmp_reg_reg(Reg::Rax, Reg::R10);
+                self.asm.jcc_label(Condition::LessEqual, ok);
+                self.asm.bind_text_label(overflow);
+                self.emit_runtime_error(span, "integer overflow");
+                self.asm.bind_text_label(ok);
+                Ok(NativeValue::Int)
+            }
+            (UnaryOp::Narrow(kind), NativeValue::StaticDouble { bits }) => {
+                match numeric_fold::narrow_double(kind, f64::from_bits(bits)) {
+                    Some(value) => Ok(NativeValue::StaticDouble {
+                        bits: value.to_bits(),
+                    }),
+                    None => Err(unsupported(span, "native numeric conversion for this type")),
+                }
+            }
+            (UnaryOp::Narrow(NarrowKind::Float32), NativeValue::RuntimeDouble) => {
+                self.asm.movq_xmm_from_gpr(XmmReg::Xmm0, Reg::Rax);
+                self.asm.cvtsd2ss(XmmReg::Xmm0, XmmReg::Xmm0);
+                self.asm.cvtss2sd(XmmReg::Xmm0, XmmReg::Xmm0);
+                self.asm.movq_gpr_from_xmm(Reg::Rax, XmmReg::Xmm0);
+                Ok(NativeValue::RuntimeDouble)
             }
             (UnaryOp::Minus, NativeValue::StaticFloat { bits }) => Ok(NativeValue::StaticFloat {
                 bits: (-f32::from_bits(bits)).to_bits(),
@@ -8265,6 +8313,13 @@ impl NativeCodeGenerator {
             }
             return Ok(NativeValue::Bool);
         }
+        // A constant on the left of a run-time Double (`1.0 / x`); two
+        // constants were folded above.
+        let lhs_value = if matches!(lhs_value, NativeValue::StaticDouble { .. }) {
+            self.materialize_runtime_double(lhs_value, span)?
+        } else {
+            lhs_value
+        };
         if lhs_value == NativeValue::RuntimeDouble {
             return self.compile_runtime_double_binary(lhs_value, op, rhs, span);
         }
@@ -8278,45 +8333,12 @@ impl NativeCodeGenerator {
         }
         self.pop_temp_reg(Reg::Rcx);
         match op {
-            BinaryOp::Add => {
-                self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
-                self.emit_integer_overflow_check(span);
-            }
-            BinaryOp::Subtract => {
-                self.asm.sub_reg_reg(Reg::Rcx, Reg::Rax);
-                self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
-                self.emit_integer_overflow_check(span);
-            }
-            BinaryOp::Multiply => {
-                self.asm.imul_reg_reg(Reg::Rax, Reg::Rcx);
-                self.emit_integer_overflow_check(span);
-            }
-            BinaryOp::Divide => {
-                self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
-                self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
-                // A bare `idiv` by zero raises SIGFPE; the evaluator instead
-                // reports a clean `division by zero` runtime error. Guard the
-                // divisor (now in Rbx) so native matches that behaviour.
-                let nonzero = self.asm.create_text_label();
-                self.asm.cmp_reg_imm8(Reg::Rbx, 0);
-                self.asm.jcc_label(Condition::NotEqual, nonzero);
-                self.emit_runtime_error(span, "division by zero");
-                self.asm.bind_text_label(nonzero);
-                // i64::MIN / -1 overflows (the quotient is
-                // unrepresentable) and a bare `idiv` raises SIGFPE for
-                // it, just like division by zero; the evaluator
-                // reports `integer overflow`.
-                let do_divide = self.asm.create_text_label();
-                self.asm.cmp_reg_imm8(Reg::Rbx, -1);
-                self.asm.jcc_label(Condition::NotEqual, do_divide);
-                self.asm.mov_imm64(Reg::R10, i64::MIN as u64);
-                self.asm.cmp_reg_reg(Reg::Rax, Reg::R10);
-                self.asm.jcc_label(Condition::NotEqual, do_divide);
-                self.emit_runtime_error(span, "integer overflow");
-                self.asm.bind_text_label(do_divide);
-                self.asm.cqo();
-                self.asm.idiv_reg(Reg::Rbx);
-            }
+            BinaryOp::Add => self.emit_int_arithmetic(ArithOp::Add, IntWidth::Int, span),
+            BinaryOp::Subtract => self.emit_int_arithmetic(ArithOp::Subtract, IntWidth::Int, span),
+            BinaryOp::Multiply => self.emit_int_arithmetic(ArithOp::Multiply, IntWidth::Int, span),
+            BinaryOp::Divide => self.emit_int_arithmetic(ArithOp::Divide, IntWidth::Int, span),
+            BinaryOp::Long(op) => self.emit_int_arithmetic(op, IntWidth::Long, span),
+            BinaryOp::ULong(op) => self.emit_int_arithmetic(op, IntWidth::ULong, span),
             BinaryOp::Less
             | BinaryOp::LessEqual
             | BinaryOp::Greater
@@ -8343,6 +8365,87 @@ impl NativeCodeGenerator {
             BinaryOp::LogicalAnd | BinaryOp::LogicalOr => unreachable!("handled above"),
         }
         Ok(NativeValue::Int)
+    }
+
+    /// `Rcx op Rax` into Rax, reporting a result outside the range of
+    /// `width` instead of wrapping. An `Int` lives in the full register, so
+    /// its operations are done in 64 bits, where they cannot overflow, and
+    /// only the result is checked.
+    fn emit_int_arithmetic(&mut self, op: ArithOp, width: IntWidth, span: Span) {
+        let mut in_range = Condition::NoOverflow;
+        match op {
+            ArithOp::Add => self.asm.add_reg_reg(Reg::Rax, Reg::Rcx),
+            ArithOp::Subtract => {
+                self.asm.sub_reg_reg(Reg::Rcx, Reg::Rax);
+                self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
+            }
+            // The one-operand form sets CF and OF when the high half is used.
+            ArithOp::Multiply if width == IntWidth::ULong => self.asm.mul_reg(Reg::Rcx),
+            ArithOp::Multiply => self.asm.imul_reg_reg(Reg::Rax, Reg::Rcx),
+            ArithOp::Divide => {
+                self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
+                self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
+                // A bare division by zero raises SIGFPE.
+                let nonzero = self.asm.create_text_label();
+                self.asm.cmp_reg_imm8(Reg::Rbx, 0);
+                self.asm.jcc_label(Condition::NotEqual, nonzero);
+                self.emit_runtime_error(span, "division by zero");
+                self.asm.bind_text_label(nonzero);
+                match width {
+                    IntWidth::Int => {
+                        self.asm.cqo();
+                        self.asm.idiv_reg(Reg::Rbx);
+                    }
+                    IntWidth::Long => {
+                        // So does i64::MIN / -1, whose quotient is not a Long.
+                        let do_divide = self.asm.create_text_label();
+                        self.asm.cmp_reg_imm8(Reg::Rbx, -1);
+                        self.asm.jcc_label(Condition::NotEqual, do_divide);
+                        self.asm.mov_imm64(Reg::R10, i64::MIN as u64);
+                        self.asm.cmp_reg_reg(Reg::Rax, Reg::R10);
+                        self.asm.jcc_label(Condition::NotEqual, do_divide);
+                        self.emit_runtime_error(span, "integer overflow");
+                        self.asm.bind_text_label(do_divide);
+                        self.asm.cqo();
+                        self.asm.idiv_reg(Reg::Rbx);
+                        return;
+                    }
+                    IntWidth::ULong => {
+                        self.asm.mov_imm64(Reg::Rdx, 0);
+                        self.asm.div_reg(Reg::Rbx);
+                        return;
+                    }
+                }
+            }
+        }
+        match width {
+            IntWidth::Int => {
+                self.asm.movsxd_reg_reg(Reg::R10, Reg::Rax);
+                self.asm.cmp_reg_reg(Reg::R10, Reg::Rax);
+                in_range = Condition::Equal;
+            }
+            // `mov` leaves the flags of the arithmetic alone.
+            IntWidth::Long => {}
+            IntWidth::ULong => {
+                if op != ArithOp::Multiply {
+                    in_range = Condition::AboveOrEqual;
+                }
+            }
+        }
+        let ok = self.asm.create_text_label();
+        self.asm.jcc_label(in_range, ok);
+        self.emit_runtime_error(span, "integer overflow");
+        self.asm.bind_text_label(ok);
+    }
+
+    /// Report an Rax outside the range of `Int`.
+    fn emit_int_range_check(&mut self, span: Span) {
+        let ok = self.asm.create_text_label();
+        self.asm.movsxd_reg_reg(Reg::R10, Reg::Rax);
+        self.asm.cmp_reg_reg(Reg::R10, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, ok);
+        self.emit_runtime_error(span, "integer overflow");
+        self.asm.bind_text_label(ok);
     }
 
     /// Arithmetic/comparison over two `RuntimeDouble` operands (raw bits
@@ -8542,6 +8645,11 @@ impl NativeCodeGenerator {
         span: Span,
         origin: CallOrigin,
     ) -> Result<NativeValue, Diagnostic> {
+        if let Expr::Identifier { name, span } = callee
+            && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
+        {
+            return Err(unsupported(*span, what));
+        }
         if let Expr::If {
             condition,
             then_branch,
@@ -8913,7 +9021,9 @@ impl NativeCodeGenerator {
             "Math#powInt" => self.compile_math_pow_int(arguments, span),
             "Math#sqrtInt" => self.compile_math_sqrt_int(arguments, span),
             "Math#gcd" => self.compile_math_gcd(arguments, span),
-            "String#parseInt" => self.compile_string_parse_int(arguments, span),
+            "String#parseInt" | "__parseInt64" => {
+                self.compile_string_parse_int(name.as_str(), arguments, span)
+            }
             "Random#seed" => self.compile_random_seed(arguments, span),
             "Random#nextInt" => self.compile_random_next_int(arguments, span),
             "__gc_alloc" => self.compile_gc_alloc(arguments, span),
@@ -8925,7 +9035,9 @@ impl NativeCodeGenerator {
             "__gc_read_ptr" => self.compile_gc_read_ptr(arguments, span),
             "__gc_read_string" => self.compile_gc_read_string(arguments, span),
             "__gc_read_double" => self.compile_gc_read_double(arguments, span),
-            "__gc_double_to_string" => self.compile_gc_double_to_string(arguments, span),
+            "__gc_double_to_string" | "__float32ToString" => {
+                self.compile_gc_double_to_string(name.as_str(), arguments, span)
+            }
             "__runtime_double" => self.compile_runtime_double_of(arguments, span),
             "__gc_write" => self.compile_gc_write(arguments, span),
             "__enum_shape_hint" => self.compile_enum_shape_hint(arguments, span),
@@ -8961,7 +9073,7 @@ impl NativeCodeGenerator {
             }
             "join" => self.compile_static_join(arguments, span),
             "contains" => self.compile_static_contains_direct(arguments, span),
-            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" => {
+            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "__float64ToInt64" => {
                 self.compile_numeric_helper(name.as_str(), arguments, span)
             }
             "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log"
@@ -9185,7 +9297,7 @@ impl NativeCodeGenerator {
             // `String#isInt` / `String#isDouble`: folded when the text is
             // known while compiling (Rust's own parse decides, so the answer
             // is the evaluator's by construction), scanned when it is not.
-            "String#isInt" | "String#isDouble" if arguments.len() == 1 => {
+            "String#isInt" | "__isInt64" | "String#isDouble" if arguments.len() == 1 => {
                 // A heap string counts as one only known at run time: it is
                 // what an annotated `String` parameter holds, and `std.string`
                 // asks this of its own parameter.
@@ -9195,10 +9307,16 @@ impl NativeCodeGenerator {
                     else {
                         return Err(unsupported(span, &format!("native {name} for non-string")));
                     };
-                    return Ok(if name == "String#isInt" {
-                        self.emit_runtime_string_is_int(input)
-                    } else {
-                        self.emit_runtime_string_is_double(input)
+                    return Ok(match name.as_str() {
+                        "String#isInt" => {
+                            self.emit_runtime_string_is_int(input, b"2147483647", b"2147483648")
+                        }
+                        "__isInt64" => self.emit_runtime_string_is_int(
+                            input,
+                            b"9223372036854775807",
+                            b"9223372036854775808",
+                        ),
+                        _ => self.emit_runtime_string_is_double(input),
                     });
                 }
                 let text = self.static_string_from_argument_preserving_effects(
@@ -9206,10 +9324,10 @@ impl NativeCodeGenerator {
                     span,
                     name.as_str(),
                 )?;
-                let answer = if name == "String#isInt" {
-                    text.trim().parse::<i64>().is_ok()
-                } else {
+                let answer = if name == "String#isDouble" {
                     text.trim().parse::<f64>().is_ok()
+                } else {
+                    numeric_fold::parse_int(name.as_str(), text.trim()).is_some()
                 };
                 self.asm.mov_imm64(Reg::Rax, u64::from(answer));
                 Ok(NativeValue::Bool)
@@ -10227,7 +10345,9 @@ impl NativeCodeGenerator {
             "Math#powInt" => self.compile_math_pow_int(arguments, span).map(Some),
             "Math#sqrtInt" => self.compile_math_sqrt_int(arguments, span).map(Some),
             "Math#gcd" => self.compile_math_gcd(arguments, span).map(Some),
-            "String#parseInt" => self.compile_string_parse_int(arguments, span).map(Some),
+            "String#parseInt" | "__parseInt64" => self
+                .compile_string_parse_int(name, arguments, span)
+                .map(Some),
             "Random#seed" => self.compile_random_seed(arguments, span).map(Some),
             "Random#nextInt" => self.compile_random_next_int(arguments, span).map(Some),
             "__gc_alloc" => self.compile_gc_alloc(arguments, span).map(Some),
@@ -10239,7 +10359,9 @@ impl NativeCodeGenerator {
             "__gc_read_ptr" => self.compile_gc_read_ptr(arguments, span).map(Some),
             "__gc_read_string" => self.compile_gc_read_string(arguments, span).map(Some),
             "__gc_read_double" => self.compile_gc_read_double(arguments, span).map(Some),
-            "__gc_double_to_string" => self.compile_gc_double_to_string(arguments, span).map(Some),
+            "__gc_double_to_string" | "__float32ToString" => self
+                .compile_gc_double_to_string(name, arguments, span)
+                .map(Some),
             "__runtime_double" => self.compile_runtime_double_of(arguments, span).map(Some),
             "__gc_write" => self.compile_gc_write(arguments, span).map(Some),
             "__enum_shape_hint" => self.compile_enum_shape_hint(arguments, span).map(Some),
@@ -11815,7 +11937,9 @@ impl NativeCodeGenerator {
                 | BinaryOp::Divide
                 | BinaryOp::BitAnd
                 | BinaryOp::BitOr
-                | BinaryOp::BitXor => Some(NativeValue::Int),
+                | BinaryOp::BitXor
+                | BinaryOp::Long(_)
+                | BinaryOp::ULong(_) => Some(NativeValue::Int),
                 BinaryOp::Equal
                 | BinaryOp::NotEqual
                 | BinaryOp::Less
@@ -14373,6 +14497,7 @@ impl NativeCodeGenerator {
                     // zero-exit, wrong answer.
                     NativeValue::RuntimeDouble => self
                         .emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+                            double_format::Precision::Double,
                             data,
                             offset,
                             span,
@@ -14667,6 +14792,71 @@ impl NativeCodeGenerator {
         Ok(output)
     }
 
+    /// The Double whose bits are in Rax as an integer in Rax, rounded the way
+    /// `name` says. NaN and values outside the result type report an overflow.
+    fn emit_double_to_int(&mut self, name: &str, span: Span) {
+        let overflow = self.asm.create_text_label();
+        let ok = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+        self.asm.movq_xmm_from_gpr(XmmReg::Xmm0, Reg::Rax);
+        // Truncates; i64::MIN stands for everything it cannot represent.
+        self.asm.cvttsd2si(Reg::Rax, XmmReg::Xmm0);
+        self.asm.mov_imm64(Reg::R10, i64::MIN as u64);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::R10);
+        self.asm.jcc_label(Condition::NotEqual, ok);
+        if name == "__float64ToInt64" {
+            // -2^63 itself is a Long.
+            self.asm.mov_imm64(Reg::R10, (i64::MIN as f64).to_bits());
+            self.asm.cmp_reg_reg(Reg::Rcx, Reg::R10);
+            self.asm.jcc_label(Condition::Equal, done);
+        }
+        self.asm.bind_text_label(overflow);
+        self.emit_runtime_error(span, "integer overflow");
+        self.asm.bind_text_label(ok);
+        // Xmm1 = the truncated value; compare what was cut off.
+        match name {
+            "ceil" => {
+                self.asm.cvtsi2sd(XmmReg::Xmm1, Reg::Rax);
+                let step_needed = self.asm.create_text_label();
+                let exact = self.asm.create_text_label();
+                self.asm.ucomisd(XmmReg::Xmm0, XmmReg::Xmm1);
+                self.asm.jcc_label(Condition::Above, step_needed);
+                self.asm.jmp_label(exact);
+                self.asm.bind_text_label(step_needed);
+                self.asm.add_reg_imm32(Reg::Rax, 1);
+                self.asm.bind_text_label(exact);
+            }
+            "round" => {
+                // Halves go away from zero.
+                self.asm.cvtsi2sd(XmmReg::Xmm1, Reg::Rax);
+                self.asm.subsd(XmmReg::Xmm0, XmmReg::Xmm1);
+                let not_up = self.asm.create_text_label();
+                let rounded = self.asm.create_text_label();
+                self.asm.mov_imm64(Reg::R10, 0.5f64.to_bits());
+                self.asm.movq_xmm_from_gpr(XmmReg::Xmm1, Reg::R10);
+                self.asm.ucomisd(XmmReg::Xmm0, XmmReg::Xmm1);
+                self.asm.jcc_label(Condition::Below, not_up);
+                self.asm.add_reg_imm32(Reg::Rax, 1);
+                self.asm.jmp_label(rounded);
+                self.asm.bind_text_label(not_up);
+                self.asm.mov_imm64(Reg::R10, (-0.5f64).to_bits());
+                self.asm.movq_xmm_from_gpr(XmmReg::Xmm1, Reg::R10);
+                self.asm.ucomisd(XmmReg::Xmm1, XmmReg::Xmm0);
+                self.asm.jcc_label(Condition::Below, rounded);
+                self.asm.add_reg_imm32(Reg::Rax, -1);
+                self.asm.bind_text_label(rounded);
+            }
+            _ => {}
+        }
+        if name != "__float64ToInt64" {
+            self.asm.movsxd_reg_reg(Reg::R10, Reg::Rax);
+            self.asm.cmp_reg_reg(Reg::R10, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, overflow);
+        }
+        self.asm.bind_text_label(done);
+    }
+
     fn compile_numeric_helper(
         &mut self,
         name: &str,
@@ -14697,13 +14887,16 @@ impl NativeCodeGenerator {
             }
         }
         match name {
-            "int" | "floor" | "ceil" => {
+            "int" | "floor" | "ceil" | "round" | "__float64ToInt64" => {
                 let value = self.compile_expr(&arguments[0])?;
-                if value != NativeValue::Int {
-                    return Err(unsupported(
-                        span,
-                        "native integer numeric helper for non-Int",
-                    ));
+                match value {
+                    NativeValue::Int => {}
+                    NativeValue::RuntimeDouble => self.emit_double_to_int(name, span),
+                    // Known, and out of range: a value in range was folded.
+                    NativeValue::StaticDouble { .. } => {
+                        self.emit_runtime_error(span, "integer overflow");
+                    }
+                    _ => return Err(unsupported(span, "native integer conversion of this value")),
                 }
                 Ok(NativeValue::Int)
             }
@@ -14723,14 +14916,7 @@ impl NativeCodeGenerator {
                 self.asm.cmp_reg_imm8(Reg::Rax, 0);
                 self.asm.jcc_label(Condition::GreaterEqual, done);
                 self.asm.neg_reg(Reg::Rax);
-                // `neg` sets OF exactly when the operand is i64::MIN,
-                // whose absolute value is unrepresentable; the evaluator
-                // reports this as a checked-arithmetic error rather than
-                // returning MIN unchanged.
-                let ok = self.asm.create_text_label();
-                self.asm.jcc_label(Condition::NoOverflow, ok);
-                self.emit_runtime_error(span, "integer overflow");
-                self.asm.bind_text_label(ok);
+                self.emit_int_range_check(span);
                 self.asm.bind_text_label(done);
                 Ok(NativeValue::Int)
             }
@@ -15683,30 +15869,34 @@ impl NativeCodeGenerator {
     /// comment).
     fn compile_gc_double_to_string(
         &mut self,
+        name: &str,
         arguments: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         if arguments.len() != 1 {
             return Err(Diagnostic::compile(
                 span,
-                format!(
-                    "__gc_double_to_string expects 1 argument but got {}",
-                    arguments.len()
-                ),
+                format!("{name} expects 1 argument but got {}", arguments.len()),
             ));
         }
+        let precision = if name == "__float32ToString" {
+            if let Some(StaticValue::Double(bits)) = self.static_value_from_pure_expr(&arguments[0])
+            {
+                let text = numeric_fold::float32_text(f64::from_bits(bits));
+                return Ok(self.emit_static_string(text));
+            }
+            double_format::Precision::Single
+        } else {
+            double_format::Precision::Double
+        };
         let value = self.compile_expr(&arguments[0])?;
-        if value != NativeValue::RuntimeDouble {
-            return Err(unsupported(
-                span,
-                "native __gc_double_to_string for non-Double argument",
-            ));
-        }
+        self.materialize_runtime_double(value, span)?;
         const RUNTIME_STRING_CAP: usize = 64;
         let data = self.asm.data_label_with_bytes(&[0; RUNTIME_STRING_CAP]);
         let offset = self.asm.data_label_with_i64s(&[0]);
         self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+            precision,
             data,
             offset,
             span,
@@ -16282,9 +16472,9 @@ impl NativeCodeGenerator {
     /// `Math#powInt(base, exp)` — integer exponentiation by squaring.
     /// `exp` must be non-negative; a runtime check writes a stderr
     /// diagnostic and exits with code 1 otherwise. Result is left in
-    /// `Rax` (NativeValue::Int) and uses 64-bit wrapping multiply
-    /// — overflow is the caller's problem, identical to the
-    /// evaluator's behavior.
+    /// `Rax`. A power outside `Int` is reported as an overflow: both the
+    /// running result and the squared base are checked, and the base is only
+    /// squared while a set bit of the exponent still needs it.
     fn compile_math_pow_int(
         &mut self,
         arguments: &[Expr],
@@ -16338,6 +16528,8 @@ impl NativeCodeGenerator {
         self.asm.jcc_label(Condition::Equal, skip_mul);
         // result *= base.
         self.asm.imul_reg_reg(Reg::R9, Reg::R8);
+        self.asm.mov_reg_reg(Reg::Rax, Reg::R9);
+        self.emit_int_range_check(span);
         self.asm.bind_text_label(skip_mul);
         // exp >>= 1.
         self.asm.shr_reg_imm8(Reg::Rcx, 1);
@@ -16345,6 +16537,8 @@ impl NativeCodeGenerator {
         self.asm.cmp_reg_imm8(Reg::Rcx, 0);
         self.asm.jcc_label(Condition::LessEqual, done);
         self.asm.imul_reg_reg(Reg::R8, Reg::R8);
+        self.asm.mov_reg_reg(Reg::Rax, Reg::R8);
+        self.emit_int_range_check(span);
         self.asm.jmp_label(loop_top);
         self.asm.bind_text_label(done);
         self.asm.mov_reg_reg(Reg::Rax, Reg::R9);
@@ -16515,32 +16709,32 @@ impl NativeCodeGenerator {
     /// follow the same strict contract.
     fn compile_string_parse_int(
         &mut self,
+        builtin: &str,
         arguments: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        let name = match builtin {
+            "__parseInt64" => "String#parseLong",
+            _ => "String#parseInt",
+        };
         if arguments.len() != 1 {
             return Err(Diagnostic::compile(
                 span,
-                format!(
-                    "String#parseInt expects 1 argument but got {}",
-                    arguments.len()
-                ),
+                format!("{name} expects 1 argument but got {}", arguments.len()),
             ));
         }
         let value = self.compile_expr(&arguments[0])?;
         if let NativeValue::StaticString { label, len } = value {
-            let text = self.string_from_data_label(label, len, span, "String#parseInt")?;
-            return match text.parse::<i64>() {
-                Ok(parsed) => {
+            let text = self.string_from_data_label(label, len, span, name)?;
+            return match numeric_fold::parse_int(builtin, &text) {
+                Some(parsed) => {
                     self.asm.mov_imm64(Reg::Rax, parsed as u64);
                     Ok(NativeValue::Int)
                 }
-                Err(_) => {
-                    // Match the eval-mode wording so cli_smoke can pin
-                    // both modes' diagnostics with one assertion.
+                None => {
                     self.emit_runtime_error(
                         span,
-                        &format!("String#parseInt failed to parse {text:?} as a decimal integer"),
+                        &format!("{name} failed to parse {text:?} as a decimal integer"),
                     );
                     Ok(NativeValue::Int)
                 }
@@ -16549,19 +16743,19 @@ impl NativeCodeGenerator {
         let value = self.coerce_heap_string_to_runtime(
             value,
             span,
-            "String#parseInt input exceeds 65536 bytes",
+            &format!("{name} input exceeds 65536 bytes"),
         );
         let Some(input) = self.native_string_ref(value) else {
             return Err(unsupported(
                 span,
-                "native String#parseInt for non-string argument",
+                &format!("native {name} for non-string argument"),
             ));
         };
-        self.emit_runtime_string_parse_int(input, span);
+        self.emit_runtime_string_parse_int(name, input, span);
         Ok(NativeValue::Int)
     }
 
-    fn emit_runtime_string_parse_int(&mut self, input: NativeStringRef, span: Span) {
+    fn emit_runtime_string_parse_int(&mut self, name: &str, input: NativeStringRef, span: Span) {
         let fail = self.asm.create_text_label();
         let plus_check = self.asm.create_text_label();
         let parse_loop = self.asm.create_text_label();
@@ -16636,10 +16830,15 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(fail);
         self.emit_runtime_error(
             span,
-            "String#parseInt failed to parse runtime string as a decimal integer",
+            &format!("{name} failed to parse runtime string as a decimal integer"),
         );
 
         self.asm.bind_text_label(done);
+        if name == "String#parseInt" {
+            self.asm.movsxd_reg_reg(Reg::R10, Reg::Rax);
+            self.asm.cmp_reg_reg(Reg::R10, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, fail);
+        }
     }
 
     /// `Math#gcd(a, b)` — Euclidean GCD on the absolute values.
@@ -16696,6 +16895,8 @@ impl NativeCodeGenerator {
         self.asm.jmp_label(loop_top);
         self.asm.bind_text_label(done);
         self.asm.mov_reg_reg(Reg::Rax, Reg::R8);
+        // gcd(-2^31, 0) is 2^31.
+        self.emit_int_range_check(span);
         Ok(NativeValue::Int)
     }
 
@@ -26625,7 +26826,10 @@ impl NativeCodeGenerator {
                 expr,
                 ..
             } => match self.static_value_from_expr(expr)? {
-                StaticValue::Int(value) => value.checked_neg().map(StaticValue::Int),
+                StaticValue::Int(value) => value
+                    .checked_neg()
+                    .and_then(numeric_fold::fits_int)
+                    .map(StaticValue::Int),
                 StaticValue::Float(bits) => {
                     Some(StaticValue::Float((-f32::from_bits(bits)).to_bits()))
                 }
@@ -26634,6 +26838,11 @@ impl NativeCodeGenerator {
                 }
                 _ => None,
             },
+            Expr::Unary {
+                op: UnaryOp::Narrow(kind),
+                expr,
+                ..
+            } => static_narrow_value(*kind, &self.static_value_from_expr(expr)?),
             Expr::Unary {
                 op: UnaryOp::Not,
                 expr,
@@ -26667,28 +26876,21 @@ impl NativeCodeGenerator {
                 let lhs = self.static_value_from_expr(lhs)?;
                 let rhs = self.static_value_from_expr(rhs)?;
                 match (lhs, op, rhs) {
-                    (StaticValue::Int(lhs), BinaryOp::Add, StaticValue::Int(rhs)) => {
-                        lhs.checked_add(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Subtract, StaticValue::Int(rhs)) => {
-                        lhs.checked_sub(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Multiply, StaticValue::Int(rhs)) => {
-                        lhs.checked_mul(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Divide, StaticValue::Int(rhs))
-                        if rhs != 0 =>
+                    (StaticValue::Int(lhs), op, StaticValue::Int(rhs))
+                        if matches!(
+                            op,
+                            BinaryOp::Add
+                                | BinaryOp::Subtract
+                                | BinaryOp::Multiply
+                                | BinaryOp::Divide
+                                | BinaryOp::BitAnd
+                                | BinaryOp::BitOr
+                                | BinaryOp::BitXor
+                                | BinaryOp::Long(_)
+                                | BinaryOp::ULong(_)
+                        ) =>
                     {
-                        lhs.checked_div(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitAnd, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs & rhs))
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitOr, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs | rhs))
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitXor, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs ^ rhs))
+                        numeric_fold::int_binary(*op, lhs, rhs).map(StaticValue::Int)
                     }
                     (lhs, op, rhs)
                         if matches!(
@@ -27400,8 +27602,9 @@ impl NativeCodeGenerator {
                 let label = self.intern_static_list(vec![value]);
                 Some(StaticValue::StaticList { label })
             }
-            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "sin" | "cos"
-            | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "__float64ToInt64"
+            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10"
+            | "log2"
                 if arguments.len() == 1 =>
             {
                 self.static_numeric_call_value(name, arguments)
@@ -27416,6 +27619,15 @@ impl NativeCodeGenerator {
                 let text = self.static_string_from_value(&value)?;
                 let parsed = text.trim().parse::<f64>().ok()?;
                 Some(StaticValue::Double(parsed.to_bits()))
+            }
+            "__float32ToString" if arguments.len() == 1 => {
+                match self.static_value_from_pure_expr(&arguments[0])? {
+                    StaticValue::Double(bits) => {
+                        let text = numeric_fold::float32_text(f64::from_bits(bits));
+                        Some(self.static_string_value(text))
+                    }
+                    _ => None,
+                }
             }
             "toString" if arguments.len() == 1 => {
                 let value = self.static_value_from_pure_expr(&arguments[0])?;
@@ -27610,8 +27822,9 @@ impl NativeCodeGenerator {
                 let label = self.intern_static_list(vec![arguments[0].clone()]);
                 Some(StaticValue::StaticList { label })
             }
-            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "sin" | "cos"
-            | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "__float64ToInt64"
+            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10"
+            | "log2"
                 if arguments.len() == 1 =>
             {
                 self.static_numeric_call_value_from_value(name, arguments[0].clone())
@@ -27624,6 +27837,13 @@ impl NativeCodeGenerator {
                 let parsed = text.trim().parse::<f64>().ok()?;
                 Some(StaticValue::Double(parsed.to_bits()))
             }
+            "__float32ToString" if arguments.len() == 1 => match &arguments[0] {
+                StaticValue::Double(bits) => {
+                    let text = numeric_fold::float32_text(f64::from_bits(*bits));
+                    Some(self.static_string_value(text))
+                }
+                _ => None,
+            },
             "toString" if arguments.len() == 1 => {
                 if self.static_value_has_conditional_builtin_display(&arguments[0]) {
                     return None;
@@ -27917,11 +28137,6 @@ impl NativeCodeGenerator {
             "sqrt" => Some(StaticValue::Double(
                 static_value_as_f64(&value)?.sqrt().to_bits(),
             )),
-            // Like `int`, but to the nearest integer, halves away from zero.
-            "round" => match value {
-                StaticValue::Int(value) => Some(StaticValue::Int(value)),
-                other => Some(StaticValue::Int(static_value_as_f64(&other)?.round() as i64)),
-            },
             "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2" => {
                 let x = static_value_as_f64(&value)?;
                 let result = match name {
@@ -27938,24 +28153,16 @@ impl NativeCodeGenerator {
                 };
                 Some(StaticValue::Double(result.to_bits()))
             }
-            "int" | "floor" => match value {
+            "int" | "floor" | "ceil" | "round" | "__float64ToInt64" => match value {
                 StaticValue::Int(value) => Some(StaticValue::Int(value)),
-                StaticValue::Float(bits) => Some(StaticValue::Int(f32::from_bits(bits) as i64)),
-                StaticValue::Double(bits) => Some(StaticValue::Int(f64::from_bits(bits) as i64)),
-                _ => None,
-            },
-            "ceil" => match value {
-                StaticValue::Int(value) => Some(StaticValue::Int(value)),
-                StaticValue::Float(bits) => {
-                    Some(StaticValue::Int(f32::from_bits(bits).ceil() as i64))
-                }
-                StaticValue::Double(bits) => {
-                    Some(StaticValue::Int(f64::from_bits(bits).ceil() as i64))
-                }
-                _ => None,
+                other => numeric_fold::double_to_int(name, static_value_as_f64(&other)?)
+                    .map(StaticValue::Int),
             },
             "abs" => match value {
-                StaticValue::Int(value) => value.checked_abs().map(StaticValue::Int),
+                StaticValue::Int(value) => value
+                    .checked_abs()
+                    .and_then(numeric_fold::fits_int)
+                    .map(StaticValue::Int),
                 StaticValue::Float(bits) => {
                     Some(StaticValue::Float(f32::from_bits(bits).abs().to_bits()))
                 }
@@ -28064,7 +28271,10 @@ impl NativeCodeGenerator {
                 expr,
                 ..
             } => match self.static_value_from_expr_with_bindings(expr, bindings)? {
-                StaticValue::Int(value) => value.checked_neg().map(StaticValue::Int),
+                StaticValue::Int(value) => value
+                    .checked_neg()
+                    .and_then(numeric_fold::fits_int)
+                    .map(StaticValue::Int),
                 StaticValue::Float(bits) => {
                     Some(StaticValue::Float((-f32::from_bits(bits)).to_bits()))
                 }
@@ -28073,6 +28283,14 @@ impl NativeCodeGenerator {
                 }
                 _ => None,
             },
+            Expr::Unary {
+                op: UnaryOp::Narrow(kind),
+                expr,
+                ..
+            } => static_narrow_value(
+                *kind,
+                &self.static_value_from_expr_with_bindings(expr, bindings)?,
+            ),
             Expr::Binary { lhs, op, rhs, .. } => {
                 if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
                     let StaticValue::Bool(lhs) =
@@ -28108,28 +28326,21 @@ impl NativeCodeGenerator {
                     return Some(self.static_string_value(format!("{lhs}{rhs}")));
                 }
                 match (lhs, op, rhs) {
-                    (StaticValue::Int(lhs), BinaryOp::Add, StaticValue::Int(rhs)) => {
-                        lhs.checked_add(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Subtract, StaticValue::Int(rhs)) => {
-                        lhs.checked_sub(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Multiply, StaticValue::Int(rhs)) => {
-                        lhs.checked_mul(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::Divide, StaticValue::Int(rhs))
-                        if rhs != 0 =>
+                    (StaticValue::Int(lhs), op, StaticValue::Int(rhs))
+                        if matches!(
+                            op,
+                            BinaryOp::Add
+                                | BinaryOp::Subtract
+                                | BinaryOp::Multiply
+                                | BinaryOp::Divide
+                                | BinaryOp::BitAnd
+                                | BinaryOp::BitOr
+                                | BinaryOp::BitXor
+                                | BinaryOp::Long(_)
+                                | BinaryOp::ULong(_)
+                        ) =>
                     {
-                        lhs.checked_div(rhs).map(StaticValue::Int)
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitAnd, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs & rhs))
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitOr, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs | rhs))
-                    }
-                    (StaticValue::Int(lhs), BinaryOp::BitXor, StaticValue::Int(rhs)) => {
-                        Some(StaticValue::Int(lhs ^ rhs))
+                        numeric_fold::int_binary(*op, lhs, rhs).map(StaticValue::Int)
                     }
                     (lhs, op, rhs)
                         if matches!(
@@ -28914,6 +29125,7 @@ impl NativeCodeGenerator {
                     // zero-exit, wrong answer.
                     NativeValue::RuntimeDouble => self
                         .emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+                            double_format::Precision::Double,
                             data,
                             offset,
                             span,
@@ -28969,6 +29181,7 @@ impl NativeCodeGenerator {
             // reaching here means Rax is still the value.
             NativeValue::RuntimeDouble => self
                 .emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+                    double_format::Precision::Double,
                     data,
                     offset,
                     span,
@@ -30324,6 +30537,7 @@ impl NativeCodeGenerator {
                 | "Math#sqrtInt"
                 | "Math#gcd"
                 | "String#parseInt"
+                | "__parseInt64"
                 | "Random#seed"
                 | "Random#nextInt"
         )
@@ -31456,9 +31670,12 @@ impl NativeCodeGenerator {
         let lhs = self.static_value_from_expr(lhs)?;
         let rhs = self.static_value_from_expr(rhs)?;
         match op {
-            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
-                static_numeric_binary_value(op, &lhs, &rhs)
-            }
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Long(_)
+            | BinaryOp::ULong(_) => static_numeric_binary_value(op, &lhs, &rhs),
             // Ordering comparisons: use exact i64 for Int/Long to avoid
             // f64 precision loss above 2^53 (adjacent i64 values round to
             // the same double). Mixed-type comparisons fall through to f64.
@@ -31511,6 +31728,8 @@ impl NativeCodeGenerator {
                 | BinaryOp::Subtract
                 | BinaryOp::Multiply
                 | BinaryOp::Divide
+                | BinaryOp::Long(_)
+                | BinaryOp::ULong(_)
                 | BinaryOp::Less
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
@@ -33344,7 +33563,7 @@ impl NativeCodeGenerator {
             return true;
         }
         match value {
-            StaticValue::Int(_) => matches!(annotation, "Byte" | "Short" | "Int" | "Long"),
+            StaticValue::Int(_) => annotation == "Int",
             StaticValue::Float(_) => annotation == "Float",
             StaticValue::Double(_) => annotation == "Double",
             StaticValue::Bool(_) => matches!(annotation, "Boolean" | "Bool"),
@@ -35016,6 +35235,7 @@ impl NativeCodeGenerator {
                     );
                 } else if fragment == NativeValue::RuntimeDouble {
                     self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+                        double_format::Precision::Double,
                         data,
                         offset,
                         span,
@@ -38459,6 +38679,7 @@ impl NativeCodeGenerator {
         let offset = self.asm.data_label_with_i64s(&[0]);
         self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
+            double_format::Precision::Double,
             data,
             offset,
             span,
@@ -38546,7 +38767,7 @@ impl NativeCodeGenerator {
     /// digits in fixed notation, integral values exact with `.0`, `NaN`,
     /// `inf`), produced by the routine shared with AArch64
     /// (`double_format.rs`), emitted once and called here.
-    fn emit_load_runtime_double_ascii(&mut self, _span: Span) {
+    fn emit_load_runtime_double_ascii(&mut self, precision: double_format::Precision) {
         // Rax = raw double bits on entry (`NativeValue::RuntimeDouble`'s
         // convention); the text ends up at Rsi[0..Rcx]. Clobbers Rax, Rcx,
         // Rdx, Rdi and R8-R11; Rbx survives.
@@ -38560,6 +38781,15 @@ impl NativeCodeGenerator {
                 let table = self.asm.data_label_with_bytes(&double_format::pow5_table());
                 self.double_format = Some((entry, scratch, table));
                 (entry, scratch, table)
+            }
+        };
+        let entry = match precision {
+            double_format::Precision::Double => entry,
+            double_format::Precision::Single => {
+                if self.float32_format.is_none() {
+                    self.float32_format = Some(self.asm.create_text_label());
+                }
+                self.float32_format.expect("set above")
             }
         };
         self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
@@ -38579,12 +38809,13 @@ impl NativeCodeGenerator {
     /// other `emit_append_*_to_runtime_buffer_offset_label` sibling.
     fn emit_append_whole_runtime_double_to_runtime_buffer_offset_label(
         &mut self,
+        precision: double_format::Precision,
         output: DataLabel,
         offset: DataLabel,
         span: Span,
         overflow_message: &str,
     ) {
-        self.emit_load_runtime_double_ascii(span);
+        self.emit_load_runtime_double_ascii(precision);
 
         self.asm.mov_data_addr(Reg::R10, offset);
         self.asm.load_ptr_disp32(Reg::R9, Reg::R10, 0);
@@ -38613,8 +38844,8 @@ impl NativeCodeGenerator {
     /// resulting `Rsi[0..Rcx]` straight to `fd`, mirroring how
     /// `emit_print_i64_runtime` differs from
     /// `emit_append_i64_rax_to_runtime_buffer_offset_label`.
-    fn emit_print_runtime_double(&mut self, fd: u64, span: Span) {
-        self.emit_load_runtime_double_ascii(span);
+    fn emit_print_runtime_double(&mut self, fd: u64, _span: Span) {
+        self.emit_load_runtime_double_ascii(double_format::Precision::Double);
 
         if !self.is_windows {
             self.emit_syscall_number(PlatformSyscall::Write);
@@ -38850,12 +39081,18 @@ impl NativeCodeGenerator {
     }
 
     /// `String#isInt(s)` for a string only known at run time: what
-    /// `s.trim().parse::<i64>()` accepts, range included. The range check is a
-    /// digit count and, at exactly nineteen digits, a comparison against the
-    /// limit's own digits -- no 128-bit arithmetic, and exact.
-    fn emit_runtime_string_is_int(&mut self, input: NativeStringRef) -> NativeValue {
-        let positive_limit = self.asm.data_label_with_bytes(b"9223372036854775807");
-        let negative_limit = self.asm.data_label_with_bytes(b"9223372036854775808");
+    /// Rust's `s.trim().parse()` accepts, range included. The range check is a
+    /// digit count and, at exactly as many digits as the limits have, a
+    /// comparison against the limit's own digits -- no 128-bit arithmetic, and exact.
+    fn emit_runtime_string_is_int(
+        &mut self,
+        input: NativeStringRef,
+        positive_limit: &[u8],
+        negative_limit: &[u8],
+    ) -> NativeValue {
+        let limit_digits = positive_limit.len() as i8;
+        let positive_limit = self.asm.data_label_with_bytes(positive_limit);
+        let negative_limit = self.asm.data_label_with_bytes(negative_limit);
         let no = self.asm.create_text_label();
         let yes = self.asm.create_text_label();
         let done = self.asm.create_text_label();
@@ -38908,10 +39145,10 @@ impl NativeCodeGenerator {
         self.asm.inc_reg(Reg::R10);
         self.asm.jmp_label(digit_loop);
         self.asm.bind_text_label(digits_done);
-        // Nineteen digits is the only length that needs comparing.
+        // Only a number as long as the limits needs comparing.
         self.asm.mov_reg_reg(Reg::R10, Reg::R8);
         self.asm.sub_reg_reg(Reg::R10, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::R10, 19);
+        self.asm.cmp_reg_imm8(Reg::R10, limit_digits);
         self.asm.jcc_label(Condition::Greater, no);
         self.asm.jcc_label(Condition::Less, yes);
         let use_negative = self.asm.create_text_label();
@@ -38926,7 +39163,7 @@ impl NativeCodeGenerator {
         let compare_loop = self.asm.create_text_label();
         self.asm.mov_imm64(Reg::R10, 0);
         self.asm.bind_text_label(compare_loop);
-        self.asm.cmp_reg_imm8(Reg::R10, 19);
+        self.asm.cmp_reg_imm8(Reg::R10, limit_digits);
         self.asm.jcc_label(Condition::GreaterEqual, yes);
         self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
         self.asm.movzx_byte_indexed(Reg::Rcx, Reg::R11, Reg::R10);
@@ -39236,17 +39473,6 @@ impl NativeCodeGenerator {
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::GreaterEqual, ok);
         self.emit_runtime_error(span, message);
-        self.asm.bind_text_label(ok);
-    }
-
-    /// Trap on signed overflow (the OF flag set by the preceding add / sub
-    /// / imul) so native integer arithmetic matches the evaluator's checked
-    /// semantics — the evaluator reports `integer overflow` where native
-    /// would otherwise silently wrap two's complement.
-    fn emit_integer_overflow_check(&mut self, span: Span) {
-        let ok = self.asm.create_text_label();
-        self.asm.jcc_label(Condition::NoOverflow, ok);
-        self.emit_runtime_error(span, "integer overflow");
         self.asm.bind_text_label(ok);
     }
 
@@ -44785,7 +45011,7 @@ fn flatten_curried_call<'a>(
 
 fn native_value_from_annotation(annotation: &TypeAnnotation) -> Option<NativeValue> {
     match annotation.text.trim() {
-        "Byte" | "Short" | "Int" | "Long" => Some(NativeValue::Int),
+        "Int" => Some(NativeValue::Int),
         "Boolean" | "Bool" => Some(NativeValue::Bool),
         "Unit" => Some(NativeValue::Unit),
         _ => None,
@@ -46275,6 +46501,8 @@ fn native_value_hint_from_expr(expr: &Expr) -> Option<NativeValue> {
                 _ => native_value_hint_from_expr(expr),
             },
             UnaryOp::Not => Some(NativeValue::Bool),
+            UnaryOp::Narrow(NarrowKind::Range { .. }) => Some(NativeValue::Int),
+            UnaryOp::Narrow(NarrowKind::Float32) => Some(NativeValue::RuntimeDouble),
         },
         Expr::Binary { op, .. } => match op {
             BinaryOp::Add if binary_add_contains_string_literal(expr) => None,
@@ -46284,7 +46512,9 @@ fn native_value_hint_from_expr(expr: &Expr) -> Option<NativeValue> {
             | BinaryOp::Divide
             | BinaryOp::BitAnd
             | BinaryOp::BitOr
-            | BinaryOp::BitXor => Some(NativeValue::Int),
+            | BinaryOp::BitXor
+            | BinaryOp::Long(_)
+            | BinaryOp::ULong(_) => Some(NativeValue::Int),
             BinaryOp::Less
             | BinaryOp::LessEqual
             | BinaryOp::Greater
@@ -46392,6 +46622,15 @@ fn static_numeric_rank(value: &StaticValue) -> Option<u8> {
     }
 }
 
+fn static_narrow_value(kind: NarrowKind, value: &StaticValue) -> Option<StaticValue> {
+    match value {
+        StaticValue::Int(value) => numeric_fold::narrow_int(kind, *value).map(StaticValue::Int),
+        StaticValue::Double(bits) => numeric_fold::narrow_double(kind, f64::from_bits(*bits))
+            .map(|value| StaticValue::Double(value.to_bits())),
+        _ => None,
+    }
+}
+
 fn static_numeric_binary_value(
     op: BinaryOp,
     lhs: &StaticValue,
@@ -46403,13 +46642,7 @@ fn static_numeric_binary_value(
             let (StaticValue::Int(lhs), StaticValue::Int(rhs)) = (lhs, rhs) else {
                 return None;
             };
-            match op {
-                BinaryOp::Add => lhs.checked_add(*rhs).map(StaticValue::Int),
-                BinaryOp::Subtract => lhs.checked_sub(*rhs).map(StaticValue::Int),
-                BinaryOp::Multiply => lhs.checked_mul(*rhs).map(StaticValue::Int),
-                BinaryOp::Divide if *rhs != 0 => lhs.checked_div(*rhs).map(StaticValue::Int),
-                _ => None,
-            }
+            numeric_fold::int_binary(op, *lhs, *rhs).map(StaticValue::Int)
         }
         1 => {
             let lhs = static_value_as_f32(lhs)?;
@@ -46447,9 +46680,12 @@ fn numeric_or_comparison_binary_value(
     rhs: &StaticValue,
 ) -> Option<StaticValue> {
     match op {
-        BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
-            static_numeric_binary_value(op, lhs, rhs)
-        }
+        BinaryOp::Add
+        | BinaryOp::Subtract
+        | BinaryOp::Multiply
+        | BinaryOp::Divide
+        | BinaryOp::Long(_)
+        | BinaryOp::ULong(_) => static_numeric_binary_value(op, lhs, rhs),
         // Exact i64 path avoids f64 precision loss for Int/Long above 2^53.
         BinaryOp::Less => {
             if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
@@ -46585,6 +46821,7 @@ fn heap_string_returning_helper(name: &str) -> bool {
             | "__gc_string_to_upper"
             | "__gc_int_to_string"
             | "__gc_double_to_string"
+            | "__float32ToString"
             | "__gc_list_int_to_string"
             | "__gc_list_ptr_join"
             | "__gc_read_string"
@@ -46639,20 +46876,18 @@ fn eval_const_int_expr_with_bindings(expr: &Expr, bindings: &[(&str, i64)]) -> O
             op: UnaryOp::Minus,
             expr,
             ..
-        } => eval_const_int_expr_with_bindings(expr, bindings)?.checked_neg(),
+        } => numeric_fold::fits_int(
+            eval_const_int_expr_with_bindings(expr, bindings)?.checked_neg()?,
+        ),
+        Expr::Unary {
+            op: UnaryOp::Narrow(kind),
+            expr,
+            ..
+        } => numeric_fold::narrow_int(*kind, eval_const_int_expr_with_bindings(expr, bindings)?),
         Expr::Binary { lhs, op, rhs, .. } => {
             let lhs = eval_const_int_expr_with_bindings(lhs, bindings)?;
             let rhs = eval_const_int_expr_with_bindings(rhs, bindings)?;
-            match op {
-                BinaryOp::Add => lhs.checked_add(rhs),
-                BinaryOp::Subtract => lhs.checked_sub(rhs),
-                BinaryOp::Multiply => lhs.checked_mul(rhs),
-                BinaryOp::Divide if rhs != 0 => lhs.checked_div(rhs),
-                BinaryOp::BitAnd => Some(lhs & rhs),
-                BinaryOp::BitOr => Some(lhs | rhs),
-                BinaryOp::BitXor => Some(lhs ^ rhs),
-                _ => None,
-            }
+            numeric_fold::int_binary(*op, lhs, rhs)
         }
         _ => None,
     }
@@ -46976,6 +47211,14 @@ enum Reg8 {
 enum XmmReg {
     Xmm0 = 0,
     Xmm1 = 1,
+}
+
+/// The integer range an arithmetic operator checks its result against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntWidth {
+    Int,
+    Long,
+    ULong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47973,6 +48216,36 @@ impl Assembler {
         self.byte(0xf2);
         self.rex_w_raw(dst as u8, src as u8);
         self.bytes(&[0x0f, 0x2a]);
+        self.modrm(dst as u8, src as u8);
+    }
+
+    /// `CVTTSD2SI r64, xmm` (F2 REX.W 0F 2C /r): truncate toward zero;
+    /// `i64::MIN` for NaN and for values an `i64` cannot hold.
+    fn cvttsd2si(&mut self, dst: Reg, src: XmmReg) {
+        self.byte(0xf2);
+        self.rex_w_raw(dst as u8, src as u8);
+        self.bytes(&[0x0f, 0x2c]);
+        self.modrm(dst as u8, src as u8);
+    }
+
+    /// `CVTSD2SS xmm1, xmm2` (F2 0F 5A /r).
+    fn cvtsd2ss(&mut self, dst: XmmReg, src: XmmReg) {
+        self.byte(0xf2);
+        self.bytes(&[0x0f, 0x5a]);
+        self.modrm(dst as u8, src as u8);
+    }
+
+    /// `CVTSS2SD xmm1, xmm2` (F3 0F 5A /r).
+    fn cvtss2sd(&mut self, dst: XmmReg, src: XmmReg) {
+        self.byte(0xf3);
+        self.bytes(&[0x0f, 0x5a]);
+        self.modrm(dst as u8, src as u8);
+    }
+
+    /// `MOVSXD r64, r/m32` (REX.W 63 /r): sign-extend the low 32 bits.
+    fn movsxd_reg_reg(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(dst, src);
+        self.byte(0x63);
         self.modrm(dst as u8, src as u8);
     }
 

@@ -7,6 +7,23 @@ use klassic_syntax::{
     TypeClassConstraint, TypeClassMethod,
 };
 
+/// Pattern for every numeric `Type`, for matches that must stay exhaustive.
+macro_rules! numeric_type {
+    () => {
+        Type::Int8
+            | Type::Int16
+            | Type::Int
+            | Type::Int64
+            | Type::UInt8
+            | Type::UInt16
+            | Type::UInt32
+            | Type::UInt64
+            | Type::Float32
+            | Type::Double
+    };
+}
+
+pub mod numeric;
 pub mod proof;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -17,11 +34,17 @@ enum GenericVar {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Type {
-    Byte,
-    Short,
+    Int8,
+    Int16,
+    /// `Int32`, the type of an unsuffixed integer literal.
     Int,
-    Long,
-    Float,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    Float32,
+    /// `Float64`, the type of an unsuffixed floating-point literal.
     Double,
     Bool,
     Prop,
@@ -51,11 +74,17 @@ enum Type {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KnownType {
-    Byte,
-    Short,
+    Int8,
+    Int16,
+    /// `Int32`, the type of an unsuffixed integer literal.
     Int,
-    Long,
-    Float,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    Float32,
+    /// `Float64`, the type of an unsuffixed floating-point literal.
     Double,
     Bool,
     String,
@@ -84,14 +113,11 @@ impl Type {
     }
 
     fn is_numeric(&self) -> bool {
-        matches!(
-            self,
-            Self::Byte | Self::Short | Self::Int | Self::Long | Self::Float | Self::Double
-        )
+        matches!(self, Self::Float32 | Self::Double) || self.is_integral()
     }
 
     fn is_integral(&self) -> bool {
-        matches!(self, Self::Byte | Self::Short | Self::Int | Self::Long)
+        numeric::int_range(self).is_some()
     }
 }
 
@@ -101,6 +127,8 @@ struct Binding {
     ty: Type,
     generalized_vars: Vec<GenericVar>,
     constraints: Vec<Constraint>,
+    /// Whether `install_builtins` made this binding.
+    builtin: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -187,10 +215,24 @@ struct TypeChecker {
     function_uses: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
+    installing_builtins: bool,
+    /// What the numeric lowering needs to know about each expression.
+    numeric: numeric::NodeInfo,
 }
 
-/// (enclosing top-level def, name, span, instantiated type).
-type RecordedUse = (Option<String>, String, Span, Type);
+/// One reference to a function-typed name, at its instantiated type.
+#[derive(Debug)]
+struct RecordedUse {
+    enclosing_def: Option<String>,
+    name: String,
+    span: Span,
+    ty: Type,
+    /// Whether the name's own type has quantified variables.
+    generic: bool,
+    /// Whether the name carries type class constraints. Such a use is
+    /// reported only at a sized numeric type; the backends expand the others.
+    constrained: bool,
+}
 
 #[derive(Clone, Debug)]
 struct StoredType {
@@ -244,14 +286,18 @@ fn normalise_receiver_annotation(annotation: &TypeAnnotation) -> String {
     stripped
         .split(|ch: char| ch == '<' || ch.is_whitespace())
         .next()
+        .map(|name| match numeric::type_named(name) {
+            // `extension (this: Int64)` and `extension (this: Long)` are one.
+            Some(ty) => numeric::type_name(&ty).unwrap_or(name),
+            None => name,
+        })
         .unwrap_or("")
         .to_string()
 }
 
 fn dispatch_key_for_type(ty: &Type) -> Option<String> {
     Some(match ty {
-        Type::Int | Type::Byte | Type::Short | Type::Long => "Int".to_string(),
-        Type::Float | Type::Double => "Double".to_string(),
+        ty if ty.is_numeric() => numeric::type_name(ty)?.to_string(),
         Type::Bool => "Boolean".to_string(),
         Type::String => "String".to_string(),
         Type::Unit => "Unit".to_string(),
@@ -304,6 +350,10 @@ pub struct FunctionUse {
     /// Parameter and result types, spelled as type annotations.
     pub params: Vec<String>,
     pub result: String,
+    /// The name is generic and is used here at a numeric type other than
+    /// `Int` and `Double`. The backends expand a generic body for the
+    /// operand kinds they can see, which are only those two.
+    pub generic_at_sized_type: bool,
 }
 
 /// Check a standalone program like `typecheck_program_isolated` and report,
@@ -322,10 +372,24 @@ pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, 
     let uses = checker.function_uses.take().unwrap_or_default();
     Ok(uses
         .into_iter()
-        .filter_map(|(enclosing_def, name, span, ty)| {
-            let Type::Function(params, result) = checker.resolve(&ty) else {
+        .filter_map(|usage| {
+            let RecordedUse {
+                enclosing_def,
+                name,
+                span,
+                ty,
+                generic,
+                constrained,
+            } = usage;
+            let ty = checker.resolve(&ty);
+            let sized = generic && checker.mentions_sized_type(&ty);
+            if constrained && !sized {
+                return None;
+            }
+            let Type::Function(params, result) = ty else {
                 return None;
             };
+            let concrete_annotation = |ty: &Type| concrete_annotation(ty, sized);
             Some(FunctionUse {
                 enclosing_def,
                 name,
@@ -335,14 +399,17 @@ pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, 
                     .map(concrete_annotation)
                     .collect::<Option<Vec<_>>>()?,
                 result: concrete_annotation(&result)?,
+                generic_at_sized_type: sized,
             })
         })
         .collect())
 }
 
 /// `ty` spelled as a type annotation, when it has no type variables and
-/// only uses forms an annotation can name back exactly.
-fn concrete_annotation(ty: &Type) -> Option<String> {
+/// only uses forms an annotation can name back exactly. Record types are
+/// spelled only when `records` is set.
+fn concrete_annotation(ty: &Type, records: bool) -> Option<String> {
+    let concrete_annotation = |ty: &Type| concrete_annotation(ty, records);
     let list = |items: &[Type]| {
         items
             .iter()
@@ -351,12 +418,7 @@ fn concrete_annotation(ty: &Type) -> Option<String> {
             .map(|items| items.join(", "))
     };
     Some(match ty {
-        Type::Byte => "Byte".to_string(),
-        Type::Short => "Short".to_string(),
-        Type::Int => "Int".to_string(),
-        Type::Long => "Long".to_string(),
-        Type::Float => "Float".to_string(),
-        Type::Double => "Double".to_string(),
+        numeric_type!() => numeric::type_name(ty).unwrap_or_default().to_string(),
         Type::Bool => "Boolean".to_string(),
         Type::String => "String".to_string(),
         Type::Unit => "Unit".to_string(),
@@ -372,6 +434,20 @@ fn concrete_annotation(ty: &Type) -> Option<String> {
         }
         Type::Enum(name, args) if args.is_empty() => name.clone(),
         Type::Enum(name, args) => format!("{name}<{}>", list(args)?),
+        Type::Record(name, args) if records && args.is_empty() => name.clone(),
+        Type::Record(name, args) if records => format!("{name}<{}>", list(args)?),
+        Type::StructuralRecord(row) if records => {
+            let mut fields = Vec::new();
+            let mut row = row.as_ref();
+            while let Type::RowExtend(name, field, rest) = row {
+                fields.push(format!("{name}: {}", concrete_annotation(field)?));
+                row = rest;
+            }
+            if !matches!(row, Type::RowEmpty) {
+                return None;
+            }
+            format!("{{ {} }}", fields.join("; "))
+        }
         _ => return None,
     })
 }
@@ -451,6 +527,7 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
+    numeric::reject_removed_types(expr)?;
     let mut checker = TypeChecker {
         inferred_locals: inferred.as_ref().map(|_| Vec::new()),
         ..TypeChecker::default()
@@ -484,11 +561,15 @@ where
         if let Some(inferred) = inferred {
             for (name, span, ty) in checker.inferred_locals.take().unwrap() {
                 let ty = match checker.resolve(&ty) {
-                    Type::Byte => KnownType::Byte,
-                    Type::Short => KnownType::Short,
+                    Type::Int8 => KnownType::Int8,
+                    Type::Int16 => KnownType::Int16,
                     Type::Int => KnownType::Int,
-                    Type::Long => KnownType::Long,
-                    Type::Float => KnownType::Float,
+                    Type::Int64 => KnownType::Int64,
+                    Type::UInt8 => KnownType::UInt8,
+                    Type::UInt16 => KnownType::UInt16,
+                    Type::UInt32 => KnownType::UInt32,
+                    Type::UInt64 => KnownType::UInt64,
+                    Type::Float32 => KnownType::Float32,
                     Type::Double => KnownType::Double,
                     Type::Bool => KnownType::Bool,
                     Type::String => KnownType::String,
@@ -582,6 +663,7 @@ impl TypeChecker {
                     ty,
                     generalized_vars,
                     constraints,
+                    builtin: self.installing_builtins,
                 },
             );
     }
@@ -830,9 +912,8 @@ impl TypeChecker {
                 }
                 Ok(())
             }
-            klassic_syntax::Pattern::LiteralInt { span, .. } => {
-                let _ = self.unify(scrutinee_type.clone(), Type::Int, *span)?;
-                Ok(())
+            klassic_syntax::Pattern::LiteralInt { value, span } => {
+                self.check_integer_pattern(scrutinee_type, *value, *span)
             }
             klassic_syntax::Pattern::LiteralString { span, .. } => {
                 let _ = self.unify(scrutinee_type.clone(), Type::String, *span)?;
@@ -1043,9 +1124,8 @@ impl TypeChecker {
             return Ok(if lhs.is_dynamic_like() { rhs } else { lhs });
         }
         match (lhs, rhs) {
-            (left, right) if left.is_numeric() && right.is_numeric() => {
-                Ok(promote_numeric(left, right))
-            }
+            // `Int` widens to `Double`. No other pair of numeric types mixes.
+            (Type::Int, Type::Double) | (Type::Double, Type::Int) => Ok(Type::Double),
             (Type::Var(id), ty) | (ty, Type::Var(id)) => {
                 if occurs_in(GenericVar::Type(id), &ty) {
                     return Err(type_error(span, "recursive type"));
@@ -1543,11 +1623,13 @@ impl TypeChecker {
                 }
                 self.current_top_level_def = None;
                 self.settle_inferred_constraints(*span)?;
+                self.check_pending_literals()?;
                 Ok(last)
             }
             other => {
                 let ty = self.infer_expr(other)?;
                 self.settle_inferred_constraints(other.span())?;
+                self.check_pending_literals()?;
                 Ok(ty)
             }
         }
@@ -1695,15 +1777,22 @@ impl TypeChecker {
     }
 
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        let ty = self.infer_expr_type(expr)?;
+        self.numeric.record(expr, &ty);
+        Ok(ty)
+    }
+
+    fn infer_expr_type(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         match expr {
             Expr::Int { kind, .. } => Ok(match kind {
-                IntLiteralKind::Byte => Type::Byte,
-                IntLiteralKind::Short => Type::Short,
+                IntLiteralKind::Byte => Type::UInt8,
+                IntLiteralKind::UInt32 => Type::UInt32,
                 IntLiteralKind::Int => Type::Int,
-                IntLiteralKind::Long => Type::Long,
+                IntLiteralKind::Long => Type::Int64,
+                IntLiteralKind::UInt64 => Type::UInt64,
             }),
             Expr::Double { kind, .. } => Ok(match kind {
-                FloatLiteralKind::Float => Type::Float,
+                FloatLiteralKind::Float => Type::Float32,
                 FloatLiteralKind::Double => Type::Double,
             }),
             Expr::Bool { .. } => Ok(Type::Bool),
@@ -1722,16 +1811,24 @@ impl TypeChecker {
             Expr::Null { .. } => Ok(Type::Null),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Identifier { name, span } => {
+                let generic = self
+                    .lookup(name)
+                    .is_some_and(|binding| !binding.generalized_vars.is_empty());
                 let ty = self.infer_identifier(name, *span)?;
                 if let Some(uses) = &mut self.function_uses
                     && matches!(ty, Type::Function(_, _))
                 {
-                    uses.push((
-                        self.current_top_level_def.clone(),
-                        name.clone(),
-                        *span,
-                        ty.clone(),
-                    ));
+                    uses.push(RecordedUse {
+                        enclosing_def: self.current_top_level_def.clone(),
+                        name: name.clone(),
+                        span: *span,
+                        ty: ty.clone(),
+                        generic,
+                        constrained: false,
+                    });
+                }
+                if self.lookup(name).is_none_or(|binding| binding.builtin) {
+                    self.numeric.mark_builtin(expr);
                 }
                 Ok(ty)
             }
@@ -1856,6 +1953,7 @@ impl TypeChecker {
 
                         // (1) body vs declared return type.
                         let body_type = self.infer_expr(body)?;
+                        let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
                         Ok(())
                     })();
@@ -1985,6 +2083,7 @@ impl TypeChecker {
             } => {
                 let scrutinee_type = self.infer_expr(scrutinee)?;
                 let mut arm_type = self.fresh_var();
+                let mut bodies = Vec::with_capacity(arms.len());
                 for arm in arms {
                     self.push_scope();
                     self.declare_pattern_bindings(&arm.pattern, &scrutinee_type)?;
@@ -1994,9 +2093,12 @@ impl TypeChecker {
                     }
                     let body_type = self.infer_expr(&arm.body)?;
                     self.pop_scope();
+                    bodies.push((&arm.body, body_type));
+                }
+                for (body, body_type) in self.fit_siblings(bodies)? {
                     // Point a cross-arm type mismatch at the conflicting body
                     // expression, not at the start of the arm's pattern.
-                    arm_type = self.unify(arm_type, body_type, arm.body.span())?;
+                    arm_type = self.unify(arm_type, body_type, body.span())?;
                 }
                 self.check_match_coverage(&scrutinee_type, arms, *span)?;
                 Ok(self.resolve(&arm_type))
@@ -2048,6 +2150,7 @@ impl TypeChecker {
                 let final_type = if let Some(annotation) = annotation {
                     let mut named = HashMap::new();
                     let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
+                    let value_type = self.fit(value, value_type, &declared)?;
                     // Point a declared-vs-value mismatch at the value, not at
                     // the start of the `val`/`mutable` keyword.
                     self.enforce_assignable(declared, value_type, value.span())?
@@ -2156,6 +2259,7 @@ impl TypeChecker {
 
                 // Point a return-type mismatch at the body expression, not at
                 // the start of the `def` keyword.
+                let body_type = self.fit(body, body_type, &return_type)?;
                 let resolved_return =
                     self.enforce_assignable(return_type, body_type, body.span())?;
                 let resolved_params = param_types
@@ -2239,6 +2343,7 @@ impl TypeChecker {
                     ));
                 }
                 let value_type = self.infer_expr(value)?;
+                let value_type = self.fit(value, value_type, &binding.ty)?;
                 self.enforce_assignable(binding.ty, value_type, *span)?;
                 // An assignment is done for its effect. Giving it the assigned
                 // value's type meant two `match` arms that both end in one
@@ -2254,6 +2359,7 @@ impl TypeChecker {
                         self.unify(Type::Bool, inner, *span)?;
                         Ok(Type::Bool)
                     }
+                    klassic_syntax::UnaryOp::Narrow(_) => Ok(inner),
                     klassic_syntax::UnaryOp::Plus | klassic_syntax::UnaryOp::Minus => {
                         match self.resolve(&inner) {
                             Type::Var(id) => {
@@ -2266,7 +2372,22 @@ impl TypeChecker {
                                 }
                                 Ok(Type::Var(id))
                             }
-                            other if other.is_numeric() || other.is_dynamic_like() => Ok(other),
+                            // A literal waits to see whether a signed type takes it.
+                            other
+                                if matches!(op, klassic_syntax::UnaryOp::Minus)
+                                    && numeric::is_unsigned(&other) =>
+                            {
+                                Err(type_error(
+                                    *span,
+                                    format!("{} has no negative values", display_type(&other)),
+                                ))
+                            }
+                            other if other.is_numeric() || other.is_dynamic_like() => {
+                                if matches!(op, klassic_syntax::UnaryOp::Minus) {
+                                    self.numeric.negate_literal(expr);
+                                }
+                                Ok(other)
+                            }
                             _ => Err(type_error(*span, "unary numeric operator expects a number")),
                         }
                     }
@@ -2275,29 +2396,17 @@ impl TypeChecker {
             Expr::Binary { lhs, op, rhs, span } => {
                 let left = self.infer_expr(lhs)?;
                 let right = self.infer_expr(rhs)?;
+                let right = self.fit_sibling(rhs, right, &left)?;
+                let left = self.fit_sibling(lhs, left, &right)?;
                 use klassic_syntax::BinaryOp;
                 match op {
+                    BinaryOp::Long(_) | BinaryOp::ULong(_) => self.unify(left, right, *span),
                     BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
                         if matches!(op, BinaryOp::Add)
                             && (matches!(self.resolve(&left), Type::String)
                                 || matches!(self.resolve(&right), Type::String))
                         {
                             return Ok(Type::String);
-                        }
-                        let resolved_left = self.resolve(&left);
-                        let resolved_right = self.resolve(&right);
-                        if resolved_left.is_integral()
-                            && resolved_right.is_integral()
-                            && resolved_left != resolved_right
-                        {
-                            return Err(type_error(
-                                *span,
-                                format!(
-                                    "type mismatch: {} is not compatible with {}",
-                                    display_type(&resolved_left),
-                                    display_type(&resolved_right)
-                                ),
-                            ));
                         }
                         let unified = self.unify(left.clone(), right.clone(), *span)?;
                         match self.resolve(&unified) {
@@ -2366,13 +2475,40 @@ impl TypeChecker {
                     && !binding.constraints.is_empty()
                 {
                     let (callee_type, constraints) = self.instantiate_binding_signature(&binding);
+                    if let Some(uses) = &mut self.function_uses {
+                        uses.push(RecordedUse {
+                            enclosing_def: self.current_top_level_def.clone(),
+                            name: name.clone(),
+                            span: callee.span(),
+                            ty: callee_type.clone(),
+                            generic: true,
+                            constrained: true,
+                        });
+                    }
                     let result =
                         self.infer_constrained_call(callee_type, arguments, *span, noun)?;
                     self.ensure_constraints_satisfied(&constraints, *span)?;
                     return Ok(result);
                 }
+                // `assertResult(5)(x)`: the two sides are equals, so a literal
+                // on either takes the type of the other.
+                if let Expr::Call {
+                    callee: function,
+                    arguments: expected,
+                    ..
+                } = callee.as_ref()
+                    && let Expr::Identifier { name, .. } = function.as_ref()
+                    && name == "assertResult"
+                    && self.lookup(name).is_some_and(|binding| binding.builtin)
+                    && let ([expected], [actual]) = (expected.as_slice(), arguments.as_slice())
+                {
+                    let sides = self.infer_siblings([expected, actual].into_iter())?;
+                    let _ = self.unify(sides[0].1.clone(), sides[1].1.clone(), *span)?;
+                    return Ok(Type::Unit);
+                }
                 let callee_type = self.infer_expr(callee)?;
-                self.infer_call(callee_type, arguments, *span, noun)
+                let result = self.infer_call(callee_type, arguments, *span, noun)?;
+                self.refine_numeric_call(callee, arguments, result, *span)
             }
             Expr::FieldAccess {
                 target,
@@ -2488,8 +2624,7 @@ impl TypeChecker {
             } => self.infer_record_constructor(name, arguments, *span),
             Expr::ListLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
-                for element in elements {
-                    let ty = self.infer_expr(element)?;
+                for (element, ty) in self.infer_siblings(elements.iter())? {
                     element_type = self.unify(element_type, ty, element.span())?;
                 }
                 Ok(Type::List(Box::new(self.resolve(&element_type))))
@@ -2497,10 +2632,10 @@ impl TypeChecker {
             Expr::MapLiteral { entries, .. } => {
                 let mut key_type = self.fresh_var();
                 let mut value_type = self.fresh_var();
-                for (key, value) in entries {
-                    let inferred_key = self.infer_expr(key)?;
+                let keys = self.infer_siblings(entries.iter().map(|(key, _)| key))?;
+                let values = self.infer_siblings(entries.iter().map(|(_, value)| value))?;
+                for ((key, inferred_key), (value, inferred_value)) in keys.into_iter().zip(values) {
                     key_type = self.unify(key_type, inferred_key, key.span())?;
-                    let inferred_value = self.infer_expr(value)?;
                     value_type = self.unify(value_type, inferred_value, value.span())?;
                 }
                 Ok(Type::Map(
@@ -2510,8 +2645,7 @@ impl TypeChecker {
             }
             Expr::SetLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
-                for element in elements {
-                    let inferred = self.infer_expr(element)?;
+                for (element, inferred) in self.infer_siblings(elements.iter())? {
                     element_type = self.unify(element_type, inferred, element.span())?;
                 }
                 Ok(Type::Set(Box::new(self.resolve(&element_type))))
@@ -2527,6 +2661,8 @@ impl TypeChecker {
                 let then_type = self.infer_expr(then_branch)?;
                 if let Some(branch) = else_branch {
                     let else_type = self.infer_expr(branch)?;
+                    let else_type = self.fit_sibling(branch, else_type, &then_type)?;
+                    let then_type = self.fit_sibling(then_branch, then_type, &else_type)?;
                     // Reported at the else branch, which is the one the reader
                     // has to change. The whole `if`'s span points at the
                     // keyword -- often several lines above, since `else` may
@@ -2672,7 +2808,12 @@ impl TypeChecker {
                 self.unify(Type::Var(id), function, span)?;
                 Ok(self.resolve(&result))
             }
-            Type::Dynamic | Type::Null => Ok(Type::Dynamic),
+            Type::Dynamic | Type::Null => {
+                for argument in arguments {
+                    self.infer_expr(argument)?;
+                }
+                Ok(Type::Dynamic)
+            }
             other => Err(type_error(
                 span,
                 format!("{} is not callable", display_type(&other)),
@@ -2872,7 +3013,12 @@ impl TypeChecker {
                 self.unify(Type::Var(id), function, span)?;
                 Ok(self.resolve(&result))
             }
-            Type::Dynamic | Type::Null => Ok(Type::Dynamic),
+            Type::Dynamic | Type::Null => {
+                for argument in arguments {
+                    self.infer_expr(argument)?;
+                }
+                Ok(Type::Dynamic)
+            }
             other => Err(type_error(
                 span,
                 format!("{} is not callable", display_type(&other)),
@@ -2910,7 +3056,10 @@ impl TypeChecker {
             for (param, param_type) in param_types {
                 self.declare(param, false, param_type, Vec::new(), Vec::new());
             }
-            let result = match self.infer_expr(body) {
+            let result = match self
+                .infer_expr(body)
+                .and_then(|body_type| self.fit(body, body_type, &expected_result))
+            {
                 Ok(body_type) => self
                     .enforce_assignable(*expected_result, body_type, argument.span())
                     .map(|_| ()),
@@ -2921,6 +3070,7 @@ impl TypeChecker {
         }
 
         let actual = self.infer_expr(argument)?;
+        let actual = self.fit(argument, actual, &expected)?;
         self.match_call_argument_type(expected, actual, argument.span())
     }
 
@@ -2963,6 +3113,16 @@ impl TypeChecker {
     }
 
     fn install_builtins(&mut self) {
+        self.installing_builtins = true;
+        self.install_builtin_bindings();
+        self.install_numeric_conversions();
+        self.installing_builtins = false;
+    }
+
+    fn install_builtin_bindings(&mut self) {
+        // Displaying functions take any type, but as a variable: the numeric
+        // lowering has to see which one `map(xs)(toString)` settles on.
+        let any = self.fresh_var();
         self.record_schemas.insert(
             "Point".to_string(),
             RecordSchema {
@@ -2973,12 +3133,12 @@ impl TypeChecker {
         self.declare_poly(
             "println".to_string(),
             false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::Unit)),
+            Type::Function(vec![any.clone()], Box::new(Type::Unit)),
         );
         self.declare_poly(
             "printlnError".to_string(),
             false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::Unit)),
+            Type::Function(vec![any.clone()], Box::new(Type::Unit)),
         );
         self.declare_poly(
             "ToDo".to_string(),
@@ -3022,12 +3182,7 @@ impl TypeChecker {
         self.declare_poly(
             "Time#nowMillis".to_string(),
             false,
-            Type::Function(vec![], Box::new(Type::Int)),
-        );
-        self.declare_poly(
-            "String#parseInt".to_string(),
-            false,
-            Type::Function(vec![Type::String], Box::new(Type::Int)),
+            Type::Function(vec![], Box::new(Type::Int64)),
         );
         self.declare_poly(
             "String#parseDouble".to_string(),
@@ -3085,16 +3240,6 @@ impl TypeChecker {
             Type::Function(vec![Type::Int], Box::new(Type::Int)),
         );
         self.declare_poly(
-            "double".to_string(),
-            false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::Double)),
-        );
-        self.declare_poly(
-            "int".to_string(),
-            false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::Int)),
-        );
-        self.declare_poly(
             "floor".to_string(),
             false,
             Type::Function(vec![Type::Dynamic], Box::new(Type::Int)),
@@ -3138,7 +3283,7 @@ impl TypeChecker {
         self.declare_poly(
             "toString".to_string(),
             false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::String)),
+            Type::Function(vec![any], Box::new(Type::String)),
         );
         self.declare_poly(
             "substring".to_string(),
@@ -4058,6 +4203,7 @@ impl TypeChecker {
             let mut substitutions = HashMap::new();
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
                 let actual = self.infer_expr(argument)?;
+                let actual = self.fit(argument, actual, expected)?;
                 self.match_generic_annotation(
                     expected.clone(),
                     self.resolve(&actual),
@@ -4757,6 +4903,7 @@ impl TypeChecker {
             let body_type = self.infer_expr(body)?;
             self.pop_scope();
 
+            let body_type = self.fit(body, body_type, &return_type)?;
             let resolved_return = self.enforce_assignable(return_type, body_type, *span)?;
             let resolved_params = param_types
                 .into_iter()
@@ -4807,12 +4954,7 @@ impl TypeChecker {
     fn builtin_value_method_type(&mut self, target: &Type, field: &str) -> Option<Type> {
         let resolved = self.resolve(target);
         match resolved {
-            Type::Int
-            | Type::Long
-            | Type::Short
-            | Type::Byte
-            | Type::Float
-            | Type::Double
+            numeric_type!()
             | Type::Bool
             | Type::Unit
             | Type::Record(_, _)
@@ -5417,11 +5559,15 @@ fn resolve_module_selector_type(name: &str) -> Option<StoredType> {
 
 fn from_known_type(ty: KnownType) -> Type {
     match ty {
-        KnownType::Byte => Type::Byte,
-        KnownType::Short => Type::Short,
+        KnownType::Int8 => Type::Int8,
+        KnownType::Int16 => Type::Int16,
         KnownType::Int => Type::Int,
-        KnownType::Long => Type::Long,
-        KnownType::Float => Type::Float,
+        KnownType::Int64 => Type::Int64,
+        KnownType::UInt8 => Type::UInt8,
+        KnownType::UInt16 => Type::UInt16,
+        KnownType::UInt32 => Type::UInt32,
+        KnownType::UInt64 => Type::UInt64,
+        KnownType::Float32 => Type::Float32,
         KnownType::Double => Type::Double,
         KnownType::Bool => Type::Bool,
         KnownType::String => Type::String,
@@ -5546,12 +5692,7 @@ fn parse_schema_type_annotation(text: &str, type_params: &[String]) -> Type {
         return Type::Record(name.to_string(), Vec::new());
     }
     match text {
-        "Byte" => Type::Byte,
-        "Short" => Type::Short,
-        "Int" => Type::Int,
-        "Long" => Type::Long,
-        "Float" => Type::Float,
-        "Double" => Type::Double,
+        name if let Some(ty) = numeric::type_named(name) => ty,
         "Boolean" | "Bool" => Type::Bool,
         "Prop" => Type::Prop,
         "String" => Type::String,
@@ -5659,12 +5800,7 @@ fn parse_type_annotation_with_named_vars(
         return Type::Record(name.to_string(), Vec::new());
     }
     match text {
-        "Byte" => Type::Byte,
-        "Short" => Type::Short,
-        "Int" => Type::Int,
-        "Long" => Type::Long,
-        "Float" => Type::Float,
-        "Double" => Type::Double,
+        name if let Some(ty) = numeric::type_named(name) => ty,
         "Boolean" | "Bool" => Type::Bool,
         "Prop" => Type::Prop,
         "String" => Type::String,
@@ -6119,12 +6255,7 @@ fn match_type_pattern(
             }
         },
         Type::Dynamic | Type::Generic(_) => true,
-        Type::Byte => matches!(actual, Type::Byte),
-        Type::Short => matches!(actual, Type::Short),
-        Type::Int => matches!(actual, Type::Int),
-        Type::Long => matches!(actual, Type::Long),
-        Type::Float => matches!(actual, Type::Float),
-        Type::Double => matches!(actual, Type::Double),
+        numeric_type!() => pattern == actual,
         Type::Bool => matches!(actual, Type::Bool | Type::Prop),
         Type::Prop => matches!(actual, Type::Bool | Type::Prop),
         Type::String => matches!(actual, Type::String),
@@ -6371,12 +6502,7 @@ fn display_type(ty: &Type) -> String {
 
 fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
     match ty {
-        Type::Byte => "Byte".to_string(),
-        Type::Short => "Short".to_string(),
-        Type::Int => "Int".to_string(),
-        Type::Long => "Long".to_string(),
-        Type::Float => "Float".to_string(),
-        Type::Double => "Double".to_string(),
+        numeric_type!() => numeric::type_name(ty).unwrap_or_default().to_string(),
         Type::Bool => "Boolean".to_string(),
         Type::Prop => "Prop".to_string(),
         Type::String => "String".to_string(),
@@ -7109,20 +7235,6 @@ fn vec_exprs_equivalent(left: &[Expr], right: &[Expr]) -> bool {
             .all(|(left, right)| expr_equivalent_ignoring_spans(left, right))
 }
 
-fn promote_numeric(lhs: Type, rhs: Type) -> Type {
-    use Type::*;
-    let rank = |ty: &Type| match ty {
-        Byte => 0,
-        Short => 1,
-        Int => 2,
-        Long => 3,
-        Float => 4,
-        Double => 5,
-        _ => usize::MAX,
-    };
-    if rank(&lhs) >= rank(&rhs) { lhs } else { rhs }
-}
-
 fn type_error(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         kind: DiagnosticKind::Type,
@@ -7276,7 +7388,7 @@ mod tests {
 
     #[test]
     fn rejects_mixed_integral_arithmetic() {
-        let source = SourceFile::new("test.kl", "1 + 2L");
+        let source = SourceFile::new("test.kl", "val a = 1\nval b = 2L\na + b");
         let expr = parse_source(&source).expect("program should parse");
         let error = typecheck_program(&expr).expect_err("mixed integral arithmetic should fail");
         assert!(error.message.contains("type mismatch"));

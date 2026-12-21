@@ -3407,3 +3407,7 @@ A shaped generic-enum `match` now drops every arm whose variant has an unresolve
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.
 
 On AArch64 `static_type_under` types a structural record literal (interning its shape) and the enum lowering's payload reads (`__gc_read`, `__gc_read_double`, `__gc_read_string`, `__gc_read_ptr`), so a def returning `[record { key: k; items: [x] }]` (`std.list`'s `addToGroup`) or a payload field (`case P(0, y) => y`) has a result type; `__gc_read_double` reads a Double payload's boxed bits.
+
+Sized numeric types (`Int8`..`UInt64`, `Float32`, `Float64`) are resolved by the checker and removed before code generation: `klassic_types::numeric::lower` rewrites every integer type onto one 64-bit word with an explicit range check (`UnaryOp::Narrow`, `BinaryOp::Long`, `BinaryOp::ULong`) and `Float32` onto a `Double` rounded to single precision, after `monomorphize::specialize_and_lower_numerics` has copied the generic functions used at those types. Plain `Int` operations check the `Int32` range on both backends and stop with `integer overflow`; compile-time folding uses the same rules (`numeric_fold.rs`).
+
+On AArch64 a nullable result (`Map#get`) that flows into an `Int`, `Boolean` or `Double` parameter, return value, variable, record field or fold is unboxed (`unbox_nullable_for`); it used to be read as a pointer.

@@ -27,6 +27,7 @@ authority for this matrix.
 | Unary `+` / `-` on integers | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Integer literals | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Long / float / double literals | required | `test-programs/numeric-literals.kl`, `tests/language_regressions.rs` | verified | `cargo test`, sample-program harness |
+| Sized numeric types (`Int8` .. `UInt64`, `Float32`, `Float64`), checked arithmetic, conversions | required | `tests/numeric_types.rs`, `tests/cross-exec/49-numeric-types.kl` | verified | `cargo test`, cross-exec CI |
 | Boolean / string / unit literals | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | List literals with comma / space / newline separators | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Map literals with comma / space / newline separators | required | `tests/language_regressions.rs` | verified | `cargo test` |

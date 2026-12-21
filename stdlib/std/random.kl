@@ -2,7 +2,7 @@ module std.random
 
 // Pseudo-random numbers from a seed you pass along yourself. The
 // generator is Park-Miller's "minimal standard" (state * 48271 mod
-// 2^31 - 1): small, deterministic for a given seed, and built from Int
+// 2^31 - 1): small, deterministic for a given seed, and built from integer
 // arithmetic only, so it works on every native backend. It is not
 // suitable for cryptography.
 //
@@ -22,6 +22,11 @@ def randomModulus(): Int = 2147483647
 
 def randomRem(n: Int, m: Int): Int = n - (n / m) * m
 
+def randomRemLong(n: Long): Int = {
+  val m = long(randomModulus())
+  int(n - (n / m) * m)
+}
+
 // A valid state for any Int: the same `n` always gives the same state.
 def seed(n: Int): Int = {
   val m = randomModulus() - 1
@@ -30,10 +35,10 @@ def seed(n: Int): Int = {
 }
 
 // A state seeded from the wall clock (milliseconds since the epoch).
-def seedFromTime(): Int = seed(Time#nowMillis())
+def seedFromTime(): Int = seed(randomRemLong(Time#nowMillis()))
 
-// The state after `state`.
-def next(state: Int): Int = randomRem(state * 48271, randomModulus())
+// The state after `state`. The product does not fit an Int.
+def next(state: Int): Int = randomRemLong(long(state) * 48271)
 
 // A value in [0, bound) read from `state`; 0 when `bound <= 0`.
 def below(state: Int, bound: Int): Int = if (bound <= 0) 0 else randomRem(state - 1, bound)
