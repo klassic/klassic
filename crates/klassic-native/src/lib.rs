@@ -10713,7 +10713,7 @@ impl NativeCodeGenerator {
             }
             if matches!(expected_value, NativeValue::RuntimeLinesList { .. }) {
                 if !matches!(value, NativeValue::RuntimeLinesList { .. })
-                    && let Err(diagnostic) = self.static_write_lines_content_from_native(
+                    && let Err(diagnostic) = self.static_lines_list_content_from_native(
                         value,
                         span,
                         "inline function line-list argument",
@@ -14465,6 +14465,25 @@ impl NativeCodeGenerator {
         delimiter: NativeStringRef,
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        self.emit_runtime_list_join_terminated(label, delimiter, false, span)
+    }
+
+    /// Joins a runtime string list. With `lines_list`, the result uses the
+    /// `RuntimeLinesList` encoding: a trailing empty element gets one extra
+    /// terminating delimiter so it is not dropped.
+    fn emit_runtime_list_join_terminated(
+        &mut self,
+        label: RuntimeListLabel,
+        delimiter: NativeStringRef,
+        lines_list: bool,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let last_empty = self.asm.data_label_with_i64s(&[0]);
+        if lines_list {
+            self.asm.mov_data_addr(Reg::Rax, last_empty);
+            self.asm.mov_imm64(Reg::Rcx, 0);
+            self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
+        }
         let elements = self.runtime_list_elements(label).unwrap_or_default();
         let output = self.runtime_string_scratch_value();
         let NativeValue::RuntimeString { data, len } = output else {
@@ -14496,7 +14515,33 @@ impl NativeCodeGenerator {
                 span,
                 "join runtime-list result exceeds 65536 bytes",
             );
+            if lines_list {
+                let record = self.asm.create_text_label();
+                self.emit_load_native_string_len(Reg::Rcx, value.len);
+                self.asm.cmp_reg_imm8(Reg::Rcx, 0);
+                self.asm.mov_imm64(Reg::Rcx, 0);
+                self.asm.jcc_label(Condition::NotEqual, record);
+                self.asm.mov_imm64(Reg::Rcx, 1);
+                self.asm.bind_text_label(record);
+                self.asm.mov_data_addr(Reg::Rax, last_empty);
+                self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
+            }
             self.end_runtime_list_dynamic_index_guard(skip);
+        }
+        if lines_list {
+            let done = self.asm.create_text_label();
+            self.asm.mov_data_addr(Reg::Rax, last_empty);
+            self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rax, 0);
+            self.asm.cmp_reg_imm8(Reg::Rcx, 0);
+            self.asm.jcc_label(Condition::Equal, done);
+            self.emit_append_native_string_to_runtime_buffer_offset_label(
+                data,
+                offset,
+                delimiter,
+                span,
+                "join runtime-list result exceeds 65536 bytes",
+            );
+            self.asm.bind_text_label(done);
         }
         self.emit_store_runtime_string_len_from_offset(len, offset);
         Ok(output)
@@ -28455,8 +28500,46 @@ impl NativeCodeGenerator {
                 &format!("native {name} for non-static list"),
             ));
         }
+        let values = self
+            .static_list_values_from_value(&value)
+            .unwrap_or_default();
+        let lines = values
+            .iter()
+            .map(|value| self.static_string_from_value(value))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                unsupported(span, &format!("native {name} for non-string list element"))
+            })?;
+        Ok(lines.join("\n"))
+    }
+
+    /// Static `List<String>` content in the line-list encoding the
+    /// `RuntimeLinesList` consumers read: elements separated by `\n`, where a
+    /// final `\n` only terminates the last element. A trailing empty element
+    /// therefore needs one extra `\n` (`["a", ""]` is `"a\n\n"`, `[""]` is
+    /// `"\n"`), and an element that itself contains `\n` has no encoding.
+    fn static_lines_list_content_from_native(
+        &self,
+        value: NativeValue,
+        span: Span,
+        name: &str,
+    ) -> Result<String, Diagnostic> {
+        let value = self
+            .static_value_from_native(value)
+            .ok_or_else(|| unsupported(span, &format!("native {name} for non-static list")))?;
+        if self.static_list_values_from_value(&value).is_none() {
+            return Err(unsupported(
+                span,
+                &format!("native {name} for non-static list"),
+            ));
+        }
         self.static_string_list_content_from_value(&value)
-            .ok_or_else(|| unsupported(span, &format!("native {name} for non-string list element")))
+            .ok_or_else(|| {
+                unsupported(
+                    span,
+                    &format!("native {name} for non-string or multi-line list element"),
+                )
+            })
     }
 
     fn static_string_list_content_from_value(&self, value: &StaticValue) -> Option<String> {
@@ -28465,7 +28548,7 @@ impl NativeCodeGenerator {
             .iter()
             .map(|value| self.static_string_from_value(value))
             .collect::<Option<Vec<_>>>()?;
-        Some(lines.join("\n"))
+        lines_list_content(&lines)
     }
 
     fn runtime_write_lines_content_ref(
@@ -35253,6 +35336,7 @@ impl NativeCodeGenerator {
         let copy_head = self.asm.create_text_label();
         let maybe_tail = self.asm.create_text_label();
         let copy_tail = self.asm.create_text_label();
+        let tail_empty = self.asm.create_text_label();
         let done = self.asm.create_text_label();
 
         self.asm.bind_text_label(copy_head);
@@ -35274,7 +35358,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, tail.data);
         self.emit_load_native_string_len(Reg::Rdx, tail.len);
         self.asm.cmp_reg_imm8(Reg::Rdx, 0);
-        self.asm.jcc_label(Condition::Equal, done);
+        self.asm.jcc_label(Condition::Equal, tail_empty);
         self.emit_runtime_buffer_capacity_check(
             Reg::R10,
             RUNTIME_STRING_CAP,
@@ -35300,6 +35384,15 @@ impl NativeCodeGenerator {
         self.asm.inc_reg(Reg::R8);
         self.asm.inc_reg(Reg::R10);
         self.asm.jmp_label(copy_tail);
+
+        // An empty head consed onto an empty tail is the one-element list
+        // `[""]`, encoded as a lone terminating newline.
+        self.asm.bind_text_label(tail_empty);
+        self.asm.cmp_reg_imm8(Reg::R10, 0);
+        self.asm.jcc_label(Condition::NotEqual, done);
+        self.asm.mov_imm64(Reg::Rax, b'\n' as u64);
+        self.asm.mov_byte_indexed_reg8(Reg::Rbx, Reg::R10, Reg8::Al);
+        self.asm.inc_reg(Reg::R10);
 
         self.asm.bind_text_label(done);
         self.asm.mov_data_addr(Reg::Rax, len);
@@ -36105,13 +36198,13 @@ impl NativeCodeGenerator {
                     data: self.asm.data_label_with_bytes(b"\n"),
                     len: NativeStringLen::Immediate(1),
                 };
-                let value = self.emit_runtime_list_join(label, delimiter, span)?;
+                let value = self.emit_runtime_list_join_terminated(label, delimiter, true, span)?;
                 self.native_string_ref(value).ok_or_else(|| {
                     unsupported(span, &format!("native {name} for runtime list value"))
                 })
             }
             value => {
-                let content = self.static_write_lines_content_from_native(value, span, name)?;
+                let content = self.static_lines_list_content_from_native(value, span, name)?;
                 Ok(NativeStringRef {
                     data: self.asm.data_label_with_bytes(content.as_bytes()),
                     len: NativeStringLen::Immediate(content.len()),
@@ -46112,6 +46205,24 @@ fn eval_const_int_expr_with_bindings(expr: &Expr, bindings: &[(&str, i64)]) -> O
         }
         _ => None,
     }
+}
+
+/// Encodes string elements in the `RuntimeLinesList` layout (see
+/// `static_lines_list_content_from_native`); `None` when an element contains
+/// a newline and so cannot be represented.
+fn lines_list_content<S: AsRef<str>>(lines: &[S]) -> Option<String> {
+    if lines.iter().any(|line| line.as_ref().contains('\n')) {
+        return None;
+    }
+    let mut content = lines
+        .iter()
+        .map(|line| line.as_ref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.last().is_some_and(|line| line.as_ref().is_empty()) {
+        content.push('\n');
+    }
+    Some(content)
 }
 
 fn unsupported(span: Span, feature: &str) -> Diagnostic {
