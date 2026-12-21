@@ -2188,6 +2188,9 @@ impl LoweredFieldRepr {
             crate::EnumFieldRepr::StringField => Self::Str,
             crate::EnumFieldRepr::EnumField => Self::Enum(annotation),
             crate::EnumFieldRepr::DoubleField => Self::Double,
+            crate::EnumFieldRepr::HeapField(_) | crate::EnumFieldRepr::DeclaredField(_) => {
+                unreachable!("the enum lowering makes these for the x86-64 backend only")
+            }
         }
     }
 }

@@ -876,7 +876,8 @@ fn compile_internal(
         mono_enum_shapes,
         mono_enum_variants,
         mono_enum_field_annotations,
-    ) = desugar_enums(expr);
+        declared_payloads,
+    ) = desugar_enums(expr, config.target.backend() == NativeBackend::DirectX86_64);
     // Capture the extension-method registry before the desugar erases the
     // `ExtensionDeclaration`s, so codegen can resolve method names that the
     // desugar left ambiguous (declared on more than one type) by the
@@ -903,6 +904,7 @@ fn compile_internal(
             generator.lowered_enum_names = lowered_enum_names;
             generator.mono_enum_shapes = mono_enum_shapes;
             generator.mono_enum_variants = mono_enum_variants;
+            generator.declared_payloads = declared_payloads;
             generator.ext_method_enum_types = ext_registry;
             generator.variant_owner_enum = variant_owner_enum;
             generator.gc_log = config.gc_log || config.gc_log_json || config.gc_pause_samples;
@@ -1883,6 +1885,64 @@ enum EnumFieldRepr {
     /// bits to `NativeValue::RuntimeDouble` instead of `Int`.
     DoubleField,
     EnumField,
+    /// A list, record, function or applied generic enum whose type was read
+    /// off the value that was stored: the reference itself.
+    HeapField(heap_values::HeapTypeId),
+    /// The same for a monomorphic enum, whose payload type is the declared
+    /// one: an index into `NativeCodeGenerator::declared_payloads`. It is
+    /// resolved where it is used, so an enum can contain a list of itself.
+    DeclaredField(usize),
+}
+
+/// Which payload types a monomorphic enum may have, and the annotations
+/// `EnumFieldRepr::DeclaredField` refers to.
+struct EnumFieldClassifier {
+    /// Monomorphic enums that are lowered.
+    supported: HashSet<String>,
+    /// Monomorphic record declarations.
+    records: HashSet<String>,
+    /// Generic enum declarations.
+    generic_enums: HashSet<String>,
+    /// Whether the backend stores lists and records in an enum.
+    heap_fields: bool,
+    declared: Vec<String>,
+}
+
+impl EnumFieldClassifier {
+    fn classify(&mut self, text: &str) -> Option<EnumFieldRepr> {
+        let text = text.trim();
+        if let Some(repr) = classify_enum_field(text, &self.supported) {
+            return Some(repr);
+        }
+        if !self.heap_fields || !self.has_heap_form(text) {
+            return None;
+        }
+        let index = match self.declared.iter().position(|known| known == text) {
+            Some(index) => index,
+            None => {
+                self.declared.push(text.to_string());
+                self.declared.len() - 1
+            }
+        };
+        Some(EnumFieldRepr::DeclaredField(index))
+    }
+
+    fn has_heap_form(&self, text: &str) -> bool {
+        let text = text.trim();
+        if classify_enum_field(text, &self.supported).is_some() || self.records.contains(text) {
+            return true;
+        }
+        if text.starts_with('{') {
+            return heap_values::record_annotation_fields(text)
+                .is_some_and(|fields| fields.iter().all(|(_, ty)| self.has_heap_form(ty)));
+        }
+        parse_applied_annotation(text).is_some_and(|(head, arguments)| {
+            (head == "List" || self.generic_enums.contains(head))
+                && arguments
+                    .iter()
+                    .all(|argument| self.has_heap_form(argument))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -1907,6 +1967,8 @@ enum GenericField {
     /// gets a diagnostic); recursive traversals re-attach the shape via
     /// the function parameter's annotation instead.
     AppliedParam,
+    /// A list or record, whose elements may involve the type parameters.
+    Heap,
 }
 
 struct GenericVariantInfo {
@@ -1945,6 +2007,9 @@ struct ShapedField {
     /// ever read in a tag-guarded dead arm, so trusting the resolved side
     /// is sound.
     resolved: bool,
+    /// The function that renders this payload, when it is a monomorphic enum
+    /// that can contain itself (see `enum_show_function`).
+    show: Option<String>,
 }
 
 /// A variant within a concrete enum shape: its tag index and shaped fields.
@@ -1961,6 +2026,15 @@ struct ShapedVariant {
 #[derive(Clone, Debug, PartialEq)]
 struct ConcreteEnumShape {
     variants: HashMap<String, ShapedVariant>,
+    /// The function that renders a value of this enum, when it is one that
+    /// can contain itself: expanding its display in place would not end.
+    show: Option<String>,
+}
+
+/// The name of the function that renders values of a recursive monomorphic
+/// enum. The lowering declares it; only one that is used is compiled.
+fn enum_show_function(enum_name: &str) -> String {
+    format!("__enum_show_{enum_name}")
 }
 
 /// Rewrites monomorphic `enum` declarations, variant constructors and
@@ -1991,14 +2065,13 @@ struct EnumLowering {
 fn native_enum_unsupported_message(name: &str, type_params: &[String]) -> String {
     if !type_params.is_empty() {
         return format!(
-            "native build does not support generic enum `{name}`; only monomorphic enums \
-             (no type parameters) compile to native yet (see docs/roadmap-targets-stdlib.md)"
+            "native build does not support generic enum `{name}`: one of its payload types \
+             has no native form yet (see docs/native-coverage.md)"
         );
     }
     format!(
-        "native build does not support enum `{name}`; native enums must be monomorphic with \
-         only integer (Int/Long/Short/Byte), boolean, string, or nested monomorphic-enum \
-         payloads and distinct variant names (see docs/roadmap-targets-stdlib.md)"
+        "native build does not support enum `{name}`: one of its payload types has no native \
+         form yet, or another enum has a variant of the same name (see docs/native-coverage.md)"
     )
 }
 
@@ -2024,26 +2097,22 @@ fn classify_generic_field(
     text: &str,
     type_params: &[String],
     supported_mono: &HashSet<String>,
+    records: &HashMap<String, Vec<NativeRecordFieldSchema>>,
 ) -> Option<GenericField> {
     let trimmed = text.trim();
     if let Some(index) = type_params.iter().position(|p| p == trimmed) {
         return Some(GenericField::Param(index));
     }
-    // Double payloads are supported for monomorphic enums only (see
-    // `NativeValue::RuntimeDouble`'s doc comment): a generic enum's fixed
-    // `Double` field, or a type-param field instantiated with a Double
-    // argument, would need per-instantiation shape tracking through
-    // RuntimeDouble at resolution sites that do not have it. Leave a
-    // generic enum with a `Double` field unregistered -- the existing
-    // "generic enum not supported" diagnostic -- rather than risk it
-    // being read back as an Int.
-    if trimmed == "Double" {
-        return None;
-    }
     if let Some(field) = classify_enum_field(trimmed, supported_mono).map(GenericField::Fixed) {
         return Some(field);
     }
-    parse_applied_annotation(trimmed).map(|_| GenericField::AppliedParam)
+    if trimmed.starts_with('{') || records.contains_key(trimmed) {
+        return Some(GenericField::Heap);
+    }
+    parse_applied_annotation(trimmed).map(|(head, _)| match head {
+        "List" => GenericField::Heap,
+        _ => GenericField::AppliedParam,
+    })
 }
 
 /// Split an applied type annotation like `Option<Int>` /
@@ -2085,55 +2154,6 @@ fn parse_applied_annotation(text: &str) -> Option<(&str, Vec<&str>)> {
     }
     args.push(last);
     Some((head, args))
-}
-
-/// Whether a value laid out as `actual` can be handed to a reader that
-/// expects `expected`. Unresolved fields pass (they are only ever read
-/// in tag-guarded dead arms); resolved fields must agree on repr, and
-/// nested shapes are checked recursively. A variant present in the
-/// value but absent from the expectation means the shapes describe
-/// different enums.
-fn enum_shapes_compatible(actual: &ConcreteEnumShape, expected: &ConcreteEnumShape) -> bool {
-    actual.variants.iter().all(|(name, actual_variant)| {
-        expected.variants.get(name).is_some_and(|expected_variant| {
-            actual_variant.index == expected_variant.index
-                && actual_variant.fields.len() == expected_variant.fields.len()
-                && actual_variant
-                    .fields
-                    .iter()
-                    .zip(expected_variant.fields.iter())
-                    .all(|(actual_field, expected_field)| {
-                        if !actual_field.resolved || !expected_field.resolved {
-                            return true;
-                        }
-                        actual_field.repr == expected_field.repr
-                            && match (&actual_field.nested, &expected_field.nested) {
-                                (Some(actual_nested), Some(expected_nested)) => {
-                                    enum_shapes_compatible(actual_nested, expected_nested)
-                                }
-                                _ => true,
-                            }
-                    })
-        })
-    })
-}
-
-/// Project a constructor argument's `NativeValue` to the enum field repr
-/// used to box / read it. This is the entire "resolve the type parameter
-/// from the argument" mechanism — it consumes the value flow the native
-/// backend already computes.
-fn enum_field_repr_for_native_value(value: NativeValue) -> Option<EnumFieldRepr> {
-    match value {
-        NativeValue::Int => Some(EnumFieldRepr::Scalar),
-        NativeValue::Bool => Some(EnumFieldRepr::BoolField),
-        NativeValue::HeapString
-        | NativeValue::StaticString { .. }
-        | NativeValue::RuntimeString { .. } => Some(EnumFieldRepr::StringField),
-        // Nested enums / records / lists are all heap pointers (M3 widens
-        // read support); a bare heap pointer is the common nested-enum case.
-        NativeValue::HeapPointer => Some(EnumFieldRepr::EnumField),
-        _ => None,
-    }
 }
 
 fn collect_enum_decls(expr: &Expr, out: &mut Vec<(String, Vec<String>, Vec<EnumVariant>)>) {
@@ -2182,9 +2202,10 @@ type DesugaredEnums = (
     HashMap<String, ConcreteEnumShape>,
     HashMap<String, EnumVariantInfo>,
     HashMap<String, Vec<String>>,
+    Vec<String>,
 );
 
-fn desugar_enums(expr: Expr) -> DesugaredEnums {
+fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
     let mut decls = Vec::new();
     collect_enum_decls(&expr, &mut decls);
 
@@ -2195,7 +2216,19 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
             mono.insert(name.clone(), variants.clone());
         }
     }
-    let mut supported: HashSet<String> = mono.keys().cloned().collect();
+    let mut records = HashSet::new();
+    collect_record_names(&expr, &mut records);
+    let mut fields = EnumFieldClassifier {
+        supported: mono.keys().cloned().collect(),
+        records,
+        generic_enums: decls
+            .iter()
+            .filter(|(_, type_params, _)| !type_params.is_empty())
+            .map(|(name, _, _)| name.clone())
+            .collect(),
+        heap_fields,
+        declared: Vec::new(),
+    };
 
     // Drop enums that share a variant name — without per-node types we
     // cannot statically resolve an ambiguous constructor to one enum.
@@ -2211,7 +2244,7 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
     for owners in variant_owners.values() {
         if owners.len() > 1 {
             for owner in owners {
-                supported.remove(owner);
+                fields.supported.remove(owner);
             }
         }
     }
@@ -2220,11 +2253,12 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
     // (which can cascade when a field references a dropped enum).
     loop {
         let mut to_remove = Vec::new();
-        for name in &supported {
+        for name in &fields.supported.clone() {
             let ok = mono[name].iter().all(|variant| {
-                variant.params.iter().all(|(_, annotation)| {
-                    classify_enum_field(&annotation.text, &supported).is_some()
-                })
+                variant
+                    .params
+                    .iter()
+                    .all(|(_, annotation)| fields.classify(&annotation.text).is_some())
             });
             if !ok {
                 to_remove.push(name.clone());
@@ -2234,9 +2268,12 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
             break;
         }
         for name in to_remove {
-            supported.remove(&name);
+            fields.supported.remove(&name);
         }
     }
+    let supported = fields.supported.clone();
+    let recursive = recursive_enums(&mono, &supported);
+    let show = |name: &str| recursive.contains(name).then(|| enum_show_function(name));
 
     // Note: we keep going even when no enum survives — literal / variable
     // / wildcard `match` expressions carry no enum dependency and are
@@ -2245,11 +2282,12 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
     let mut variant_field_annotations: HashMap<String, Vec<String>> = HashMap::new();
     for name in &supported {
         for (index, variant) in mono[name].iter().enumerate() {
-            let fields = variant
+            let variant_fields = variant
                 .params
                 .iter()
                 .map(|(_, annotation)| {
-                    classify_enum_field(&annotation.text, &supported)
+                    fields
+                        .classify(&annotation.text)
                         .expect("supported enum field classified")
                 })
                 .collect();
@@ -2268,7 +2306,7 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
                 variant.name.clone(),
                 EnumVariantInfo {
                     index: index as i64,
-                    fields,
+                    fields: variant_fields,
                 },
             );
         }
@@ -2285,9 +2323,10 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
     for name in &supported {
         let mut shaped_variants = HashMap::new();
         for (index, variant) in mono[name].iter().enumerate() {
-            let mut fields = Vec::with_capacity(variant.params.len());
+            let mut shaped_fields = Vec::with_capacity(variant.params.len());
             for (field_index, (_, annotation)) in variant.params.iter().enumerate() {
-                let repr = classify_enum_field(&annotation.text, &supported)
+                let repr = fields
+                    .classify(&annotation.text)
                     .expect("supported enum field classified");
                 if repr == EnumFieldRepr::EnumField {
                     nested_links.push((
@@ -2297,17 +2336,18 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
                         annotation.text.trim().to_string(),
                     ));
                 }
-                fields.push(ShapedField {
+                shaped_fields.push(ShapedField {
                     repr,
                     nested: None,
                     resolved: true,
+                    show: show(annotation.text.trim()),
                 });
             }
             shaped_variants.insert(
                 variant.name.clone(),
                 ShapedVariant {
                     index: index as i64,
-                    fields,
+                    fields: shaped_fields,
                 },
             );
         }
@@ -2315,6 +2355,7 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
             name.clone(),
             ConcreteEnumShape {
                 variants: shaped_variants,
+                show: show(name),
             },
         );
     }
@@ -2351,14 +2392,101 @@ fn desugar_enums(expr: Expr) -> DesugaredEnums {
         lowered_enums: supported,
         counter: 0,
     };
-    let lowered = lowering.lower(expr);
+    let lowered = declare_enum_show_functions(lowering.lower(expr), &recursive);
     (
         lowered,
         lowering.lowered_enums,
         mono_enum_shapes,
         variants,
         variant_field_annotations,
+        fields.declared,
     )
+}
+
+fn collect_record_names(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::RecordDeclaration {
+            name, type_params, ..
+        } if type_params.is_empty() => {
+            out.insert(name.clone());
+        }
+        Expr::Block { expressions, .. } => {
+            for expression in expressions {
+                collect_record_names(expression, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The lowered enums a value of which can contain another value of the same
+/// enum, judged by the names in their payload annotations.
+fn recursive_enums(
+    enums: &HashMap<String, Vec<EnumVariant>>,
+    supported: &HashSet<String>,
+) -> HashSet<String> {
+    let mentions = |name: &String| -> HashSet<String> {
+        enums[name]
+            .iter()
+            .flat_map(|variant| &variant.params)
+            .flat_map(|(_, annotation)| {
+                annotation
+                    .text
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            })
+            .filter(|word| supported.contains(*word))
+            .map(str::to_string)
+            .collect()
+    };
+    supported
+        .iter()
+        .filter(|name| {
+            let mut reached = mentions(name);
+            let mut pending: Vec<String> = reached.iter().cloned().collect();
+            while let Some(next) = pending.pop() {
+                for found in mentions(&next) {
+                    if reached.insert(found.clone()) {
+                        pending.push(found);
+                    }
+                }
+            }
+            reached.contains(*name)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Declare the function that renders each recursive enum. Its body is the
+/// `__enum_show_body` marker, which codegen expands one level deep.
+fn declare_enum_show_functions(expr: Expr, recursive: &HashSet<String>) -> Expr {
+    let Expr::Block { expressions, span } = expr else {
+        return expr;
+    };
+    let mut names: Vec<&String> = recursive.iter().collect();
+    names.sort();
+    let annotation = |text: &str| TypeAnnotation {
+        text: text.to_string(),
+        span,
+    };
+    let functions = names.into_iter().map(|name| Expr::DefDecl {
+        deprecated: None,
+        name: enum_show_function(name),
+        type_params: Vec::new(),
+        constraints: Vec::new(),
+        params: vec!["value".to_string()],
+        param_annotations: vec![Some(annotation(name))],
+        return_annotation: Some(annotation("String")),
+        body: Box::new(en_call(
+            "__enum_show_body",
+            vec![en_ident("value", span), en_string(name, span)],
+            span,
+        )),
+        span,
+    });
+    Expr::Block {
+        expressions: functions.chain(expressions).collect(),
+        span,
+    }
 }
 
 /// Fresh synthetic-name generator shared by the enum lowering and the
@@ -2407,65 +2535,6 @@ fn en_pattern_supported_shaped(shape: &ConcreteEnumShape, pattern: &Pattern) -> 
         }
         _ => true,
     }
-}
-
-/// Merge two control-flow branches' enum shapes into the shape of their
-/// joined result. Used when a `match` / `if` produces a freshly built
-/// generic enum on each branch (e.g. `o match { case Some(v) => Some(f(v));
-/// case None => None }`): the joined value must carry a single shape so a
-/// later `match` on it can read each payload.
-///
-/// For every variant the union of both branches is taken; for every field a
-/// *resolved* repr wins over a defaulted one (and nested shapes recurse the
-/// same way). This is sound because a defaulted field is only ever read in
-/// a tag-guarded dead arm — at runtime the joined value is exactly one
-/// branch's value, whose own variant fixed the reprs that are actually
-/// read. `None` inputs (a branch that did not yield a tracked enum) leave
-/// the other branch's shape unchanged.
-fn merge_enum_shapes(
-    a: Option<ConcreteEnumShape>,
-    b: Option<ConcreteEnumShape>,
-) -> Option<ConcreteEnumShape> {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            let mut variants = a.variants;
-            for (name, b_variant) in b.variants {
-                match variants.get_mut(&name) {
-                    Some(a_variant) if a_variant.fields.len() == b_variant.fields.len() => {
-                        for (a_field, b_field) in a_variant.fields.iter_mut().zip(b_variant.fields)
-                        {
-                            *a_field = merge_shaped_field(a_field.clone(), b_field);
-                        }
-                    }
-                    Some(_) => {} // arity disagreement: keep `a`, never miscompile
-                    None => {
-                        variants.insert(name, b_variant);
-                    }
-                }
-            }
-            Some(ConcreteEnumShape { variants })
-        }
-        (Some(a), None) => Some(a),
-        (None, b) => b,
-    }
-}
-
-/// Merge one field across two branches: a resolved repr wins over a
-/// defaulted one; nested shapes recurse through `merge_enum_shapes`.
-fn merge_shaped_field(a: ShapedField, b: ShapedField) -> ShapedField {
-    let (mut keep, other) = match (a.resolved, b.resolved) {
-        (true, false) => (a, b),
-        (false, true) => (b, a),
-        // Both resolved (should agree) or both defaulted: keep `a`, but
-        // still merge nested shapes so deeper levels recover their reprs.
-        _ => (a, b),
-    };
-    keep.nested = merge_enum_shapes(
-        keep.nested.map(|nested| *nested),
-        other.nested.map(|nested| *nested),
-    )
-    .map(Box::new);
-    keep
 }
 
 /// Shape-aware analogue of `en_build_match`: lowers a generic-enum `match`
@@ -2984,7 +3053,12 @@ fn en_build_construct(
             EnumFieldRepr::DoubleField => {
                 en_box_scalar(counter, en_call("__runtime_double", vec![arg], span), span)
             }
-            EnumFieldRepr::EnumField => arg,
+            EnumFieldRepr::EnumField | EnumFieldRepr::HeapField(_) => arg,
+            EnumFieldRepr::DeclaredField(index) => en_call(
+                "__gc_declared_payload",
+                vec![arg, en_int(*index as i64, span)],
+                span,
+            ),
         };
         stmts.push(en_call(
             "__gc_write",
@@ -3043,6 +3117,9 @@ fn en_build_enum_display(
     nested_enabled: bool,
     span: Span,
 ) -> Expr {
+    if let Some(show) = &shape.show {
+        return en_call(show, vec![value], span);
+    }
     let obj = en_fresh(counter, "disp");
     let idx = en_fresh(counter, "tag");
 
@@ -3153,6 +3230,20 @@ fn en_build_variant_display(
                         en_call("__gc_read_ptr", vec![en_ident(obj, span), offset], span),
                         en_int(0, span),
                     ],
+                    span,
+                )],
+                span,
+            ),
+            EnumFieldRepr::HeapField(_) | EnumFieldRepr::DeclaredField(_) => en_call(
+                "__gc_heap_to_string",
+                vec![en_field_read(en_ident(obj, span), field.repr, i, span)],
+                span,
+            ),
+            EnumFieldRepr::EnumField if field.show.is_some() => en_call(
+                field.show.as_deref().unwrap_or_default(),
+                vec![en_call(
+                    "__gc_read_ptr",
+                    vec![en_ident(obj, span), offset],
                     span,
                 )],
                 span,
@@ -3435,6 +3526,16 @@ fn en_field_read(subject: Expr, repr: EnumFieldRepr, i: usize, span: Span) -> Ex
             en_call("__gc_read_double", vec![cell, en_int(0, span)], span)
         }
         EnumFieldRepr::EnumField => en_call("__gc_read_ptr", vec![subject, offset], span),
+        EnumFieldRepr::HeapField(ty) => en_call(
+            "__gc_read_heap",
+            vec![subject, offset, en_int(ty.index() as i64, span)],
+            span,
+        ),
+        EnumFieldRepr::DeclaredField(index) => en_call(
+            "__gc_read_declared",
+            vec![subject, offset, en_int(index as i64, span)],
+            span,
+        ),
     }
 }
 
@@ -5047,6 +5148,8 @@ struct NativeCodeGenerator {
     /// of them can map to a by-pointer (`HeapPointer`) calling
     /// convention. Threaded in by `compile_internal`.
     lowered_enum_names: HashSet<String>,
+    /// The payload types `EnumFieldRepr::DeclaredField` refers to.
+    declared_payloads: Vec<String>,
     /// Generic enum declarations, by enum name. Populated before codegen.
     generic_enums: HashMap<String, GenericEnumInfo>,
     /// Variant name -> owning generic enum name.
@@ -5459,6 +5562,7 @@ impl NativeCodeGenerator {
             dynamic_control_depth: 0,
             mergeable_dynamic_branch_depth: 0,
             lowered_enum_names: HashSet::new(),
+            declared_payloads: Vec::new(),
             generic_enums: HashMap::new(),
             variant_to_generic_enum: HashMap::new(),
             ext_method_enum_types: HashMap::new(),
@@ -5561,7 +5665,12 @@ impl NativeCodeGenerator {
                     .map(|(_, annotation)| annotation.text.trim().to_string())
                     .collect();
                 for (_, annotation) in &variant.params {
-                    match classify_generic_field(&annotation.text, type_params, &mono_names) {
+                    match classify_generic_field(
+                        &annotation.text,
+                        type_params,
+                        &mono_names,
+                        &self.record_schemas,
+                    ) {
                         Some(field) => fields.push(field),
                         None => {
                             supported = false;
@@ -5631,12 +5740,28 @@ impl NativeCodeGenerator {
                             .flatten()
                             .map(Box::new),
                         resolved: true,
+                        show: None,
                     },
                     GenericField::AppliedParam => ShapedField {
                         repr: EnumFieldRepr::EnumField,
                         nested: None,
                         resolved: true,
+                        show: None,
                     },
+                    GenericField::Heap => {
+                        let (ty, resolved) = self.generic_payload_type(
+                            annotation,
+                            &info.type_params,
+                            param_reprs,
+                            param_nested,
+                        );
+                        ShapedField {
+                            repr: EnumFieldRepr::HeapField(ty),
+                            nested: None,
+                            resolved,
+                            show: None,
+                        }
+                    }
                     // An unresolved type parameter only happens for a
                     // variant the constructed value is NOT (e.g. building
                     // `None` leaves `Some`'s payload unknown). Such an arm
@@ -5659,6 +5784,7 @@ impl NativeCodeGenerator {
                             repr,
                             nested,
                             resolved: resolved_repr.is_some(),
+                            show: None,
                         }
                     }
                 })
@@ -5671,7 +5797,10 @@ impl NativeCodeGenerator {
                 },
             );
         }
-        ConcreteEnumShape { variants }
+        ConcreteEnumShape {
+            variants,
+            show: None,
+        }
     }
 
     /// Derive the concrete shape of a fully-applied generic enum
@@ -5696,6 +5825,16 @@ impl NativeCodeGenerator {
         Some(self.resolve_enum_shape(head, &param_reprs, &param_nested))
     }
 
+    /// The shape of any enum an annotation names, generic or not.
+    fn enum_annotation_shape(&self, text: &str) -> Option<ConcreteEnumShape> {
+        let name = text.trim();
+        let name = name.strip_prefix('#').unwrap_or(name);
+        if self.lowered_enum_names.contains(name) {
+            return self.mono_enum_shapes.get(name).cloned();
+        }
+        self.generic_enum_annotation_shape(name)
+    }
+
     /// Map a type-argument annotation to the payload repr it stores in
     /// an enum slot, plus the nested shape when the argument is itself
     /// an applied generic enum.
@@ -5709,6 +5848,7 @@ impl NativeCodeGenerator {
             "Int" => return Some((EnumFieldRepr::Scalar, None)),
             "Bool" | "Boolean" => return Some((EnumFieldRepr::BoolField, None)),
             "String" => return Some((EnumFieldRepr::StringField, None)),
+            "Double" => return Some((EnumFieldRepr::DoubleField, None)),
             _ => {}
         }
         if self.lowered_enum_names.contains(trimmed) {
@@ -5719,8 +5859,125 @@ impl NativeCodeGenerator {
                 self.mono_enum_shapes.get(trimmed).cloned(),
             ));
         }
-        let nested = self.generic_enum_annotation_shape(trimmed)?;
-        Some((EnumFieldRepr::EnumField, Some(nested)))
+        if let Some(nested) = self.generic_enum_annotation_shape(trimmed) {
+            return Some((EnumFieldRepr::EnumField, Some(nested)));
+        }
+        let ty = self.heap_type_from_annotation(trimmed)?;
+        Some((EnumFieldRepr::HeapField(ty), None))
+    }
+
+    /// Whether a value laid out as `actual` can be handed to a reader that
+    /// expects `expected`. Unresolved fields pass (they are only ever read
+    /// in tag-guarded dead arms); resolved fields must agree on repr, and
+    /// nested shapes are checked recursively. A variant present in the
+    /// value but absent from the expectation means the shapes describe
+    /// different enums.
+    fn enum_shapes_compatible(
+        &self,
+        actual: &ConcreteEnumShape,
+        expected: &ConcreteEnumShape,
+    ) -> bool {
+        actual.variants.iter().all(|(name, actual_variant)| {
+            expected.variants.get(name).is_some_and(|expected_variant| {
+                actual_variant.index == expected_variant.index
+                    && actual_variant.fields.len() == expected_variant.fields.len()
+                    && actual_variant
+                        .fields
+                        .iter()
+                        .zip(expected_variant.fields.iter())
+                        .all(|(actual_field, expected_field)| {
+                            if !actual_field.resolved || !expected_field.resolved {
+                                return true;
+                            }
+                            self.enum_reprs_compatible(actual_field.repr, expected_field.repr)
+                                && match (&actual_field.nested, &expected_field.nested) {
+                                    (Some(actual_nested), Some(expected_nested)) => {
+                                        self.enum_shapes_compatible(actual_nested, expected_nested)
+                                    }
+                                    _ => true,
+                                }
+                        })
+            })
+        })
+    }
+
+    /// Merge two control-flow branches' enum shapes into the shape of their
+    /// joined result. Used when a `match` / `if` produces a freshly built
+    /// generic enum on each branch (e.g. `o match { case Some(v) => Some(f(v));
+    /// case None => None }`): the joined value must carry a single shape so a
+    /// later `match` on it can read each payload.
+    ///
+    /// For every variant the union of both branches is taken; for every field a
+    /// *resolved* repr wins over a defaulted one (and nested shapes recurse the
+    /// same way). This is sound because a defaulted field is only ever read in
+    /// a tag-guarded dead arm — at runtime the joined value is exactly one
+    /// branch's value, whose own variant fixed the reprs that are actually
+    /// read. `None` inputs (a branch that did not yield a tracked enum) leave
+    /// the other branch's shape unchanged.
+    fn merge_enum_shapes(
+        &self,
+        a: Option<ConcreteEnumShape>,
+        b: Option<ConcreteEnumShape>,
+    ) -> Option<ConcreteEnumShape> {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let show = a.show.or(b.show);
+                let mut variants = a.variants;
+                for (name, b_variant) in b.variants {
+                    match variants.get_mut(&name) {
+                        Some(a_variant) if a_variant.fields.len() == b_variant.fields.len() => {
+                            for (a_field, b_field) in
+                                a_variant.fields.iter_mut().zip(b_variant.fields)
+                            {
+                                *a_field = self.merge_shaped_field(a_field.clone(), b_field);
+                            }
+                        }
+                        Some(_) => {} // arity disagreement: keep `a`, never miscompile
+                        None => {
+                            variants.insert(name, b_variant);
+                        }
+                    }
+                }
+                Some(ConcreteEnumShape { variants, show })
+            }
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        }
+    }
+
+    /// Merge one field across two branches: a resolved repr wins over a
+    /// defaulted one; nested shapes recurse through `merge_enum_shapes`.
+    fn merge_shaped_field(&self, a: ShapedField, b: ShapedField) -> ShapedField {
+        let (mut keep, other) = match (a.resolved, b.resolved) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            // Both resolved (should agree) or both defaulted: keep `a`, but
+            // still merge nested shapes so deeper levels recover their reprs.
+            _ => (a, b),
+        };
+        if let (true, true, EnumFieldRepr::HeapField(a), EnumFieldRepr::HeapField(b)) =
+            (keep.resolved, other.resolved, keep.repr, other.repr)
+        {
+            // One side may know the elements of a list the other built empty.
+            keep.repr = EnumFieldRepr::HeapField(self.join_heap_types(a, b));
+        }
+        keep.nested = self
+            .merge_enum_shapes(
+                keep.nested.map(|nested| *nested),
+                other.nested.map(|nested| *nested),
+            )
+            .map(Box::new);
+        keep
+    }
+
+    /// Whether a payload stored as `actual` reads back correctly as `expected`.
+    fn enum_reprs_compatible(&self, actual: EnumFieldRepr, expected: EnumFieldRepr) -> bool {
+        match (actual, expected) {
+            (EnumFieldRepr::HeapField(actual), EnumFieldRepr::HeapField(expected)) => {
+                self.unify_heap_types(actual, expected).is_some()
+            }
+            _ => actual == expected,
+        }
     }
 
     /// Bind a just-compiled (rax-resident) value to a fresh temp slot so a
@@ -5733,6 +5990,7 @@ impl NativeCodeGenerator {
         match value {
             NativeValue::Int
             | NativeValue::Bool
+            | NativeValue::RuntimeDouble
             | NativeValue::HeapPointer
             | NativeValue::HeapString
             | NativeValue::Heap { .. } => {
@@ -5771,7 +6029,7 @@ impl NativeCodeGenerator {
         args: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
-        let (generic_fields, variant_index, type_param_count) = {
+        let (generic_fields, annotations, variant_index, type_param_count) = {
             let info = self
                 .generic_enums
                 .get(enum_name)
@@ -5783,6 +6041,7 @@ impl NativeCodeGenerator {
                 .expect("generic variant registered");
             (
                 variant.fields.clone(),
+                variant.annotations.clone(),
                 variant.index,
                 info.type_params.len(),
             )
@@ -5810,22 +6069,39 @@ impl NativeCodeGenerator {
         let mut param_reprs: Vec<Option<EnumFieldRepr>> = vec![None; type_param_count];
         let mut param_nested: Vec<Option<ConcreteEnumShape>> = vec![None; type_param_count];
         for (field, arg) in generic_fields.iter().zip(args) {
-            let value = self.compile_expr(arg)?;
+            let mut value = self.compile_expr(arg)?;
             let repr = match field {
-                GenericField::Fixed(repr) => *repr,
+                GenericField::Fixed(repr) => {
+                    if *repr == EnumFieldRepr::DoubleField {
+                        value = self.materialize_runtime_double(value, span)?;
+                    }
+                    *repr
+                }
                 GenericField::AppliedParam => EnumFieldRepr::EnumField,
+                GenericField::Heap => {
+                    let ty = self.emit_to_heap(value, span)?;
+                    value = NativeValue::HeapPointer;
+                    self.bind_payload_type_params(
+                        enum_name,
+                        &annotations[arg_idents.len()],
+                        ty,
+                        &mut param_reprs,
+                        &mut param_nested,
+                    );
+                    EnumFieldRepr::HeapField(ty)
+                }
                 GenericField::Param(index) => {
-                    let repr = enum_field_repr_for_native_value(value).ok_or_else(|| {
-                        unsupported(span, "native generic enum payload for this value type")
-                    })?;
-                    param_reprs[*index] = Some(repr);
+                    let (stored, repr) = self.emit_generic_payload(value, span)?;
+                    value = stored;
                     // If the argument is itself a generic enum, capture its
                     // shape (just set by compiling it) before the temp bind
                     // consumes the pending shape, so a nested constructor
                     // pattern can later descend into this payload.
-                    if repr == EnumFieldRepr::EnumField {
-                        param_nested[*index] = self.pending_enum_shape.clone();
-                    }
+                    let nested = (repr == EnumFieldRepr::EnumField)
+                        .then(|| self.pending_enum_shape.clone())
+                        .flatten();
+                    param_reprs[*index] = Some(repr);
+                    param_nested[*index] = nested;
                     repr
                 }
             };
@@ -5920,6 +6196,7 @@ impl NativeCodeGenerator {
         // variant (building `err("boom")` leaves `Ok`'s payload unresolved),
         // so `case Ok(v) => v` on such a value is dead too. Dropping it also
         // keeps its unknown payload type out of the match's result type.
+        let shape = &self.expand_declared_payloads(shape, arms);
         let live: Vec<MatchArm> = arms
             .iter()
             .filter(|arm| match &arm.pattern {
@@ -6545,9 +6822,9 @@ impl NativeCodeGenerator {
                             param_values.push(NativeValue::Unit);
                             continue;
                         }
-                        let shape = annotation.as_ref().and_then(|annotation| {
-                            self.generic_enum_annotation_shape(&annotation.text)
-                        });
+                        let shape = annotation
+                            .as_ref()
+                            .and_then(|annotation| self.enum_annotation_shape(&annotation.text));
                         let value = if shape.is_some() {
                             Some(NativeValue::HeapPointer)
                         } else {
@@ -6577,9 +6854,9 @@ impl NativeCodeGenerator {
                         };
                         param_values.push(inferred.unwrap_or(NativeValue::Int));
                     }
-                    let return_enum_shape = return_annotation.as_ref().and_then(|annotation| {
-                        self.generic_enum_annotation_shape(&annotation.text)
-                    });
+                    let return_enum_shape = return_annotation
+                        .as_ref()
+                        .and_then(|annotation| self.enum_annotation_shape(&annotation.text));
                     let annotated_return_value = if return_enum_shape.is_some() {
                         Some(NativeValue::HeapPointer)
                     } else {
@@ -7615,7 +7892,7 @@ impl NativeCodeGenerator {
                 // so it is not the partial resolution that is unsound.
                 let annotated_shape = annotation
                     .as_ref()
-                    .and_then(|annotation| self.generic_enum_annotation_shape(&annotation.text));
+                    .and_then(|annotation| self.enum_annotation_shape(&annotation.text));
                 match compiled {
                     NativeValue::Int
                     | NativeValue::Bool
@@ -7945,8 +8222,8 @@ impl NativeCodeGenerator {
                 // KMNil` -- knows nothing about the payloads until something
                 // is put in it, and that something is what says.
                 if let Some(shape) = self.pending_enum_shape.take() {
-                    let merged =
-                        merge_enum_shapes(self.enum_shapes.get(&slot.id).cloned(), Some(shape));
+                    let merged = self
+                        .merge_enum_shapes(self.enum_shapes.get(&slot.id).cloned(), Some(shape));
                     if let Some(merged) = merged {
                         self.enum_shapes.insert(slot.id, merged);
                     }
@@ -9220,6 +9497,12 @@ impl NativeCodeGenerator {
             "__gc_read_ptr" => self.compile_gc_read_ptr(arguments, span),
             "__gc_read_string" => self.compile_gc_read_string(arguments, span),
             "__gc_read_double" => self.compile_gc_read_double(arguments, span),
+            "__gc_read_heap" | "__gc_read_declared" => {
+                self.compile_gc_read_payload(name.as_str(), arguments, span)
+            }
+            "__gc_declared_payload" => self.compile_gc_declared_payload(arguments, span),
+            "__gc_heap_to_string" => self.compile_gc_heap_to_string(arguments, span),
+            "__enum_show_body" => self.compile_enum_show_body(arguments, span),
             "__gc_double_to_string" | "__float32ToString" => {
                 self.compile_gc_double_to_string(name.as_str(), arguments, span)
             }
@@ -10330,7 +10613,7 @@ impl NativeCodeGenerator {
                             .get(index)
                             .and_then(Option::as_ref),
                         argument_shape.as_ref(),
-                    ) && !enum_shapes_compatible(actual_shape, expected_shape)
+                    ) && !self.enum_shapes_compatible(actual_shape, expected_shape)
                     {
                         self.pop_scope();
                         return Err(Diagnostic::compile(
@@ -15808,6 +16091,11 @@ impl NativeCodeGenerator {
                 self.emit_runtime_string_to_heap_string(text.data, len);
                 Ok(())
             }
+            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. } => {
+                self.materialize_runtime_double(value, span)?;
+                self.emit_double_rax_to_heap_string(double_format::Precision::Double, span);
+                Ok(())
+            }
             _ => Err(unsupported(span, context)),
         }
     }
@@ -16267,6 +16555,12 @@ impl NativeCodeGenerator {
         };
         let value = self.compile_expr(&arguments[0])?;
         self.materialize_runtime_double(value, span)?;
+        self.emit_double_rax_to_heap_string(precision, span);
+        Ok(NativeValue::HeapString)
+    }
+
+    /// Rax = the bits of a Double; replace them with its text on the heap.
+    fn emit_double_rax_to_heap_string(&mut self, precision: double_format::Precision, span: Span) {
         const RUNTIME_STRING_CAP: usize = 64;
         let data = self.asm.data_label_with_bytes(&[0; RUNTIME_STRING_CAP]);
         let offset = self.asm.data_label_with_i64s(&[0]);
@@ -16279,7 +16573,6 @@ impl NativeCodeGenerator {
             "double-to-string result exceeds 64 bytes",
         );
         self.emit_runtime_string_to_heap_string(data, offset);
-        Ok(NativeValue::HeapString)
     }
 
     /// Materialize a Double `NativeValue` into `RuntimeDouble` form: a
@@ -34398,7 +34691,7 @@ impl NativeCodeGenerator {
         // branch) and pre-compute the joined shape so the result of this
         // `if` carries it forward.
         let else_enum_shape = self.pending_enum_shape.take();
-        let merged_enum_shape = merge_enum_shapes(then_enum_shape, else_enum_shape);
+        let merged_enum_shape = self.merge_enum_shapes(then_enum_shape, else_enum_shape);
         if let Some(slot) = heap_string_slot {
             if else_value == NativeValue::Null {
                 // `null` joins a string as the null heap pointer, which is
@@ -40429,7 +40722,7 @@ impl NativeCodeGenerator {
         // callers will read payloads per the annotation's shape.
         let body_enum_shape = self.pending_enum_shape.take();
         if let (Some(expected), Some(actual)) = (&function.return_enum_shape, &body_enum_shape)
-            && !enum_shapes_compatible(actual, expected)
+            && !self.enum_shapes_compatible(actual, expected)
         {
             return Err(Diagnostic::compile(
                 function.body.span(),

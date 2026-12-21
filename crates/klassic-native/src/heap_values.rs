@@ -27,11 +27,21 @@ use crate::gc_shape::BuiltinShape;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HeapTypeId(usize);
 
+impl HeapTypeId {
+    /// The number an `Expr` built by a lowering carries the type as.
+    pub(super) fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// What one heap slot refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum HeapType {
     /// The element type of an empty list nothing else has fixed yet.
     Unknown,
+    /// Values laid out in different ways meet here. Nothing can be read out
+    /// of such a place, so any use of it is refused.
+    Mixed,
     Int,
     Bool,
     Double,
@@ -198,10 +208,10 @@ impl NativeCodeGenerator {
             (HeapType::Enum(None), HeapType::Enum(_)) => return Some(b),
             (HeapType::Enum(_), HeapType::Enum(None)) => return Some(a),
             (HeapType::Enum(Some(a)), HeapType::Enum(Some(b))) => {
-                if !enum_shapes_compatible(&a, &b) {
+                if !self.enum_shapes_compatible(&a, &b) {
                     return None;
                 }
-                HeapType::Enum(merge_enum_shapes(Some(a), Some(b)))
+                HeapType::Enum(self.merge_enum_shapes(Some(a), Some(b)))
             }
             (
                 HeapType::Record { .. } | HeapType::Named(_),
@@ -244,6 +254,266 @@ impl NativeCodeGenerator {
     ) -> Result<HeapTypeId, Diagnostic> {
         self.unify_heap_types(a, b)
             .ok_or_else(|| unsupported(span, context))
+    }
+
+    /// `unify_heap_types`, or `Mixed` when there is no common type.
+    pub(super) fn join_heap_types(&self, a: HeapTypeId, b: HeapTypeId) -> HeapTypeId {
+        self.unify_heap_types(a, b)
+            .unwrap_or_else(|| self.intern_heap_type(HeapType::Mixed))
+    }
+
+    // ----- lists and records in enums -----
+
+    /// The type a payload stored as `repr` has in a list or record.
+    fn payload_heap_type(
+        &self,
+        repr: Option<EnumFieldRepr>,
+        nested: Option<ConcreteEnumShape>,
+    ) -> HeapTypeId {
+        let ty = match repr {
+            None => HeapType::Unknown,
+            Some(EnumFieldRepr::Scalar) => HeapType::Int,
+            Some(EnumFieldRepr::BoolField) => HeapType::Bool,
+            Some(EnumFieldRepr::DoubleField) => HeapType::Double,
+            Some(EnumFieldRepr::StringField) => HeapType::Str,
+            Some(EnumFieldRepr::EnumField) => HeapType::Enum(nested),
+            Some(EnumFieldRepr::HeapField(ty)) => return ty,
+            Some(EnumFieldRepr::DeclaredField(index)) => {
+                return self
+                    .declared_payload_type(index)
+                    .unwrap_or_else(|| self.intern_heap_type(HeapType::Mixed));
+            }
+        };
+        self.intern_heap_type(ty)
+    }
+
+    /// The type of a generic variant's list or record payload, given what the
+    /// type parameters stand for, and whether it is fully known.
+    pub(super) fn generic_payload_type(
+        &self,
+        annotation: &str,
+        type_params: &[String],
+        reprs: &[Option<EnumFieldRepr>],
+        nested: &[Option<ConcreteEnumShape>],
+    ) -> (HeapTypeId, bool) {
+        let annotation = annotation.trim();
+        if let Some(index) = type_params.iter().position(|param| param == annotation) {
+            let repr = reprs.get(index).copied().flatten();
+            let nested = nested.get(index).cloned().flatten();
+            return (self.payload_heap_type(repr, nested), repr.is_some());
+        }
+        if let Some(("List", arguments)) = parse_applied_annotation(annotation)
+            && let [element] = arguments.as_slice()
+        {
+            let (element, known) = self.generic_payload_type(element, type_params, reprs, nested);
+            return (self.heap_list_of(element), known);
+        }
+        let generic = annotation
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .any(|word| type_params.iter().any(|param| param == word));
+        let ty = match self.heap_type_from_annotation(annotation) {
+            Some(ty) if !generic => ty,
+            // An enum applied to the parameters: its shape is re-attached by
+            // the annotation of whatever function receives it.
+            _ if parse_applied_annotation(annotation)
+                .is_some_and(|(head, _)| self.generic_enums.contains_key(head)) =>
+            {
+                self.intern_heap_type(HeapType::Enum(None))
+            }
+            _ => self.intern_heap_type(HeapType::Mixed),
+        };
+        (ty, true)
+    }
+
+    /// Read what the type parameters of `enum_name` stand for off the type
+    /// `ty` of a payload declared as `annotation`.
+    pub(super) fn bind_payload_type_params(
+        &self,
+        enum_name: &str,
+        annotation: &str,
+        ty: HeapTypeId,
+        reprs: &mut [Option<EnumFieldRepr>],
+        nested: &mut [Option<ConcreteEnumShape>],
+    ) {
+        let type_params = &self.generic_enums[enum_name].type_params;
+        let annotation = annotation.trim();
+        if let Some(index) = type_params.iter().position(|param| param == annotation) {
+            let (repr, shape) = match self.heap_type(ty) {
+                HeapType::Unknown => return,
+                HeapType::Int => (EnumFieldRepr::Scalar, None),
+                HeapType::Bool => (EnumFieldRepr::BoolField, None),
+                HeapType::Double => (EnumFieldRepr::DoubleField, None),
+                HeapType::Str => (EnumFieldRepr::StringField, None),
+                HeapType::Enum(shape) => (EnumFieldRepr::EnumField, shape),
+                _ => (EnumFieldRepr::HeapField(ty), None),
+            };
+            if reprs[index].is_none() {
+                reprs[index] = Some(repr);
+                nested[index] = shape;
+            }
+            return;
+        }
+        if let Some(("List", arguments)) = parse_applied_annotation(annotation)
+            && let ([element], Some(actual)) = (arguments.as_slice(), self.heap_list_element(ty))
+        {
+            self.bind_payload_type_params(enum_name, element, actual, reprs, nested);
+        }
+    }
+
+    fn declared_payload_type(&self, index: usize) -> Option<HeapTypeId> {
+        self.heap_type_from_annotation(self.declared_payloads.get(index)?)
+    }
+
+    fn declared_payload_type_or(&self, index: usize, span: Span) -> Result<HeapTypeId, Diagnostic> {
+        self.declared_payload_type(index).ok_or_else(|| {
+            let text = self.declared_payloads.get(index).map_or("", String::as_str);
+            unsupported(span, &format!("an enum payload of type `{text}`"))
+        })
+    }
+
+    /// Turn the just-compiled argument of a type-parameter payload into what
+    /// its slot is written from.
+    pub(super) fn emit_generic_payload(
+        &mut self,
+        value: NativeValue,
+        span: Span,
+    ) -> Result<(NativeValue, EnumFieldRepr), Diagnostic> {
+        Ok(match value {
+            NativeValue::Int => (value, EnumFieldRepr::Scalar),
+            NativeValue::Bool => (value, EnumFieldRepr::BoolField),
+            NativeValue::HeapString
+            | NativeValue::StaticString { .. }
+            | NativeValue::RuntimeString { .. } => (value, EnumFieldRepr::StringField),
+            NativeValue::HeapPointer => (value, EnumFieldRepr::EnumField),
+            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. } => (
+                self.materialize_runtime_double(value, span)?,
+                EnumFieldRepr::DoubleField,
+            ),
+            _ => {
+                let ty = self.emit_to_heap(value, span)?;
+                (NativeValue::HeapPointer, EnumFieldRepr::HeapField(ty))
+            }
+        })
+    }
+
+    /// `__gc_read_heap(record, offset, type)` and
+    /// `__gc_read_declared(record, offset, index)`: a payload of a type the
+    /// last argument numbers.
+    pub(super) fn compile_gc_read_payload(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let ty = self
+            .payload_read_type(name, arguments)
+            .ok_or_else(|| unsupported(span, "an enum payload of this type"))?;
+        self.compile_gc_read_qword(&arguments[..2], span, name, NativeValue::HeapPointer)?;
+        self.emit_from_heap(ty, span)
+    }
+
+    fn payload_read_type(&self, name: &str, arguments: &[Expr]) -> Option<HeapTypeId> {
+        let [_, _, Expr::Int { value, .. }] = arguments else {
+            return None;
+        };
+        let index = usize::try_from(*value).ok()?;
+        match name {
+            "__gc_read_heap" => Some(HeapTypeId(index)),
+            "__gc_read_declared" => self.declared_payload_type(index),
+            _ => None,
+        }
+    }
+
+    /// `__gc_declared_payload(value, index)`: `value` as the reference a slot
+    /// of that declared type holds.
+    pub(super) fn compile_gc_declared_payload(
+        &mut self,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let [value, Expr::Int { value: index, .. }] = arguments else {
+            return Err(unsupported(span, "an enum payload of this type"));
+        };
+        let ty = self.declared_payload_type_or(*index as usize, span)?;
+        let value = self.compile_expr(value)?;
+        self.emit_to_heap_expected(value, ty, span)?;
+        self.pending_enum_shape = None;
+        Ok(NativeValue::HeapPointer)
+    }
+
+    /// `__gc_heap_to_string(value)`: the text of a list or record payload.
+    pub(super) fn compile_gc_heap_to_string(
+        &mut self,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let [value] = arguments else {
+            return Err(unsupported(span, "printing an enum payload"));
+        };
+        let value = self.compile_expr(value)?;
+        let ty = self.emit_to_heap(value, span)?;
+        self.emit_heap_display(ty, span)?;
+        Ok(NativeValue::HeapString)
+    }
+
+    /// The body of the function that renders a recursive enum.
+    pub(super) fn compile_enum_show_body(
+        &mut self,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let [value, Expr::String { value: name, .. }] = arguments else {
+            return Err(unsupported(span, "printing this enum"));
+        };
+        let mut shape = self
+            .mono_enum_shapes
+            .get(name)
+            .cloned()
+            .ok_or_else(|| unsupported(span, "printing this enum"))?;
+        // This is the function the shape names.
+        shape.show = None;
+        self.compile_expr(value)?;
+        self.emit_enum_display_runtime_string(&shape, span)
+    }
+
+    /// `shape` with the payloads that `arms` take apart further described by
+    /// their own shape instead of by their declared type.
+    pub(super) fn expand_declared_payloads(
+        &self,
+        shape: &ConcreteEnumShape,
+        arms: &[MatchArm],
+    ) -> ConcreteEnumShape {
+        let mut shape = shape.clone();
+        for arm in arms {
+            self.expand_declared_payload(&mut shape, &arm.pattern);
+        }
+        shape
+    }
+
+    fn expand_declared_payload(&self, shape: &mut ConcreteEnumShape, pattern: &Pattern) {
+        let Pattern::Constructor { name, args, .. } = pattern else {
+            return;
+        };
+        let Some(variant) = shape.variants.get_mut(name) else {
+            return;
+        };
+        for (field, arg) in variant.fields.iter_mut().zip(args) {
+            if !matches!(arg, Pattern::Constructor { .. }) {
+                continue;
+            }
+            let ty = match field.repr {
+                EnumFieldRepr::HeapField(ty) => Some(ty),
+                EnumFieldRepr::DeclaredField(index) => self.declared_payload_type(index),
+                _ => None,
+            };
+            if let Some(HeapType::Enum(Some(nested))) = ty.map(|ty| self.heap_type(ty)) {
+                field.repr = EnumFieldRepr::EnumField;
+                field.nested = Some(Box::new(nested));
+            }
+            if let Some(nested) = &mut field.nested {
+                self.expand_declared_payload(nested, arg);
+            }
+        }
     }
 
     // ----- moving values in and out of the heap -----
@@ -951,7 +1221,8 @@ impl NativeCodeGenerator {
                     let so_far = this.bind_heap_temp(kind, span);
                     let value = this.compile_call(&reducer, &[so_far, item], span)?;
                     let value = this.emit_loop_value(value, span)?;
-                    next_shape = merge_enum_shapes(shape.clone(), this.pending_enum_shape.take());
+                    let result_shape = this.pending_enum_shape.take();
+                    next_shape = this.merge_enum_shapes(shape.clone(), result_shape);
                     next_kind = this.join_loop_values(kind, value).ok_or_else(|| {
                         unsupported(span, "foldLeft whose accumulator changes representation")
                     })?;
@@ -1512,6 +1783,10 @@ impl NativeCodeGenerator {
                 self.emit_runtime_string_to_heap_string(data, offset);
                 Ok(())
             }
+            HeapType::Mixed => Err(unsupported(
+                span,
+                "printing values that are laid out differently",
+            )),
             HeapType::Closure { .. } => {
                 self.emit_static_text_to_heap_string("<function>");
                 Ok(())
@@ -2025,6 +2300,20 @@ impl NativeCodeGenerator {
                         .collect();
                     return self.heap_value_type(&function.body, &inner, depth + 1);
                 }
+                if let Expr::Identifier { name, .. } = callee.as_ref() {
+                    if let Some(ty) = self.payload_read_type(name, arguments) {
+                        return Some(ty);
+                    }
+                    if name == "__enum_shape_named"
+                        && let [_, Expr::String { value, .. }] = arguments.as_slice()
+                    {
+                        let shape = self.mono_enum_shapes.get(value).cloned();
+                        return Some(self.intern_heap_type(HeapType::Enum(shape)));
+                    }
+                    if self.generic_variant_enum(name).is_some() {
+                        return Some(self.intern_heap_type(HeapType::Enum(None)));
+                    }
+                }
                 self.heap_builtin_type(callee, arguments, locals, depth)
                     .or_else(|| match self.callee_return_value_hint(callee)? {
                         NativeValue::Heap { ty } => Some(ty),
@@ -2147,7 +2436,8 @@ impl NativeCodeGenerator {
     /// record is otherwise made of cannot hold a reference the collector
     /// moves.
     pub(super) fn record_field_needs_heap(&self, value: &Expr) -> bool {
-        self.heap_yield(value).is_some()
+        self.heap_yield_fuel.set(HEAP_YIELD_FUEL);
+        self.record_field_needs_heap_in(value, &HashMap::new(), 0)
     }
 
     fn record_field_needs_heap_in(
@@ -2156,7 +2446,12 @@ impl NativeCodeGenerator {
         locals: &HashMap<String, Option<HeapTypeId>>,
         depth: usize,
     ) -> bool {
-        self.heap_yield_in(value, locals, depth).is_some()
+        // The fixed representation of a record has no field for an enum.
+        self.heap_value_type(value, locals, depth)
+            .is_some_and(|ty| {
+                matches!(self.heap_type(ty), HeapType::Enum(_))
+                    || self.heap_reference_type(ty).is_some()
+            })
     }
 
     // ----- compiling a stretch of code twice -----
@@ -2292,7 +2587,7 @@ enum HeapBuiltin<'a> {
 }
 
 /// The fields of a structural record annotation, `{ x: Int; y: String }`.
-fn record_annotation_fields(text: &str) -> Option<Vec<(&str, &str)>> {
+pub(super) fn record_annotation_fields(text: &str) -> Option<Vec<(&str, &str)>> {
     let inner = text.strip_prefix('{')?.strip_suffix('}')?;
     let mut fields = Vec::new();
     let mut depth = 0usize;
