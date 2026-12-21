@@ -3401,3 +3401,5 @@ String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both
 On AArch64 a top-level def passed by name to a def that is compiled per call site (`apply(g, 5)`) is wrapped in a forwarding lambda and bound like a written-out lambda argument, so the callee can call its function parameter.
 
 The AArch64 backend's argument-only typing (`static_type_of`) now knows a record field's declared type, so an overloaded typeclass method called on `p.x` inside an instance (`show(p.x)` in `instance Show<Point>`) picks the instance for the field's type instead of the innermost one.
+
+On AArch64 `static_type_under` types a structural record literal (interning its shape) and the enum lowering's payload reads (`__gc_read`, `__gc_read_double`, `__gc_read_string`, `__gc_read_ptr`), so a def returning `[record { key: k; items: [x] }]` (`std.list`'s `addToGroup`) or a payload field (`case P(0, y) => y`) has a result type; `__gc_read_double` reads a Double payload's boxed bits.

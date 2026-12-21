@@ -26200,10 +26200,6 @@ fn match_supports_string_literal_patterns() {
 /// another, exercising recursive pattern walks against `Value::Enum`
 /// fields of different shapes.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: calls whose result type is inferred from a match"
-)]
 fn match_supports_mixed_payload_patterns() {
     let output = Command::new(klassic_bin())
         .args([
