@@ -3393,3 +3393,5 @@ extension, not the set builtin.
 expression in `println(...)`. A final `foreach`, `while` or assignment is a
 unit-valued statement, so it now runs first and is followed by `println(())`;
 no backend has to display a loop as a value.
+
+The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.

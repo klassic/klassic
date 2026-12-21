@@ -127,11 +127,9 @@ const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
     "introduction.md#0",
     "tour/cleanup.md#0",
     "tour/collections.md#3",
-    "tour/collections.md#10",
     "tour/functions.md#5",
     "tour/records.md#3",
     "reference/stdlib-modules.md#11",
-    "reference/stdlib-modules.md#21",
     "reference/stdlib-modules.md#24",
 ];
 
