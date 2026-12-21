@@ -28328,7 +28328,13 @@ impl NativeCodeGenerator {
                 NativeValue::Bool
             }
             StaticValue::Float(bits) => NativeValue::StaticFloat { bits: *bits },
-            StaticValue::Double(bits) => NativeValue::StaticDouble { bits: *bits },
+            StaticValue::Double(bits) => {
+                // Mirror the `Expr::Double` literal arm: also leave the bits
+                // in Rax so an `if`/`match` merge against a runtime sibling
+                // branch reads the right value.
+                self.asm.mov_imm64(Reg::Rax, *bits);
+                NativeValue::StaticDouble { bits: *bits }
+            }
             StaticValue::Null => NativeValue::Null,
             StaticValue::Unit => NativeValue::Unit,
             StaticValue::StaticString { label, len } => NativeValue::StaticString {

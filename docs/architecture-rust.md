@@ -61,6 +61,8 @@ cargo run -- -e "1 + 2"
 - Builtins, modules, records, typeclass dictionaries, and thread/file/dir helpers
 - REPL/session state
 
+A Double produced at compile time by a folded expression or `String#parseDouble` of a literal now also loads its bits into Rax (as the literal arm does), so an `if` merging it with a runtime-condition sibling branch no longer yields garbage.
+
 ### `klassic-native`
 - Batch native compilation through `klassic build [--target linux-x86_64|x86_64-unknown-linux-gnu|macos-aarch64|aarch64-apple-darwin|windows-x86_64|x86_64-pc-windows-msvc|native] <file.kl> -o <output>`
 - Reuses the Rust parser, rewrite pass, typechecker, and proof/trust analysis
