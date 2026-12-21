@@ -49,7 +49,7 @@ def flatMap(xs: List<'a>, f: ('a) => List<'b>): List<'b> = if(isEmpty(xs)) [] el
 
 // Whether the list contains a value, by `==`. (`contains` is a string
 // builtin; this is the list form.)
-def contains(xs: List<'a>, x: 'a): Boolean = any(xs, (y) => y == x)
+def contains(xs: List<'a>, x: 'a): Boolean = if(isEmpty(xs)) false else if(head(xs) == x) true else contains(tail(xs), x)
 
 def indexOfFrom(xs: List<'a>, x: 'a, i: Int): Int = if(isEmpty(xs)) (0 - 1) else if(head(xs) == x) i else indexOfFrom(tail(xs), x, i + 1)
 
