@@ -402,7 +402,7 @@ fn stdlib_option_result_richer_api() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option\nimport std.result\nimport std.list\nprintln(some(5).filter((x) => x > 3))\nprintln(some(2).fold(0, (x) => x * 10))\nprintln(some(3).flatMap((x) => some(x + 1)))\nprintln(ok(3).andThen((x) => ok(x + 1)))\nprintln(err(\"boom\").mapErr((e) => e + \"!\"))\nprintln(err(\"x\").orElse((e) => ok(0)))\nprintln(ok(7).toOption())\nprintln([1, 2, 3, 4].filterBy((x) => x > 2))",
+            "import std.option\nimport std.result\nimport std.list\nprintln(some(5).filter((x) => x > 3))\nprintln(some(2).fold(0, (x) => x * 10))\nprintln(some(3).flatMap((x) => some(x + 1)))\nprintln(ok(3).andThen((x) => ok(x + 1)))\nprintln(err(\"boom\").mapErr((e) => e + \"!\"))\nprintln(err(\"x\").orElse((e) => ok(0)))\nprintln(ok(7).toOption())\nprintln([1, 2, 3, 4].filter((x) => x > 2))",
         ])
         .output()
         .expect("binary should run");
@@ -648,7 +648,7 @@ fn stdlib_consistency_helpers() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option\nimport std.result\nimport std.list\nprintln(ok(5).getOrElse(0))\nprintln(err(\"e\").getOrElse(-1))\nprintln(ok(5).exists((x) => x > 3))\nprintln(err(\"e\").contains(9))\nprintln(some(5).contains(5))\nprintln(some(5).exists((x) => x > 3))\nprintln([10, 20, 30].atIndex(1))\nprintln([1, 2, 3, 4].sumBy((x) => x * x))\nprintln([1, 2, 3].foldRight(0)((x, acc) => x + acc))",
+            "import std.option\nimport std.result\nimport std.list\nprintln(ok(5).getOrElse(0))\nprintln(err(\"e\").getOrElse(-1))\nprintln(ok(5).exists((x) => x > 3))\nprintln(err(\"e\").contains(9))\nprintln(some(5).contains(5))\nprintln(some(5).exists((x) => x > 3))\nprintln([10, 20, 30].at(1))\nprintln([1, 2, 3, 4].sumBy((x) => x * x))\nprintln([1, 2, 3].foldRight(0)((x, acc) => x + acc))",
         ])
         .output()
         .expect("binary should run");
@@ -2488,7 +2488,7 @@ fn floating_point_math_builtins() {
 
 /// std.list grew the fundamental higher-order operations it lacked —
 /// reverse, flatMap, distinct, indexOf, contains — plus method forms
-/// (`.reversed()`, `.fold(init)(f)`, `.reduce(f)`, ...). The curried
+/// (`.reverse()`, `.fold(init)(f)`, `.reduce(f)`, ...). The curried
 /// `xs.fold(init)(f)` reads Scala-style; the builtin
 /// `xs.foldLeft(init, f)` still takes both args at once.
 #[test]
@@ -2497,7 +2497,7 @@ fn std_list_higher_order_helpers() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.list\nprintln(reverse([1, 2, 3]))\nprintln(flatMap([1, 2], (x) => [x, x]))\nprintln(distinct([1, 2, 2, 3, 1]))\nprintln(indexOf([\"a\", \"b\", \"c\"], \"c\"))\nprintln([1, 2, 3, 4].fold(0)((a, b) => a + b))\nprintln([5, 3, 8].reduce((a, b) => if (a < b) a else b))\nprintln([1, 2, 3].reversed())\nprintln([1, 2, 3, 4].foldLeft(0, (a, b) => a + b))",
+            "import std.list\nprintln(reverse([1, 2, 3]))\nprintln(flatMap([1, 2], (x) => [x, x]))\nprintln(distinct([1, 2, 2, 3, 1]))\nprintln(indexOf([\"a\", \"b\", \"c\"], \"c\"))\nprintln([1, 2, 3, 4].fold(0)((a, b) => a + b))\nprintln([5, 3, 8].reduce((a, b) => if (a < b) a else b))\nprintln([1, 2, 3].reverse())\nprintln([1, 2, 3, 4].foldLeft(0, (a, b) => a + b))",
         ])
         .output()
         .expect("binary should run");
@@ -26356,10 +26356,10 @@ fn std_list_sort_zip_partition_group_mkstring() {
         // method aliases
         "println([3, 1, 2].sorted())\n",
         "println([3.5, 1.2, 2.7].sorted())\n",
-        "println([3, 1, 2].sortedBy((x) => x))\n",
-        "println([1, 2].zipWith([10, 20]))\n",
-        "println([1, 2, 3, 4].partitionBy((x) => x > 2))\n",
-        "println([1, 2, 3].mkStringWith(\"-\"))\n",
+        "println([3, 1, 2].sortBy((x) => x))\n",
+        "println([1, 2].zip([10, 20]))\n",
+        "println([1, 2, 3, 4].partition((x) => x > 2))\n",
+        "println([1, 2, 3].mkString(\"-\"))\n",
     );
     let output = Command::new(klassic_bin())
         .args(["-e", snippet])
@@ -30863,5 +30863,36 @@ fn std_random_is_deterministic_for_a_seed() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "1 3 5 5 2 \n43\n2147483642\n1\n48271\n1291394886\n11\ntrue\nfalse\ntrue\n()\n"
+    );
+}
+
+/// `std.list`'s methods use the free functions' names, and the older
+/// suffixed names still work with a deprecation warning. `count` is
+/// declared on both `String` and `List`, so the receiver picks the method.
+#[test]
+fn std_list_methods_use_free_function_names() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.list\nimport std.string\n\
+             val xs = [3, 1, 4, 1, 5]\n\
+             println(xs.take(2))\n\
+             println(xs.count((x) => x == 1))\n\
+             println(\"a,b,c\".count(\",\"))\n\
+             println(xs.reverse())\n\
+             println(xs.sum() + xs.max())\n\
+             println(xs.takeN(1))",
+        ])
+        .output()
+        .expect("binary should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[3, 1]\n2\n2\n[5, 1, 4, 1, 3]\n19\n[3]\n()\n"
+    );
+    assert!(
+        stderr.contains(":9:9: warning: `takeN` is deprecated: use .take(n)"),
+        "stderr:\n{stderr}"
     );
 }

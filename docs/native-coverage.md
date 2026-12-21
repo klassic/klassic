@@ -323,7 +323,7 @@ rather than miscompiling: aggregate payload fields such as
 to the matching one. This covers extensions on built-in types such as
 `Int` and `String`, generic extensions like `extension <a>(this:
 List<a>)`, receiver use inside the body, and method chaining.
-Standard-library extension methods (for example `.reversed()` from
+Standard-library extension methods (for example `.take(n)` from
 `std.list` or `.capitalized()` from `std.string`) compile the same way
 once their module is imported.
 

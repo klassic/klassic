@@ -14,13 +14,13 @@
 
 import std.list
 
-println([3, 1, 3, 2, 1].distinctItems())
+println([3, 1, 3, 2, 1].distinct())
 println(distinct(["a", "b", "a"]))
 println(distinct([]))
 println(distinct([5]))
 println(distinct([1, 1, 1]))
 println(distinct([2, 1]))
-assertResult([3, 1, 2])([3, 1, 3, 2, 1].distinctItems())
+assertResult([3, 1, 2])([3, 1, 3, 2, 1].distinct())
 assertResult([2, 1])(distinct([2, 1]))
 assertResult(1)(size(distinct([1, 1, 1])))
 assertResult(0)(size(distinct([])))

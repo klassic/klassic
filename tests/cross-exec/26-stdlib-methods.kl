@@ -14,14 +14,14 @@ import std.list
 import std.string
 
 val xs = [3, 1, 2]
-println(xs.lengthOf())
-println(xs.takeN(2))
-println(xs.dropN(1))
-println(xs.reversed())
+println(xs.size())
+println(xs.take(2))
+println(xs.drop(1))
+println(xs.reverse())
 println(xs.sorted())
-println(xs.total())
+println(xs.sum())
 assertResult([1, 2, 3])(xs.sorted())
-assertResult(6)(xs.total())
+assertResult(6)(xs.sum())
 
 // Already sorted, reverse sorted, and with a repeat -- the three shapes an
 // insertion sort walks differently.
@@ -32,12 +32,12 @@ println([5].sorted())
 assertResult([1, 2, 2])([2, 1, 2].sorted())
 
 // The predicate-taking ones.
-println(xs.filterBy((x) => x > 1))
-println(xs.anyMatch((x) => x == 2))
-println(xs.allMatch((x) => x > 0))
-println(xs.countBy((x) => x > 1))
-assertResult([3, 2])(xs.filterBy((x) => x > 1))
-assertResult(2)(xs.countBy((x) => x > 1))
+println(xs.filter((x) => x > 1))
+println(xs.any((x) => x == 2))
+println(xs.all((x) => x > 0))
+println(xs.count((x) => x > 1))
+assertResult([3, 2])(xs.filter((x) => x > 1))
+assertResult(2)(xs.count((x) => x > 1))
 
 // Strings.
 println("Hello World".upper())
