@@ -937,7 +937,6 @@ fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries(
         },
         Case {
             source: "16777217 > 16777216.0",
-            aarch64_gap: true,
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
@@ -1416,7 +1415,6 @@ fn string_utils_specs_are_covered() {
         },
         Case {
             source: "replaceAll(\"123-456-789\", \"[0-9]\", \"X\")",
-            aarch64_gap: true,
             expect: Expect::Value("XXX-XXX-XXX"),
             ..Case::DEFAULT
         },

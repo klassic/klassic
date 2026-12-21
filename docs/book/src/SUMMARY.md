@@ -44,7 +44,7 @@
 - [Standard Library Modules](./reference/stdlib-modules.md)
 - [Extension Methods](./reference/extension-methods.md)
 - [Deprecation](./reference/deprecation.md)
-- [Pending Builtins](./reference/pending-builtins.md)
+- [Math and Processes](./reference/math-and-processes.md)
 - [Enums (Algebraic Data Types)](./reference/enums.md)
 - [Native Compiler Coverage](./reference/native-coverage.md)
 - [Architecture Overview](./reference/architecture.md)

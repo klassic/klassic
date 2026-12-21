@@ -637,6 +637,13 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
+    if builtin_helpers::uses_math(user_text)
+        || user_modules
+            .iter()
+            .any(|module| builtin_helpers::uses_math(&module.source))
+    {
+        bundled.push_str(builtin_helpers::MATH_HELPERS);
+    }
     // A map that grows while the program runs is lowered onto a chain, and
     // the chain's helpers are Klassic source: prepended here so they are
     // parsed and checked with everything else, and only when a program has a
@@ -676,6 +683,13 @@ pub fn compile_source_with_prelude_and_modules_typed(
         bundled.push('\n');
     }
     bundled.push_str(builtin_helpers::HELPERS);
+    if builtin_helpers::uses_math(user_text)
+        || user_modules
+            .iter()
+            .any(|module| builtin_helpers::uses_math(&module.source))
+    {
+        bundled.push_str(builtin_helpers::MATH_HELPERS);
+    }
     if map_chain::program_creates_runtime_map(user_text) {
         bundled.push_str(map_chain::HELPERS);
     }
@@ -6873,7 +6887,14 @@ impl NativeCodeGenerator {
                                 .or_else(|| self.native_function_return_value(annotation))
                         })
                     };
-                    let return_hint = native_value_hint_from_expr(body);
+                    // Arithmetic is an `Int` unless a Double takes part in it.
+                    let takes_double = param_annotations
+                        .iter()
+                        .flatten()
+                        .any(|annotation| annotation.text.trim() == "Double");
+                    let return_hint = native_value_hint_from_expr(body).filter(|hint| {
+                        *hint != NativeValue::Int || self_recursive || !takes_double
+                    });
                     let inferred_return_requires_inline =
                         return_annotation.is_none() && return_hint.is_none();
                     let flexible_return = (annotated_return_value.is_none()
@@ -7551,6 +7572,8 @@ impl NativeCodeGenerator {
             | "__isInt64"
             | "__float32ToString"
             | "__float64ToInt64"
+            | "__doubleBits"
+            | "__doubleFromBits"
             | "Random#seed"
             | "String#isInt"
             | "String#isDouble"
@@ -9554,10 +9577,19 @@ impl NativeCodeGenerator {
             "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "__float64ToInt64" => {
                 self.compile_numeric_helper(name.as_str(), arguments, span)
             }
-            "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log"
-            | "log10" | "log2" => self.compile_numeric_helper(name.as_str(), arguments, span),
-            "pow" | "atan2" => self.compile_static_binary_math(name.as_str(), arguments, span),
+            "round" => self.compile_numeric_helper(name.as_str(), arguments, span),
             "String#parseDouble" => self.compile_string_parse_double(arguments, span),
+            // Either way the bits are already where they belong, in Rax.
+            "__doubleBits" | "__doubleFromBits" if arguments.len() == 1 => {
+                match (name.as_str(), self.compile_expr(&arguments[0])?) {
+                    (
+                        "__doubleBits",
+                        NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. },
+                    ) => Ok(NativeValue::Int),
+                    ("__doubleFromBits", NativeValue::Int) => Ok(NativeValue::RuntimeDouble),
+                    _ => Err(unsupported(span, "the bits of this value")),
+                }
+            }
             // A map's two halves as lists, in insertion order. Both are read
             // off the compile-time entries, which is what `std.map`'s
             // `toPairs` and `foldMap` walk.
@@ -11437,6 +11469,7 @@ impl NativeCodeGenerator {
             .zip(arguments)
             .enumerate()
         {
+            let bound = argument_name(param);
             let annotation_text = function
                 .param_annotation_texts
                 .get(index)
@@ -11475,12 +11508,12 @@ impl NativeCodeGenerator {
                         "native inline function string argument for this value type",
                     ));
                 }
-                self.bind_constant(param.clone(), value);
+                self.bind_constant(bound.clone(), value);
                 continue;
             }
             if matches!(expected_value, NativeValue::RuntimeLinesList { .. }) {
                 if matches!(value, NativeValue::Heap { .. }) {
-                    let slot = self.allocate_slot(param.clone(), value);
+                    let slot = self.allocate_slot(bound.clone(), value);
                     self.store_var_slot(slot, Reg::Rax);
                     continue;
                 }
@@ -11494,7 +11527,7 @@ impl NativeCodeGenerator {
                     self.pop_scope();
                     return Err(diagnostic);
                 }
-                self.bind_constant(param.clone(), value);
+                self.bind_constant(bound.clone(), value);
                 continue;
             }
             // An annotated `String` parameter expects a heap string:
@@ -11524,10 +11557,10 @@ impl NativeCodeGenerator {
                         ));
                     }
                 };
-                let slot = self.allocate_slot(param.clone(), value);
+                let slot = self.allocate_slot(bound.clone(), value);
                 self.store_var_slot(slot, Reg::Rax);
                 if let Some(value) = static_argument {
-                    self.bind_static_value(param.clone(), value);
+                    self.bind_static_value(bound.clone(), value);
                 }
                 continue;
             }
@@ -11554,7 +11587,7 @@ impl NativeCodeGenerator {
                 | NativeValue::HeapString
                 | NativeValue::Heap { .. }
                 | NativeValue::RuntimeDouble => {
-                    let slot = self.allocate_slot(param.clone(), value);
+                    let slot = self.allocate_slot(bound.clone(), value);
                     self.store_var_slot(slot, Reg::Rax);
                     if let Some(text) = annotation_text
                         && text.trim().contains('\'')
@@ -11567,7 +11600,7 @@ impl NativeCodeGenerator {
                         open_enum_slots.push((slot, text.trim().to_string()));
                     }
                     if let Some(value) = static_argument {
-                        self.bind_static_value(param.clone(), value);
+                        self.bind_static_value(bound.clone(), value);
                     }
                 }
                 NativeValue::Null
@@ -11587,10 +11620,11 @@ impl NativeCodeGenerator {
                 | NativeValue::StaticLambda { .. }
                 | NativeValue::BuiltinFunction { .. }
                 | NativeValue::RuntimeMapCallableDispatch(_) => {
-                    self.bind_constant(param.clone(), value);
+                    self.bind_constant(bound.clone(), value);
                 }
             }
         }
+        self.name_arguments(&function.params);
         // The solutions are complete now, so an enum-typed parameter whose own
         // argument left the variables open takes the shape they imply, read
         // off the annotation it was declared with. `put(KMNil, "a", 1)` says
@@ -11718,7 +11752,9 @@ impl NativeCodeGenerator {
         self.push_scope();
         let saved_inline_params = self.inline_static_params.len();
         let result = (|| {
+            let mut known = Vec::new();
             for (param, argument) in params.iter().zip(arguments) {
+                let bound = argument_name(param);
                 let static_argument = self.static_value_from_pure_expr(argument);
                 let value = self.compile_expr(argument)?;
                 match value {
@@ -11728,11 +11764,11 @@ impl NativeCodeGenerator {
                     | NativeValue::HeapString
                     | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
-                        let slot = self.allocate_slot(param.clone(), value);
+                        let slot = self.allocate_slot(bound, value);
                         self.store_var_slot(slot, Reg::Rax);
                         if let Some(value) = static_argument {
-                            self.bind_static_value(param.clone(), value);
-                            self.inline_static_params.push(param.clone());
+                            self.bind_static_value(argument_name(param), value);
+                            known.push(param.clone());
                         }
                     }
                     NativeValue::Null
@@ -11752,10 +11788,12 @@ impl NativeCodeGenerator {
                     | NativeValue::StaticLambda { .. }
                     | NativeValue::BuiltinFunction { .. }
                     | NativeValue::RuntimeMapCallableDispatch(_) => {
-                        self.bind_constant(param.clone(), value);
+                        self.bind_constant(bound, value);
                     }
                 }
             }
+            self.name_arguments(params);
+            self.inline_static_params.extend(known);
             self.compile_expr(body)
         })();
         self.inline_static_params.truncate(saved_inline_params);
@@ -14279,15 +14317,15 @@ impl NativeCodeGenerator {
             }
             "matches" => {
                 self.expect_static_arity(name, arguments, 2, span)?;
-                if self.expr_may_yield_runtime_string(&arguments[0])
-                    || self.expr_may_yield_runtime_string(&arguments[1])
+                if self.expr_yields_runtime_or_heap_string(&arguments[0])
+                    || self.expr_yields_runtime_or_heap_string(&arguments[1])
                 {
                     let input = self.compile_expr(&arguments[0])?;
-                    let Some(input) = self.native_string_ref(input) else {
+                    let Some(input) = self.native_string_ref_or_copy(input, span, name) else {
                         return Err(unsupported(span, "native matches for non-string"));
                     };
                     let pattern = self.compile_expr(&arguments[1])?;
-                    let Some(pattern) = self.native_string_ref(pattern) else {
+                    let Some(pattern) = self.native_string_ref_or_copy(pattern, span, name) else {
                         return Err(unsupported(span, "native matches for non-string pattern"));
                     };
                     self.emit_runtime_string_matches_pattern(input, pattern);
@@ -14451,7 +14489,7 @@ impl NativeCodeGenerator {
                     self.static_scopes = before;
                     preview.is_some()
                 };
-                if self.expr_may_yield_runtime_string(&arguments[0]) || !input_is_static {
+                if self.expr_yields_runtime_or_heap_string(&arguments[0]) || !input_is_static {
                     let input = self.compile_expr(&arguments[0])?;
                     let Some(input) = self.native_string_ref_or_copy(
                         input,
@@ -14462,11 +14500,11 @@ impl NativeCodeGenerator {
                     };
                     if name == "replace" {
                         let from = self.compile_expr(&arguments[1])?;
-                        let Some(from) = self.native_string_ref(from) else {
+                        let Some(from) = self.native_string_ref_or_copy(from, span, name) else {
                             return Err(unsupported(span, "native replace for non-string pattern"));
                         };
                         let to = self.compile_expr(&arguments[2])?;
-                        let Some(to) = self.native_string_ref(to) else {
+                        let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                             return Err(unsupported(
                                 span,
                                 "native replace for non-string replacement",
@@ -14476,16 +14514,16 @@ impl NativeCodeGenerator {
                             self.emit_runtime_string_replace_first_dynamic(input, from, to, span)
                         );
                     }
-                    if self.expr_may_yield_runtime_string(&arguments[1]) {
+                    if self.expr_yields_runtime_or_heap_string(&arguments[1]) {
                         let from = self.compile_expr(&arguments[1])?;
-                        let Some(from) = self.native_string_ref(from) else {
+                        let Some(from) = self.native_string_ref_or_copy(from, span, name) else {
                             return Err(unsupported(
                                 span,
                                 "native replaceAll for non-string pattern",
                             ));
                         };
                         let to = self.compile_expr(&arguments[2])?;
-                        let Some(to) = self.native_string_ref(to) else {
+                        let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                             return Err(unsupported(
                                 span,
                                 "native replaceAll for non-string replacement",
@@ -14501,7 +14539,7 @@ impl NativeCodeGenerator {
                         name,
                     )?;
                     let to = self.compile_expr(&arguments[2])?;
-                    let Some(to) = self.native_string_ref(to) else {
+                    let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                         return Err(unsupported(
                             span,
                             "native replaceAll for non-string replacement",
@@ -14514,19 +14552,19 @@ impl NativeCodeGenerator {
                 let input =
                     self.static_string_from_argument_preserving_effects(&arguments[0], span, name)?;
                 if name == "replace"
-                    && (self.expr_may_yield_runtime_string(&arguments[1])
-                        || self.expr_may_yield_runtime_string(&arguments[2]))
+                    && (self.expr_yields_runtime_or_heap_string(&arguments[1])
+                        || self.expr_yields_runtime_or_heap_string(&arguments[2]))
                 {
                     let input = self.emit_static_string(input);
                     let input = self
                         .native_string_ref(input)
                         .expect("static string should expose native string ref");
                     let from = self.compile_expr(&arguments[1])?;
-                    let Some(from) = self.native_string_ref(from) else {
+                    let Some(from) = self.native_string_ref_or_copy(from, span, name) else {
                         return Err(unsupported(span, "native replace for non-string pattern"));
                     };
                     let to = self.compile_expr(&arguments[2])?;
-                    let Some(to) = self.native_string_ref(to) else {
+                    let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                         return Err(unsupported(
                             span,
                             "native replace for non-string replacement",
@@ -14537,23 +14575,23 @@ impl NativeCodeGenerator {
                     );
                 }
                 if name == "replaceAll"
-                    && (self.expr_may_yield_runtime_string(&arguments[1])
-                        || self.expr_may_yield_runtime_string(&arguments[2]))
+                    && (self.expr_yields_runtime_or_heap_string(&arguments[1])
+                        || self.expr_yields_runtime_or_heap_string(&arguments[2]))
                 {
                     let input = self.emit_static_string(input);
                     let input = self
                         .native_string_ref(input)
                         .expect("static string should expose native string ref");
-                    if self.expr_may_yield_runtime_string(&arguments[1]) {
+                    if self.expr_yields_runtime_or_heap_string(&arguments[1]) {
                         let from = self.compile_expr(&arguments[1])?;
-                        let Some(from) = self.native_string_ref(from) else {
+                        let Some(from) = self.native_string_ref_or_copy(from, span, name) else {
                             return Err(unsupported(
                                 span,
                                 "native replaceAll for non-string pattern",
                             ));
                         };
                         let to = self.compile_expr(&arguments[2])?;
-                        let Some(to) = self.native_string_ref(to) else {
+                        let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                             return Err(unsupported(
                                 span,
                                 "native replaceAll for non-string replacement",
@@ -14569,7 +14607,7 @@ impl NativeCodeGenerator {
                         name,
                     )?;
                     let to = self.compile_expr(&arguments[2])?;
-                    let Some(to) = self.native_string_ref(to) else {
+                    let Some(to) = self.native_string_ref_or_copy(to, span, name) else {
                         return Err(unsupported(
                             span,
                             "native replaceAll for non-string replacement",
@@ -14663,9 +14701,11 @@ impl NativeCodeGenerator {
             }
             "repeat" => {
                 self.expect_static_arity(name, arguments, 2, span)?;
-                if self.expr_may_yield_runtime_string(&arguments[0]) {
+                if self.expr_may_yield_runtime_string(&arguments[0])
+                    || self.expr_may_yield_heap_string(&arguments[0])
+                {
                     let input = self.compile_expr(&arguments[0])?;
-                    let Some(input) = self.native_string_ref(input) else {
+                    let Some(input) = self.native_string_ref_or_copy(input, span, name) else {
                         return Err(unsupported(span, "native repeat for non-string"));
                     };
                     if matches!(
@@ -14728,9 +14768,10 @@ impl NativeCodeGenerator {
             });
         }
         if let NativeValue::RuntimeLinesList { data, len } = list {
-            if self.expr_may_yield_runtime_string(&arguments[1]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[1]) {
                 let delimiter = self.compile_expr(&arguments[1])?;
-                let Some(delimiter) = self.native_string_ref(delimiter) else {
+                let Some(delimiter) = self.native_string_ref_or_copy(delimiter, span, "join")
+                else {
                     return Err(unsupported(span, "native join for non-string delimiter"));
                 };
                 return Ok(self.emit_runtime_lines_join_runtime_delimiter(
@@ -14756,9 +14797,10 @@ impl NativeCodeGenerator {
             ));
         }
         if let NativeValue::RuntimeList { label } = list {
-            if self.expr_may_yield_runtime_string(&arguments[1]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[1]) {
                 let delimiter = self.compile_expr(&arguments[1])?;
-                let Some(delimiter) = self.native_string_ref(delimiter) else {
+                let Some(delimiter) = self.native_string_ref_or_copy(delimiter, span, "join")
+                else {
                     return Err(unsupported(span, "native join for non-string delimiter"));
                 };
                 return self.emit_runtime_list_join(label, delimiter, span);
@@ -14771,9 +14813,9 @@ impl NativeCodeGenerator {
             };
             return self.emit_runtime_list_join(label, delimiter, span);
         }
-        if self.expr_may_yield_runtime_string(&arguments[1]) {
+        if self.expr_yields_runtime_or_heap_string(&arguments[1]) {
             let delimiter = self.compile_expr(&arguments[1])?;
-            let Some(delimiter) = self.native_string_ref(delimiter) else {
+            let Some(delimiter) = self.native_string_ref_or_copy(delimiter, span, "join") else {
                 return Err(unsupported(span, "native join for non-string delimiter"));
             };
             let NativeValue::StaticList { label } = list else {
@@ -14871,8 +14913,15 @@ impl NativeCodeGenerator {
         overflow_message: &str,
     ) -> Result<Option<NativeValue>, Diagnostic> {
         match collection {
+            // What this cannot hold goes through the list itself, which may
+            // be on the heap.
             Expr::ListLiteral { .. } => {
+                let checkpoint = self.checkpoint();
                 self.compile_list_literal_display_runtime_string(collection, span, overflow_message)
+                    .or_else(|_| {
+                        self.rollback(checkpoint);
+                        Ok(None)
+                    })
             }
             Expr::MapLiteral { .. } => {
                 self.compile_map_literal_display_runtime_string(collection, span, overflow_message)
@@ -15576,30 +15625,6 @@ impl NativeCodeGenerator {
         }
     }
 
-    /// `pow` / `atan2`, folded when both operands are known while
-    /// compiling. Run-time Double operands are not supported yet.
-    fn compile_static_binary_math(
-        &mut self,
-        name: &str,
-        arguments: &[Expr],
-        span: Span,
-    ) -> Result<NativeValue, Diagnostic> {
-        if arguments.len() != 2 {
-            return Err(Diagnostic::compile(
-                span,
-                format!("{name} expects 2 arguments but got {}", arguments.len()),
-            ));
-        }
-        let message = format!("native {name} of a run-time value");
-        let lhs =
-            self.static_value_from_argument_preserving_effects(&arguments[0], span, &message)?;
-        let rhs =
-            self.static_value_from_argument_preserving_effects(&arguments[1], span, &message)?;
-        let value =
-            static_binary_math(name, &lhs, &rhs).ok_or_else(|| unsupported(span, &message))?;
-        Ok(self.emit_static_value(&value))
-    }
-
     /// `String#parseDouble`: folded with Rust's `trim().parse::<f64>()` when
     /// the text is known while compiling, parsed by `double_parse.rs` when it
     /// is not. Text that is not a number is a run-time error either way.
@@ -15949,12 +15974,16 @@ impl NativeCodeGenerator {
         // heap-string enum payload to a string literal). Coerce both to
         // heap strings so the comparison handles every representation.
         let a = self.compile_expr(lhs)?;
-        self.emit_heap_string_concat_fragment(
-            a,
-            span,
-            "native heap string equality first argument",
-            false,
-        )?;
+        if a == NativeValue::Null {
+            self.asm.mov_imm64(Reg::Rax, 0);
+        } else {
+            self.emit_heap_string_concat_fragment(
+                a,
+                span,
+                "native heap string equality first argument",
+                false,
+            )?;
+        }
         // Root the first operand in a shadow-tracked slot across the
         // second's compile, and FREE it (via the scope) once the
         // comparison is done. The old code allocated this slot without
@@ -15969,12 +15998,16 @@ impl NativeCodeGenerator {
         let a_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
         self.store_var_slot(a_slot, Reg::Rax);
         let b = self.compile_expr(rhs)?;
-        self.emit_heap_string_concat_fragment(
-            b,
-            span,
-            "native heap string equality second argument",
-            false,
-        )?;
+        if b == NativeValue::Null {
+            self.asm.mov_imm64(Reg::Rax, 0);
+        } else {
+            self.emit_heap_string_concat_fragment(
+                b,
+                span,
+                "native heap string equality second argument",
+                false,
+            )?;
+        }
         self.load_var_slot(Reg::R10, a_slot);
         self.asm.mov_reg_reg(Reg::R11, Reg::Rax);
         self.emit_heap_string_equality_from_regs(Reg::R10, Reg::R11, span, "heap string equality");
@@ -16218,6 +16251,13 @@ impl NativeCodeGenerator {
         let false_branch = self.asm.create_text_label();
         let true_branch = self.asm.create_text_label();
         let done = self.asm.create_text_label();
+        // `null` has no length to read and equals only itself.
+        self.asm.cmp_reg_reg(lhs, rhs);
+        self.asm.jcc_label(Condition::Equal, true_branch);
+        self.asm.test_reg_reg(lhs, lhs);
+        self.asm.jcc_label(Condition::Equal, false_branch);
+        self.asm.test_reg_reg(rhs, rhs);
+        self.asm.jcc_label(Condition::Equal, false_branch);
         // len(lhs) vs len(rhs)
         self.asm.load_ptr_disp32(Reg::R8, lhs, 0);
         self.asm.load_ptr_disp32(Reg::R9, rhs, 0);
@@ -18683,12 +18723,14 @@ impl NativeCodeGenerator {
             NativeValue::Heap { .. } => self.with_heap_temp(value, span, |this, list| {
                 this.compile_heap_contains(list, &arguments[1], span)
             }),
-            NativeValue::StaticString { .. } | NativeValue::RuntimeString { .. } => {
+            NativeValue::StaticString { .. }
+            | NativeValue::RuntimeString { .. }
+            | NativeValue::HeapString => {
                 let input = self
-                    .native_string_ref(value)
+                    .native_string_ref_or_copy(value, span, "contains")
                     .expect("string value should expose native string ref");
                 let needle = self.compile_expr(&arguments[1])?;
-                let Some(needle) = self.native_string_ref(needle) else {
+                let Some(needle) = self.native_string_ref_or_copy(needle, span, "contains") else {
                     return Err(unsupported(span, "native contains for non-static string"));
                 };
                 self.emit_native_string_contains(input, needle);
@@ -23044,12 +23086,14 @@ impl NativeCodeGenerator {
             NativeValue::RuntimeList { label } => {
                 return self.compile_runtime_list_contains_value(label, &value_arguments[0], span);
             }
-            NativeValue::StaticString { .. } | NativeValue::RuntimeString { .. } => {
+            NativeValue::StaticString { .. }
+            | NativeValue::RuntimeString { .. }
+            | NativeValue::HeapString => {
                 let input = self
-                    .native_string_ref(collection)
+                    .native_string_ref_or_copy(collection, span, "contains")
                     .expect("string value should expose native string ref");
                 let needle = self.compile_expr(&value_arguments[0])?;
-                let Some(needle) = self.native_string_ref(needle) else {
+                let Some(needle) = self.native_string_ref_or_copy(needle, span, "contains") else {
                     return Err(unsupported(span, "native contains for non-static string"));
                 };
                 self.emit_native_string_contains(input, needle);
@@ -28080,17 +28124,9 @@ impl NativeCodeGenerator {
         self.push_scope();
         let saved_inline_params = self.inline_static_params.len();
         let result = (|| {
-            let assigned_captures = assigned_names_in_expr(&lambda.body);
-            self.bind_static_lambda_runtime_captures(&lambda);
-            for (name, value) in lambda.captures.clone() {
-                if self.static_capture_shadowed_by_runtime(&lambda, &name)
-                    || (assigned_captures.contains(&name) && self.lookup_var(&name).is_some())
-                {
-                    continue;
-                }
-                self.bind_static_runtime_value(name, value);
-            }
+            let mut known = Vec::new();
             for (param, argument) in lambda.params.iter().zip(arguments) {
+                let bound = argument_name(param);
                 let static_argument = self.static_value_from_pure_expr(argument);
                 let value = self.compile_expr(argument)?;
                 match value {
@@ -28100,11 +28136,11 @@ impl NativeCodeGenerator {
                     | NativeValue::HeapString
                     | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
-                        let slot = self.allocate_slot(param.clone(), value);
+                        let slot = self.allocate_slot(bound, value);
                         self.store_var_slot(slot, Reg::Rax);
                         if let Some(value) = static_argument {
-                            self.bind_static_value(param.clone(), value);
-                            self.inline_static_params.push(param.clone());
+                            self.bind_static_value(argument_name(param), value);
+                            known.push(param.clone());
                         }
                     }
                     NativeValue::Null
@@ -28124,10 +28160,23 @@ impl NativeCodeGenerator {
                     | NativeValue::StaticLambda { .. }
                     | NativeValue::BuiltinFunction { .. }
                     | NativeValue::RuntimeMapCallableDispatch(_) => {
-                        self.bind_constant(param.clone(), value);
+                        self.bind_constant(bound, value);
                     }
                 }
             }
+            // After the arguments, which belong to the caller.
+            let assigned_captures = assigned_names_in_expr(&lambda.body);
+            self.bind_static_lambda_runtime_captures(&lambda);
+            for (name, value) in lambda.captures.clone() {
+                if self.static_capture_shadowed_by_runtime(&lambda, &name)
+                    || (assigned_captures.contains(&name) && self.lookup_var(&name).is_some())
+                {
+                    continue;
+                }
+                self.bind_static_runtime_value(name, value);
+            }
+            self.name_arguments(&lambda.params);
+            self.inline_static_params.extend(known);
             self.compile_expr(&lambda.body)
         })();
         self.inline_static_params.truncate(saved_inline_params);
@@ -28342,16 +28391,9 @@ impl NativeCodeGenerator {
                 Some(StaticValue::StaticList { label })
             }
             "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "__float64ToInt64"
-            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10"
-            | "log2"
                 if arguments.len() == 1 =>
             {
                 self.static_numeric_call_value(name, arguments)
-            }
-            "pow" | "atan2" if arguments.len() == 2 => {
-                let lhs = self.static_value_from_pure_expr(&arguments[0])?;
-                let rhs = self.static_value_from_pure_expr(&arguments[1])?;
-                static_binary_math(name, &lhs, &rhs)
             }
             "String#parseDouble" if arguments.len() == 1 => {
                 let value = self.static_value_from_pure_expr(&arguments[0])?;
@@ -28562,14 +28604,9 @@ impl NativeCodeGenerator {
                 Some(StaticValue::StaticList { label })
             }
             "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "__float64ToInt64"
-            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10"
-            | "log2"
                 if arguments.len() == 1 =>
             {
                 self.static_numeric_call_value_from_value(name, arguments[0].clone())
-            }
-            "pow" | "atan2" if arguments.len() == 2 => {
-                static_binary_math(name, &arguments[0], &arguments[1])
             }
             "String#parseDouble" if arguments.len() == 1 => {
                 let text = self.static_string_from_value(&arguments[0])?;
@@ -28876,22 +28913,6 @@ impl NativeCodeGenerator {
             "sqrt" => Some(StaticValue::Double(
                 static_value_as_f64(&value)?.sqrt().to_bits(),
             )),
-            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2" => {
-                let x = static_value_as_f64(&value)?;
-                let result = match name {
-                    "sin" => x.sin(),
-                    "cos" => x.cos(),
-                    "tan" => x.tan(),
-                    "asin" => x.asin(),
-                    "acos" => x.acos(),
-                    "atan" => x.atan(),
-                    "exp" => x.exp(),
-                    "log" => x.ln(),
-                    "log10" => x.log10(),
-                    _ => x.log2(),
-                };
-                Some(StaticValue::Double(result.to_bits()))
-            }
             "int" | "floor" | "ceil" | "round" | "__float64ToInt64" => match value {
                 StaticValue::Int(value) => Some(StaticValue::Int(value)),
                 other => numeric_fold::double_to_int(name, static_value_as_f64(&other)?)
@@ -29445,6 +29466,7 @@ impl NativeCodeGenerator {
             unreachable!("runtime string scratch should be a runtime string")
         };
         let offset = self.asm.data_label_with_i64s(&[0]);
+        self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_append_static_value_display_to_runtime_buffer(data, offset, value, span);
         self.emit_store_runtime_string_len_from_offset(len, offset);
         output
@@ -38861,6 +38883,7 @@ impl NativeCodeGenerator {
         let found_offset = self.asm.data_label_with_i64s(&[0]);
         let offset = self.asm.data_label_with_i64s(&[0]);
 
+        self.emit_reset_runtime_buffer_offset_label(offset);
         self.emit_native_string_index_of(input, from, false);
         self.asm.mov_data_addr(Reg::R10, found_offset);
         self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
@@ -45229,6 +45252,25 @@ impl NativeCodeGenerator {
         slot
     }
 
+    /// Give the arguments of a call expanded in place, bound so far under
+    /// `argument_name`, the names of the parameters. Done once all of them
+    /// are compiled: an argument that mentions a variable with a parameter's
+    /// name (`f(x, y)` for `def f(y, x)`) means the caller's.
+    fn name_arguments(&mut self, params: &[String]) {
+        for param in params {
+            let bound = argument_name(param);
+            let scope = self.scopes.last_mut().expect("the call's scope");
+            if let Some(slot) = scope.remove(&bound) {
+                scope.insert(param.clone(), slot);
+            }
+            let scope = self.static_scopes.last_mut().expect("the call's scope");
+            match scope.remove(&bound) {
+                Some(value) => scope.insert(param.clone(), value),
+                None => scope.remove(param),
+            };
+        }
+    }
+
     fn bind_mutable_constant(&mut self, name: String, value: NativeValue) {
         let slot = self.bind_constant(name, value);
         self.mutable_slot_ids.insert(slot.id);
@@ -47418,17 +47460,9 @@ fn const_int_expr(expr: &Expr) -> Option<i64> {
     eval_const_int_expr_with_bindings(expr, &[])
 }
 
-/// `pow` / `atan2` over two numbers known while compiling (Double-valued
-/// for Int operands too, like the evaluator).
-fn static_binary_math(name: &str, lhs: &StaticValue, rhs: &StaticValue) -> Option<StaticValue> {
-    let lhs = static_value_as_f64(lhs)?;
-    let rhs = static_value_as_f64(rhs)?;
-    let result = match name {
-        "pow" => lhs.powf(rhs),
-        "atan2" => lhs.atan2(rhs),
-        _ => return None,
-    };
-    Some(StaticValue::Double(result.to_bits()))
+/// The name an argument has until `name_arguments`; no variable can have it.
+fn argument_name(param: &str) -> String {
+    format!("{param}\0")
 }
 
 fn static_value_as_f64(value: &StaticValue) -> Option<f64> {

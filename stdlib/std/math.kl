@@ -44,9 +44,9 @@ extension (this: Double) {
 }
 
 // Constants (as 0-argument defs since Klassic has no const)
-def pi(): Double = atan2(0.0, -1.0)
+def pi(): Double = 3.141592653589793
 
-def e(): Double = exp(1.0)
+def e(): Double = 2.718281828459045
 
 // Angle conversions
 def degreesToRadians(d: Double): Double = d * pi() / 180.0

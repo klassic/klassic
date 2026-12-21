@@ -261,6 +261,11 @@ native constants, with Float values preserving f32 rounding and display.
 Helper arguments with mutable block prefixes are evaluated before recovering
 the final static numeric value.
 
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log2`,
+`log10` and `pow` take static and run-time operands. They are Klassic code
+(`math_helpers.kl`) compiled into the program, so their results do not depend
+on the platform.
+
 ## Static Lists, Maps, And Sets
 
 Static integer list literals, including simple constant arithmetic elements,
