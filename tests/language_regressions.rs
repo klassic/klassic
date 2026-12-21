@@ -663,7 +663,6 @@ fn free_map_and_set_builtins_are_element_typed() {
         Case {
             source: "val s: Set<Int> = Set#union(%(1 2), %(2 3))\nSet#toList(s).size()",
             expect: Expect::Value("3"),
-            aarch64_gap: true,
             ..Case::DEFAULT
         },
     ]);
