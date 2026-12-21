@@ -966,6 +966,12 @@ impl Assembler {
         self.word(0x1e64_c000 | (dn << 5) | dd);
     }
 
+    /// `frinta dd, dn` — round to nearest, ties away from zero (Rust's
+    /// `f64::round`).
+    fn frinta_d(&mut self, dd: u32, dn: u32) {
+        self.word(0x1e66_4000 | (dn << 5) | dd);
+    }
+
     /// `fcmp dn, dm` — sets NZCV for a conditional-set.
     fn fcmp_d(&mut self, dn: u32, dm: u32) {
         self.word(0x1e60_2000 | (dm << 16) | (dn << 5));
@@ -10132,6 +10138,33 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                     _ => Err(unsupported(span, "double of this type")),
                 }
             }
+            ("round", 1) => {
+                let ty = self.expression(&arguments[0])?;
+                match ty {
+                    ValueType::Double => {}
+                    ValueType::Int => return Ok(Some(ValueType::Int)),
+                    _ => return Err(unsupported(span, "round of this type")),
+                }
+                self.asm.fmov_d_from_x(0, Reg::X0);
+                self.asm.frinta_d(0, 0);
+                self.asm.fcvtzs_x_from_d(Reg::X0, 0);
+                Ok(Some(ValueType::Int))
+            }
+            // The transcendental functions, `pow`, `atan2` and
+            // `String#parseDouble` are folded when their operands are known
+            // while compiling.
+            (
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+                | "String#parseDouble",
+                1,
+            )
+            | ("pow" | "atan2", 2) => {
+                let Some(value) = self.static_math_call(name, arguments) else {
+                    return Err(unsupported(span, &format!("{name} of a run-time value")));
+                };
+                self.asm.mov_imm64(Reg::X0, value.to_bits());
+                Ok(Some(ValueType::Double))
+            }
             ("sqrt", 1) => {
                 let ty = self.expression(&arguments[0])?;
                 match ty {
@@ -11830,7 +11863,11 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                             .filter(|ty| matches!(ty, ValueType::List(_) | ValueType::EmptyList));
                     }
                     "println" | "print" | "assert" => return Some(ValueType::Unit),
-                    "double" | "sqrt" => return Some(ValueType::Double),
+                    "double" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                    | "exp" | "log" | "log10" | "log2" | "pow" | "atan2" | "String#parseDouble" => {
+                        return Some(ValueType::Double);
+                    }
+                    "round" => return Some(ValueType::Int),
                     "abs" => return first_type,
                     // `floor`/`int`/`ceil` are Int-valued here, like the
                     // evaluator's -- keeping this in step with the emitter
@@ -12564,6 +12601,36 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// out while compiling. Only pure shapes are folded -- literals, arithmetic
     /// on them, and names bound to one by a `val` -- so folding an expression
     /// away can never skip an effect.
+    /// The value of a math builtin whose operands are known while compiling,
+    /// computed with Rust's `f64` like the evaluator was.
+    fn static_math_call(&self, name: &str, arguments: &[Expr]) -> Option<f64> {
+        match (name, arguments) {
+            ("String#parseDouble", [text]) => self.literal_string(text)?.trim().parse().ok(),
+            ("pow", [base, exponent]) => Some(
+                self.static_double_of(base)?
+                    .powf(self.static_double_of(exponent)?),
+            ),
+            ("atan2", [y, x]) => Some(self.static_double_of(y)?.atan2(self.static_double_of(x)?)),
+            (_, [argument]) => {
+                let x = self.static_double_of(argument)?;
+                Some(match name {
+                    "sin" => x.sin(),
+                    "cos" => x.cos(),
+                    "tan" => x.tan(),
+                    "asin" => x.asin(),
+                    "acos" => x.acos(),
+                    "atan" => x.atan(),
+                    "exp" => x.exp(),
+                    "log" => x.ln(),
+                    "log10" => x.log10(),
+                    "log2" => x.log2(),
+                    _ => return None,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn static_double_of(&self, expr: &Expr) -> Option<f64> {
         match expr {
             Expr::Double { value, .. } => Some(*value),
@@ -12595,6 +12662,9 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return None;
                 };
+                if let Some(value) = self.static_math_call(name, arguments) {
+                    return Some(value);
+                }
                 if arguments.len() != 1 {
                     return None;
                 }
@@ -15398,6 +15468,20 @@ mod tests {
                 0xf841_07e1, // ldr x1, [sp], #16
                 0xf900_0ba0, // str x0, [x29, #16]
                 0xf940_07a2, // ldr x2, [x29, #8]
+            ]
+        );
+    }
+
+    #[test]
+    fn encodes_rounding_instructions() {
+        let mut asm = Assembler::default();
+        asm.frinta_d(0, 1);
+        asm.frintp_d(2, 3);
+        assert_eq!(
+            words(&asm),
+            vec![
+                0x1e66_4020, // frinta d0, d1
+                0x1e64_c062, // frintp d2, d3
             ]
         );
     }
