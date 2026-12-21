@@ -731,6 +731,20 @@ fn print_final_value(expr: Expr, user_offset: usize) -> Expr {
     };
     let end = Span::new(span.end, span.end);
     match expressions.pop() {
+        // A loop or an assignment is a statement whose value is always
+        // unit: run it, then print `()`, rather than asking a backend to
+        // display the statement itself.
+        Some(last)
+            if last.span().start >= user_offset
+                && matches!(
+                    last,
+                    Expr::Foreach { .. } | Expr::While { .. } | Expr::Assign { .. }
+                ) =>
+        {
+            let span = last.span();
+            expressions.push(last);
+            expressions.push(println_call(Expr::Unit { span }, span));
+        }
         Some(last) if last.span().start >= user_offset && !is_top_level_declaration(&last) => {
             let span = last.span();
             expressions.push(println_call(last, span));

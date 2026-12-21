@@ -99,7 +99,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#3",
     "reference/stdlib-modules.md#4",
     "reference/stdlib-modules.md#7",
-    "reference/stdlib-modules.md#14",
     "reference/stdlib-modules.md#19",
     "reference/stdlib-modules.md#20",
     "reference/pending-builtins.md#1",
@@ -113,6 +112,7 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
 /// backend already builds.
 const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
+    "reference/stdlib-modules.md#14",
     "tour/strings.md#6",
     "reference/stdlib-modules.md#16",
     "reference/stdlib-modules.md#28",
@@ -127,17 +127,11 @@ const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
     "introduction.md#0",
     "tour/cleanup.md#0",
     "tour/collections.md#3",
-    "tour/collections.md#7",
     "tour/collections.md#10",
     "tour/functions.md#5",
     "tour/records.md#3",
-    "reference/stdlib-modules.md#9",
-    "reference/stdlib-modules.md#10",
     "reference/stdlib-modules.md#11",
-    "reference/stdlib-modules.md#15",
     "reference/stdlib-modules.md#21",
-    "reference/stdlib-modules.md#22",
-    "reference/stdlib-modules.md#23",
     "reference/stdlib-modules.md#24",
 ];
 

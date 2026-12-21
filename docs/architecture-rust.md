@@ -3375,3 +3375,21 @@ monomorphic declarations before codegen, so registration takes their names from
 `lowered_enum_names`. A shaped match also drops an arm that needs the shape of a
 payload the value never received (`case Some(Some(v))` on a value built as
 `None`), because that arm is dead.
+
+The AArch64 backend now raises the same run-time errors as x86-64 for
+`Math#powInt` with a negative exponent, `Math#sqrtInt` of a negative number and
+`Random#nextInt` with a non-positive bound (message on stderr, exit 1), and
+`at(s, i)` clamps a negative index to 0 before taking one character.
+
+AArch64 method calls: `xs.contains(x)` on a list walks it with the set
+membership routine (a list and a set are the same chain); `m.keys()`,
+`m.values()` and `s.toList()` reach the `Map#` / `Set#` builtins;
+`xs.foldLeft(init, f)` compiles like the curried `foldLeft(xs)(init)(f)`; and an
+extension method on the receiver's own type (except `String`) wins over a
+builtin of the same name, so `std.result`'s `.contains(x)` on a `Result` is the
+extension, not the set builtin.
+
+`klassic -e` and the REPL print the final value by wrapping the last top-level
+expression in `println(...)`. A final `foreach`, `while` or assignment is a
+unit-valued statement, so it now runs first and is followed by `println(())`;
+no backend has to display a loop as a value.
