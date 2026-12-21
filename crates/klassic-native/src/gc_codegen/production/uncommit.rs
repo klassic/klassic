@@ -72,6 +72,9 @@ pub(super) struct State {
     young_recommitted_pages: u64,
     old_recommitted_pages: u64,
     failures: u64,
+    /// Set (under the lock) when the exit report starts: no page is
+    /// released afterwards, so the printed counters agree with each other.
+    frozen: u64,
     regions: [Region; 2],
 }
 
@@ -84,6 +87,7 @@ pub(super) const YOUNG_RECOMMITTED_PAGES: usize =
     STATE + offset_of!(State, young_recommitted_pages);
 pub(super) const OLD_RECOMMITTED_PAGES: usize = STATE + offset_of!(State, old_recommitted_pages);
 pub(super) const FAILURES: usize = STATE + offset_of!(State, failures);
+const FROZEN: usize = STATE + offset_of!(State, frozen);
 
 fn region(index: usize, field: usize) -> i32 {
     d(STATE + offset_of!(State, regions) + index * size_of::<Region>() + field)
@@ -171,6 +175,19 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM));
     a.store_ptr_disp32(R::V3, region(OLD, BASE), R::V1);
     suspend_release(a, OLD);
+}
+
+/// With the collector lock held (exit report): release no further pages.
+/// Clobbers V0, V1.
+pub(super) fn freeze<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.geo.uncommit.is_none() {
+        return;
+    }
+    a.mov_imm64(R::V0, 1);
+    a.store_ptr_disp32(R::V3, d(FROZEN), R::V0);
+    lea(a, R::V1, DUE);
+    a.mov_imm64(R::V0, 0);
+    a.atomic_store_release(R::V1, R::V0);
 }
 
 fn recommit<E: PortableAsm>(
@@ -279,6 +296,10 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // The lock preserves every register: V0 is still the time.
     a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V9, R::V0);
+    // Nothing is released once the exit report has frozen the counters.
+    a.load_ptr_disp32(R::V0, R::V3, d(FROZEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, unlock);
     // Nothing is released while a phase is open or the reclamation job
     // (which may still be zeroing a region) runs; `due` stays set.
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
