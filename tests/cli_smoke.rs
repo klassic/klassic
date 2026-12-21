@@ -26090,7 +26090,6 @@ fn native_build_inlines_std_list_import() {
 /// two-level ADT and binds the inner payload. Pre-Pattern code only
 /// supported flat `case Ctor(name)` and could not express nesting.
 #[test]
-#[ignore = "native gap: nested generic enum patterns"]
 fn match_supports_nested_constructor_patterns() {
     let output = Command::new(klassic_bin())
         .args([

@@ -3366,6 +3366,14 @@ reports `-1`. The arguments are a list literal of static or run-time strings,
 or a static list. Note: the x86 `Assembler`'s `*_disp32` helpers emit no SIB
 byte, so `rsp` / `r12` must not be used as their base register.
 
+A generic enum may have a payload of a monomorphic enum type (`case Good(s:
+Step)`): the field is a fixed enum pointer carrying that enum's shape, so nested
+patterns (`case Good(St(a))`) and display work. The enum desugar erases the
+monomorphic declarations before codegen, so registration takes their names from
+`lowered_enum_names`. A shaped match also drops an arm that needs the shape of a
+payload the value never received (`case Some(Some(v))` on a value built as
+`None`), because that arm is dead.
+
 The AArch64 backend now raises the same run-time errors as x86-64 for
 `Math#powInt` with a negative exponent, `Math#sqrtInt` of a negative number and
 `Random#nextInt` with a non-positive bound (message on stderr, exit 1), and
