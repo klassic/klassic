@@ -30996,6 +30996,9 @@ fn process_run_drains_both_pipes_and_reports_exit_status() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "out\n|err\n|3\n-1\n60000\n50000\na b\n\n()\n"
+    );
+}
+
 /// A Double computed at compile time (`3.5 + 0.0`, `String#parseDouble` of a
 /// literal) used as one arm of an `if` whose condition is only known at run
 /// time must leave its bits in Rax like a Double literal does; it used to
