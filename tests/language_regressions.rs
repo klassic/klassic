@@ -526,6 +526,12 @@ fn constrained_binding_indirect_reference_carries_constraint() {
 fn exhaustiveness_checks_refutable_payload_subpatterns() {
     check(&[
         Case {
+            source: "enum Step { case St(a: Int) }\nenum R<e> { case Good(s: Step); case Bad(m: e) }\ndef f(r: R<String>): Int = r match { case Good(St(a)) => a; case Bad(m) => 0 }\nf(Good(St(9)))",
+            expect: Expect::Value("9"),
+            aarch64_gap: true,
+            ..Case::DEFAULT
+        },
+        Case {
             source: "enum W { case Wrap(n: Int); case End }\ndef f(w: W): Int = w match { case Wrap(1) => 11; case End => 99 }\nf(Wrap(42))",
             expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap"),
             ..Case::DEFAULT
@@ -551,18 +557,6 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
             ..Case::DEFAULT
         },
     ]);
-}
-
-/// Programs the former evaluator ran that the native compiler does not
-/// handle (or handles differently) yet. Run with `--ignored` to track them.
-#[test]
-#[ignore = "native gap"]
-fn exhaustiveness_checks_refutable_payload_subpatterns_native_gaps() {
-    check(&[Case {
-        source: "enum Step { case St(a: Int) }\nenum R<e> { case Good(s: Step); case Bad(m: e) }\ndef f(r: R<String>): Int = r match { case Good(St(a)) => a; case Bad(m) => 0 }\nf(Good(St(9)))",
-        expect: Expect::Value("9"),
-        ..Case::DEFAULT
-    }]);
 }
 
 #[test]
