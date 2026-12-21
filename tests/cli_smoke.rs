@@ -893,10 +893,6 @@ fn native_generic_arithmetic_monomorphizes() {
 /// is a compile-time type error — instead of the call erasing to Dynamic
 /// and crashing at run time.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: calling a function parameter"
-)]
 fn higher_order_param_application_is_typed() {
     let good = Command::new(klassic_bin())
         .args([
