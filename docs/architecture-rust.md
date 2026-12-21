@@ -3406,4 +3406,6 @@ A shaped generic-enum `match` now drops every arm whose variant has an unresolve
 
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.
 
+On AArch64 `static_type_under` types a structural record literal (interning its shape) and the enum lowering's payload reads (`__gc_read`, `__gc_read_double`, `__gc_read_string`, `__gc_read_ptr`), so a def returning `[record { key: k; items: [x] }]` (`std.list`'s `addToGroup`) or a payload field (`case P(0, y) => y`) has a result type; `__gc_read_double` reads a Double payload's boxed bits.
+
 x86-64 joins `null` with a string in an `if` as a heap string whose pointer may be zero (`std.cli`'s `option`). Printing it writes `null` on both collectors, `== null` tests the pointer, concatenation renders `null`, and `length` or a copy into a run-time buffer stops with "a string operation was given null". `std.cli`'s `positionals` is two list-accumulator folds instead of a recursive higher-order filter, which builds over the run-time argument list.
