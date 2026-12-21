@@ -2635,6 +2635,9 @@ struct FunctionInfo {
     lambda_params: Vec<(String, usize)>,
     /// Parameters bound to a dictionary of lambdas, for the same reason.
     dict_params: Vec<(String, Vec<(String, usize)>)>,
+    /// Values a lambda parameter closed over in its caller's frame, passed
+    /// as hidden trailing arguments: (lambda, captured name, type).
+    capture_params: Vec<(usize, String, ValueType)>,
     ret: ValueType,
     body: Expr,
 }
@@ -2671,6 +2674,9 @@ struct CapturedEnv {
     /// because the slot outlives the binding: `val add3 = adder(3)` puts the
     /// 3 in a slot of the *caller's* frame and the lambda reads it.
     values: Vec<(String, u32, ValueType)>,
+    /// The function activation whose frame `values` index: the slots mean
+    /// nothing in another frame (see `Emitter::frame_id`).
+    frame: usize,
 }
 
 #[derive(Default)]
@@ -2788,6 +2794,15 @@ struct Emitter {
     lambdas: Vec<(Vec<String>, Expr)>,
     /// The environment each lambda was interned under, indexed as `lambdas`.
     lambda_envs: Vec<CapturedEnv>,
+    /// The function activation being compiled (0: the program's own frame).
+    /// A lambda's captured slots are offsets into the frame it was interned
+    /// in; compiled in another function's body, they would read whatever
+    /// that frame holds at the same offset.
+    frame_id: usize,
+    next_frame_id: usize,
+    /// In a function that received lambdas, where each captured value of
+    /// theirs arrived: (lambda, name) -> this frame's slot and type.
+    capture_slots: HashMap<(usize, String), (u32, ValueType)>,
     lambda_bindings: Vec<HashMap<String, usize>>,
     /// Names bound to another name -- `val sub = substring` binds a builtin
     /// (or any function) as a value. There is no function value at run time
@@ -12173,6 +12188,42 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
             value_params.push((param.clone(), ty));
             value_annotations.push(param_annotations.get(position).cloned().flatten());
         }
+        // A lambda argument is compiled inside the callee's frame, so what it
+        // closed over here travels as hidden trailing arguments; the callee
+        // binds them to its own slots (`capture_slots`).
+        let mut capture_params: Vec<(usize, String, ValueType)> = Vec::new();
+        for (_, index) in &lambda_params {
+            let frame = self.lambda_envs[*index].frame;
+            for (name, _) in self.lambda_captures_used(*index) {
+                let Some((slot, ty)) = self.captured_slot(*index, &name, frame) else {
+                    return Err(unsupported(
+                        span,
+                        &format!("a lambda argument reading `{name}` from another frame"),
+                    ));
+                };
+                if capture_params
+                    .iter()
+                    .any(|(known, captured, _)| known == index && *captured == name)
+                {
+                    continue;
+                }
+                if argument_types.len() + capture_params.len() >= ARG_REGS.len() {
+                    return Err(unsupported(
+                        span,
+                        "calls with more than 8 arguments, counting a lambda's captured values",
+                    ));
+                }
+                self.load_slot(Reg::X0, slot);
+                if is_heap_pointer(ty) {
+                    self.push_rooted(Reg::X0);
+                    rooted.push(true);
+                } else {
+                    self.asm.push(Reg::X0);
+                    rooted.push(false);
+                }
+                capture_params.push((*index, name, ty));
+            }
+        }
         // Solve the definition's type variables from *all* the arguments, and
         // give an enum-typed parameter whose own argument left them open the
         // shape those solutions imply. `put(KMNil, "a", 1)` says nothing
@@ -12338,6 +12389,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                         params: signature,
                         lambda_params: lambda_params.clone(),
                         dict_params: dict_params.clone(),
+                        capture_params: capture_params.clone(),
                         ret,
                         body,
                     },
@@ -12401,7 +12453,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 &format!("a call to `{name}`, whose result type cannot be determined"),
             ));
         }
-        for (position, register) in ARG_REGS.iter().take(argument_types.len()).enumerate().rev() {
+        let passed = argument_types.len() + capture_params.len();
+        for (position, register) in ARG_REGS.iter().take(passed).enumerate().rev() {
             if rooted[position] {
                 self.pop_rooted(*register);
             } else {
@@ -12656,6 +12709,7 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 .flatten()
                 .map(|(name, (offset, ty))| (name.clone(), *offset, *ty))
                 .collect(),
+            frame: self.frame_id,
         };
         self.lambdas.push((params, body));
         self.lambda_envs.push(env);
@@ -12866,11 +12920,48 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 .insert(name, fields);
         }
         for (name, slot, ty) in env.values {
+            let (slot, ty) = self
+                .captured_slot(index, &name, env.frame)
+                .unwrap_or((slot, ty));
             self.scopes
                 .last_mut()
                 .expect("emitter scope")
                 .insert(name, (slot, ty));
         }
+    }
+
+    /// Where lambda `index`'s captured `name` lives in the frame being
+    /// compiled: its own slot in the frame it was interned in, or the hidden
+    /// parameter a callee received it through. `None` when neither holds.
+    fn captured_slot(&self, index: usize, name: &str, frame: usize) -> Option<(u32, ValueType)> {
+        if frame == self.frame_id {
+            return self.lambda_envs[index]
+                .values
+                .iter()
+                .rev()
+                .find(|(captured, _, _)| captured == name)
+                .map(|(_, slot, ty)| (*slot, *ty));
+        }
+        self.capture_slots.get(&(index, name.to_string())).copied()
+    }
+
+    /// The captured values lambda `index`'s body actually reads, innermost
+    /// binding of each name only, as (name, type).
+    fn lambda_captures_used(&self, index: usize) -> Vec<(String, ValueType)> {
+        let (params, body) = &self.lambdas[index];
+        let mut seen = HashSet::new();
+        let mut used = Vec::new();
+        for (name, _, ty) in self.lambda_envs[index].values.iter().rev() {
+            if params.contains(name) || !seen.insert(name.clone()) {
+                continue;
+            }
+            let names = HashSet::from([name.clone()]);
+            if crate::expr_references_any_name(body, &names) {
+                used.push((name.clone(), *ty));
+            }
+        }
+        used.reverse();
+        used
     }
 
     fn lookup_dict(&self, name: &str) -> Option<Vec<(String, usize)>> {
@@ -13031,6 +13122,17 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 argument_roots += 1;
             }
             bound.push((offset, ty));
+        }
+        let frame = self.lambda_envs[index].frame;
+        if let Some((name, _)) = self
+            .lambda_captures_used(index)
+            .into_iter()
+            .find(|(name, _)| self.captured_slot(index, name, frame).is_none())
+        {
+            return Err(unsupported(
+                span,
+                &format!("a lambda reading `{name}` from a frame it is not compiled in"),
+            ));
         }
         self.push_binding_scopes();
         // What the lambda closed over, before its parameters shadow anything.
@@ -13298,17 +13400,21 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
     /// and binds parameters to frame-pointer slots, the body is a
     /// single expression whose value stays in x0.
     fn emit_function(&mut self, index: usize) -> Result<(), Diagnostic> {
-        let (label, params, lambda_params, dict_params, ret, body) = {
+        let (label, params, lambda_params, dict_params, capture_params, ret, body) = {
             let info = &self.functions[index].1;
             (
                 info.label,
                 info.params.clone(),
                 info.lambda_params.clone(),
                 info.dict_params.clone(),
+                info.capture_params.clone(),
                 info.ret,
                 info.body.clone(),
             )
         };
+        self.next_frame_id += 1;
+        let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
+        let saved_captures = std::mem::take(&mut self.capture_slots);
         self.asm.bind(label);
         self.asm.push_frame_record();
         let frame_patch = self.asm.sub_sp_placeholder();
@@ -13348,6 +13454,18 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
                 param_slots.push(offset);
             }
         }
+        // The hidden arguments after them: values the lambda parameters
+        // closed over in the caller. The names cannot clash with a binding
+        // (`$` is not an identifier character).
+        for (position, (lambda, name, ty)) in capture_params.iter().enumerate() {
+            let offset = self.declare_local(&format!("$capture{lambda}${name}"), *ty);
+            self.store_slot(ARG_REGS[params.len() + position], offset);
+            if is_heap_pointer(*ty) {
+                param_slots.push(offset);
+            }
+            self.capture_slots
+                .insert((*lambda, name.clone()), (offset, *ty));
+        }
         // Root the heap-reference parameters only after every argument
         // register has been spilled -- the root push itself uses x0.
         for offset in param_slots {
@@ -13374,6 +13492,8 @@ exact decimal expansion is too long, or it is NaN/Infinity\n",
         self.cell_slots = saved_cells;
         debug_assert!(self.temp_cells.is_empty());
         self.temp_cells = saved_temps;
+        self.frame_id = saved_frame;
+        self.capture_slots = saved_captures;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -14202,6 +14322,7 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) {
                 params: signature,
                 lambda_params: Vec::new(),
                 dict_params: Vec::new(),
+                capture_params: Vec::new(),
                 ret,
                 body: body.as_ref().clone(),
             },
@@ -14963,7 +15084,13 @@ pub(crate) fn emit_macho_program(
             emitter.max_local_offset = thread.frame_bytes;
             emitter.asm.bind(thread.entry);
             emitter.asm.push_frame_record();
+            // A thread frame mirrors the frame its lambda was written in.
+            let saved_frame = std::mem::replace(
+                &mut emitter.frame_id,
+                emitter.lambda_envs[thread.lambda].frame,
+            );
             emitter.emit_inline_lambda_call(thread.lambda, &[], thread.span)?;
+            emitter.frame_id = saved_frame;
             emitter.emit_pop_cells(emitter.cell_slots.len());
             emitter.asm.pop_frame_record();
             emitter.asm.ret();
