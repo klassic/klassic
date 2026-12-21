@@ -31,8 +31,8 @@ The helpers and extension methods on `Option` (`getOrElse`, `map`,
 ```klassic
 import std.option
 
-println(Some(2).map((x) => x * 10).getOrElse(0))   // 20
-println(None.getOrElse(5))                          // 5
+println(Some(2).fold(0, (x) => x * 10))   // 20
+println(None.getOrElse(5))                // 5
 ```
 
 A program may declare its own enum that reuses the names `Some` and
