@@ -28291,6 +28291,45 @@ fn native_double_enum_field_two_fields_do_not_alias() {
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), "4.0 5.0\n");
 }
 
+/// `toString` of a Double read from an enum payload (a run-time value)
+/// produces the shared formatter's text instead of failing the build.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_to_string_of_runtime_double() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_native_tostring_double_{stamp}.kl"));
+    let output_path = dir.join(format!("klassic_native_tostring_double_{stamp}.bin"));
+    let source = "enum Shape { case Rect(w: Double, h: Double) }\n\
+                  def d(s: Shape): String = s match { case Rect(w, h) => toString(w) + \"x\" + toString(h * 0.1) }\n\
+                  println(d(Rect(3.0, 4.0)))\n";
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build_output = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            output_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        build_output.status.success(),
+        "native build should succeed\nstderr:\n{}",
+        String::from_utf8_lossy(&build_output.stderr)
+    );
+    let run_output = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    assert!(run_output.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_output.stdout), "3.0x0.4\n");
+    let _ = fs::remove_file(source_path);
+    let _ = fs::remove_file(output_path);
+}
+
 /// Direct `println` of a Double extracted from a `match` (the
 /// `emit_print_runtime_double` path, distinct from the string-
 /// interpolation-materialize path exercised above): whole-number fast
