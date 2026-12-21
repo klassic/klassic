@@ -125,6 +125,8 @@ pub trait PortableAsm {
     fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32);
     /// `[base + disp] = src` (64-bit store).
     fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg);
+    /// Store the low byte of `src` at `[base + disp]`, `0 <= disp < 4096`.
+    fn store_byte(&mut self, base: Reg, disp: i32, src: Reg);
     /// Write an exclusively owned qword. The caller publishes the completed
     /// range through the collector lock or another release operation.
     fn store_private_word(&mut self, base: Reg, disp: i32, src: Reg) {
@@ -481,6 +483,18 @@ impl PortableAsm for crate::NativeCodeGenerator {
     }
     fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
         self.asm.store_ptr_disp32(base.into(), disp, src.into());
+    }
+    fn store_byte(&mut self, base: Reg, disp: i32, src: Reg) {
+        assert!((0..4096).contains(&disp));
+        let (b, s) = (crate::Reg::from(base) as u8, crate::Reg::from(src) as u8);
+        // REX (always, so sil/dil are reachable), mov r/m8, r8 with disp32.
+        self.asm.byte(0x40 | (((s >> 3) & 1) << 2) | ((b >> 3) & 1));
+        self.asm.byte(0x88);
+        self.asm.byte(0x80 | ((s & 7) << 3) | (b & 7));
+        if b & 7 == 4 {
+            self.asm.byte(0x24);
+        }
+        self.asm.imm32(disp);
     }
     fn mutator_uses_tls(&self) -> bool {
         self.gc_generational && (!self.is_windows || self.asm.windows_current_mutator.is_some())

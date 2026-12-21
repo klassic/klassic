@@ -44,7 +44,7 @@ syscall/ABI constants come from the same target metadata.
 ## Next Backend Steps
 
 1. Close the coverage gap between the AArch64 Mach-O backend and the x86_64
-   backend (for example the run-time Double formatter).
+   backend.
 2. Add new targets (Linux AArch64, Intel macOS) by extending the target
    registry first, then a direct backend.
 3. Extract a stable low-level native IR only when repeated emitter logic makes

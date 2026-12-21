@@ -28488,21 +28488,13 @@ fn native_double_enum_field_mixed_with_int_variant() {
 }
 
 /// A fractional Double whose *exact* binary expansion is long (`0.1`,
-/// `0.3`, `123.456` -- none of these are exact binary fractions, so
-/// their true decimal expansion runs to ~50+ digits) has no general
-/// Ryu-style shortest-round-trip formatter available, so each must trap
-/// with a clean runtime error -- never emit wrong (or merely
-/// mismatched-length) digits. This is the same acceptance bar as the
-/// existing `division by zero` / `integer overflow` runtime traps: the
-/// *build* succeeds (the fractional-ness of a runtime value isn't known
-/// until the value is computed), but running the binary exits non-zero
-/// with a diagnostic message and empty stdout. Short exact binary
-/// fractions like `2.5` are covered separately by
-/// `native_double_enum_field_exact_fraction_matches_evaluator`, which
-/// now formats rather than traps.
+/// `0.3`, `123.456` -- none of these are exact binary fractions, so their
+/// true decimal expansion runs to ~50+ digits) prints as its shortest
+/// round-trip form, the way Rust's `Display` does. These used to trap at
+/// run time before the shared formatter (`double_format.rs`) existed.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_double_enum_field_long_decimal_expansion_traps() {
+fn native_double_enum_field_long_decimal_expansion_prints_shortest_form() {
     for literal in ["0.1", "0.3", "123.456"] {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -28540,18 +28532,13 @@ fn native_double_enum_field_long_decimal_expansion_traps() {
         let _ = fs::remove_file(&output_path);
 
         assert!(
-            !run_output.status.success(),
-            "{literal} should trap rather than print wrong/mismatched digits"
+            run_output.status.success(),
+            "{literal}: stderr:\n{}",
+            String::from_utf8_lossy(&run_output.stderr)
         );
         assert_eq!(
             String::from_utf8_lossy(&run_output.stdout),
-            "",
-            "no digits (right or wrong) should reach stdout before the trap for {literal}"
-        );
-        let stderr = String::from_utf8_lossy(&run_output.stderr);
-        assert!(
-            stderr.contains("whole numbers") && stderr.contains("exact binary fractions"),
-            "stderr should explain the whole-number/exact-fraction limitation for {literal}\nstderr:\n{stderr}"
+            format!("{literal}\n")
         );
     }
 }
@@ -30374,6 +30361,69 @@ fn to_int_or_extension_method_works_natively() {
     );
 }
 
+/// A lambda handed to a real (specialised) function reads what it closed
+/// over from its caller's frame. On Apple Silicon the lambda body is compiled
+/// inside the callee, so those values travel as hidden arguments; reading the
+/// caller's slot offset in the callee's frame returned whatever an earlier
+/// call had left there (`contains(xs, 99)` answered `true` right after
+/// `contains(xs, 2)`). (The x86-64 backend cannot pass a `List` to a
+/// recursive function yet, so this runs on Apple Silicon only.)
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn lambda_arguments_read_their_own_captures_inside_the_callee() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_lambda_captures_{stamp}.kl"));
+    let bin_path = dir.join(format!("klassic_lambda_captures_{stamp}.bin"));
+    let source = concat!(
+        "def anyOf(xs: List<'a>, p: ('a) => Boolean): Boolean =\n",
+        "  if (isEmpty(xs)) false else if (p(head(xs))) true else anyOf(tail(xs), p)\n",
+        "def has(xs, x) = anyOf(xs, (y) => y == x)\n",
+        "def countAbove(xs: List<Int>, lo: Int, hi: Int): Int =\n",
+        "  if (anyOf(xs, (y) => y > lo && y < hi)) 1 else 0\n",
+        "println(has([1, 2, 3], 2))\n",
+        "println(has([1, 2, 3], 99))\n",
+        "println(has([1, 2, 3], 3))\n",
+        "println(has([1, 2, 3], 0))\n",
+        "println(countAbove([1, 5, 9], 4, 6))\n",
+        "println(countAbove([1, 5, 9], 6, 8))\n",
+        "val limit = 7\n",
+        "println(anyOf([1, 2, 3], (y) => y > limit))\n",
+        "println(anyOf([1, 8, 3], (y) => y > limit))\n",
+    );
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native binary should run");
+    let _ = fs::remove_file(&bin_path);
+    assert!(
+        run.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\nfalse\ntrue\nfalse\n1\n0\nfalse\ntrue\n"
+    );
+}
 /// Runs `source` with `klassic -e`, feeding `input` on stdin.
 fn run_expression_with_stdin(source: &str, input: &str) -> std::process::Output {
     use std::io::Write;
@@ -30578,6 +30628,163 @@ fn deprecated_module_export_warns_through_imports() {
         }
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Doubles computed while the program runs print exactly as Rust's `Display`
+/// prints them -- shortest round-trip digits in fixed notation, integral
+/// values with every digit and a `.0` -- on both backends, through the one
+/// formatter they share (`double_format.rs`). Twenty thousand values from a
+/// generator cover ordinary fractions, tiny and huge magnitudes and
+/// integral values past 2^63; the expected text is computed here in Rust.
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn runtime_doubles_print_like_rust_display() {
+    fn display(value: f64) -> String {
+        if value.is_finite() && value.fract() == 0.0 {
+            format!("{value:.1}")
+        } else {
+            value.to_string()
+        }
+    }
+    const COUNT: i64 = 20_000;
+    let mut expected = String::new();
+    let mut s: i64 = 12345;
+    for n in 0..COUNT {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        let a = s % 1000000007;
+        s = (s * 1103515245 + 12345) % 2147483648;
+        let b = s % 9973 + 1;
+        let x = a as f64 / b as f64;
+        let value = match n % 6 {
+            0 => x,
+            1 => x * 1.0e-12,
+            2 => x * 1.0e15,
+            3 => x / 3.0e100,
+            4 => x * 7.0e200,
+            _ => a as f64 * 0.001,
+        };
+        expected.push_str(&display(value));
+        expected.push('\n');
+    }
+    let source = format!(
+        concat!(
+            "import std.math\n",
+            "mutable s = 12345\n",
+            "mutable n = 0\n",
+            "while (n < {count}) {{\n",
+            "  s = mod(s * 1103515245 + 12345, 2147483648)\n",
+            "  val a = mod(s, 1000000007)\n",
+            "  s = mod(s * 1103515245 + 12345, 2147483648)\n",
+            "  val b = mod(s, 9973) + 1\n",
+            "  val k = mod(n, 6)\n",
+            "  val x = double(a) / double(b)\n",
+            "  if (k == 0) println(x)\n",
+            "  else if (k == 1) println(x * 1.0e-12)\n",
+            "  else if (k == 2) println(x * 1.0e15)\n",
+            "  else if (k == 3) println(x / 3.0e100)\n",
+            "  else if (k == 4) println(x * 7.0e200)\n",
+            "  else println(double(a) * 0.001)\n",
+            "  n = n + 1\n",
+            "}}\n",
+        ),
+        count = COUNT
+    );
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_runtime_doubles_{stamp}.kl"));
+    let bin_path = dir.join(format!("klassic_runtime_doubles_{stamp}.bin"));
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native binary should run");
+    let _ = fs::remove_file(&bin_path);
+    assert!(
+        run.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    if let Some((line, (got, want))) = stdout
+        .lines()
+        .zip(expected.lines())
+        .enumerate()
+        .find(|(_, (got, want))| got != want)
+    {
+        panic!("line {}: got {got}, want {want}", line + 1);
+    }
+    assert_eq!(stdout.lines().count(), expected.lines().count());
+}
+
+/// The run-time Double formatter's special cases: the infinities, NaN and
+/// both zeros.
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn runtime_double_specials_print_like_rust_display() {
+    let source = concat!(
+        "mutable n = 3\n",
+        "while (n < 5) { n = n + 1 }\n",
+        "println(1.0 / double(n - 5))\n",
+        "println(double(0 - 1) / double(n - 5))\n",
+        "println(double(n - 5) / double(n - 5))\n",
+        "println(double(0 - 1) * double(n - 5))\n",
+        "println(double(n - 5))\n",
+    );
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_runtime_double_specials_{stamp}.kl"));
+    let bin_path = dir.join(format!("klassic_runtime_double_specials_{stamp}.bin"));
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native binary should run");
+    let _ = fs::remove_file(&bin_path);
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "inf\n-inf\nNaN\n-0.0\n0.0\n"
+    );
 }
 
 /// `std.random` is a deterministic Park-Miller generator over Int, so a
