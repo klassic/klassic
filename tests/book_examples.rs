@@ -102,7 +102,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/stdlib-modules.md#14",
     "reference/stdlib-modules.md#19",
     "reference/stdlib-modules.md#20",
-    "introduction.md#0",
     "reference/pending-builtins.md#1",
     "tour/collections.md#6",
     "tour/collections.md#8",
