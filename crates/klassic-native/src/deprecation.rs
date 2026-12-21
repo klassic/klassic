@@ -1,0 +1,292 @@
+//! `@deprecated` warnings.
+//!
+//! A `def` (top level or inside an `extension`) may carry
+//! `@deprecated("message")`. Every use of it in the user's own program is
+//! reported as a warning; the build still succeeds. Uses inside the prelude,
+//! the stdlib, or the body of another deprecated def are not reported, so a
+//! deprecated wrapper may keep calling the old name.
+//!
+//! The scan runs on the parsed program before modules are spliced in, so
+//! every span in the user's region still points into the user's file.
+//! Imported modules are parsed here only to learn which of their exports
+//! are deprecated, honoring the same bulk / selective / aliased forms as
+//! `import` itself. Resolution is by name: a local binding with the same
+//! name anywhere in the user's code suppresses the warning for that name.
+
+use std::collections::{HashMap, HashSet};
+
+use klassic_span::{Diagnostic, Severity, SourceFile, Span};
+use klassic_syntax::{Expr, StringPart, parse_source};
+
+use crate::{UserModuleSource, stdlib_module_source};
+
+#[derive(Default)]
+struct Deprecations {
+    /// Bare names usable without a qualifier.
+    free: HashMap<String, String>,
+    /// `alias.name` for `import m as alias`.
+    qualified: HashMap<(String, String), String>,
+    /// Extension method names (called as `receiver.name(...)`).
+    methods: HashMap<String, String>,
+}
+
+/// Deprecated free defs and extension methods declared at the top of `expr`.
+fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
+    let mut free = HashMap::new();
+    let mut methods = HashMap::new();
+    for item in top_level(expr) {
+        match item {
+            Expr::DefDecl {
+                name,
+                deprecated: Some(message),
+                ..
+            } => {
+                free.insert(name.clone(), message.clone());
+            }
+            Expr::ExtensionDeclaration {
+                methods: declared, ..
+            } => {
+                for method in declared {
+                    if let Expr::DefDecl {
+                        name,
+                        deprecated: Some(message),
+                        ..
+                    } = method
+                    {
+                        methods.insert(name.clone(), message.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (free, methods)
+}
+
+fn top_level(expr: &Expr) -> &[Expr] {
+    match expr {
+        Expr::Block { expressions, .. } => expressions,
+        other => std::slice::from_ref(other),
+    }
+}
+
+fn module_source(path: &str, user_modules: &[UserModuleSource]) -> Option<String> {
+    if let Some(module) = user_modules.iter().find(|module| module.path == path) {
+        return Some(module.source.clone());
+    }
+    stdlib_module_source(path).map(str::to_string)
+}
+
+/// Warnings for every use of a deprecated def in the user's region
+/// (`span.start >= prelude_offset`) of `expr`.
+pub(crate) fn deprecation_warnings(
+    expr: &Expr,
+    prelude_offset: usize,
+    user_modules: &[UserModuleSource],
+) -> Vec<Diagnostic> {
+    let mut table = Deprecations::default();
+    let (free, methods) = declared(expr);
+    table.free.extend(free);
+    table.methods.extend(methods);
+
+    let user_items: Vec<&Expr> = top_level(expr)
+        .iter()
+        .filter(|item| item.span().start >= prelude_offset)
+        .collect();
+
+    for item in &user_items {
+        let Expr::Import {
+            path,
+            alias,
+            members,
+            excludes,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        let Some(source) = module_source(path, user_modules) else {
+            continue;
+        };
+        let Ok(parsed) = parse_source(&SourceFile::new(path.clone(), source)) else {
+            continue;
+        };
+        let (free, methods) = declared(&parsed);
+        table.methods.extend(methods);
+        for (name, message) in free {
+            if let Some(alias) = alias {
+                table.qualified.insert((alias.clone(), name), message);
+            } else if let Some(members) = members {
+                if members.contains(&name) {
+                    table.free.insert(name, message);
+                }
+            } else if !excludes.contains(&name) {
+                table.free.insert(name, message);
+            }
+        }
+    }
+
+    if table.free.is_empty() && table.qualified.is_empty() && table.methods.is_empty() {
+        return Vec::new();
+    }
+
+    // A user binding with the same name shadows a deprecated free def.
+    let mut bound = HashSet::new();
+    for item in &user_items {
+        collect_bindings(item, &mut bound);
+    }
+    table.free.retain(|name, _| !bound.contains(name));
+    let aliases: HashSet<String> = table
+        .qualified
+        .keys()
+        .map(|(alias, _)| alias.clone())
+        .collect();
+
+    let mut warnings = Vec::new();
+    for item in user_items {
+        scan(item, &table, &aliases, &mut warnings);
+    }
+    warnings
+}
+
+fn collect_bindings(expr: &Expr, bound: &mut HashSet<String>) {
+    match expr {
+        Expr::VarDecl { name, .. } => {
+            bound.insert(name.clone());
+        }
+        Expr::DefDecl {
+            name,
+            params,
+            deprecated,
+            ..
+        } => {
+            if deprecated.is_none() {
+                bound.insert(name.clone());
+            }
+            bound.extend(params.iter().cloned());
+        }
+        Expr::Lambda { params, .. } => bound.extend(params.iter().cloned()),
+        Expr::Foreach { binding, .. } => {
+            bound.insert(binding.clone());
+        }
+        _ => {}
+    }
+    for child in children(expr) {
+        collect_bindings(child, bound);
+    }
+}
+
+fn warning(span: Span, name: &str, message: &str) -> Diagnostic {
+    let text = if message.is_empty() {
+        format!("`{name}` is deprecated")
+    } else {
+        format!("`{name}` is deprecated: {message}")
+    };
+    let mut diagnostic = Diagnostic::compile(span, text);
+    diagnostic.severity = Severity::Warning;
+    diagnostic
+}
+
+fn scan(expr: &Expr, table: &Deprecations, aliases: &HashSet<String>, out: &mut Vec<Diagnostic>) {
+    match expr {
+        Expr::DefDecl {
+            deprecated: Some(_),
+            ..
+        } => return,
+        Expr::Identifier { name, span } => {
+            if let Some(message) = table.free.get(name) {
+                out.push(warning(*span, name, message));
+            }
+            return;
+        }
+        Expr::FieldAccess {
+            target,
+            field,
+            span,
+        } => {
+            if let Expr::Identifier { name: alias, .. } = target.as_ref()
+                && aliases.contains(alias)
+            {
+                if let Some(message) = table.qualified.get(&(alias.clone(), field.clone())) {
+                    out.push(warning(*span, &format!("{alias}.{field}"), message));
+                }
+                return;
+            }
+            if let Some(message) = table.methods.get(field) {
+                out.push(warning(*span, field, message));
+            }
+        }
+        _ => {}
+    }
+    for child in children(expr) {
+        scan(child, table, aliases, out);
+    }
+}
+
+fn children(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::StringInterpolation { parts, .. } => parts
+            .iter()
+            .filter_map(|part| match part {
+                StringPart::Interpolation(expr) => Some(expr.as_ref()),
+                StringPart::Literal(_) => None,
+            })
+            .collect(),
+        Expr::RecordLiteral { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
+            methods.iter().collect()
+        }
+        Expr::TheoremDeclaration {
+            proposition, body, ..
+        } => vec![proposition, body],
+        Expr::AxiomDeclaration { proposition, .. } => vec![proposition],
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let mut out: Vec<&Expr> = vec![scrutinee];
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    out.push(guard);
+                }
+                out.push(&arm.body);
+            }
+            out
+        }
+        Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => vec![value],
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => vec![body],
+        Expr::Unary { expr, .. } => vec![expr],
+        Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+        Expr::Call {
+            callee, arguments, ..
+        } => {
+            let mut out: Vec<&Expr> = vec![callee];
+            out.extend(arguments);
+            out
+        }
+        Expr::FieldAccess { target, .. } => vec![target],
+        Expr::Cleanup { body, cleanup, .. } => vec![body, cleanup],
+        Expr::RecordConstructor { arguments, .. } => arguments.iter().collect(),
+        Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+            elements.iter().collect()
+        }
+        Expr::MapLiteral { entries, .. } => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let mut out: Vec<&Expr> = vec![condition, then_branch];
+            if let Some(else_branch) = else_branch {
+                out.push(else_branch);
+            }
+            out
+        }
+        Expr::While {
+            condition, body, ..
+        } => vec![condition, body],
+        Expr::Foreach { iterable, body, .. } => vec![iterable, body],
+        Expr::Block { expressions, .. } => expressions.iter().collect(),
+        _ => Vec::new(),
+    }
+}

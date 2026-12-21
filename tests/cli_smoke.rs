@@ -30187,3 +30187,109 @@ fn to_int_or_extension_method_works_natively() {
         ".toIntOr() output"
     );
 }
+
+/// `@deprecated` defs build and run, and each use in the user's code is
+/// reported on stderr with its position and message. Bodies of other
+/// deprecated defs and shadowing user bindings are not reported.
+#[test]
+fn deprecated_attribute_warns_at_each_use() {
+    let source = "@deprecated(\"use plus instead\")\n\
+        def add(x: Int, y: Int): Int = x + y\n\
+        def plus(x: Int, y: Int): Int = x + y\n\
+        @deprecated def old(): Int = add(0, 1)\n\
+        extension (this: String) {\n\
+          @deprecated(\"use shout instead\")\n\
+          def yell() = this + \"!\"\n\
+          def shout() = this + \"!\"\n\
+        }\n\
+        println(add(1, 2))\n\
+        println(plus(1, 2) + old())\n\
+        println(\"hi\".yell() + \"hi\".shout())";
+    let output = Command::new(klassic_bin())
+        .args(["-e", source])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "deprecated defs should still build\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "3\n4\nhi!hi!\n()\n"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning:")).collect();
+    assert_eq!(warnings.len(), 3, "stderr:\n{stderr}");
+    assert!(
+        warnings[0].ends_with(":10:9: warning: `add` is deprecated: use plus instead"),
+        "{stderr}"
+    );
+    assert!(
+        warnings[1].ends_with(":11:22: warning: `old` is deprecated"),
+        "{stderr}"
+    );
+    assert!(
+        warnings[2].ends_with(":12:9: warning: `yell` is deprecated: use shout instead"),
+        "{stderr}"
+    );
+}
+
+/// Deprecations of a module's exports are reported through bulk,
+/// selective, and aliased imports, and not when the name is not imported.
+#[test]
+fn deprecated_module_export_warns_through_imports() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "klassic-deprecated-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    fs::write(
+        dir.join("util.kl"),
+        "module util\n\n@deprecated(\"use newer\")\ndef older(x: Int): Int = x + 1\ndef newer(x: Int): Int = x + 2\n",
+    )
+    .expect("module should write");
+    let cases = [
+        (
+            "bulk.kl",
+            "import util\nprintln(older(1))\n",
+            "2:9: warning: `older` is deprecated: use newer",
+        ),
+        (
+            "alias.kl",
+            "import util as U\nprintln(U.older(1))\n",
+            "2:9: warning: `U.older` is deprecated: use newer",
+        ),
+        (
+            "select.kl",
+            "import util.{older}\nprintln(older(1))\n",
+            "2:9: warning: `older` is deprecated: use newer",
+        ),
+        ("other.kl", "import util.{newer}\nprintln(newer(1))\n", ""),
+    ];
+    for (file, source, expected) in cases {
+        let path = dir.join(file);
+        fs::write(&path, source).expect("program should write");
+        let output = Command::new(klassic_bin())
+            .arg(&path)
+            .output()
+            .expect("binary should run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{file} should run\nstderr:\n{stderr}"
+        );
+        let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning:")).collect();
+        if expected.is_empty() {
+            assert!(warnings.is_empty(), "{file}: unexpected warnings\n{stderr}");
+        } else {
+            assert_eq!(warnings.len(), 1, "{file}\n{stderr}");
+            assert!(warnings[0].ends_with(expected), "{file}\n{stderr}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
