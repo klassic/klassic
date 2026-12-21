@@ -3386,3 +3386,8 @@ membership routine (a list and a set are the same chain); `m.keys()`,
 extension method on the receiver's own type (except `String`) wins over a
 builtin of the same name, so `std.result`'s `.contains(x)` on a `Result` is the
 extension, not the set builtin.
+
+`klassic -e` and the REPL print the final value by wrapping the last top-level
+expression in `println(...)`. A final `foreach`, `while` or assignment is a
+unit-valued statement, so it now runs first and is followed by `println(())`;
+no backend has to display a loop as a value.
