@@ -35,7 +35,7 @@ prelude names without the prefix.
 | `foldRight(xs, init, f)` | `foldRight([1, 2, 3], 0, (x, acc) => x + acc)` → `6` |
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[[1, 3], [2, 4]]` |
-| `partition(xs, p)` | `partition([1, 2, 3], isEven)` → `[[2], [1, 3]]` |
+| `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `[[3, 4], [1, 2]]` (not yet in native builds) |
 | `groupBy(xs, key)` | groups into `{key, items}` records |
 | `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `"1-2-3"` |
 
@@ -154,8 +154,10 @@ The helper is called `fileExtension` rather than `extension` because
 
 ## std.option
 
-ADT-based Option/Maybe with both function-style helpers and
-extension methods on `Option<a>`:
+The `Option<a>` enum itself (`Some` / `None`) is declared in the
+prelude, so the constructors are in scope without any import. This
+module adds function-style helpers and extension methods on
+`Option<a>`:
 
 ```klassic
 import std.option.{some, none, getOrElse}
@@ -262,9 +264,6 @@ println(ok(5).contains(5))             // true
 println(err("e").contains(5))          // false
 ```
 
-(`std.result` imports `std.option`, so a native build of result code
-needs `std.option` co-imported alongside it.)
-
 The chaining surface is `map(r, f)` / `flatMap(r, f)` / `andThen(r, f)`,
 `mapErr(r, g)`, `orElse(r, h)`, `filter(r, p, errVal)`,
 `fold(r, onOk, onErr)`, and `toOption(r)`, with method twins `.map`,
@@ -345,9 +344,7 @@ println(m.filterKeys((k) => k != "b").containsKey("a")) // true
 ```
 
 These `Map#put`-based transforms (`mapValues` / `filterValues` /
-`filterKeys` / `merge` / `mapKeys`) are not supported by the native
-compiler yet: a program that uses them is rejected with a
-source-located diagnostic until the native map-transform path lands.
+`filterKeys` / `merge` / `mapKeys`) work in native builds alike.
 
 Sets carry the algebra builtins `Set#union` / `Set#intersect` /
 `Set#subtract` (plus `Set#add` / `Set#remove` / `Set#fromList` /

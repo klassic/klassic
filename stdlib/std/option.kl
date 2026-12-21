@@ -4,10 +4,9 @@ module std.option
 // nullary. Inspect with postfix `match` or the extension methods
 // below.
 
-enum Option<a> {
-  case Some(value: a)
-  case None
-}
+// `enum Option<a>` itself (with `Some` / `None`) lives in the prelude so
+// the constructors are in scope without an import; this module adds the
+// helper functions and extension methods.
 
 def some(value: 'a): Option<'a> = Some(value)
 

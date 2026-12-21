@@ -544,10 +544,12 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
+mod builtin_helpers;
 mod gc_layout;
 mod gc_shape;
 #[allow(clippy::result_large_err)]
 mod map_chain;
+mod monomorphize;
 
 #[allow(clippy::result_large_err)]
 mod aarch64;
@@ -623,6 +625,11 @@ pub fn compile_source_with_prelude_and_modules_for_target(
 ) -> Result<Vec<u8>, NativeCompileError> {
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
+    if !prelude_text.ends_with('\n') {
+        bundled.push('\n');
+    }
+    // Builtins with no hand-emitted lowering, written in Klassic instead.
+    bundled.push_str(builtin_helpers::HELPERS);
     // A map that grows while the program runs is lowered onto a chain, and
     // the chain's helpers are Klassic source: prepended here so they are
     // parsed and checked with everything else, and only when a program has a
@@ -658,6 +665,10 @@ pub fn compile_source_with_prelude_and_modules_typed(
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
+    if !prelude_text.ends_with('\n') {
+        bundled.push('\n');
+    }
+    bundled.push_str(builtin_helpers::HELPERS);
     if map_chain::program_creates_runtime_map(user_text) {
         bundled.push_str(map_chain::HELPERS);
     }
@@ -807,6 +818,9 @@ fn compile_internal(
     typecheck_program(&expr).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    // Recursive generic functions get one monomorphic copy per concrete use;
+    // the backends cannot expand them at each call site.
+    let expr = monomorphize::specialize_recursive_functions(expr);
     // Map every enum variant name to its owning enum — captured before
     // `desugar_enums` erases the monomorphic declarations — so codegen can
     // name the enum behind a receiver's tracked shape when dispatching an
@@ -825,6 +839,7 @@ fn compile_internal(
     // are lowered, so the chain lowers with everything else. Only the user's
     // own code is rewritten; the stdlib's map functions keep the builtin map.
     let expr = map_chain::lower_runtime_maps(expr, prelude_offset);
+    let expr = builtin_helpers::lower_builtin_helpers(expr);
     let (
         expr,
         lowered_enum_names,
@@ -9178,7 +9193,7 @@ impl NativeCodeGenerator {
                 if let Some(value) = self.static_instance_method_call_value(name, arguments) {
                     Ok(self.emit_static_value(&value))
                 } else {
-                    Err(unsupported(span, "native call target"))
+                    Err(unsupported(span, &format!("native call target `{name}`")))
                 }
             }
         }
@@ -30619,18 +30634,41 @@ impl NativeCodeGenerator {
             BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
                 static_numeric_binary_value(op, &lhs, &rhs)
             }
-            BinaryOp::Less => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? < static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::LessEqual => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? <= static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::Greater => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? > static_value_as_f64(&rhs)?,
-            )),
-            BinaryOp::GreaterEqual => Some(StaticValue::Bool(
-                static_value_as_f64(&lhs)? >= static_value_as_f64(&rhs)?,
-            )),
+            // Ordering comparisons: use exact i64 for Int/Long to avoid
+            // f64 precision loss above 2^53 (adjacent i64 values round to
+            // the same double). Mixed-type comparisons fall through to f64.
+            BinaryOp::Less => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l < r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? < static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::LessEqual => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l <= r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? <= static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::Greater => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l > r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? > static_value_as_f64(&rhs)?,
+                ))
+            }
+            BinaryOp::GreaterEqual => {
+                if let (StaticValue::Int(l), StaticValue::Int(r)) = (&lhs, &rhs) {
+                    return Some(StaticValue::Bool(l >= r));
+                }
+                Some(StaticValue::Bool(
+                    static_value_as_f64(&lhs)? >= static_value_as_f64(&rhs)?,
+                ))
+            }
             _ => None,
         }
     }
@@ -45868,18 +45906,39 @@ fn numeric_or_comparison_binary_value(
         BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
             static_numeric_binary_value(op, lhs, rhs)
         }
-        BinaryOp::Less => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? < static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::LessEqual => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? <= static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::Greater => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? > static_value_as_f64(rhs)?,
-        )),
-        BinaryOp::GreaterEqual => Some(StaticValue::Bool(
-            static_value_as_f64(lhs)? >= static_value_as_f64(rhs)?,
-        )),
+        // Exact i64 path avoids f64 precision loss for Int/Long above 2^53.
+        BinaryOp::Less => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l < r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? < static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::LessEqual => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l <= r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? <= static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::Greater => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l > r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? > static_value_as_f64(rhs)?,
+            ))
+        }
+        BinaryOp::GreaterEqual => {
+            if let (StaticValue::Int(l), StaticValue::Int(r)) = (lhs, rhs) {
+                return Some(StaticValue::Bool(l >= r));
+            }
+            Some(StaticValue::Bool(
+                static_value_as_f64(lhs)? >= static_value_as_f64(rhs)?,
+            ))
+        }
         _ => None,
     }
 }

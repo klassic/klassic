@@ -21,13 +21,13 @@ fib.exe: PE32+ executable (console) x86-64, for MS Windows
 
 Hindley–Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes, a standard library
-written in Klassic itself, a precise garbage collector inside every
-binary, and a typed REPL. Every program, from a one-liner to a script,
-runs as native code that Klassic writes itself.
+written in Klassic itself, a generational, concurrent, moving garbage
+collector inside every native binary, managed threads, and a typed REPL.
+Every program, from a one-liner to a script, runs as native code that
+Klassic writes itself.
 
 📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
-documentation: installation, a full language tour, native compilation,
-and the GC.
+documentation: installation, a full language tour, and native compilation.
 
 ## Install
 
@@ -51,7 +51,7 @@ From source: `cargo install --git https://github.com/klassic/klassic`
 | Host | `klassic build` | Cross-builds |
 | --- | --- | --- |
 | Linux x86_64 | direct ELF64 | any of the three targets |
-| macOS arm64 | direct Mach-O, portable-C fallback | any of the three targets |
+| macOS arm64 | direct Mach-O | any of the three targets |
 | Windows x86_64 | direct PE64 | any of the three targets |
 
 `klassic targets` prints the live matrix.
@@ -92,6 +92,7 @@ klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
+klassic --gc=legacy build program.kl -o out   # opt out of the generational GC
 ```
 
 ## Going deeper
@@ -100,6 +101,8 @@ klassic --warn-trust proofs.kl     # report trusted proofs
   and the exhaustive [coverage matrix](docs/native-coverage.md)
 - [Architecture notes](docs/architecture-rust.md) — how the compiler
   pipeline and the three binary writers fit together
+- [GC docs](docs/gc/README.md) — the generational collector's current
+  status, latency results and plans
 
 ## Development
 

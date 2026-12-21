@@ -1,5 +1,5 @@
-//! M-G1 production wiring for `--gc=generational` (see
-//! `docs/gc/production-integration-plan.md`).
+//! Production wiring for `--gc=generational`, the default collector of direct
+//! native builds (status: `docs/gc/g01-g15-status.md`).
 //!
 //! Thin emitted routines that compose the existing generational components
 //! (root steps, TLAB allocation, source access, initialization publish,
