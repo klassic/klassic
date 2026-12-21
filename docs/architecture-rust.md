@@ -3353,3 +3353,11 @@ The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
 `Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'
 static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
 pair replaces an earlier one with the same key in place).
+
+A generic enum may have a payload of a monomorphic enum type (`case Good(s:
+Step)`): the field is a fixed enum pointer carrying that enum's shape, so nested
+patterns (`case Good(St(a))`) and display work. The enum desugar erases the
+monomorphic declarations before codegen, so registration takes their names from
+`lowered_enum_names`. A shaped match also drops an arm that needs the shape of a
+payload the value never received (`case Some(Some(v))` on a value built as
+`None`), because that arm is dead.

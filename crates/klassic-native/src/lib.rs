@@ -1890,6 +1890,10 @@ struct GenericVariantInfo {
     name: String,
     index: i64,
     fields: Vec<GenericField>,
+    /// Each field's declared annotation text, parallel to `fields`. A
+    /// `Fixed(EnumField)` field names a monomorphic enum here, whose shape
+    /// a nested pattern or a display of the payload needs.
+    annotations: Vec<String>,
 }
 
 /// A generic `enum` declaration, registered so codegen can specialize its
@@ -5464,10 +5468,14 @@ impl NativeCodeGenerator {
     fn register_generic_enums(&mut self, expr: &Expr) {
         let mut decls = Vec::new();
         collect_enum_decls(expr, &mut decls);
+        // The enum desugar has already erased the monomorphic enums it
+        // lowered, so their names come from `lowered_enum_names`; a field of
+        // such a type is a fixed enum pointer in every instantiation.
         let mono_names: HashSet<String> = decls
             .iter()
             .filter(|(_, type_params, _)| type_params.is_empty())
             .map(|(name, _, _)| name.clone())
+            .chain(self.lowered_enum_names.iter().cloned())
             .collect();
         for (name, type_params, variants) in &decls {
             if type_params.is_empty() {
@@ -5477,6 +5485,11 @@ impl NativeCodeGenerator {
             let mut supported = true;
             for (index, variant) in variants.iter().enumerate() {
                 let mut fields = Vec::with_capacity(variant.params.len());
+                let annotations = variant
+                    .params
+                    .iter()
+                    .map(|(_, annotation)| annotation.text.trim().to_string())
+                    .collect();
                 for (_, annotation) in &variant.params {
                     match classify_generic_field(&annotation.text, type_params, &mono_names) {
                         Some(field) => fields.push(field),
@@ -5493,6 +5506,7 @@ impl NativeCodeGenerator {
                     name: variant.name.clone(),
                     index: index as i64,
                     fields,
+                    annotations,
                 });
             }
             if !supported {
@@ -5538,10 +5552,14 @@ impl NativeCodeGenerator {
             let fields = variant
                 .fields
                 .iter()
-                .map(|field| match field {
+                .zip(&variant.annotations)
+                .map(|(field, annotation)| match field {
                     GenericField::Fixed(repr) => ShapedField {
                         repr: *repr,
-                        nested: None,
+                        nested: (*repr == EnumFieldRepr::EnumField)
+                            .then(|| self.mono_enum_shapes.get(annotation).cloned())
+                            .flatten()
+                            .map(Box::new),
                         resolved: true,
                     },
                     GenericField::AppliedParam => ShapedField {
@@ -5825,10 +5843,22 @@ impl NativeCodeGenerator {
         // fail here, so the shape says `Err` and the `Ok` arm is dead code. An
         // arm this lowering cannot handle for any *other* reason is still an
         // error, since dropping that one would change what the program does.
+        //
+        // The same holds for an arm that needs the shape of a payload the
+        // value never received: a field left unresolved means no path built
+        // this variant with that payload (building `None` leaves `Some`'s
+        // payload unresolved), so `case Some(Some(v))` on such a value is dead
+        // too, and its nested pattern has nothing to descend into.
         let live: Vec<MatchArm> = arms
             .iter()
             .filter(|arm| match &arm.pattern {
-                Pattern::Constructor { name, .. } => shape.variants.contains_key(name),
+                Pattern::Constructor { name, .. } => match shape.variants.get(name) {
+                    None => false,
+                    Some(variant) => {
+                        variant.fields.iter().all(|field| field.resolved)
+                            || en_pattern_supported_shaped(shape, &arm.pattern)
+                    }
+                },
                 _ => true,
             })
             .cloned()
