@@ -65,6 +65,12 @@ builtin forms and the `std.string` free functions.
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
+It builds natively for Linux x86-64. It is still pending on Windows and
+on Apple Silicon. A program name without a `/` is looked up in each
+`PATH` directory. A program that cannot be started reports
+`exitCode = -1` with the error text in `stderr`, and so does a program
+killed by a signal. Each of `stdout` and `stderr` holds at most 64 KiB.
+
 ```klassic,norun
 val result = Process#run("echo", ["hello"])
 println(result.exitCode)                       // 0
