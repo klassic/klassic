@@ -3396,4 +3396,6 @@ no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
 
+String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
+
 A shaped generic-enum `match` now drops every arm whose variant has an unresolved payload, not only arms with nested patterns: `unwrapOr(err("boom"), "fallback")` no longer joins the dead `Ok(v) => v` arm's unknown payload with the fallback string. A curried `foldLeft` whose initial value is a run-time string counts as yielding one (so `std.string`'s `unlines` joins with a literal `""` branch), and a fold over run-time lines accepts a heap-string accumulator and reducer result by copying it into the accumulator buffer (`indent`).

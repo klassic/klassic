@@ -448,7 +448,6 @@ fn stdlib_negative_and_boundary_fixes() {
 /// Strings compare lexicographically by code point, so the ordering
 /// operators and `std.list.sort` work on text — not just numbers.
 #[test]
-#[ignore = "native gap: foldLeft with this reducer body"]
 fn strings_compare_lexicographically() {
     let output = Command::new(klassic_bin())
         .args([

@@ -26701,6 +26701,24 @@ impl NativeCodeGenerator {
                     {
                         static_numeric_binary_value(*op, &lhs, &rhs)
                     }
+                    // Strings order by code point, which is UTF-8 byte order.
+                    (
+                        lhs @ StaticValue::StaticString { .. },
+                        op @ (BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual),
+                        rhs @ StaticValue::StaticString { .. },
+                    ) => {
+                        let lhs = self.static_string_from_value(&lhs)?;
+                        let rhs = self.static_string_from_value(&rhs)?;
+                        Some(StaticValue::Bool(match op {
+                            BinaryOp::Less => lhs < rhs,
+                            BinaryOp::LessEqual => lhs <= rhs,
+                            BinaryOp::Greater => lhs > rhs,
+                            _ => lhs >= rhs,
+                        }))
+                    }
                     (StaticValue::Int(lhs), BinaryOp::Less, StaticValue::Int(rhs)) => {
                         Some(StaticValue::Bool(lhs < rhs))
                     }
@@ -28102,6 +28120,23 @@ impl NativeCodeGenerator {
                         ) =>
                     {
                         static_numeric_binary_value(*op, &lhs, &rhs)
+                    }
+                    (
+                        lhs @ StaticValue::StaticString { .. },
+                        op @ (BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual),
+                        rhs @ StaticValue::StaticString { .. },
+                    ) => {
+                        let lhs = self.static_string_from_value(&lhs)?;
+                        let rhs = self.static_string_from_value(&rhs)?;
+                        Some(StaticValue::Bool(match op {
+                            BinaryOp::Less => lhs < rhs,
+                            BinaryOp::LessEqual => lhs <= rhs,
+                            BinaryOp::Greater => lhs > rhs,
+                            _ => lhs >= rhs,
+                        }))
                     }
                     (lhs, BinaryOp::Equal, rhs) => {
                         Some(StaticValue::Bool(self.static_value_equal_user(&lhs, &rhs)))
