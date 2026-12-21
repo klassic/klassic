@@ -28026,6 +28026,27 @@ impl NativeCodeGenerator {
                 );
                 Some(StaticValue::StaticLambda { label })
             }
+            // A conditional over bound values folds to the branch it takes:
+            // `(x) => if(x > 1) false else true` applied to a constant.
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } if static_expr_is_pure(condition) => {
+                let StaticValue::Bool(taken) =
+                    self.static_value_from_expr_with_bindings(condition, bindings)?
+                else {
+                    return None;
+                };
+                if taken {
+                    self.static_value_from_expr_with_bindings(then_branch, bindings)
+                } else if let Some(else_branch) = else_branch {
+                    self.static_value_from_expr_with_bindings(else_branch, bindings)
+                } else {
+                    Some(StaticValue::Unit)
+                }
+            }
             Expr::Block { expressions, .. } => {
                 let mut last = StaticValue::Unit;
                 for expression in expressions {
