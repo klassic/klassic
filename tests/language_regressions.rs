@@ -1739,7 +1739,6 @@ fn typeclass_usage_specs_are_covered_more_directly() {
         },
         Case {
             source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n        }\n\n        record Person {\n          name: String\n          age: Int\n        }\n\n        instance Eq<Person> where {\n          def equals(p1: Person, p2: Person): Boolean =\n            equals(p1.name, p2.name) && equals(p1.age, p2.age)\n        }\n\n        val p1 = #Person(\"Alice\", 30)\n        val p2 = #Person(\"Alice\", 30)\n        val p3 = #Person(\"Bob\", 25)\n\n        assert(equals(10, 10))\n        assert(!equals(10, 20))\n        assert(equals(\"foo\", \"foo\"))\n        assert(equals(p1, p2))\n        assert(!equals(p1, p3))\n\n        \"Multiple instances work\"\n    ",
-            aarch64_gap: true,
             expect: Expect::Value("Multiple instances work"),
             ..Case::DEFAULT
         },
