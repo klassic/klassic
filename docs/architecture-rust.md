@@ -3325,3 +3325,11 @@ Recursive functions the x86_64 backend used to reject because they would need ca
 `@deprecated` / `@deprecated("message")` before a `def` (top level or inside an `extension`) sets the new `DefDecl::deprecated` field. `deprecation.rs` scans the parsed program before modules are spliced in, resolves deprecated exports of imported modules through bulk, selective and aliased imports, and prints a `warning:` line for every use in the user's region; bodies of deprecated defs, the prelude, the stdlib, and names the user binds themselves are not reported. The build is unaffected.
 
 A `List<String>` that reaches a real function as a `RuntimeLinesList` is newline-separated text whose final newline only terminates the last element, so the producers now encode a trailing empty element with one extra newline (`["a", ""]` is `"a\n\n"`, `[""]` is `"\n"`): the static encoder `lines_list_content`, the run-time list join used for line-list arguments, and `cons` of an empty head onto an empty tail. A static element that itself contains a newline has no encoding in this layout and is refused at build time instead of being split; `FileOutput#writeLines` keeps its plain `\n` join.
+
+Run-time `Double` text comes from one formatter shared by both backends. `double_format.rs` emits it once per program through `PortableAsm`, using the new `store_byte` primitive. It replaces the x86-64 inline path and the AArch64 path, which handled only whole numbers and short exact binary fractions and trapped on everything else (`0.1 + 0.2`, `pi`, NaN). The output matches Rust's `Display` for `f64`:
+
+- Integral values print exactly with `.0`. At 2^63 and above the routine doubles a base-10^9 big number.
+- Other finite values print as the shortest decimal that round-trips, in fixed notation. This uses Ryu's `e2 < 0` branch with a 326-entry `5^i` table in data. Exact ties round up, as Rust does.
+- NaN and the infinities print as `NaN`, `inf` and `-inf`.
+
+The routine keeps its state in a caller-provided 1152-byte scratch area: a data cell on x86-64, the machine stack on AArch64. It returns the length.
