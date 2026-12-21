@@ -12199,6 +12199,17 @@ impl Emitter {
                 lambda_params.push((param.clone(), index));
                 continue;
             }
+            // A top-level def passed by name, `apply(g, 5)`: it is wrapped in
+            // a lambda that forwards its arguments, and that lambda is what
+            // the specialisation binds.
+            if let Expr::Identifier { name, .. } = argument
+                && self.lookup(name).is_none()
+                && let Some((lambda_args, lambda_body)) = self.lambda_argument(argument)
+            {
+                let index = self.intern_lambda(lambda_args, lambda_body);
+                lambda_params.push((param.clone(), index));
+                continue;
+            }
             // Likewise a dictionary of lambdas: `showValue(Show_Int_dict, 42)`
             // hands over the record's field-to-lambda mapping, not a value.
             if let Some(dict) = self.dict_value_of(argument) {
