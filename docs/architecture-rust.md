@@ -3348,3 +3348,8 @@ run-time reads on every target; the only folding left is for files and
 directories the program itself created earlier on every path. Before, x86-64
 Linux builds embedded the build machine's file contents, existence checks and
 directory listings into the executable.
+
+The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
+`Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'
+static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
+pair replaces an earlier one with the same key in place).

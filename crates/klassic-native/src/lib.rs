@@ -9186,6 +9186,24 @@ impl NativeCodeGenerator {
             "Map#put" if arguments.len() == 3 => {
                 self.compile_map_put(&arguments[0], &arguments[1], &arguments[2], span)
             }
+            "Map#remove" | "Set#remove" if arguments.len() == 2 => {
+                self.compile_collection_remove(&arguments[0], &arguments[1], span)
+            }
+            "Set#union" if arguments.len() == 2 => {
+                self.compile_set_combine(&arguments[0], &arguments[1], span, SetCombineOp::Union)
+            }
+            "Set#intersect" if arguments.len() == 2 => self.compile_set_combine(
+                &arguments[0],
+                &arguments[1],
+                span,
+                SetCombineOp::Intersect,
+            ),
+            "Set#subtract" if arguments.len() == 2 => {
+                self.compile_set_combine(&arguments[0], &arguments[1], span, SetCombineOp::Subtract)
+            }
+            "Map#fromPairs" if arguments.len() == 1 => {
+                self.compile_map_from_pairs(&arguments[0], span)
+            }
             "Map#empty" if arguments.is_empty() => {
                 let label = self.intern_static_map(Vec::new());
                 Ok(self.emit_static_value(&StaticValue::StaticMap { label }))
@@ -17114,6 +17132,49 @@ impl NativeCodeGenerator {
         }
         if !updated {
             entries.push((key_value, new_value));
+        }
+        let label = self.intern_static_map(entries);
+        Ok(self.emit_static_value(&StaticValue::StaticMap { label }))
+    }
+
+    /// `Map#fromPairs([[k, v], ...])` -- a static map built from a static
+    /// list of two-element lists. A later pair replaces an earlier one with
+    /// the same key in place, as `Map#put` does.
+    fn compile_map_from_pairs(
+        &mut self,
+        pairs: &Expr,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let value = self.static_value_from_argument_preserving_effects(
+            pairs,
+            span,
+            "native Map#fromPairs",
+        )?;
+        let Some(pairs) = self.static_list_values_from_value(&value) else {
+            return Err(unsupported(
+                span,
+                "native Map#fromPairs for a non-static list",
+            ));
+        };
+        let mut entries: Vec<(StaticValue, StaticValue)> = Vec::new();
+        for pair in pairs {
+            let Some(pair) = self.static_list_values_from_value(&pair) else {
+                return Err(unsupported(
+                    span,
+                    "native Map#fromPairs for a non-list pair",
+                ));
+            };
+            let [key, value] = <[StaticValue; 2]>::try_from(pair).map_err(|_| {
+                Diagnostic::compile(span, "Map#fromPairs expects pairs of two elements")
+            })?;
+            if let Some(entry) = entries
+                .iter_mut()
+                .find(|entry| self.static_value_equal_user(&entry.0, &key))
+            {
+                entry.1 = value;
+            } else {
+                entries.push((key, value));
+            }
         }
         let label = self.intern_static_map(entries);
         Ok(self.emit_static_value(&StaticValue::StaticMap { label }))
