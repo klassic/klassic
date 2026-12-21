@@ -272,6 +272,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: &str) -> Op
     let locals: HashSet<String> = param_names.iter().cloned().collect();
     rename_free(&mut body, original, name, &locals);
     Some(Expr::DefDecl {
+        deprecated: None,
         name: name.to_string(),
         type_params: Vec::new(),
         constraints: Vec::new(),

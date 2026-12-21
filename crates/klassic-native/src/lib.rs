@@ -545,6 +545,7 @@ pub fn compile_source_to_elf(
 }
 
 mod builtin_helpers;
+mod deprecation;
 mod gc_layout;
 mod gc_shape;
 #[allow(clippy::result_large_err)]
@@ -797,10 +798,16 @@ fn compile_internal(
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    let expr = rewrite_expression(expr);
     let prelude_offset = user_view
         .as_ref()
         .map_or(0, |view| view.prelude_byte_offset);
+    for warning in deprecation::deprecation_warnings(&expr, prelude_offset, user_modules) {
+        eprintln!(
+            "{}",
+            NativeCompileError::with_view(source.clone(), user_view.clone(), warning)
+        );
+    }
+    let expr = rewrite_expression(expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -1249,6 +1256,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
         }
         Expr::DefDecl {
+            deprecated: _,
             name,
             type_params,
             constraints,
@@ -1268,6 +1276,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
+                deprecated: None,
                 name: mangled,
                 type_params,
                 constraints,
@@ -1516,6 +1525,7 @@ fn rename_method(
 ) -> Expr {
     match method {
         Expr::DefDecl {
+            deprecated: _,
             name,
             type_params,
             constraints,
@@ -1533,6 +1543,7 @@ fn rename_method(
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
+                deprecated: None,
                 name,
                 type_params,
                 constraints,
@@ -2728,6 +2739,7 @@ impl EnumLowering {
                 span,
             },
             Expr::DefDecl {
+                deprecated,
                 name,
                 type_params,
                 constraints,
@@ -2737,6 +2749,7 @@ impl EnumLowering {
                 body,
                 span,
             } => Expr::DefDecl {
+                deprecated,
                 name,
                 type_params,
                 constraints,
@@ -3570,6 +3583,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -3579,6 +3593,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             body,
             span,
         } => Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -3764,6 +3779,7 @@ fn desugar_extension_method(
     registry: &HashMap<String, Vec<String>>,
 ) -> Option<Expr> {
     let Expr::DefDecl {
+        deprecated: _,
         name,
         type_params,
         constraints,
@@ -3784,6 +3800,7 @@ fn desugar_extension_method(
     new_annotations.push(Some(receiver_type.clone()));
     new_annotations.extend(param_annotations);
     Some(Expr::DefDecl {
+        deprecated: None,
         name: mangled,
         type_params,
         constraints,
