@@ -2082,6 +2082,7 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::DefDecl {
+                deprecated: _,
                 name,
                 type_params,
                 constraints,
@@ -6576,6 +6577,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -6585,6 +6587,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             body,
             span,
         } => Expr::DefDecl {
+            deprecated: deprecated.clone(),
             name: name.clone(),
             type_params: type_params.clone(),
             constraints: constraints.clone(),
