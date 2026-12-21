@@ -48,6 +48,9 @@ def klassicBuiltinPadEnd(s: String, width: Int, pad: String): String =
 def klassicBuiltinParseIntOr(s: String, fallback: Int): Int =
   if (String#isInt(s)) String#parseInt(trim(s)) else fallback
 
+def klassicBuiltinParseDoubleOr(s: String, fallback: Double): Double =
+  if (String#isDouble(s)) String#parseDouble(s) else fallback
+
 def klassicBuiltinFormatNext(t: String, from: Int): Int = {
   val n = length(t)
   mutable i = from
@@ -124,6 +127,7 @@ const LOWERED: &[(&str, &str)] = &[
     ("padStart", "klassicBuiltinPadStart"),
     ("padEnd", "klassicBuiltinPadEnd"),
     ("String#parseIntOr", "klassicBuiltinParseIntOr"),
+    ("String#parseDoubleOr", "klassicBuiltinParseDoubleOr"),
     ("format", "klassicBuiltinFormat"),
 ];
 
@@ -134,6 +138,7 @@ const METHODS: &[(&str, usize, &str)] = &[
     ("padStart", 2, "padStart"),
     ("padEnd", 2, "padEnd"),
     ("parseIntOr", 1, "String#parseIntOr"),
+    ("parseDoubleOr", 1, "String#parseDoubleOr"),
 ];
 
 /// Rewrite every call of a builtin that [`HELPERS`] implements into a call of

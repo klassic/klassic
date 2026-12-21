@@ -549,6 +549,7 @@ mod builtin_helpers;
 mod callable_params;
 mod deprecation;
 mod double_format;
+mod double_parse;
 mod gc_layout;
 mod gc_shape;
 mod heap_values;
@@ -4868,6 +4869,9 @@ struct NativeCodeGenerator {
     double_format: Option<(TextLabel, DataLabel, DataLabel)>,
     /// The same routine for a `Float32`, sharing the scratch and the table.
     float32_format: Option<TextLabel>,
+    /// The shared run-time text-to-Double routine (`double_parse.rs`) and its
+    /// scratch buffer, created on first use and emitted once at the end.
+    double_parse: Option<(TextLabel, DataLabel)>,
     command_line_argc: DataLabel,
     command_line_argv1_base: DataLabel,
     environment_base: DataLabel,
@@ -5412,6 +5416,7 @@ impl NativeCodeGenerator {
             colon_space,
             print_i64,
             double_format: None,
+            double_parse: None,
             float32_format: None,
             command_line_argc,
             command_line_argv1_base,
@@ -6413,6 +6418,9 @@ impl NativeCodeGenerator {
         }
         if let Some(entry) = self.float32_format {
             double_format::emit(&mut self, entry, double_format::Precision::Single);
+        }
+        if let Some((entry, _)) = self.double_parse {
+            double_parse::emit(&mut self, entry);
         }
         self.emit_gc_mark_visit_runtime();
         if self.gc_gen.is_none() {
@@ -7546,6 +7554,7 @@ impl NativeCodeGenerator {
             | "Random#seed"
             | "String#isInt"
             | "String#isDouble"
+            | "String#parseDouble"
             | "Random#nextInt" => Some(1),
             "at"
             | "matches"
@@ -7828,6 +7837,7 @@ impl NativeCodeGenerator {
                 ) {
                     self.load_var_slot(Reg::Rax, slot);
                 }
+                self.materialize_static_double(slot.value);
                 // Propagate a generic enum value's shape so passing it on
                 // (e.g. as a function argument or rebinding it) carries the
                 // per-instance payload reprs to the next slot.
@@ -9797,7 +9807,11 @@ impl NativeCodeGenerator {
                             b"9223372036854775807",
                             b"9223372036854775808",
                         ),
-                        _ => self.emit_runtime_string_is_double(input),
+                        _ => {
+                            self.emit_runtime_string_to_double(input);
+                            self.asm.mov_reg_reg(Reg::Rax, Reg::Rcx);
+                            NativeValue::Bool
+                        }
                     });
                 }
                 let text = self.static_string_from_argument_preserving_effects(
@@ -15586,8 +15600,9 @@ impl NativeCodeGenerator {
         Ok(self.emit_static_value(&value))
     }
 
-    /// `String#parseDouble` of text known while compiling: the evaluator's
-    /// `trim().parse::<f64>()`, or its runtime error.
+    /// `String#parseDouble`: folded with Rust's `trim().parse::<f64>()` when
+    /// the text is known while compiling, parsed by `double_parse.rs` when it
+    /// is not. Text that is not a number is a run-time error either way.
     fn compile_string_parse_double(
         &mut self,
         arguments: &[Expr],
@@ -15601,6 +15616,23 @@ impl NativeCodeGenerator {
                     arguments.len()
                 ),
             ));
+        }
+        if self.expr_yields_runtime_or_heap_string(&arguments[0]) {
+            let input = self.compile_expr(&arguments[0])?;
+            let Some(input) = self.native_string_ref_or_copy(input, span, "String#parseDouble")
+            else {
+                return Err(unsupported(span, "String#parseDouble of a non-string"));
+            };
+            let parsed = self.asm.create_text_label();
+            self.emit_runtime_string_to_double(input);
+            self.asm.cmp_reg_imm8(Reg::Rcx, 0);
+            self.asm.jcc_label(Condition::NotEqual, parsed);
+            self.emit_runtime_error(
+                span,
+                "String#parseDouble failed to parse runtime string as a number",
+            );
+            self.asm.bind_text_label(parsed);
+            return Ok(NativeValue::RuntimeDouble);
         }
         let text = self.static_string_from_argument_preserving_effects(
             &arguments[0],
@@ -34383,6 +34415,13 @@ impl NativeCodeGenerator {
         })
     }
 
+    /// Put a constant `Double`'s bits in Rax, where a run-time one has them.
+    fn materialize_static_double(&mut self, value: NativeValue) {
+        if let NativeValue::StaticDouble { bits } = value {
+            self.asm.mov_imm64(Reg::Rax, bits);
+        }
+    }
+
     fn compile_if_joining(
         &mut self,
         condition: &Expr,
@@ -34679,6 +34718,7 @@ impl NativeCodeGenerator {
         self.virtual_dirs = before_virtual_dirs;
         self.unknown_virtual_paths = before_unknown_virtual_paths;
         self.queued_threads = before_queued_threads;
+        self.materialize_static_double(then_value);
         self.asm.jmp_label(end_label);
         self.asm.bind_text_label(else_label);
         self.push_scope();
@@ -34805,6 +34845,7 @@ impl NativeCodeGenerator {
         }
         self.scope_base_offsets = before_scope_base_offsets;
         self.next_stack_offset = before_next_stack_offset + then_preserved_stack;
+        self.materialize_static_double(else_value);
         self.asm.bind_text_label(end_label);
         // Publish the joined generic-enum shape (if any) so the value this
         // `if` yields carries it to its binding. No `compile_expr` runs
@@ -34836,10 +34877,22 @@ impl NativeCodeGenerator {
             self.pop_scope_unless_captured();
             return Ok(NativeValue::HeapString);
         }
-        if then_value == else_value
-            || self
-                .static_values_equal(then_value, else_value)
-                .unwrap_or(false)
+        if then_value == else_value {
+            Ok(then_value)
+        } else if matches!(
+            then_value,
+            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
+        ) && matches!(
+            else_value,
+            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
+        ) {
+            // The bits are in Rax on both paths, for a constant because each
+            // branch ended with `materialize_static_double`. Decided before
+            // the constants are compared, which calls 0.0 and -0.0 equal.
+            Ok(NativeValue::RuntimeDouble)
+        } else if self
+            .static_values_equal(then_value, else_value)
+            .unwrap_or(false)
         {
             Ok(then_value)
         } else if let Some((data, len)) = branch_string_output
@@ -34865,22 +34918,6 @@ impl NativeCodeGenerator {
             Ok(NativeValue::RuntimeRecord {
                 label: output.label,
             })
-        } else if matches!(
-            then_value,
-            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
-        ) && matches!(
-            else_value,
-            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
-        ) {
-            // Unify a literal Double branch with a genuinely runtime one
-            // (e.g. one `match` arm reads an unboxed enum field, another
-            // returns a bare `0.0`) as `RuntimeDouble`. Both branches
-            // already left correct bits in Rax: `RuntimeDouble` from its
-            // own codegen, `StaticDouble` because the literal arm above
-            // (`Expr::Double`) always materializes its bits into Rax too,
-            // specifically so this merge is sound without having to
-            // retroactively patch either branch's already-emitted code.
-            Ok(NativeValue::RuntimeDouble)
         } else {
             Err(unsupported(span, BRANCH_MISMATCH))
         }
@@ -39943,8 +39980,8 @@ impl NativeCodeGenerator {
 
     /// Leave `[r9, r8)` holding the input with ASCII whitespace trimmed off
     /// both ends, with `rsi` = bytes and `rdx` = length. The evaluator's
-    /// `is_int`/`is_double` both start with `trim()`, and everything after
-    /// them reads the window this leaves behind.
+    /// `is_int` starts with `trim()`, and everything after it reads the window
+    /// this leaves behind.
     fn emit_trim_window_r9_r8(&mut self, input: NativeStringRef) {
         self.asm.mov_data_addr(Reg::Rsi, input.data);
         self.emit_load_native_string_len(Reg::Rdx, input.len);
@@ -40083,148 +40120,24 @@ impl NativeCodeGenerator {
         NativeValue::Bool
     }
 
-    /// `String#isDouble(s)` for a string only known at run time: what
-    /// `s.trim().parse::<f64>()` accepts -- an optional sign, then `inf`,
-    /// `infinity` or `nan` (either case), or digits with an optional point
-    /// and an optional exponent. A value too large to represent parses as
-    /// infinity rather than failing, so there is no range check here.
-    fn emit_runtime_string_is_double(&mut self, input: NativeStringRef) -> NativeValue {
-        let no = self.asm.create_text_label();
-        let yes = self.asm.create_text_label();
-        let done = self.asm.create_text_label();
-        self.emit_trim_window_r9_r8(input);
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, no);
-        // An optional sign.
-        let signed = self.asm.create_text_label();
-        let after_sign = self.asm.create_text_label();
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'+' as i8);
-        self.asm.jcc_label(Condition::Equal, signed);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'-' as i8);
-        self.asm.jcc_label(Condition::NotEqual, after_sign);
-        self.asm.bind_text_label(signed);
-        self.asm.inc_reg(Reg::R9);
-        self.asm.bind_text_label(after_sign);
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, no);
-        // `inf`, `infinity` and `nan`, in any case.
-        for word in [b"infinity".as_slice(), b"inf".as_slice(), b"nan".as_slice()] {
-            let label = self.asm.data_label_with_bytes(word);
-            let mismatch = self.asm.create_text_label();
-            let compare = self.asm.create_text_label();
-            // Only when what is left is exactly this long.
-            self.asm.mov_reg_reg(Reg::R10, Reg::R8);
-            self.asm.sub_reg_reg(Reg::R10, Reg::R9);
-            self.asm.cmp_reg_imm8(Reg::R10, word.len() as i8);
-            self.asm.jcc_label(Condition::NotEqual, mismatch);
-            self.asm.mov_data_addr(Reg::R11, label);
-            self.asm.mov_imm64(Reg::R10, 0);
-            self.asm.bind_text_label(compare);
-            self.asm.cmp_reg_imm8(Reg::R10, word.len() as i8);
-            self.asm.jcc_label(Condition::GreaterEqual, yes);
-            self.asm.mov_reg_reg(Reg::Rcx, Reg::R9);
-            self.asm.add_reg_reg(Reg::Rcx, Reg::R10);
-            self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::Rcx);
-            // Lower-case the input byte; the words above are lower-case.
-            self.asm.mov_imm64(Reg::Rcx, 0x20);
-            self.asm.or_reg_reg(Reg::Rax, Reg::Rcx);
-            self.asm.movzx_byte_indexed(Reg::Rcx, Reg::R11, Reg::R10);
-            self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
-            self.asm.jcc_label(Condition::NotEqual, mismatch);
-            self.asm.inc_reg(Reg::R10);
-            self.asm.jmp_label(compare);
-            self.asm.bind_text_label(mismatch);
-        }
-        // Digits, an optional point with more digits, and at least one of
-        // the two. r11 counts them.
-        self.asm.mov_imm64(Reg::R11, 0);
-        let int_digits = self.asm.create_text_label();
-        let int_done = self.asm.create_text_label();
-        self.asm.bind_text_label(int_digits);
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, int_done);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'0' as i8);
-        self.asm.jcc_label(Condition::Less, int_done);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'9' as i8);
-        self.asm.jcc_label(Condition::Greater, int_done);
-        self.asm.inc_reg(Reg::R9);
-        self.asm.inc_reg(Reg::R11);
-        self.asm.jmp_label(int_digits);
-        self.asm.bind_text_label(int_done);
-        let after_point = self.asm.create_text_label();
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, after_point);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'.' as i8);
-        self.asm.jcc_label(Condition::NotEqual, after_point);
-        self.asm.inc_reg(Reg::R9);
-        let frac_digits = self.asm.create_text_label();
-        self.asm.bind_text_label(frac_digits);
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, after_point);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'0' as i8);
-        self.asm.jcc_label(Condition::Less, after_point);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'9' as i8);
-        self.asm.jcc_label(Condition::Greater, after_point);
-        self.asm.inc_reg(Reg::R9);
-        self.asm.inc_reg(Reg::R11);
-        self.asm.jmp_label(frac_digits);
-        self.asm.bind_text_label(after_point);
-        self.asm.cmp_reg_imm8(Reg::R11, 0);
-        self.asm.jcc_label(Condition::Equal, no);
-        // An optional exponent, which needs at least one digit of its own.
-        let after_exponent = self.asm.create_text_label();
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, after_exponent);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.mov_imm64(Reg::Rcx, 0x20);
-        self.asm.or_reg_reg(Reg::Rax, Reg::Rcx);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'e' as i8);
-        self.asm.jcc_label(Condition::NotEqual, after_exponent);
-        self.asm.inc_reg(Reg::R9);
-        let exponent_signed = self.asm.create_text_label();
-        let exponent_digits = self.asm.create_text_label();
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, no);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'+' as i8);
-        self.asm.jcc_label(Condition::Equal, exponent_signed);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'-' as i8);
-        self.asm.jcc_label(Condition::NotEqual, exponent_digits);
-        self.asm.bind_text_label(exponent_signed);
-        self.asm.inc_reg(Reg::R9);
-        self.asm.bind_text_label(exponent_digits);
-        self.asm.mov_imm64(Reg::R11, 0);
-        let exponent_loop = self.asm.create_text_label();
-        let exponent_done = self.asm.create_text_label();
-        self.asm.bind_text_label(exponent_loop);
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::GreaterEqual, exponent_done);
-        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R9);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'0' as i8);
-        self.asm.jcc_label(Condition::Less, exponent_done);
-        self.asm.cmp_reg_imm8(Reg::Rax, b'9' as i8);
-        self.asm.jcc_label(Condition::Greater, exponent_done);
-        self.asm.inc_reg(Reg::R9);
-        self.asm.inc_reg(Reg::R11);
-        self.asm.jmp_label(exponent_loop);
-        self.asm.bind_text_label(exponent_done);
-        self.asm.cmp_reg_imm8(Reg::R11, 0);
-        self.asm.jcc_label(Condition::Equal, no);
-        self.asm.bind_text_label(after_exponent);
-        // Anything left over means it was not a number.
-        self.asm.cmp_reg_reg(Reg::R9, Reg::R8);
-        self.asm.jcc_label(Condition::NotEqual, no);
-        self.asm.bind_text_label(yes);
-        self.asm.mov_imm64(Reg::Rax, 1);
-        self.asm.jmp_label(done);
-        self.asm.bind_text_label(no);
-        self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.bind_text_label(done);
-        NativeValue::Bool
+    /// Parse `input` as `String#parseDouble` does: the bits in Rax, and in Rcx
+    /// whether it was a number at all. Clobbers Rdx, Rsi, Rdi and R8-R11.
+    fn emit_runtime_string_to_double(&mut self, input: NativeStringRef) {
+        let (entry, scratch) = match self.double_parse {
+            Some(labels) => labels,
+            None => {
+                let entry = self.asm.create_text_label();
+                let scratch = self
+                    .asm
+                    .data_label_with_bytes(&vec![0; double_parse::SCRATCH_BYTES]);
+                self.double_parse = Some((entry, scratch));
+                (entry, scratch)
+            }
+        };
+        self.asm.mov_data_addr(Reg::Rdi, input.data);
+        self.emit_load_native_string_len(Reg::Rdx, input.len);
+        self.asm.mov_data_addr(Reg::Rsi, scratch);
+        self.asm.call_label(entry);
     }
 
     fn emit_jump_if_ascii_whitespace(&mut self, byte_reg: Reg, label: TextLabel) {

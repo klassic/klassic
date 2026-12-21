@@ -26725,7 +26725,6 @@ fn string_parse_int_or_is_int_is_double() {
 }
 
 #[test]
-#[ignore = "native gap: String#parseDoubleOr (runtime Double parsing)"]
 fn string_parse_double_or() {
     let output = Command::new(klassic_bin())
         .args([
@@ -26740,6 +26739,127 @@ fn string_parse_double_or() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
+}
+
+/// Text read at run time goes through `double_parse.rs`; Rust's own parser,
+/// which folds a literal's, says what it has to answer.
+#[test]
+fn run_time_text_parses_to_the_nearest_double() {
+    let mut lines: Vec<String> = [
+        "3.14",
+        " 1.5\t",
+        "",
+        "-",
+        ".",
+        "1.",
+        "-.5e3",
+        "1e",
+        "1e+",
+        "1E-5",
+        "inf",
+        "-Infinity",
+        "infinit",
+        "1.2.3",
+        "-0",
+        "0e999999999999999999999",
+        "1e999999999999999999999",
+        "1e-99999999999999999999",
+        "1_0",
+        "0x10",
+        "1 2",
+        "0.1",
+        "123456789012345678901234567890",
+        // Halfway between two Doubles, and either side of it.
+        "9007199254740993",
+        "9007199254740993.00000000000000000000000000000000000001",
+        "9007199254740992.99999999999999999999999999999999999999",
+        // The ends of the range.
+        "2.4703282292062327e-324",
+        "2.4703282292062328e-324",
+        "4.9e-324",
+        "2.2250738585072011e-308",
+        "2.2250738585072014e-308",
+        "1.7976931348623157e308",
+        "1.7976931348623158e308",
+        "1.7976931348623159e308",
+    ]
+    .map(String::from)
+    .to_vec();
+    lines.push(format!("0.{}1e701", "0".repeat(700)));
+    lines.push(format!("1{}e-700", "0".repeat(700)));
+    // A tie whose deciding digit comes after more digits than are kept.
+    lines.push(format!("9007199254740993.{}1", "0".repeat(900)));
+
+    let expected: String = lines
+        .iter()
+        .map(|line| match line.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && value.fract() == 0.0 => format!("{value:.1}\n"),
+            Ok(value) => format!("{value}\n"),
+            Err(_) => "no\n".to_string(),
+        })
+        .collect();
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let source = std::env::temp_dir().join(format!("klassic-parse-double-{unique}.kl"));
+    fs::write(
+        &source,
+        "foreach (l in StandardInput#lines()) {\n  if (String#isDouble(l)) println(String#parseDouble(l)) else println(\"no\")\n}\n",
+    )
+    .expect("source should be written");
+    let mut child = Command::new(klassic_bin())
+        .arg(&source)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    child
+        .stdin
+        .take()
+        .expect("stdin should be piped")
+        .write_all(lines.join("\n").as_bytes())
+        .expect("stdin should accept the text");
+    let output = child.wait_with_output().expect("binary should finish");
+    let _ = fs::remove_file(&source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+/// A constant argument is a constant inside an inlined function, and an `if`
+/// that joins it with another `Double` still has to load it.
+#[test]
+fn an_if_joins_a_constant_double_with_another() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "def f(b: Boolean, d: Double): Double = if (b) 7.5 else d\n",
+                "def zero(b: Boolean): Double = if (b) 0.0 else -0.0\n",
+                "val no = Time#nowMillis() < 0L\n",
+                "println(f(no, 2.5))\n",
+                "println(f(!no, 2.5))\n",
+                "println(zero(no))\n",
+                "println(String#parseDoubleOr(\"abc\", 2.5))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2.5\n7.5\n-0.0\n2.5\n()\n"
+    );
 }
 
 #[test]
