@@ -11,20 +11,24 @@ with their intended behaviour until the native compiler supports them.
 
 These take and return `Double` (except `round`, which returns an
 `Int`). They complement the native-friendly integer helpers
-(`Math#powInt`, `Math#sqrtInt`, `Math#gcd`).
+(`Math#powInt`, `Math#sqrtInt`, `Math#gcd`). `sqrt`, `floor`, `ceil`,
+`abs` and `double` already build natively and are not listed here.
+
+When every operand is known at compile time, the native compiler folds
+these calls to their result, so the example below builds today. They are
+still pending for operands that are only known while the program runs.
 
 | Builtin | Example | Result |
 |---|---|---|
 | `round(x)` | `round(3.7)` | `4` (Int) |
 | `pow(b, e)` | `pow(2.0, 10.0)` | `1024.0` |
-| `sqrt(x)` | `sqrt(2.0)` | `1.4142135623730951` |
 | `sin(x)` / `cos(x)` / `tan(x)` | `sin(0.0)` | `0.0` |
 | `asin(x)` / `acos(x)` / `atan(x)` | `atan(1.0)` | `0.7853981633974483` |
 | `atan2(y, x)` | `atan2(1.0, 1.0)` | `0.7853981633974483` |
 | `exp(x)` | `exp(0.0)` | `1.0` |
 | `log(x)` / `log10(x)` / `log2(x)` | `log2(8.0)` | `3.0` |
 
-```kl
+```klassic
 println(round(3.7))         // 4
 println(pow(2.0, 10.0))     // 1024.0
 println(log2(8.0))          // 3.0
@@ -32,7 +36,8 @@ println(atan2(1.0, 1.0))    // 0.7853981633974483
 ```
 
 `String#parseDouble(s)` parses a floating-point literal, mirroring the
-native-supported `String#parseInt`.
+native-supported `String#parseInt`. Like the math builtins, it builds
+when its argument is a compile-time constant string.
 
 ## Formatting and padding
 
@@ -43,7 +48,7 @@ native-supported `String#parseInt`.
 
 The non-aborting parse builtins are pending as well:
 
-```kl
+```klassic
 println("42".toIntOr(0))      // 42
 println("oops".toIntOr(-1))   // -1
 println("4.2".isFloat())      // true
@@ -60,7 +65,7 @@ builtin forms and the `std.string` free functions.
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
-```kl
+```klassic,norun
 val result = Process#run("echo", ["hello"])
 println(result.exitCode)                       // 0
 println("[" + result.stdout + "]")             // [hello\n]
@@ -71,7 +76,7 @@ println("[" + result.stderr + "]")             // []
 its own trailing newline. A non-zero `exitCode` is reported, not
 thrown:
 
-```kl
+```klassic,norun
 val failed = Process#run("false", [])
 println(failed.exitCode)                        // 1
 ```

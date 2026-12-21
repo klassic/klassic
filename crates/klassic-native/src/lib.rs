@@ -545,6 +545,7 @@ pub fn compile_source_to_elf(
 }
 
 mod builtin_helpers;
+mod deprecation;
 mod gc_layout;
 mod gc_shape;
 #[allow(clippy::result_large_err)]
@@ -797,10 +798,16 @@ fn compile_internal(
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    let expr = rewrite_expression(expr);
     let prelude_offset = user_view
         .as_ref()
         .map_or(0, |view| view.prelude_byte_offset);
+    for warning in deprecation::deprecation_warnings(&expr, prelude_offset, user_modules) {
+        eprintln!(
+            "{}",
+            NativeCompileError::with_view(source.clone(), user_view.clone(), warning)
+        );
+    }
+    let expr = rewrite_expression(expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -1249,6 +1256,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
         }
         Expr::DefDecl {
+            deprecated: _,
             name,
             type_params,
             constraints,
@@ -1268,6 +1276,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
+                deprecated: None,
                 name: mangled,
                 type_params,
                 constraints,
@@ -1516,6 +1525,7 @@ fn rename_method(
 ) -> Expr {
     match method {
         Expr::DefDecl {
+            deprecated: _,
             name,
             type_params,
             constraints,
@@ -1533,6 +1543,7 @@ fn rename_method(
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
+                deprecated: None,
                 name,
                 type_params,
                 constraints,
@@ -2728,6 +2739,7 @@ impl EnumLowering {
                 span,
             },
             Expr::DefDecl {
+                deprecated,
                 name,
                 type_params,
                 constraints,
@@ -2737,6 +2749,7 @@ impl EnumLowering {
                 body,
                 span,
             } => Expr::DefDecl {
+                deprecated,
                 name,
                 type_params,
                 constraints,
@@ -3570,6 +3583,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -3579,6 +3593,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             body,
             span,
         } => Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -3764,6 +3779,7 @@ fn desugar_extension_method(
     registry: &HashMap<String, Vec<String>>,
 ) -> Option<Expr> {
     let Expr::DefDecl {
+        deprecated: _,
         name,
         type_params,
         constraints,
@@ -3784,6 +3800,7 @@ fn desugar_extension_method(
     new_annotations.push(Some(receiver_type.clone()));
     new_annotations.extend(param_annotations);
     Some(Expr::DefDecl {
+        deprecated: None,
         name: mangled,
         type_params,
         constraints,
@@ -8886,6 +8903,10 @@ impl NativeCodeGenerator {
             "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" => {
                 self.compile_numeric_helper(name.as_str(), arguments, span)
             }
+            "round" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log"
+            | "log10" | "log2" => self.compile_numeric_helper(name.as_str(), arguments, span),
+            "pow" | "atan2" => self.compile_static_binary_math(name.as_str(), arguments, span),
+            "String#parseDouble" => self.compile_string_parse_double(arguments, span),
             // A map's two halves as lists, in insertion order. Both are read
             // off the compile-time entries, which is what `std.map`'s
             // `toPairs` and `foldMap` walk.
@@ -14648,6 +14669,63 @@ impl NativeCodeGenerator {
                 span,
                 "native numeric helper for non-static value",
             )),
+        }
+    }
+
+    /// `pow` / `atan2`, folded when both operands are known while
+    /// compiling. Run-time Double operands are not supported yet.
+    fn compile_static_binary_math(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        if arguments.len() != 2 {
+            return Err(Diagnostic::compile(
+                span,
+                format!("{name} expects 2 arguments but got {}", arguments.len()),
+            ));
+        }
+        let message = format!("native {name} of a run-time value");
+        let lhs =
+            self.static_value_from_argument_preserving_effects(&arguments[0], span, &message)?;
+        let rhs =
+            self.static_value_from_argument_preserving_effects(&arguments[1], span, &message)?;
+        let value =
+            static_binary_math(name, &lhs, &rhs).ok_or_else(|| unsupported(span, &message))?;
+        Ok(self.emit_static_value(&value))
+    }
+
+    /// `String#parseDouble` of text known while compiling: the evaluator's
+    /// `trim().parse::<f64>()`, or its runtime error.
+    fn compile_string_parse_double(
+        &mut self,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        if arguments.len() != 1 {
+            return Err(Diagnostic::compile(
+                span,
+                format!(
+                    "String#parseDouble expects 1 argument but got {}",
+                    arguments.len()
+                ),
+            ));
+        }
+        let text = self.static_string_from_argument_preserving_effects(
+            &arguments[0],
+            span,
+            "String#parseDouble of a run-time string",
+        )?;
+        match text.trim().parse::<f64>() {
+            Ok(parsed) => Ok(self.emit_static_value(&StaticValue::Double(parsed.to_bits()))),
+            Err(_) => {
+                self.emit_runtime_error(
+                    span,
+                    &format!("String#parseDouble failed to parse {text:?} as a number"),
+                );
+                Ok(NativeValue::StaticDouble { bits: 0 })
+            }
         }
     }
 
@@ -26748,8 +26826,22 @@ impl NativeCodeGenerator {
                 let label = self.intern_static_list(vec![value]);
                 Some(StaticValue::StaticList { label })
             }
-            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" if arguments.len() == 1 => {
+            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "sin" | "cos"
+            | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+                if arguments.len() == 1 =>
+            {
                 self.static_numeric_call_value(name, arguments)
+            }
+            "pow" | "atan2" if arguments.len() == 2 => {
+                let lhs = self.static_value_from_pure_expr(&arguments[0])?;
+                let rhs = self.static_value_from_pure_expr(&arguments[1])?;
+                static_binary_math(name, &lhs, &rhs)
+            }
+            "String#parseDouble" if arguments.len() == 1 => {
+                let value = self.static_value_from_pure_expr(&arguments[0])?;
+                let text = self.static_string_from_value(&value)?;
+                let parsed = text.trim().parse::<f64>().ok()?;
+                Some(StaticValue::Double(parsed.to_bits()))
             }
             "toString" if arguments.len() == 1 => {
                 let value = self.static_value_from_pure_expr(&arguments[0])?;
@@ -26944,8 +27036,19 @@ impl NativeCodeGenerator {
                 let label = self.intern_static_list(vec![arguments[0].clone()]);
                 Some(StaticValue::StaticList { label })
             }
-            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" if arguments.len() == 1 => {
+            "double" | "sqrt" | "int" | "floor" | "ceil" | "abs" | "round" | "sin" | "cos"
+            | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
+                if arguments.len() == 1 =>
+            {
                 self.static_numeric_call_value_from_value(name, arguments[0].clone())
+            }
+            "pow" | "atan2" if arguments.len() == 2 => {
+                static_binary_math(name, &arguments[0], &arguments[1])
+            }
+            "String#parseDouble" if arguments.len() == 1 => {
+                let text = self.static_string_from_value(&arguments[0])?;
+                let parsed = text.trim().parse::<f64>().ok()?;
+                Some(StaticValue::Double(parsed.to_bits()))
             }
             "toString" if arguments.len() == 1 => {
                 if self.static_value_has_conditional_builtin_display(&arguments[0]) {
@@ -27240,6 +27343,27 @@ impl NativeCodeGenerator {
             "sqrt" => Some(StaticValue::Double(
                 static_value_as_f64(&value)?.sqrt().to_bits(),
             )),
+            // Like `int`, but to the nearest integer, halves away from zero.
+            "round" => match value {
+                StaticValue::Int(value) => Some(StaticValue::Int(value)),
+                other => Some(StaticValue::Int(static_value_as_f64(&other)?.round() as i64)),
+            },
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2" => {
+                let x = static_value_as_f64(&value)?;
+                let result = match name {
+                    "sin" => x.sin(),
+                    "cos" => x.cos(),
+                    "tan" => x.tan(),
+                    "asin" => x.asin(),
+                    "acos" => x.acos(),
+                    "atan" => x.atan(),
+                    "exp" => x.exp(),
+                    "log" => x.ln(),
+                    "log10" => x.log10(),
+                    _ => x.log2(),
+                };
+                Some(StaticValue::Double(result.to_bits()))
+            }
             "int" | "floor" => match value {
                 StaticValue::Int(value) => Some(StaticValue::Int(value)),
                 StaticValue::Float(bits) => Some(StaticValue::Int(f32::from_bits(bits) as i64)),
@@ -45906,6 +46030,19 @@ fn binary_add_contains_string_literal(expr: &Expr) -> bool {
 
 fn const_int_expr(expr: &Expr) -> Option<i64> {
     eval_const_int_expr_with_bindings(expr, &[])
+}
+
+/// `pow` / `atan2` over two numbers known while compiling (Double-valued
+/// for Int operands too, like the evaluator).
+fn static_binary_math(name: &str, lhs: &StaticValue, rhs: &StaticValue) -> Option<StaticValue> {
+    let lhs = static_value_as_f64(lhs)?;
+    let rhs = static_value_as_f64(rhs)?;
+    let result = match name {
+        "pow" => lhs.powf(rhs),
+        "atan2" => lhs.atan2(rhs),
+        _ => return None,
+    };
+    Some(StaticValue::Double(result.to_bits()))
 }
 
 fn static_value_as_f64(value: &StaticValue) -> Option<f64> {

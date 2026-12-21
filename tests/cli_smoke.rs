@@ -2440,8 +2440,33 @@ fn macos_ci_must_be_apple_silicon_for_aarch64_execution() {
 /// the transcendentals (sin/cos/log/exp/...), and String parsing
 /// (`parseDouble` / `.toDouble()`). Numeric arguments coerce, so
 /// `sin(0)` and `sin(0.0)` both work.
+/// The math builtins over numbers known while compiling, on every backend:
+/// `round` is Int-valued (halves away from zero), the rest Double-valued.
 #[test]
-#[ignore = "native gap: Math builtins"]
+fn math_builtins_fold_constant_operands() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "println(round(2.5))\nprintln(round(-2.5))\nprintln(cos(0.0))\nprintln(log2(8.0))\nprintln(pow(3.0, 2.0) + 1.0)\nprintln(atan2(0.0, 1.0))\nprintln(String#parseDouble(\" 1.25 \") * 2.0)",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "3\n-3\n1.0\n3.0\n10.0\n0.0\n2.5\n()\n"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: String#parseDouble through std.string's wrappers"
+)]
 fn floating_point_math_builtins() {
     let output = Command::new(klassic_bin())
         .args([
@@ -25711,6 +25736,57 @@ fn evaluator_parses_and_stringifies_json() {
     );
 }
 
+/// std.json compiles and runs natively: the cons-style enums
+/// (`JsonValues` / `JsonMembers`) are what made native support
+/// possible, and this test guards that they stay that way.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_builds_and_runs_std_json() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-json-native-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be creatable");
+    let source_path = dir.join("json_prog.kl");
+    let bin_path = dir.join("json_prog");
+    fs::write(
+        &source_path,
+        "import std.json.{parse, stringify}\n\
+         import std.result.{ok, err}\n\
+         def show(text) = parse(text) match { case Ok(j) => stringify(j); case Err(e) => \"ERR: \" + e }\n\
+         println(show(\"  [ -42, true, false, \\\"hi\\\", {} ]  \"))\n\
+         println(show(\"{\\\"a\\\": [1, 2]}\"))\n\
+         println(show(\"[1, 2\"))\n",
+    )
+    .expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "std.json should compile natively\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native json binary should run");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "[-42,true,false,\"hi\",{}]\n\
+         {\"a\":[1,2]}\n\
+         ERR: expected `,` or `]` at position 5\n"
+    );
+}
+
 /// Stdlib v0.2 ships ADT-based Option / Result modules. Both expose
 /// pattern matching via `match` so callers stay decoupled from the
 /// underlying representation.
@@ -30180,6 +30256,26 @@ println(label(build(2)))
     let _ = fs::remove_file(&source_path);
 }
 
+/// `std.list` now exposes `.filter(p)` as a direct extension method on
+/// `List<a>`, matching Option's `.filter(p)` naming so users do not need
+/// to reach for the `filterBy` alias.
+#[test]
+fn stdlib_list_filter_extension_method() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.list\nprintln([1, 2, 3, 4].filter((x) => x > 2))\nprintln([1, 2, 3].filter((x) => x > 10))",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "list.filter should work after import std.list\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[3, 4]\n[]\n()\n");
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn long_ordering_exact_above_two_pow_53() {
@@ -30276,4 +30372,110 @@ fn to_int_or_extension_method_works_natively() {
         "42\n-1\n9\n()\n",
         ".toIntOr() output"
     );
+}
+
+/// `@deprecated` defs build and run, and each use in the user's code is
+/// reported on stderr with its position and message. Bodies of other
+/// deprecated defs and shadowing user bindings are not reported.
+#[test]
+fn deprecated_attribute_warns_at_each_use() {
+    let source = "@deprecated(\"use plus instead\")\n\
+        def add(x: Int, y: Int): Int = x + y\n\
+        def plus(x: Int, y: Int): Int = x + y\n\
+        @deprecated def old(): Int = add(0, 1)\n\
+        extension (this: String) {\n\
+          @deprecated(\"use shout instead\")\n\
+          def yell() = this + \"!\"\n\
+          def shout() = this + \"!\"\n\
+        }\n\
+        println(add(1, 2))\n\
+        println(plus(1, 2) + old())\n\
+        println(\"hi\".yell() + \"hi\".shout())";
+    let output = Command::new(klassic_bin())
+        .args(["-e", source])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "deprecated defs should still build\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "3\n4\nhi!hi!\n()\n"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning:")).collect();
+    assert_eq!(warnings.len(), 3, "stderr:\n{stderr}");
+    assert!(
+        warnings[0].ends_with(":10:9: warning: `add` is deprecated: use plus instead"),
+        "{stderr}"
+    );
+    assert!(
+        warnings[1].ends_with(":11:22: warning: `old` is deprecated"),
+        "{stderr}"
+    );
+    assert!(
+        warnings[2].ends_with(":12:9: warning: `yell` is deprecated: use shout instead"),
+        "{stderr}"
+    );
+}
+
+/// Deprecations of a module's exports are reported through bulk,
+/// selective, and aliased imports, and not when the name is not imported.
+#[test]
+fn deprecated_module_export_warns_through_imports() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "klassic-deprecated-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    fs::write(
+        dir.join("util.kl"),
+        "module util\n\n@deprecated(\"use newer\")\ndef older(x: Int): Int = x + 1\ndef newer(x: Int): Int = x + 2\n",
+    )
+    .expect("module should write");
+    let cases = [
+        (
+            "bulk.kl",
+            "import util\nprintln(older(1))\n",
+            "2:9: warning: `older` is deprecated: use newer",
+        ),
+        (
+            "alias.kl",
+            "import util as U\nprintln(U.older(1))\n",
+            "2:9: warning: `U.older` is deprecated: use newer",
+        ),
+        (
+            "select.kl",
+            "import util.{older}\nprintln(older(1))\n",
+            "2:9: warning: `older` is deprecated: use newer",
+        ),
+        ("other.kl", "import util.{newer}\nprintln(newer(1))\n", ""),
+    ];
+    for (file, source, expected) in cases {
+        let path = dir.join(file);
+        fs::write(&path, source).expect("program should write");
+        let output = Command::new(klassic_bin())
+            .arg(&path)
+            .output()
+            .expect("binary should run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{file} should run\nstderr:\n{stderr}"
+        );
+        let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning:")).collect();
+        if expected.is_empty() {
+            assert!(warnings.is_empty(), "{file}: unexpected warnings\n{stderr}");
+        } else {
+            assert_eq!(warnings.len(), 1, "{file}\n{stderr}");
+            assert!(warnings[0].ends_with(expected), "{file}\n{stderr}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
