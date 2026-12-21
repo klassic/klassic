@@ -17263,10 +17263,6 @@ fn builds_native_executable_for_todo_runtime_error() {
 /// evaluator used to reject them while the native backends
 /// clamped (issue #434). Static and dynamic index paths both covered.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: substring and at do not clamp negative indices"
-)]
 fn substring_and_at_clamp_negative_indices() {
     let program = "mutable s = 0 - 2\n\
          println(substring(\"abc\", 0 - 2, 1))\n\
@@ -18567,10 +18563,6 @@ fn native_math_pow_int_handles_common_cases() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Math#pow does not reject a negative exponent"
-)]
 fn evaluator_math_pow_int_rejects_negative_exponent() {
     let output = Command::new(klassic_bin())
         .args(["-e", "Math#powInt(2, -1)"])
@@ -18668,10 +18660,6 @@ fn native_random_seed_matches_evaluator_sequence() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Random#nextInt does not reject a non-positive bound"
-)]
 fn evaluator_random_next_int_rejects_non_positive_bound() {
     for bad in ["0", "-1"] {
         let output = Command::new(klassic_bin())
@@ -18917,10 +18905,6 @@ fn evaluator_math_sqrt_int_floors_towards_zero() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: Math#sqrt does not reject a negative Int"
-)]
 fn evaluator_math_sqrt_int_rejects_negative() {
     let output = Command::new(klassic_bin())
         .args(["-e", "Math#sqrtInt(-1)"])

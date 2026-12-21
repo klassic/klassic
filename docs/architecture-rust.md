@@ -3365,3 +3365,8 @@ text in `stderr`). Otherwise it drains both output pipes with `poll` into
 reports `-1`. The arguments are a list literal of static or run-time strings,
 or a static list. Note: the x86 `Assembler`'s `*_disp32` helpers emit no SIB
 byte, so `rsp` / `r12` must not be used as their base register.
+
+The AArch64 backend now raises the same run-time errors as x86-64 for
+`Math#powInt` with a negative exponent, `Math#sqrtInt` of a negative number and
+`Random#nextInt` with a non-positive bound (message on stderr, exit 1), and
+`at(s, i)` clamps a negative index to 0 before taking one character.
