@@ -759,7 +759,6 @@ fn instance_method_body_is_checked_against_its_return_type() {
         },
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ninstance Show<String> where { def show(x: String): String = x }\nrecord Person { name: String; age: Int }\ninstance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\nshow(#Person(\"a\", 7))",
-            aarch64_gap: true,
             expect: Expect::Value("a/i7"),
             ..Case::DEFAULT
         },
@@ -1739,7 +1738,6 @@ fn typeclass_usage_specs_are_covered_more_directly() {
         },
         Case {
             source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n        }\n\n        record Person {\n          name: String\n          age: Int\n        }\n\n        instance Eq<Person> where {\n          def equals(p1: Person, p2: Person): Boolean =\n            equals(p1.name, p2.name) && equals(p1.age, p2.age)\n        }\n\n        val p1 = #Person(\"Alice\", 30)\n        val p2 = #Person(\"Alice\", 30)\n        val p3 = #Person(\"Bob\", 25)\n\n        assert(equals(10, 10))\n        assert(!equals(10, 20))\n        assert(equals(\"foo\", \"foo\"))\n        assert(equals(p1, p2))\n        assert(!equals(p1, p3))\n\n        \"Multiple instances work\"\n    ",
-            aarch64_gap: true,
             expect: Expect::Value("Multiple instances work"),
             ..Case::DEFAULT
         },

@@ -10533,6 +10533,19 @@ impl Emitter {
                 .iter()
                 .position(|record| record.usable && &record.name == name)
                 .map(|index| ValueType::Record(index as u32)),
+            // `p.x` on a record: the field's declared type, which is what
+            // picks `show(p.x)`'s instance inside `instance Show<Point>`.
+            Expr::FieldAccess { target, field, .. } => {
+                let ValueType::Record(index) = self.static_type_of(target)? else {
+                    return None;
+                };
+                self.records
+                    .get(index as usize)?
+                    .fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, ty)| *ty)
+            }
             Expr::Call { callee, .. } => {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return None;
