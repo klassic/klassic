@@ -30244,11 +30244,11 @@ fn std_csv_reads_fields_of_run_time_text() {
 #[test]
 fn std_csv_formats_records() {
     let source = "import std.csv\n\
-        println(format([[\"name\", \"note\"], [\"Smith, J\", \"say \\\"hi\\\"\"]]))\n\
-        println(formatLine([\"a\", \"\", \"b\"]))\n\
         foreach (l in split(StandardInput#all(), \"\\n\")) {\n\
           if (length(l) > 0) println(formatLine(split(l, \" \")))\n\
-        }";
+        }\n\
+        println(format([[\"name\", \"note\"], [\"Smith, J\", \"say \\\"hi\\\"\"]]))\n\
+        println(formatLine([\"a\", \"\", \"b\"]))";
     let output = run_expression_with_stdin(source, "p q,r\n");
     assert!(
         output.status.success(),
@@ -30257,7 +30257,7 @@ fn std_csv_formats_records() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "name,note\n\"Smith, J\",\"say \"\"hi\"\"\"\n\na,,b\np,\"q,r\"\n()\n"
+        "p,\"q,r\"\nname,note\n\"Smith, J\",\"say \"\"hi\"\"\"\n\na,,b\n()\n"
     );
 }
 
