@@ -30374,6 +30374,69 @@ fn to_int_or_extension_method_works_natively() {
     );
 }
 
+/// A lambda handed to a real (specialised) function reads what it closed
+/// over from its caller's frame. On Apple Silicon the lambda body is compiled
+/// inside the callee, so those values travel as hidden arguments; reading the
+/// caller's slot offset in the callee's frame returned whatever an earlier
+/// call had left there (`contains(xs, 99)` answered `true` right after
+/// `contains(xs, 2)`). (The x86-64 backend cannot pass a `List` to a
+/// recursive function yet, so this runs on Apple Silicon only.)
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn lambda_arguments_read_their_own_captures_inside_the_callee() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let source_path = dir.join(format!("klassic_lambda_captures_{stamp}.kl"));
+    let bin_path = dir.join(format!("klassic_lambda_captures_{stamp}.bin"));
+    let source = concat!(
+        "def anyOf(xs: List<'a>, p: ('a) => Boolean): Boolean =\n",
+        "  if (isEmpty(xs)) false else if (p(head(xs))) true else anyOf(tail(xs), p)\n",
+        "def has(xs, x) = anyOf(xs, (y) => y == x)\n",
+        "def countAbove(xs: List<Int>, lo: Int, hi: Int): Int =\n",
+        "  if (anyOf(xs, (y) => y > lo && y < hi)) 1 else 0\n",
+        "println(has([1, 2, 3], 2))\n",
+        "println(has([1, 2, 3], 99))\n",
+        "println(has([1, 2, 3], 3))\n",
+        "println(has([1, 2, 3], 0))\n",
+        "println(countAbove([1, 5, 9], 4, 6))\n",
+        "println(countAbove([1, 5, 9], 6, 8))\n",
+        "val limit = 7\n",
+        "println(anyOf([1, 2, 3], (y) => y > limit))\n",
+        "println(anyOf([1, 8, 3], (y) => y > limit))\n",
+    );
+    fs::write(&source_path, source).expect("temp source file should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native binary should run");
+    let _ = fs::remove_file(&bin_path);
+    assert!(
+        run.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\nfalse\ntrue\nfalse\n1\n0\nfalse\ntrue\n"
+    );
+}
 /// Runs `source` with `klassic -e`, feeding `input` on stdin.
 fn run_expression_with_stdin(source: &str, input: &str) -> std::process::Output {
     use std::io::Write;
