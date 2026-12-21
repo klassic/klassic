@@ -1671,19 +1671,12 @@ fn typechecker_specs_are_covered_more_directly() {
             expect: Expect::Value("3"),
             ..Case::DEFAULT
         },
+        Case {
+            source: "map([1 2 3], (x) => x + 1)",
+            expect: Expect::Value("[2, 3, 4]"),
+            ..Case::DEFAULT
+        },
     ]);
-}
-
-/// Programs the former evaluator ran that the native compiler does not
-/// handle (or handles differently) yet. Run with `--ignored` to track them.
-#[test]
-#[ignore = "native gap"]
-fn typechecker_specs_are_covered_more_directly_native_gaps() {
-    check(&[Case {
-        source: "map([1 2 3], (x) => x + 1)",
-        expect: Expect::Value("[2, 3, 4]"),
-        ..Case::DEFAULT
-    }]);
 }
 
 #[test]

@@ -19173,17 +19173,16 @@ fn run_subcommand_threads_script_args_through_command_line_args() {
 /// PR 8: std.string / std.math / std.path are all reachable via the
 /// embedded stdlib bundle from a single evaluator run.
 #[test]
-#[ignore = "native gap: std.string extension methods"]
 fn evaluator_imports_std_string_math_path_modules() {
-    // `std.string` ships its members as extension methods on String —
-    // they become callable via dot syntax (`"hi".nonEmpty()`)
-    // automatically once the stdlib bundle is loaded, so the user
-    // does not need to import them. `std.math` and `std.path`
-    // continue to expose ordinary functions imported by member.
+    // `std.string` ships its members as extension methods on String:
+    // `import std.string` makes them callable via dot syntax
+    // (`"hi".nonEmpty()`). `std.math` and `std.path` expose ordinary
+    // functions imported by member.
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.math.{mod, clamp, sign}\n\
+            "import std.string\n\
+             import std.math.{mod, clamp, sign}\n\
              import std.path.{basename, dirname, fileExtension, join}\n\
              println(\"hello\".nonEmpty())\n\
              println(\"a\\nb\\nc\".lines())\n\
@@ -26523,7 +26522,6 @@ fn set_add_remove_from_list_to_list_empty_union_intersect_subtract() {
 /// hand-emitted lowering; they compile through the Klassic helpers in
 /// `crates/klassic-native/src/builtin_helpers.rs` on every backend.
 #[test]
-#[ignore = "native gap: String#padStart / padEnd / format"]
 fn string_padstart_padend_format() {
     let snippet = concat!(
         // padStart: left-pad with zeros
