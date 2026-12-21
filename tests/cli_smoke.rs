@@ -30996,5 +30996,25 @@ fn process_run_drains_both_pipes_and_reports_exit_status() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "out\n|err\n|3\n-1\n60000\n50000\na b\n\n()\n"
+/// A Double computed at compile time (`3.5 + 0.0`, `String#parseDouble` of a
+/// literal) used as one arm of an `if` whose condition is only known at run
+/// time must leave its bits in Rax like a Double literal does; it used to
+/// print a denormal garbage value instead of `3.5`.
+#[test]
+fn computed_static_double_in_runtime_if_branch() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "println(if(String#isInt(\"3\")) 3.5 + 0.0 else 1.5)\n\
+             println(if(String#isDouble(\"3.5\")) String#parseDouble(\"3.5\") else 0.0)\n\
+             println(if(String#isInt(\"x\")) 3.5 + 0.0 else 1.5)",
+        ])
+        .output()
+        .expect("binary should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "3.5\n3.5\n1.5\n()\n"
     );
 }
