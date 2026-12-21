@@ -3350,3 +3350,8 @@ The routine keeps its state in a caller-provided 1152-byte scratch area: a data 
 
 The x86-64 backend accepts the uncurried builtin call `map(xs, f)` and lowers it
 exactly like `map(xs)(f)`, unless a user `def map` shadows the builtin.
+
+The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
+`Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'
+static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
+pair replaces an earlier one with the same key in place).
