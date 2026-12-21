@@ -422,10 +422,6 @@ false\n"
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: typeclass instance arguments"
-)]
 fn future_typeclass_usage_program_now_succeeds() {
     let path = repo_root().join("test-programs/future-features/typeclass-usage.kl");
     let output = run_program(&path);
@@ -459,10 +455,6 @@ p1 != p3: true\n\
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: mapping with a typeclass method"
-)]
 fn future_typeclass_polymorphic_program_now_succeeds() {
     let path = repo_root().join("test-programs/future-features/typeclass-polymorphic.kl");
     let output = run_program(&path);

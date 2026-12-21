@@ -760,7 +760,6 @@ fn instance_method_body_is_checked_against_its_return_type() {
         },
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ninstance Show<String> where { def show(x: String): String = x }\nrecord Person { name: String; age: Int }\ninstance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\nshow(#Person(\"a\", 7))",
-            aarch64_gap: true,
             expect: Expect::Value("a/i7"),
             ..Case::DEFAULT
         },

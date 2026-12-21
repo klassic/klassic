@@ -3393,3 +3393,5 @@ extension, not the set builtin.
 expression in `println(...)`. A final `foreach`, `while` or assignment is a
 unit-valued statement, so it now runs first and is followed by `println(())`;
 no backend has to display a loop as a value.
+
+The AArch64 backend's argument-only typing (`static_type_of`) now knows a record field's declared type, so an overloaded typeclass method called on `p.x` inside an instance (`show(p.x)` in `instance Show<Point>`) picks the instance for the field's type instead of the innermost one.
