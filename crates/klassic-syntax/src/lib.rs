@@ -2467,11 +2467,21 @@ impl Parser {
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
-        self.parse_left_associative(Self::parse_unary, |kind| match kind {
+        let result = self.parse_left_associative(Self::parse_unary, |kind| match kind {
             TokenKind::Star => Some(BinaryOp::Multiply),
             TokenKind::Slash => Some(BinaryOp::Divide),
             _ => None,
-        })
+        })?;
+        // `%` is not a modulo operator in Klassic — it is the prefix for
+        // collection literals (`%[k: v]` maps, `%(x y)` sets). Catch the
+        // common mistake early with an actionable message.
+        if matches!(self.peek().kind, TokenKind::Percent) {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "Klassic has no `%` operator; use `mod(a, b)` from `std.math` (`import std.math`)",
+            ));
+        }
+        Ok(result)
     }
 
     fn parse_left_associative(

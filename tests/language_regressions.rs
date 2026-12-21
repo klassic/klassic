@@ -1802,3 +1802,70 @@ fn weak_handles_are_not_part_of_the_language() {
         },
     ]);
 }
+
+#[test]
+fn implicit_type_vars_in_annotations_are_generalized() {
+    // A lowercase name in a type annotation with no explicit `<a>` declaration
+    // is a type variable and is generalized, so the function is polymorphic.
+    assert_eq!(value_of("def identity(x: a): a = x; identity(42)"), "42");
+    assert_eq!(
+        value_of("def identity(x: a): a = x; identity(\"hello\")"),
+        "hello"
+    );
+    // Two type variables that must remain distinct.
+    assert_eq!(
+        value_of("def first(x: a, y: b): a = x; first(1, true)"),
+        "1"
+    );
+    // Generic container without an explicit `<a>`.
+    assert_eq!(
+        value_of(
+            "enum MyOpt<a> { case MySome(value: a); case MyNone }\n\
+             def getOr(o: MyOpt<a>, d: a): a = o match {\n\
+               case MySome(v) => v\n\
+               case MyNone => d\n\
+             }\n\
+             getOr(MySome(99), 0)"
+        ),
+        "99"
+    );
+}
+
+#[test]
+fn enum_name_conflicts_with_builtin_collection_type_gives_clear_diagnostic() {
+    // Declaring an enum named List / Set / Map is rejected early with a
+    // diagnostic that names the conflict, instead of a confusing mismatch.
+    for name in ["List", "Set", "Map"] {
+        let src = format!("enum {name}<a> {{ case Cons(head: a, tail: {name}<a>); case Nil }}");
+        let output = run_expression(&src, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains(&format!("conflicts with the built-in `{name}`")),
+            "enum {name}: unexpected result: {stderr}"
+        );
+    }
+    // Enums with other names keep working.
+    assert_eq!(
+        value_of(
+            "enum LinkedList<a> { case Cons(head: a, tail: LinkedList<a>); case Nil }\n\
+             val xs = Cons(1, Cons(2, Nil))\n\
+             xs match { case Cons(h, _) => h; case Nil => 0 }"
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn percent_as_infix_operator_gives_actionable_diagnostic() {
+    // `%` is a collection-literal prefix, not a modulo operator; the parser
+    // points to `mod(a, b)` from `std.math`.
+    for source in ["4 % 2", "val p = (x) => x % 2; p(4)", "10 % 3 == 1"] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("mod(a, b)") && stderr.contains("std.math"),
+            "expected modulo hint in error for {source:?}, got: {stderr}"
+        );
+    }
+}

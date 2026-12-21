@@ -4,7 +4,7 @@ Klassic has two function syntaxes that differ mostly in style.
 
 ## Named definitions
 
-```kl
+```klassic
 def add(x, y) = x + y
 
 def fact(n) =
@@ -18,7 +18,7 @@ println(fact(5))       // 120
 `def` is the preferred form for top-level functions. It infers
 parameter and return types when it can, and you can still annotate:
 
-```kl
+```klassic
 def repeat(s: String, n: Int): String =
   if (n == 0) ""
   else s + repeat(s, n - 1)
@@ -26,7 +26,7 @@ def repeat(s: String, n: Int): String =
 
 ## Lambda expressions
 
-```kl
+```klassic
 val add = (x, y) => x + y
 val inc = (n) => n + 1
 println(add(2, 3))     // 5
@@ -36,7 +36,7 @@ println(add(2, 3))     // 5
 
 Underscore placeholders create one-off lambdas:
 
-```kl
+```klassic
 val inc = _ + 1
 val mul3 = 3 * _
 println(inc(10))       // 11
@@ -46,7 +46,7 @@ println(inc(10))       // 11
 
 Functions are values. Pass them around freely:
 
-```kl
+```klassic
 def apply2(f, x) = f(f(x))
 println(apply2(_ + 1, 10))   // 12
 ```
@@ -55,7 +55,7 @@ println(apply2(_ + 1, 10))   // 12
 
 Lambdas capture their enclosing bindings:
 
-```kl
+```klassic
 def make_counter() = {
   mutable n = 0
   () => {

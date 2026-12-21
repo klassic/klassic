@@ -3,7 +3,7 @@
 `cleanup` runs after the associated expression finishes, similar to a
 `finally` clause:
 
-```kl
+```klassic
 mutable i = 0
 while (i < 10) {
   i += 1
@@ -20,7 +20,7 @@ termination or otherwise.
 The most common idiom is "release this resource regardless of how the
 preceding expression ends":
 
-```kl
+```klassic
 FileOutput#write("notes.txt", "hello")
 val content = {
   FileInput#readAll("notes.txt")
