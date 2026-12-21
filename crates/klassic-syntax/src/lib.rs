@@ -270,6 +270,9 @@ pub enum Expr {
         param_annotations: Vec<Option<TypeAnnotation>>,
         return_annotation: Option<TypeAnnotation>,
         body: Box<Expr>,
+        /// `Some(message)` when the def carries `@deprecated("message")`
+        /// (an empty message for a bare `@deprecated`).
+        deprecated: Option<String>,
         span: Span,
     },
     Lambda {
@@ -465,6 +468,7 @@ enum TokenKind {
     Ampersand,
     Pipe,
     Hash,
+    At,
     Percent,
     PlusEqual,
     MinusEqual,
@@ -699,6 +703,10 @@ impl<'a> Lexer<'a> {
             Some('#') => {
                 self.bump_char();
                 TokenKind::Hash
+            }
+            Some('@') => {
+                self.bump_char();
+                TokenKind::At
             }
             Some('%') => {
                 self.bump_char();
@@ -1204,6 +1212,7 @@ impl Parser {
             TokenKind::Val => self.parse_variable_declaration(false),
             TokenKind::Mutable => self.parse_variable_declaration(true),
             TokenKind::Def => self.parse_function_declaration(),
+            TokenKind::At => self.parse_attributed_declaration(),
             TokenKind::If => self.parse_if_expression(),
             TokenKind::Foreach => self.parse_foreach_expression(),
             TokenKind::While => self.parse_while_expression(),
@@ -1430,6 +1439,11 @@ impl Parser {
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(self.peek().kind, TokenKind::At) {
+                methods.push(self.parse_attributed_declaration()?);
+                self.consume_separators();
+                continue;
+            }
             if !matches!(self.peek().kind, TokenKind::Def) {
                 return Err(Diagnostic::parse(
                     self.peek().span,
@@ -1569,6 +1583,11 @@ impl Parser {
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(self.peek().kind, TokenKind::At) {
+                methods.push(self.parse_attributed_declaration()?);
+                self.consume_separators();
+                continue;
+            }
             if !matches!(self.peek().kind, TokenKind::Def) {
                 return Err(Diagnostic::parse(
                     self.peek().span,
@@ -2223,7 +2242,54 @@ impl Parser {
             return_annotation,
             span: start.merge(name_span).merge(body.span()),
             body: Box::new(body),
+            deprecated: None,
         })
+    }
+
+    /// `@deprecated` or `@deprecated("message")` followed by a `def`.
+    fn parse_attributed_declaration(&mut self) -> Result<Expr, Diagnostic> {
+        let at = self.bump().span;
+        let (name, name_span) = self.expect_identifier()?;
+        if name != "deprecated" {
+            return Err(Diagnostic::parse(
+                at.merge(name_span),
+                format!("unknown attribute `@{name}` (only `@deprecated` is supported)"),
+            ));
+        }
+        let mut message = String::new();
+        if matches!(self.peek().kind, TokenKind::LParen) {
+            self.bump();
+            match self.peek().kind.clone() {
+                TokenKind::String(text) => {
+                    message = text;
+                    self.bump();
+                }
+                _ => {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "expected a string literal message in `@deprecated(...)`",
+                    ));
+                }
+            }
+            match self.peek().kind {
+                TokenKind::RParen => {
+                    self.bump();
+                }
+                _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
+            }
+        }
+        self.consume_separators();
+        if !matches!(self.peek().kind, TokenKind::Def) {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "expected `def` after `@deprecated`",
+            ));
+        }
+        let mut decl = self.parse_function_declaration()?;
+        if let Expr::DefDecl { deprecated, .. } = &mut decl {
+            *deprecated = Some(message);
+        }
+        Ok(decl)
     }
 
     fn parse_if_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -4207,6 +4273,7 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::Ampersand => "&".to_string(),
         TokenKind::Pipe => "|".to_string(),
         TokenKind::Hash => "#".to_string(),
+        TokenKind::At => "@".to_string(),
         TokenKind::Percent => "%".to_string(),
         TokenKind::PlusEqual => "+=".to_string(),
         TokenKind::MinusEqual => "-=".to_string(),
@@ -4409,6 +4476,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -4418,6 +4486,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             body,
             ..
         } => Expr::DefDecl {
+            deprecated,
             name,
             type_params,
             constraints,
@@ -4505,6 +4574,70 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
 mod tests {
     use super::{BinaryOp, Expr, parse_source};
     use klassic_span::SourceFile;
+
+    fn deprecations(expr: &Expr) -> Vec<(String, Option<String>)> {
+        let items = match expr {
+            Expr::Block { expressions, .. } => expressions.clone(),
+            other => vec![other.clone()],
+        };
+        let mut out = Vec::new();
+        for item in items {
+            match item {
+                Expr::DefDecl {
+                    name, deprecated, ..
+                } => out.push((name, deprecated)),
+                Expr::ExtensionDeclaration { methods, .. } => {
+                    for method in methods {
+                        if let Expr::DefDecl {
+                            name, deprecated, ..
+                        } = method
+                        {
+                            out.push((name, deprecated));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn deprecated_attribute_marks_defs() {
+        let file = SourceFile::new(
+            "test.kl",
+            "@deprecated(\"use b\")\ndef a() = 1\n@deprecated def b() = 2\ndef c() = 3\n\
+             extension (this: Int) {\n  @deprecated(\"no\")\n  def d() = this\n}\n",
+        );
+        let expr = parse_source(&file).expect("attributes should parse");
+        assert_eq!(
+            deprecations(&expr),
+            vec![
+                ("a".to_string(), Some("use b".to_string())),
+                ("b".to_string(), Some(String::new())),
+                ("c".to_string(), None),
+                ("d".to_string(), Some("no".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_attribute_is_a_parse_error() {
+        let file = SourceFile::new("test.kl", "@inline\ndef a() = 1\n");
+        let error = parse_source(&file).expect_err("unknown attribute should fail");
+        assert!(
+            error.message.contains("unknown attribute `@inline`"),
+            "{}",
+            error.message
+        );
+        let file = SourceFile::new("test.kl", "@deprecated val a = 1\n");
+        let error = parse_source(&file).expect_err("attribute needs a def");
+        assert!(
+            error.message.contains("expected `def` after `@deprecated`"),
+            "{}",
+            error.message
+        );
+    }
 
     #[test]
     fn nested_block_comments_are_skipped() {
