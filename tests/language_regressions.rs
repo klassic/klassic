@@ -1599,7 +1599,6 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "mutable a = 1\na = 2\nforeach(b in [1, 2, 3]) {\n  (b :> Int) + 3\n}",
-            aarch64_gap: true,
             expect: Expect::Value("()"),
             ..Case::DEFAULT
         },
