@@ -51,8 +51,10 @@ pub(super) const INDEPENDENT_FINISHES: usize =
     offset_of!(super::Runtime, old_marks_finished_independently);
 pub(super) const MAX_FINISH_NS: usize = offset_of!(super::Runtime, pause_max_mark_finish);
 
-/// Snapshot the latest mark's start-page charges for the exit report.
-/// Mutators have already joined and the worker lock excludes tracing.
+/// Snapshot the latest mark's start-page charges for the exit report and
+/// freeze delayed uncommit so the commit counters stay consistent while
+/// they are printed. Mutators have already joined and the worker lock
+/// excludes tracing.
 pub(super) fn emit_summary<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -141,6 +143,9 @@ pub(super) fn emit_summary<E: PortableAsm>(
         R::V10,
     );
     super::reclaim::snapshot_old_candidate(a);
+    // The report reads the commit counters one field at a time, between
+    // writes; stop the reclamation worker from releasing pages meanwhile.
+    super::uncommit::freeze(a, l);
     super::worker::unlock(a, l);
     a.pop_reg(R::V3);
     a.ret();
