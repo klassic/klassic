@@ -728,7 +728,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
 
 /// Rebuild an expression with each child mapped, for the shapes `rewrite`
 /// does not handle itself.
-fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr {
+pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr {
     match expr {
         Expr::Block { expressions, span } => Expr::Block {
             expressions: expressions.into_iter().map(&mut *f).collect(),

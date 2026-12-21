@@ -4,13 +4,13 @@ Date: 2026-10-23; pause-latency update 2026-12-06 (see
 [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); mutator threads
 and weak handles 2026-12-07. The production path is selected by
 `--gc=generational` and is the default for direct Linux x86-64, Windows x86-64,
-and Apple Silicon builds (`docs/gc/production-integration-plan.md`,
-`docs/gc/concurrent-plan.md`). The spec is
-`klassic-generational-zgc-instructions.md` section 1. A capability is marked
+and Apple Silicon builds. The spec is
+section 1 of the original G01-G15 specification (removed from the tree; see
+[README.md](README.md)). A capability is marked
 **met** only if the production path implements it and a named test passes;
 **partial** if a real but narrower form runs; **open** otherwise. Component
-work under `gc_codegen/` and `runtime/gc/` that no ordinary program reaches
-does not count here (see `capabilities.md` for that inventory).
+work under `gc_codegen/` that no ordinary program reaches
+does not count here.
 
 | ID | Capability | Status | Implementation path | Evidence | Gap |
 |---|---|---|---|---|---|
@@ -39,12 +39,8 @@ Met: 7 (G04-G08, G10, G11). Partial: 8 (G01-G03, G09, G12-G15). Open: 0.
 The direct backend is the Linux baseline. Direct ELF, PE and Mach-O builds
 default to the generational collector. `--gc=legacy` selects the legacy
 collector, and `--gc-poison` selects it when no collector is specified.
-Target-less Apple Silicon builds can still fall back to portable C for
-programs outside the direct compiler's coverage. To require the
-generational collector, pass `--gc=generational` or a generational-only
-diagnostic flag. Canonical C and LLVM also build the allocation fixture with
-shared captures and recursive enums. Their acceptance results are recorded
-under Canonical executable acceptance.
+To require the generational collector, pass `--gc=generational` or a
+generational-only diagnostic flag.
 
 Run the [allocation fixture](repro/linux-mutator-acceptance.kl) through the
 normal build command and give its executable one, two or eight arguments.
@@ -279,8 +275,7 @@ runner. Each revision emits its own pause and park trace.
 captures. A capture can replace a non-null reference during marking.
 `crates/klassic-native/src/gc_barrier_harness_tests*`
 compiles the real production runtime around a hand-written instruction
-sequence and observes mark bits, counters and remembered-set contents (see
-`concurrent-plan.md`, "G06/G07 as implemented"). Mutation checks done while
+sequence and observes mark bits, counters and remembered-set contents. Mutation checks done while
 writing it: removing the SATB mark, the slot-bit dedupe, the re-registration
 of kept entries, and the full-collection discard each fail a named test.
 
@@ -361,211 +356,3 @@ and 131,283 park samples recorded. Its stopped p99.9 was 10.4 us and the
 maximum was 60.2 us. The hosted rerun and dedicated-host qualification
 are tracked separately.
 
-## Canonical executable acceptance
-
-Run [the canonical matrix checker](repro/canonical-mutator-acceptance.py)
-to build the same source once per backend, run each executable with one,
-two, and eight mutators, and retain the output and GC logs. It checks
-matching output, Young and Old collections, an overlapping Young cycle
-with live roots, and an empty heap at shutdown.
-
-The C runtime handles repeated audit invalidation by asking mutators
-whose root revisions changed to assist at their next safe poll. An
-assisting mutator publishes Native while it executes a bounded batch of
-GC work. This gives the mark-end and retirement audits a chance to
-finish against a stable root inventory without weakening their checks.
-The shared-capture stress test passes in both C and LLVM with this
-change. Its previous failure repeatedly invalidated a child mutator's
-root audit while the parent waited for allocation-triggered GC.
-
-After that fix, the [Linux hosted matrix](https://github.com/klassic/klassic/actions/runs/49045737132)
-and a local WSL2 repetition each passed all six C and LLVM cells.
-Every cell completed 18 Young and six Old collections, including six
-Young collections during Old marking, with matching output and an
-empty heap at shutdown.
-
-```sh
-python3 docs/gc/repro/canonical-mutator-acceptance.py /tmp/klassic-canonical-results
-```
-
-The unmodified [Linux acceptance program](repro/linux-mutator-acceptance.kl)
-builds with both C and LLVM. Before the metadata headroom changes, all six
-64 MiB trials exhausted relocation metadata in the first Young cycle
-(`GC_POOL_METADATA_LIMIT`). All six 192 MiB trials exhausted runtime
-metadata before completing a cycle. One diagnostic 192 MiB trial reached
-Young marking at 60,293,120 heap bytes, 268,431,360 of 268,435,456 metadata
-bytes, and 5,120 of 5,120 metadata leases active.
-
-Mutator refill now requests collection while metadata headroom remains.
-Relocation targets allocate forwarding and import slots and reuse the
-original logical mark records. With both changes, a Linux x86-64 C build
-using 192 MiB and heap verification completed the following cycles before a
-240-second deadline in each invocation.
-
-| Worker arguments | Young completed | Old completed |
-| --- | ---: | ---: |
-| 1 | 16 | 15 |
-| 2 | 30 | 29 |
-| 8 | 31 | 30 |
-
-All three processes reached the timeout with empty stdout. The logs show
-no out-of-budget error and no overlap in the recorded relocation intervals.
-Those events do not cover the Old marking interval. The argument count
-is the requested configuration, and this run did not establish
-simultaneous mutator execution. Full output and collection
-coverage, a rerun at 64 MiB with verification, and LLVM revalidation are
-still pending.
-
-A 64 MiB C trial without heap verification completed 16 Young and 15 Old
-cycles before its 180-second timeout, also with empty stdout. A separate
-192 MiB diagnostic trial sampled explicit collection requests. The first
-metadata request occurred at 30,408,704 managed heap bytes and 134,709,248
-metadata bytes. A later metadata request occurred at 1,703,936 heap bytes
-and 134,385,664 metadata bytes with no active mark leases. This narrows
-the next investigation to the metadata retained between cycles.
-
-Owner and TLAB tracing identified sparsely populated runs. Before the first
-cycle, 232 runs held 25,812 object records in 633,360 reserved slots.
-Original mark slabs used 106,430,464 bytes. The same amount remained
-attached to retired source runs at the next metadata request. In the quiet
-phase, native root-storage growth repeatedly closed TLABs with only a small
-fraction of their payload in use.
-
-The native runtime now reuses released cells in full root segments before
-growing storage. Reuse increments the cell generation and keeps the
-published scan prefix unchanged. In an instrumented 192 MiB single-worker
-trial, 262,378 records had been used before the first metadata-triggered
-collection, compared with 25,812 before the change. The verified C
-eight-worker invocation reached nine OS threads, including the collector.
-A one-second Linux thread accounting sample recorded CPU time on all nine
-threads and 6.52 CPU seconds in total. This includes GC assistance and
-waiting loops. It does not measure parallel application throughput.
-
-A stage trace completed the first Young marking pass in 262,297 driver
-quanta. The same attempt then spent more than 44 million quanta in the
-first Young relocation stage and timed out after 80 seconds. The next
-bottleneck is the per-source work in that stage, including rebinding the
-frozen Old mark queue.
-
-The driver now scans up to 64 unrelated Old queue entries per lock
-interval and skips a source when it has no metadata leases beyond its
-selected pin registry. In a follow-up trace the first Young relocation
-stage took 1,749,410 quanta and reached source retirement. The retirement
-stage then spent more than 34 million quanta traversing the heap for
-individual source ranges. A cycle-wide incoming-reference proof for the
-selected source set addresses that repeated traversal. The driver now
-audits heap edges and forwarding entries against all evacuated pages
-before uncommitting any one source. The same trace spent about 1.08
-million driver quanta in the combined root repair, heap repair and
-incoming audit stage. A per-source queue traversal then dominated
-retirement. The driver now proves queue absence from the exact run's
-lease count and authenticated pin registry token when possible, and
-revalidates that proof under the heap lock before unmapping.
-
-The instrumented 192 MiB C executable started Young relocation while
-the Old mark frontier was frozen. With both retirement changes, actual
-C single- and two-worker trials completed Young and Old reclamation and
-passed heap verification after those cycles. In the 210-second trials the
-C executable completed 14 Young and 13 Old cycles with one worker, 5 Young
-and 5 Old with two workers, and started its first Young relocation with
-eight workers. The LLVM executable completed 5 Young and 5 Old cycles with
-two workers. All four trials timed out with empty stdout. Full output and
-the complete multi-worker acceptance matrix are still pending.
-
-Allocation-pressure waiters now enter BlockedNative and pause between
-bounded collector assists. This closes their TLAB and publishes their
-buffers through the ordinary handshake. In a 210-second C matrix at
-192 MiB with verification, the one-, two-, and eight-worker processes
-completed 21/21, 18/17, and 19/19 Young/Old cycles, respectively. All
-three timed out before the first output line.
-
-Canonical string concatenation now copies up to 4 KiB per access guard.
-Only a native scratch buffer crosses a guard boundary, and destination
-writes are to the private string under construction. The UTF-8 regression
-also covers a multi-chunk copy with an unaligned join and aliased output.
-A separate experiment that reduced large-run metadata slots let allocations
-reach the heap limit before relocation could complete. That change was
-reverted.
-
-With the committed pressure wait and chunked copy changes, the
-240-second C trials completed 37/36, 30/30, and 27/27 Young/Old cycles
-for one, two, and eight workers. All three timed out with empty stdout.
-
-With projected heap-pressure checks and the smaller large-run metadata
-reservation re-enabled, the verified 192 MiB C executable exited normally
-for both one and two workers, matching the fixture's three expected lines.
-The final verification showed zero roots, objects and active heap bytes.
-The eight-worker trial completed 13 cycles and then exhausted relocation
-to-space in the next Young collection. With 512 MiB and C and LLVM runs
-started together, each one-worker process passed. The two-worker C
-process printed the first expected line before the deadline. The other
-two- and eight-worker trials timed out without completing the output.
-The new JSON cycle field records a Young relocation while the independent
-Old marking lane is still active, and the native frontier test verifies a
-completed overlapping Young cycle.
-
-A separate live-allocation workload with a 16 MiB heap failed on both
-canonical backends with the to-space heap-limit diagnostic. The observed
-failure is a process abort during relocation, and does not establish the
-successful-allocation boundary for that workload.
-
-Mutator run admission now checks pressure and reserves the run under the
-same heap lock, with the owner already in BlockedNative. The check before
-mapping run control still protects its metadata budget. A failed relocation
-reservation emits its requested page count and the committed, pending, and
-metadata totals. At 16 MiB, the live-allocation workload requested nine
-more pages with 15 MiB already committed and none pending.
-
-A 192 MiB build from the admission investigation completed both LLVM
-one- and two-worker runs with the expected output. The same intermediate
-build timed out with eight C workers after 16 completed cycles. The
-earlier 192 MiB C trial using a 96 MiB soft limit completed 18 cycles,
-including Young during Old marking, and timed out at 320 seconds.
-The final admission build retains the Native ownership invariant covered
-by the delayed-uncommit race test. At 192 MiB it again passed the LLVM
-one- and two-worker runs with matching output, both generations
-reclaimed, overlapping Young relocation recorded, and zero active bytes
-on shutdown. The final eight-worker C trial completed 16 cycles without
-a relocation admission failure, but timed out at 320 seconds before
-printing. The corresponding eight-worker LLVM trial completed 17 cycles
-and also timed out before output.
-
-The driver now combines the poll-side phase check and helper acquisition
-under one lock. A raw string chunk adopts the handshake and validates
-its saved root in the first access lock interval. Scalar and allocation
-operations still assist the driver, and an access that retries does so
-as well. This avoids redundant driver work on each successful chunk
-while preserving polling and guarded access.
-
-Collector transport skips a root journal inventory walk after a fully
-drained pass if the root revision is unchanged. A root change during the
-walk invalidates its revision for the next quantum. Empty SATB and
-remembered buffers also skip claim attempts, while any published work
-continues through its normal receipt, processing, and acknowledgement.
-The canonical runtime, thread, C, and LLVM integration tests passed.
-
-The earlier lock-reduction build reached 17 completed cycles with eight
-C workers, then produced no more cycle events before a 600-second
-timeout. Its final verification reported 40,501,248 active heap bytes;
-the process never printed the first output line. This distinguishes
-that run from the earlier explicit relocation admission failure.
-
-The follow-up 192 MiB C build with revision-based root journal skipping
-finished with eight mutators and heap verification enabled. It printed
-the expected three lines, completed 18 Young and six Old cycles, and
-recorded six Young relocations that finished during Old marking. The
-final verifier showed zero roots, objects, and active heap bytes. This
-build preceded the additional empty-buffer claim check.
-
-The subsequent matrix included both transport changes. At 192 MiB,
-the Linux x86-64 C and LLVM builds each passed with one, two, and eight
-mutators. All six processes exited normally with the same three expected
-output lines, passed heap verification at shutdown with zero roots,
-objects, and active bytes, and reported 18 Young and six Old collections.
-Each trial finished six Young cycles during an active Old mark, including
-overlap while application roots were still live.
-
-```sh
-klassic --gc=generational --gc-hard-max=201326592 --gc-verify   --gc-log-format=json build --backend c docs/gc/repro/linux-mutator-acceptance.kl -o /tmp/klassic-acceptance
-/tmp/klassic-acceptance worker worker
-```

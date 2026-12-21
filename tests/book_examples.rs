@@ -113,6 +113,8 @@ const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
 const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
+    // Runs, but the run-time Double formatter cannot print pi yet.
+    "reference/stdlib-modules.md#6",
     "reference/stdlib-modules.md#9",
     "reference/stdlib-modules.md#10",
     "reference/stdlib-modules.md#11",

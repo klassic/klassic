@@ -2933,7 +2933,7 @@ impl Emitter {
         if let Some(enum_index) = self
             .generic_enums
             .iter()
-            .position(|(declared, _)| declared == bare)
+            .rposition(|(declared, _)| declared == bare)
             && !self.enum_is_generic[enum_index]
             && let Some(shape) = self.canonical_enum_shape(enum_index, span)
         {
@@ -3108,7 +3108,7 @@ impl Emitter {
         let enum_index = self
             .generic_enums
             .iter()
-            .position(|(declared, _)| declared == name)?;
+            .rposition(|(declared, _)| declared == name)?;
         if !self.enum_is_generic[enum_index] {
             return None;
         }
@@ -3160,10 +3160,14 @@ impl Emitter {
 
     /// The enum and variant a constructor name belongs to, with the variant's
     /// tag and how many fields it carries.
+    /// A later declaration shadows an earlier one with the same variant name
+    /// (the user's `enum Maybe { case Some(..) }` over the prelude's
+    /// `Option`), so the search runs from the last declaration back.
     fn enum_variant(&self, name: &str) -> Option<(usize, usize, usize)> {
         self.generic_enums
             .iter()
             .enumerate()
+            .rev()
             .find_map(|(enum_index, (_, variants))| {
                 variants
                     .iter()

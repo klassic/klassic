@@ -1493,7 +1493,7 @@ fn user_enum_shadows_implicit_stdlib_option_for_unannotated_match() {
 }
 
 /// Task 4c companion to the shadowing test above: when there is no
-/// conflicting user enum, `std.option`'s own `Some` / `None` must keep
+/// conflicting user enum, the prelude's `Some` / `None` must keep
 /// resolving correctly through the very same unannotated-match code
 /// path — the shadowing fix must not regress the ordinary case where
 /// there is nothing to shadow.
@@ -1502,8 +1502,7 @@ fn stdlib_option_still_resolves_through_unannotated_match_without_a_conflicting_
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.option.{Some, None}\n\
-             def unwrap(o) = o match { case None => -1; case Some(v) => v }\n\
+            "def unwrap(o) = o match { case None => -1; case Some(v) => v }\n\
              println(unwrap(Some(42)))\n\
              println(unwrap(None))",
         ])
@@ -1515,6 +1514,75 @@ fn stdlib_option_still_resolves_through_unannotated_match_without_a_conflicting_
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n-1\n()\n");
+}
+
+/// `enum Option` lives in the prelude, so `Some` / `None` are in scope with
+/// no import at all, and an aliased `import std.option as O` (which brings
+/// no bare names of its own) still sees them. The evaluator used to reject
+/// both while the native build accepted the aliased form; the two must agree.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn prelude_option_needs_no_import_in_eval_and_native() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-prelude-option-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be creatable");
+    let cases = [
+        (
+            "bare",
+            "def unwrap(o) = o match { case None => -1; case Some(v) => v }\nprintln(Some(1))\nprintln(unwrap(Some(42)))\nprintln(unwrap(None))\n",
+            "Some(1)\n42\n-1\n",
+        ),
+        (
+            "aliased",
+            "import std.option as O\nprintln(Some(1).getOrElse(0))\nprintln(O.getOrElse(None, 7))\n",
+            "1\n7\n",
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let source_path = dir.join(format!("{name}.kl"));
+        let bin_path = dir.join(name);
+        fs::write(&source_path, source).expect("source should be writable");
+        let eval = Command::new(klassic_bin())
+            .arg(&source_path)
+            .output()
+            .expect("binary should run");
+        assert!(
+            eval.status.success(),
+            "{name}: evaluator should accept prelude Option\nstderr:\n{}",
+            String::from_utf8_lossy(&eval.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&eval.stdout),
+            expected,
+            "{name}: eval"
+        );
+        let build = Command::new(klassic_bin())
+            .args([
+                "build",
+                source_path.to_str().expect("path should be utf-8"),
+                "-o",
+                bin_path.to_str().expect("path should be utf-8"),
+            ])
+            .output()
+            .expect("binary should run");
+        assert!(
+            build.status.success(),
+            "{name}: native build should accept prelude Option\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin_path)
+            .output()
+            .expect("generated program should run");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: native"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A match arm whose constructor an earlier unguarded, irrefutably-bound
@@ -20306,13 +20374,16 @@ fn native_build_rejects_nonexistent_selective_import_member() {
         String::from_utf8_lossy(&bad_build.stderr)
     );
 
-    // A val (`none`), an enum constructor (`Some`), and a free def
-    // (`getOrElse`) are all real members and still build + run.
+    // A val (`none`), an enum constructor (`Ok`), and a free def
+    // (`getOrElse`, `unwrapOr`) are all real members and still build + run.
+    // (`Some` itself is a prelude constructor, not a `std.option` member.)
     fs::write(
         &good_path,
-        "import std.option.{Some, none, getOrElse}\n\
+        "import std.option.{none, getOrElse}\n\
+         import std.result.{Ok, unwrapOr}\n\
          println(getOrElse(Some(7), 0))\n\
-         println(getOrElse(none, 42))\n",
+         println(getOrElse(none, 42))\n\
+         println(unwrapOr(Ok(3), 0))\n",
     )
     .expect("temp source should write");
     let good_build = Command::new(klassic_bin())
@@ -20337,7 +20408,7 @@ fn native_build_rejects_nonexistent_selective_import_member() {
     let _ = fs::remove_file(&good_path);
     let _ = fs::remove_file(&output_path);
 
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "7\n42\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "7\n42\n3\n");
 }
 
 /// A generic-enum value freshly built on each arm of a `match` (so its
@@ -26308,6 +26379,9 @@ fn set_add_remove_from_list_to_list_empty_union_intersect_subtract() {
     );
 }
 
+/// `padStart` / `padEnd` / `format` and `String#parseIntOr` have no
+/// hand-emitted lowering; they compile through the Klassic helpers in
+/// `crates/klassic-native/src/builtin_helpers.rs` on every backend.
 #[test]
 #[ignore = "native gap: String#padStart / padEnd / format"]
 fn string_padstart_padend_format() {
@@ -26353,36 +26427,30 @@ fn string_padstart_padend_format() {
 }
 
 #[test]
-#[ignore = "native gap: String#parseIntOr and friends"]
-fn string_parse_int_or_parse_double_or_is_int_is_double() {
+fn string_parse_int_or_is_int_is_double() {
     let snippet = concat!(
-        // parseIntOr: valid int
         r#"println(String#parseIntOr("42", 0))"#,
         "\n",
-        // parseIntOr: invalid string returns default
         r#"println(String#parseIntOr("abc", 99))"#,
         "\n",
-        // parseDoubleOr: valid double
-        r#"println(String#parseDoubleOr("3.14", 0.0))"#,
+        r#"println(String#parseIntOr(" 7 ", 0))"#,
         "\n",
-        // parseDoubleOr: invalid string returns default
-        r#"println(String#parseDoubleOr("x", 1.5))"#,
+        r#"println("12".parseIntOr(0))"#,
         "\n",
-        // isInt: true for integer string
         r#"println(String#isInt("42"))"#,
         "\n",
-        // isInt: false for decimal string
         r#"println(String#isInt("4.2"))"#,
         "\n",
-        // isDouble: true for decimal string
         r#"println(String#isDouble("3.14"))"#,
         "\n",
-        // isDouble: false for non-numeric string
         r#"println(String#isDouble("abc"))"#,
         "\n",
-        // toIntOr via stdlib extension method
         "import std.string\n",
         r#"println("abc".toIntOr(0))"#,
+        "\n",
+        r#"println("31".toIntOr(0))"#,
+        "\n",
+        r#"println("a,b".count(","))"#,
         "\n",
     );
     let output = Command::new(klassic_bin())
@@ -26391,13 +26459,31 @@ fn string_parse_int_or_parse_double_or_is_int_is_double() {
         .expect("binary should run");
     assert!(
         output.status.success(),
-        "parseIntOr/parseDoubleOr/isInt/isDouble should evaluate\nstderr:\n{}",
+        "parseIntOr/isInt/isDouble should build and run\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "42\n99\n3.14\n1.5\ntrue\nfalse\ntrue\nfalse\n0\n()\n"
+        "42\n99\n7\n12\ntrue\nfalse\ntrue\nfalse\n0\n31\n1\n()\n"
     );
+}
+
+#[test]
+#[ignore = "native gap: String#parseDoubleOr (runtime Double parsing)"]
+fn string_parse_double_or() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "println(String#parseDoubleOr(\"3.14\", 0.0))\nprintln(String#parseDoubleOr(\"x\", 1.5))\n",
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "parseDoubleOr should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
 }
 
 #[test]
@@ -30028,4 +30114,102 @@ println(label(build(2)))
         );
     }
     let _ = fs::remove_file(&source_path);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn long_ordering_exact_above_two_pow_53() {
+    // 2^53 + 1 and 2^53 differ by 1 but round to the same f64 (9007199254740992.0).
+    // The native backend used to fold constant Long comparisons through f64,
+    // producing false for adjacent pairs.  Test all four orderings plus the
+    // i64 extremes through three code paths: literal expressions (folded at
+    // compile time), immutable bindings, and mutable bindings.
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let source = r#"
+val a = 9007199254740993L
+val b = 9007199254740992L
+mutable c = 9007199254740993L
+mutable d = 9007199254740992L
+println(9007199254740993L > 9007199254740992L)
+println(9007199254740992L < 9007199254740993L)
+println(9007199254740993L >= 9007199254740993L)
+println(9007199254740992L <= 9007199254740992L)
+println(a > b)
+println(b < a)
+println(a >= a)
+println(b <= b)
+println(c > d)
+println(d < c)
+println(c >= c)
+println(d <= d)
+println(9223372036854775807L > 9223372036854775806L)
+println((-9223372036854775808L) < (-9223372036854775807L))
+"#;
+    let source_path = std::env::temp_dir().join(format!(
+        "klassic-long-ord-{}-{unique}.kl",
+        std::process::id()
+    ));
+    let output_path =
+        std::env::temp_dir().join(format!("klassic-long-ord-{}-{unique}", std::process::id()));
+    fs::write(&source_path, source).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_string_lossy().as_ref(),
+            "-o",
+            output_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output_path)
+        .output()
+        .expect("generated executable should run");
+    let _ = fs::remove_file(&output_path);
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        run.status.success(),
+        "run failed\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // All 14 comparisons should print "true"
+    let expected = "true\n".repeat(14);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "Long ordering above 2^53 should use exact i64 comparison"
+    );
+}
+
+/// `.toIntOr()` on `String` must work natively.  The extension method in
+/// `std.string` previously delegated to `String#parseIntOr`, which has no
+/// native implementation; the fix routes it through the native-compatible
+/// `parseIntOr` free function instead.
+#[test]
+fn to_int_or_extension_method_works_natively() {
+    let snippet = "import std.string\n\
+                   println(\"42\".toIntOr(0))\n\
+                   println(\"oops\".toIntOr(-1))\n\
+                   println(\"  9  \".toIntOr(0))\n";
+    let output = Command::new(klassic_bin())
+        .args(["-e", snippet])
+        .output()
+        .expect("klassic -e should run");
+    assert!(
+        output.status.success(),
+        ".toIntOr() should not crash\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "42\n-1\n9\n()\n",
+        ".toIntOr() output"
+    );
 }

@@ -7,7 +7,7 @@ lowers to direct ELF for Linux x86_64 (selectable as `linux-x86_64`,
 (selectable as `macos-aarch64`, `aarch64-apple-darwin`). On matching hosts, a
 target-less bare `klassic build` defaults to the host platform (i.e., `native`);
 Windows x86_64 hosts now use the direct PE64 backend. Anything not listed
-here fails at build time rather than falling back to the evaluator.
+here fails at build time with a source-located diagnostic.
 
 ## Core Surface
 
@@ -83,7 +83,7 @@ compatible record display.
 Runtime string / int / bool-key lookups over static callable maps can be
 bound to immutable values, called later, and formatted with the selected
 callable display through printing, interpolation, string concatenation, or
-`toString`. Equality involving those function values follows the evaluator's
+`toString`. Equality involving those function values follows Klassic's
 always-false function comparison semantics. Recursive functions can capture
 such bound callable dispatch values when the selector and candidates do not
 depend on the recursive function frame.
@@ -99,7 +99,7 @@ Pure conditional callable branches used in immutable bindings or static
 aggregate elements snapshot the condition once, then store a synthesized
 callable that performs the same branch-local call when invoked, including
 supported builtin function values with matching arity. Conditional builtin
-callables keep evaluator-style selected-branch `<builtin:name>` display,
+callables keep the selected-branch `<builtin:name>` display,
 including when returned from functions and observed through interpolation,
 string concatenation, or `toString`, including bound interpolation /
 concatenation strings and aggregate `toString` for lists, records, maps, and
@@ -138,7 +138,7 @@ ultimately yields a static string value. Native `+` concatenation can build
 fixed-buffer runtime strings when a static / runtime string is combined with
 dynamic native `Int` or `Boolean` values. Native `toString` formats dynamic
 `Int` and `Boolean` values into fixed-buffer runtime strings, and falls back
-to evaluator-style display for static-native values that survive dynamic /
+to the standard display for static-native values that survive dynamic /
 effectful evaluation, such as `null` and `()`.
 
 Logical `&&` and `||` preserve normal short-circuiting in generated native
@@ -304,7 +304,7 @@ control-flow joins, and fully-applied annotated function boundaries — so
 recursive functions over `Option<Int>`- or `Tree`-style annotations
 lower natively. Enum values format through `toString`, interpolation,
 and string concatenation, and compare with `==` / `!=` through a
-structural deep-equal that matches the evaluator (rather than the heap
+structural deep-equal (rather than the heap
 identity a bare pointer comparison would give).
 
 `match` lowers to a tag-test if-chain over constructor patterns,
@@ -325,9 +325,7 @@ to the matching one. This covers extensions on built-in types such as
 List<a>)`, receiver use inside the body, and method chaining.
 Standard-library extension methods (for example `.reversed()` from
 `std.list` or `.capitalized()` from `std.string`) compile the same way
-once their module is imported; the evaluator auto-loads the standard
-library, so it additionally accepts those calls without an explicit
-import.
+once their module is imported.
 
 ## Type Classes
 
@@ -340,7 +338,7 @@ the concrete instance at the call site and compile to ordinary native
 calls. Instances over concrete types such as `Int` and `String` and
 over applied types such as `List<Int>` are supported. A constraint with
 no matching instance is rejected ahead of codegen with a `missing
-instance` diagnostic, in native builds exactly as in the evaluator.
+instance` diagnostic.
 
 ## Proof Surface
 
@@ -348,8 +346,8 @@ instance` diagnostic, in native builds exactly as in the evaluator.
 surface — Klassic does not run a proof checker on theorem bodies, and
 the declarations are erased before codegen, so a native build compiles
 and runs the ordinary runtime portion of a program that uses them. The
-`--warn-trust` and `--deny-trust` gates apply to native builds exactly
-as they do to the evaluator: `--warn-trust` reports every theorem whose
+`--warn-trust` and `--deny-trust` gates apply to native builds:
+`--warn-trust` reports every theorem whose
 proof transitively depends on a trusted (`axiom` or `trust`-marked)
 declaration, and `--deny-trust` rejects the build when any reachable
 theorem does. Calling a zero-argument axiom in proof position is a
@@ -359,11 +357,9 @@ shared type-check limitation, diagnosed identically by both paths.
 
 A `cleanup { ... }` clause runs after its associated expression on the
 normal completion path. Native builds do not unwind cleanup clauses when
-that expression aborts at runtime (for example on division by zero): the
-evaluator runs the clause before propagating the error, while a native
-build reports the error without running it. A program that aborts
-therefore differs only in the cleanup side effect, not in the final
-exit; restoring abort-time unwinding is a known gap.
+that expression aborts at runtime (for example on division by zero): a
+native build reports the error without running the clause. Abort-time
+unwinding is a known gap.
 
 ## Runtime List Literals And Selectors
 
@@ -563,8 +559,7 @@ callable displays in step with normal printing. Native FileOutput syscall
 failures report source-located stderr diagnostics instead of continuing
 silently, as do Dir copy / mkdir / delete / move failures.
 
-Unsupported constructs fail at build time instead of falling back to the
-evaluator.
+Unsupported constructs fail at build time with a source-located diagnostic.
 
 ## Target Matrix
 

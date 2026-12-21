@@ -11,10 +11,10 @@ byte** — ELF64 on Linux x86_64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
 language has Hindley-Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes (incl. higher-kinded), a standard
-library written in Klassic itself, a precise/moving garbage collector inside
-every native binary, and a lightweight theorem / trust / axiom surface. There is
-no interpreter: `klassic file.kl`, `klassic -e`, and the REPL compile natively
-for the host and run the result.
+library written in Klassic itself, a generational, concurrent, moving garbage
+collector inside every native binary, managed OS threads, and a lightweight
+theorem / trust / axiom surface. There is no interpreter: `klassic file.kl`,
+`klassic -e`, and the REPL compile natively for the host and run the result.
 
 ## Common Commands
 
@@ -34,9 +34,11 @@ cargo run -- targets                                  # print the live target ma
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
 cargo run -- --deny-trust program.kl                 # reject trusted proofs
-cargo run -- --gc-log build program.kl -o program    # GC stats to stderr at exit
+cargo run -- --gc=legacy build program.kl -o program # opt out of the default generational GC
+cargo run -- --gc-log build program.kl -o program    # GC stats to stderr (--gc-log-format=json too)
+cargo run -- --gc-verify build program.kl -o program # check references while running and at exit
 cargo run -- --gc-stress build program.kl -o program # collect before every alloc (bug-shaker)
-cargo run -- --gc-poison build program.kl -o program # bad-color heap ptrs; unbarriered deref faults
+cargo run -- --gc-poison build program.kl -o program # slow/poisoned barriers; selects legacy unless --gc= is given
 ```
 
 The direct backends share GC emission through `portable_asm.rs`; consult the
@@ -85,28 +87,34 @@ backend and no external toolchain. The backends are separate files, not one
 monolith:
 
 - `lib.rs` — the **default** backend: a hand-emitted x86_64 direct-ELF code
-  generator (~40k lines, intentionally one large file). Contains the by-pointer
-  enum ABI and the complete hand-written **ZGC-style garbage collector** (colored
-  pointers, an inline load barrier, a region heap, incremental marking, and
-  moving evacuation). This is where the `--gc-*` flags live. Note: this GC is
-  shared through the `PortableAsm` trait in `portable_asm.rs`, with x86_64 and
-  AArch64 adapters. Generational migration status and outstanding correctness
-  and latency gates are tracked in `docs/gc/capabilities.md`.
+  generator (~48k lines, intentionally one large file). Contains the by-pointer
+  enum ABI and the legacy single-generation collector emission.
+- `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs`,
+  `generational_*.rs` — the **default generational collector** for direct
+  ELF/PE/Mach-O builds (see "The garbage collectors" below).
 - `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
 - `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
   Its codegen is separate, but it uses the shared moving GC emitter.
 
-### The garbage collector
+### The garbage collectors
 
-There is one collector: the hand-emitted ZGC-style collector
-(`portable_asm.rs`, `gc_codegen/`, with ELF/PE/Mach-O adapters in `lib.rs` and
-`aarch64.rs`). Design in `docs/zgc-plan.md` and `docs/gc/`. Object header is
-16 bytes `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits
-1/2 are alternating mark bits. Pointers are *colored* (bits 60-62) and
-non-canonical until stripped by the load barrier. Observability/debug flags:
-`--gc-log`, `--gc-stress`, `--gc-poison`. The C headers under
-`crates/klassic-native/tests/gc_reference/` are a reference model used only by
-the conformance tests; they are never linked into a Klassic program.
+Do not confuse these implementations:
+
+- **Generational collector (default since v0.10.0)** for direct ELF/PE/Mach-O
+  builds (`--gc=generational`, implied by `build`). Young/Old generations, N
+  managed mutator threads, concurrent marking, Young collection during Old
+  marking, concurrent evacuation. Emitted from `gc_codegen/` (`production/` is
+  the live path). Status per capability (G01-G15) is in
+  `docs/gc/g01-g15-status.md`; start from `docs/gc/README.md`.
+- **Legacy hand-emitted ZGC-style collector** (`--gc=legacy`; `portable_asm.rs`,
+  ELF/PE/Mach-O adapters in `lib.rs` and `aarch64.rs`). Object header is 16
+  bytes `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits
+  1/2 are alternating mark bits. Pointers are *colored* (bits 60-62) and
+  non-canonical until stripped by the load barrier.
+
+The C headers under `crates/klassic-native/tests/gc_reference/` are a reference
+model used only by the conformance tests; they are never linked into a Klassic
+program.
 
 ### Tests
 
@@ -132,9 +140,7 @@ the conformance tests; they are never linked into a Klassic program.
 - `docs/architecture-rust.md` — running log of the hand-emitted backend's covered
   paths (append one or two sentences per native change).
 - `docs/native-coverage.md`, `docs/native-backend-strategy.md` — native scope.
-- `docs/zgc-plan.md` — historical single-generation GC milestones. These do not
-  establish completion of the Generational ZGC contract; see
-  `docs/gc/capabilities.md`.
+- `docs/gc/README.md` — entry point for the current generational GC docs.
 - `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
   direction. Read it before touching the native target abstraction, the stdlib
   module layout, or the builtin registry.

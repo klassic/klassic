@@ -100,13 +100,6 @@ barrier coverage; full value-provenance classification remains open.
 | `gc_codegen/mark_scan.rs` / `gc_mark_scan.h` | Published header acquire, bounded emitted descriptor scan and atomic slot loads into protected worker output | production canonicalization/guard coverage, moving receivers and phase lifetime |
 | `gc_codegen/windows.rs` | Win64 workers/TLS/events/join and stack-local QPC clock | connect shared context and handshake ownership; release handles/index only after all users retire |
 | `gc_codegen/macos.rs` | ARM64 pthread workers/TLS/join and mutex/condition events | connect common context; keep event storage fixed and destroy only after join; retain partial ownership on cleanup failure |
-| LLVM record construction | scalar boxes, pointer record, roots via `push_root` | descriptor/output-root ABI and store barrier |
-| LLVM loads/polls | atomic field/handshake IR; entry/backedge polls | current phase snapshot and root-cell lowering, no unsafe attributes |
-| C collector `gc_trace`/load barrier | mark size load now atomic; slot recoloring still unconditional | CAS, SATB, termination and relocation protocols still open |
-| C collector `gc_evacuate_object` | out-of-line allocation and copy-then-forwarding CAS | account for every writer (including healer), not just language mutation |
-| C collector root/attach/detach | common context/TLAB, owner-checked native state, quiescent shadow slots; raw access cannot attach or run while BlockedNative | segmented concurrent cells, buffer/phase adoption and scanner-safe retirement |
-| portable C `klassic_rt_*` calls | separate runtime ABI using `KStr` and leaked boxed storage | explicit ownership/GC integration decision; not conformance evidence |
-| Rust runtime `rt.rs` | `Box::leak`, raw string slices, root entry points currently no-ops | do not copy/drop owned Rust values as managed payload; preserve ownership boundary |
 
 The PE and Mach-O writers produce images, not object field code. Mach-O now
 includes GOT, eager bindings, symbol tables and signature coverage for imports.
@@ -117,8 +110,7 @@ runtime startup integration or the common context's lifecycle contract.
 
 ## Known audit limitations
 
-The scanner indexes current instruction/helper spellings and emitted C/LLVM
-statements; it is not a Rust/C parser or a pointer-provenance analysis. Adding a
+The scanner indexes current instruction/helper spellings; it is not a Rust/C parser or a pointer-provenance analysis. Adding a
 new memory instruction spelling requires updating its rules. Multiline emitted
 statements are indexed at their emission/ABI-reference lines. Enclosing function
 names are navigation hints; source line numbers and hashes are authoritative.
@@ -132,7 +124,8 @@ and all native boundary lifetimes. A short list of funnels alone is insufficient
 ## Source discovery
 
 The inventory discovers all Rust sources under `klassic-native/src` and
-`klassic-runtime/src`, and all C sources and headers under `runtime/gc`, in
+`klassic-runtime/src`, and the test-only C reference sources and headers
+under `klassic-native/tests/gc_reference`, in
 stable path order. This includes test fixtures deliberately: file presence and
 candidate counts are not production integration evidence. Each source receives
 a content hash even when no access pattern matches. New helper files therefore

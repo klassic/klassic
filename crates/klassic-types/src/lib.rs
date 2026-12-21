@@ -1968,6 +1968,7 @@ impl TypeChecker {
                 body,
                 span,
             } => {
+                reject_duplicate_params(params, *span)?;
                 let mut named = HashMap::new();
                 // Seed the annotation parser with the explicit type
                 // parameters so a bare `<a>` name is a type variable, like
@@ -2068,8 +2069,9 @@ impl TypeChecker {
                 params,
                 param_annotations,
                 body,
-                span: _,
+                span,
             } => {
+                reject_duplicate_params(params, *span)?;
                 let mut named = HashMap::new();
                 let mut param_types = param_annotations
                     .iter()
@@ -6994,6 +6996,20 @@ fn type_error(span: Span, message: impl Into<String>) -> Diagnostic {
     }
 }
 
+/// Reject a parameter list that binds the same name twice; the later
+/// parameter would otherwise silently shadow the earlier one.
+fn reject_duplicate_params(params: &[String], span: Span) -> Result<(), Diagnostic> {
+    for (index, param) in params.iter().enumerate() {
+        if param != "_" && params[..index].contains(param) {
+            return Err(type_error(
+                span,
+                format!("duplicate parameter name `{param}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use klassic_span::SourceFile;
@@ -7017,6 +7033,22 @@ mod tests {
         let expr = parse_source(&source).expect("program should parse");
         let error = typecheck_program(&expr).expect_err("annotation mismatch should fail");
         assert!(error.message.contains("type mismatch"));
+    }
+
+    #[test]
+    fn rejects_duplicate_parameter_names() {
+        for src in [
+            "def f(a: Int, a: Int) = a\nf(1, 2)",
+            "val f = (a, a) => a\nf(1, 2)",
+        ] {
+            let source = SourceFile::new("test.kl", src);
+            let expr = parse_source(&source).expect("program should parse");
+            let error = typecheck_program(&expr).expect_err("duplicate parameter should fail");
+            assert!(error.message.contains("duplicate parameter name `a`"));
+        }
+        let source = SourceFile::new("test.kl", "val f = (_, _) => 1\nf(1, 2)");
+        let expr = parse_source(&source).expect("program should parse");
+        typecheck_program(&expr).expect("repeated `_` is allowed");
     }
 
     #[test]
