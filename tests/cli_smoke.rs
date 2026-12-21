@@ -23518,6 +23518,96 @@ fn native_build_refuses_a_list_built_in_a_recursive_function() {
     );
 }
 
+/// A `List<String>` passed to a real function travels as newline-separated
+/// text whose final newline only terminates the last element. Empty trailing
+/// elements used to vanish on the way in (`["a", ""]` counted as one element),
+/// both for literal lists and for lists assembled at run time; an element that
+/// itself contains a newline has no such encoding and is refused at build time.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_build_keeps_trailing_empty_strings_in_line_list_arguments() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir();
+    let input_path = dir.join(format!("klassic_lines_arg_{stamp}.txt"));
+    let empty_path = dir.join(format!("klassic_lines_arg_empty_{stamp}.txt"));
+    let source_path = dir.join(format!("klassic_lines_arg_{stamp}.kl"));
+    let bin_path = dir.join(format!("klassic_lines_arg_{stamp}.bin"));
+    fs::write(&input_path, "a\n\nb\n\n").expect("temp input file should write");
+    fs::write(&empty_path, "").expect("temp input file should write");
+    let source = format!(
+        concat!(
+            "def c(xs: List<String>): Int = {{ mutable n = 0; foreach (x in xs) {{ n = n + 1 }}; n }}\n",
+            "def j(xs: List<String>): String = {{ mutable r = \"\"; foreach (x in xs) {{ r = r + \"[\" + x + \"]\" }}; r }}\n",
+            "val ls = FileInput#lines({input:?})\n",
+            "val e = FileInput#all({empty:?})\n",
+            "val a = substring(FileInput#all({input:?}), 0, 1)\n",
+            "println(c([\"a\", \"\"]))\n",
+            "println(c([\"\"]))\n",
+            "println(c([]))\n",
+            "println(j([\"a\", \"\", \"b\", \"\"]))\n",
+            "println(j([\"\", \"\"]))\n",
+            "println(j(ls))\n",
+            "println(c(ls))\n",
+            "println(j([a, e]))\n",
+            "println(j([a, e, a, e]))\n",
+            "println(j(cons(a)(cons(e)([]))))\n",
+            "println(j(cons(e)(ls)))\n",
+        ),
+        input = input_path.to_str().expect("path should be utf-8"),
+        empty = empty_path.to_str().expect("path should be utf-8"),
+    );
+    fs::write(&source_path, source).expect("temp source file should write");
+
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("native binary should run");
+
+    let multi_line = concat!(
+        "def c(xs: List<String>): Int = { mutable n = 0; foreach (x in xs) { n = n + 1 }; n }\n",
+        "println(c([\"x\\ny\"]))\n",
+    );
+    fs::write(&source_path, multi_line).expect("temp source file should write");
+    let refused = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_str().expect("path should be utf-8"),
+            "-o",
+            bin_path.to_str().expect("path should be utf-8"),
+        ])
+        .output()
+        .expect("binary should run");
+    for path in [&input_path, &empty_path, &source_path, &bin_path] {
+        let _ = fs::remove_file(path);
+    }
+
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "2\n1\n0\n[a][][b][]\n[][]\n[a][][b][]\n4\n[a][]\n[a][][a][]\n[a][]\n[][a][][b][]\n"
+    );
+    assert!(
+        !refused.status.success(),
+        "a list element containing a newline should be refused, not split"
+    );
+}
+
 /// The program the x86-64 backend refuses -- a list built inside a recursive
 /// function out of a list that only exists while the program runs -- run on
 /// Apple Silicon, where every list is a GC-allocated chain and each
@@ -30488,4 +30578,44 @@ fn deprecated_module_export_warns_through_imports() {
         }
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `std.random` is a deterministic Park-Miller generator over Int, so a
+/// fixed seed gives a fixed sequence on every backend. Expected values
+/// were cross-checked against a Python model of the same recurrence.
+#[test]
+fn std_random_is_deterministic_for_a_seed() {
+    let source = "import std.random\n\
+        mutable r = seed(42)\n\
+        mutable i = 0\n\
+        mutable out = \"\"\n\
+        while (i < 5) {\n\
+          r = next(r)\n\
+          out = out + toString(below(r, 6) + 1) + \" \"\n\
+          i = i + 1\n\
+        }\n\
+        println(out)\n\
+        println(seed(42))\n\
+        println(seed(-5))\n\
+        println(seed(0))\n\
+        println(next(1))\n\
+        println(skip(1, 3))\n\
+        println(between(next(seed(7)), 10, 20))\n\
+        println(chance(next(seed(7)), 100))\n\
+        println(chance(next(seed(7)), 0))\n\
+        val t = seedFromTime()\n\
+        println((t >= 1) && (t <= 2147483646))";
+    let output = Command::new(klassic_bin())
+        .args(["-e", source])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "std.random should build and run\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1 3 5 5 2 \n43\n2147483642\n1\n48271\n1291394886\n11\ntrue\nfalse\ntrue\n()\n"
+    );
 }

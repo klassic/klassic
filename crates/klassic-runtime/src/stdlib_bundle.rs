@@ -42,6 +42,7 @@ const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
 const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
 const STD_SET_SOURCE: &str = include_str!("../../../stdlib/std/set.kl");
 const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
+const STD_RANDOM_SOURCE: &str = include_str!("../../../stdlib/std/random.kl");
 
 /// Every embedded module the compiler ships with. The driver loads
 /// these in order before user code so the user's source sees their
@@ -131,6 +132,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.csv",
         diagnostic_name: "<stdlib std.csv>",
         source: STD_CSV_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.random",
+        diagnostic_name: "<stdlib std.random>",
+        source: STD_RANDOM_SOURCE,
     },
 ];
 

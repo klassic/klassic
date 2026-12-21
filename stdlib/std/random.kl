@@ -1,0 +1,57 @@
+module std.random
+
+// Pseudo-random numbers from a seed you pass along yourself. The
+// generator is Park-Miller's "minimal standard" (state * 48271 mod
+// 2^31 - 1): small, deterministic for a given seed, and built from Int
+// arithmetic only, so it works on every native backend. It is not
+// suitable for cryptography.
+//
+// A state is an Int in [1, 2147483646]. `seed` turns any Int into one;
+// `next` advances it; the other functions read a value from a state
+// without advancing it:
+//
+//   import std.random
+//   mutable r = seed(42)
+//   r = next(r)
+//   println(below(r, 6) + 1)   // a die roll
+//   r = next(r)
+//   println(between(r, 10, 20))
+
+// The modulus, 2^31 - 1.
+def randomModulus(): Int = 2147483647
+
+def randomRem(n: Int, m: Int): Int = n - (n / m) * m
+
+// A valid state for any Int: the same `n` always gives the same state.
+def seed(n: Int): Int = {
+  val m = randomModulus() - 1
+  val r = randomRem(n, m)
+  (if (r < 0) r + m else r) + 1
+}
+
+// A state seeded from the wall clock (milliseconds since the epoch).
+def seedFromTime(): Int = seed(Time#nowMillis())
+
+// The state after `state`.
+def next(state: Int): Int = randomRem(state * 48271, randomModulus())
+
+// A value in [0, bound) read from `state`; 0 when `bound <= 0`.
+def below(state: Int, bound: Int): Int = if (bound <= 0) 0 else randomRem(state - 1, bound)
+
+// A value in [lo, hi] (both inclusive) read from `state`; `lo` when
+// `hi < lo`.
+def between(state: Int, lo: Int, hi: Int): Int = if (hi < lo) lo else lo + below(state, hi - lo + 1)
+
+// true with probability `percent` / 100 (clamped to 0..100).
+def chance(state: Int, percent: Int): Boolean = below(state, 100) < percent
+
+// The state `n` steps after `state` (`state` itself when `n <= 0`).
+def skip(state: Int, n: Int): Int = {
+  mutable s = state
+  mutable i = 0
+  while (i < n) {
+    s = next(s)
+    i = i + 1
+  }
+  s
+}
