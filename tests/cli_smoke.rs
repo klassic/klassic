@@ -25970,7 +25970,6 @@ fn evaluator_uses_std_test_assertions() {
 /// path: `flag`, `option`, and `positionals` operate on the list
 /// `CommandLine#args()` returns after the `--` separator.
 #[test]
-#[ignore = "native gap: recursive generic stdlib list functions"]
 fn evaluator_uses_std_cli_helpers() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30969,5 +30968,69 @@ fn computed_static_double_in_runtime_if_branch() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "3.5\n3.5\n1.5\n()\n"
+    );
+}
+
+/// An `if` that joins `null` with a run-time string yields a heap string
+/// that may be null: it prints as `null`, compares with `null` by pointer,
+/// concatenates as `null`, and a string operation on it stops with a
+/// source-located error instead of reading address zero.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic_nullable_string_{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    let source = dir.join("nullable.kl");
+    let binary = dir.join("nullable");
+    fs::write(
+        &source,
+        "val args = CommandLine#args()\n\
+         val v = if(isEmpty(args)) null else head(args)\n\
+         println(v)\n\
+         println(v == null)\n\
+         println(\"v=\" + v)\n\
+         println(length(v))\n",
+    )
+    .expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source.to_str().unwrap(),
+            "-o",
+            binary.to_str().unwrap(),
+        ])
+        .output()
+        .expect("klassic should run");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let present = Command::new(&binary)
+        .arg("abc")
+        .output()
+        .expect("binary should run");
+    assert!(present.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&present.stdout),
+        "abc\nfalse\nv=abc\n3\n"
+    );
+
+    let absent = Command::new(&binary).output().expect("binary should run");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!absent.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&absent.stdout),
+        "null\ntrue\nv=null\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&absent.stderr).contains("a string operation was given null"),
+        "stderr: {}",
+        String::from_utf8_lossy(&absent.stderr)
     );
 }
