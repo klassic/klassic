@@ -312,9 +312,11 @@ empty `List<String>` fields.
 
 Monomorphic enums lower to GC records with short-circuit tag dispatch:
 each variant is a heap cell whose first slot is the boxed tag and whose
-remaining slots box the payload. Supported payloads are integers of any
-width, `Boolean`, `String`, and nested
-monomorphic-enum fields, with distinct variant names. Generic enums
+remaining slots box the payload. Supported payloads are numbers of any
+type, `Boolean`, `String`, and nested monomorphic-enum fields, with distinct
+variant names. On x86-64 a payload can also be a list, a record, an applied
+generic enum (`Option<Int>`) or, for a generic enum, a function, so
+`JArr(items: List<Json>)` and `Some([1, 2])` compile. Generic enums
 (`Option<a>`, `Result<a, b>`, self-referential shapes) compile per
 instantiation, with payload shapes tracked through `val` bindings,
 control-flow joins, and fully-applied annotated function boundaries — so

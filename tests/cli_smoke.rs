@@ -2454,10 +2454,6 @@ fn math_builtins_fold_constant_operands() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: String#parseDouble through std.string's wrappers"
-)]
 fn floating_point_math_builtins() {
     let output = Command::new(klassic_bin())
         .args([
@@ -20018,9 +20014,8 @@ fn native_build_compiles_multiple_generic_enum_instantiations() {
     );
 }
 
-/// A generic enum whose payload is itself an applied generic (`List<a>`)
-/// is not specializable yet, so it keeps the precise generic-enum
-/// diagnostic naming the enum rather than miscompiling.
+/// A generic enum with a payload type that has no lowering (a function here)
+/// keeps the precise generic-enum diagnostic naming the enum.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_build_rejects_unsupported_generic_enum_with_precise_message() {
@@ -20032,7 +20027,7 @@ fn native_build_rejects_unsupported_generic_enum_with_precise_message() {
     let output_path = std::env::temp_dir().join(format!("klassic_native_generic2_{stamp}.bin"));
     fs::write(
         &source_path,
-        "enum Box<a> { case Wrap(value: Double); case Empty }\nprintln(\"x\")\n",
+        "enum Box<a> { case Wrap(value: (Int) => a); case Empty }\nprintln(\"x\")\n",
     )
     .expect("temp source file should write");
 
@@ -20060,47 +20055,113 @@ fn native_build_rejects_unsupported_generic_enum_with_precise_message() {
     );
 }
 
-/// An applied-generic field annotation (`List<a>`) registers the enum,
-/// but constructing it with a value that is not a GC heap pointer (a
-/// static list literal) is rejected at the construct site instead of
-/// rejecting the whole declaration.
+/// A payload may be a list of the enum itself, directly or through a record.
+/// Rendering such a value is a function of its own, so it ends.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_build_rejects_non_heap_generic_enum_payload() {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic_native_generic_list_payload_{stamp}.kl"));
-    let output_path =
-        std::env::temp_dir().join(format!("klassic_native_generic_list_payload_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "enum Box<a> { case Wrap(items: List<a>); case Empty }\n\
-         println(Wrap([1 2 3]) match { case Wrap(items) => 1; case Empty => 0 })\n",
-    )
-    .expect("temp source file should write");
+fn native_enums_contain_lists_of_themselves() {
+    assert_output_under_every_gc(
+        concat!(
+            "enum Json {\n",
+            "  case JNull\n",
+            "  case JBool(b: Boolean)\n",
+            "  case JNum(n: Double)\n",
+            "  case JStr(s: String)\n",
+            "  case JArr(items: List<Json>)\n",
+            "  case JObj(entries: List<Member>)\n",
+            "}\n",
+            "record Member { key: String; value: Json }\n",
+            "val j = JObj([#Member(\"a\", JNum(1.5)), #Member(\"b\", JArr([JNull, JBool(true), JStr(\"x\")]))])\n",
+            "println(j)\n",
+            "def show(j: Json): String = j match {\n",
+            "  case JNull => \"null\"\n",
+            "  case JBool(b) => if (b) \"true\" else \"false\"\n",
+            "  case JNum(n) => toString(n)\n",
+            "  case JStr(s) => \"\\\"\" + s + \"\\\"\"\n",
+            "  case JArr(xs) => \"[\" + join(map(xs)((x) => show(x)), \",\") + \"]\"\n",
+            "  case JObj(ms) => \"{\" + join(map(ms)((m) => m.key + \":\" + show(m.value)), \",\") + \"}\"\n",
+            "}\n",
+            "println(show(j))\n",
+            "def nest(n: Int): Json = if (n == 0) JArr([]) else JArr([nest(n - 1), JNum(double(n))])\n",
+            "println(show(nest(4)))\n",
+            "println(nest(3))\n",
+            "println(nest(3) == nest(3))\n",
+            "println(nest(3) == nest(2))\n",
+            "def depth(j: Json): Int = j match {\n",
+            "  case JArr(xs) => 1 + foldLeft(xs)(0)((m, x) => if (depth(x) > m) depth(x) else m)\n",
+            "  case _ => 0\n",
+            "}\n",
+            "println(depth(nest(5)))\n",
+        ),
+        "JObj([#Member(a, JNum(1.5)), #Member(b, JArr([JNull, JBool(true), JStr(x)]))])\n\
+         {a:1.5,b:[null,true,\"x\"]}\n\
+         [[[[[],1.0],2.0],3.0],4.0]\n\
+         JArr([JArr([JArr([JArr([]), JNum(1.0)]), JNum(2.0)]), JNum(3.0)])\n\
+         true\n\
+         false\n\
+         6\n",
+    );
+}
 
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_str().expect("source path should be utf-8"),
-            "-o",
-            output_path.to_str().expect("output path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(!build.status.success());
-    assert!(
-        String::from_utf8_lossy(&build.stderr)
-            .contains("native generic enum payload for this value type"),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
+/// `Option` and other enums over payloads that are not a scalar or a string.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_enums_hold_lists_records_and_doubles() {
+    assert_output_under_every_gc(
+        concat!(
+            "enum Tree<a> { case Leaf case Node(v: a, kids: List<Tree<a>>) }\n",
+            "def total(t: Tree<Int>): Int = t match { case Leaf => 0; case Node(v, ks) => v + foldLeft(ks)(0)((s, k) => s + total(k)) }\n",
+            "println(total(Node(1, [Node(2, []), Node(3, [Leaf])])))\n",
+            "println(Some(2.5))\n",
+            "println(Some([1,2]))\n",
+            "val o = Some([1,2])\n",
+            "println(o match { case Some(xs) => size(xs); case None => 0 })\n",
+            "def firstBig(xs: List<Int>): Option<List<Int>> = if (isEmpty(xs)) None else if (head(xs) > 2) Some(xs) else firstBig(tail(xs))\n",
+            "println(firstBig([1, 2, 3, 4]))\n",
+            "println(firstBig([1]))\n",
+            "def half(n: Int): Option<Double> = if (n > 0) Some(n * 0.5) else None\n",
+            "println(half(3))\n",
+            "println(half(0))\n",
+            "println(half(3) match { case Some(d) => d + 1.0; case None => 0.0 })\n",
+            "record P { x: Int; name: String }\n",
+            "val p = Some(#P(1, \"a\"))\n",
+            "println(p)\n",
+            "println(p match { case Some(q) => q.name; case None => \"\" })\n",
+            "println(Some([1,2]) == Some([1,2]))\n",
+            "println(Some([1.5]) == Some([2.5]))\n",
+            "println(Some([\"a\", \"b\"]))\n",
+            "val f = Some((x) => x + 1)\n",
+            "println(f match { case Some(g) => g(2); case None => 0 })\n",
+            "enum Box<a> { case B(xs: List<a>, d: Double) case E }\n",
+            "println(B([1, 2], 0.5))\n",
+            "println(B([\"x\"], 0.5) match { case B(xs, d) => head(xs) + d; case E => \"\" })\n",
+            "record R { x: Int; y: String }\n",
+            "enum W { case V(o: Option<Int>, r: R) case N }\n",
+            "val w = V(Some(4), #R(1, \"q\"))\n",
+            "println(w)\n",
+            "println(w match { case V(Some(n), r) => n + r.x; case V(None, r) => r.x; case N => 0 })\n",
+            "println(w match { case V(o, r) => r.y; case N => \"\" })\n",
+        ),
+        "6\n\
+         Some(2.5)\n\
+         Some([1, 2])\n\
+         2\n\
+         Some([3, 4])\n\
+         None\n\
+         Some(1.5)\n\
+         None\n\
+         2.5\n\
+         Some(#P(1, a))\n\
+         a\n\
+         true\n\
+         false\n\
+         Some([a, b])\n\
+         3\n\
+         B([1, 2], 0.5)\n\
+         x0.5\n\
+         V(Some(4), #R(1, q))\n\
+         5\n\
+         q\n",
     );
 }
 
@@ -26660,7 +26721,6 @@ fn string_parse_int_or_is_int_is_double() {
 }
 
 #[test]
-#[ignore = "native gap: String#parseDoubleOr (runtime Double parsing)"]
 fn string_parse_double_or() {
     let output = Command::new(klassic_bin())
         .args([
@@ -26675,6 +26735,127 @@ fn string_parse_double_or() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
+}
+
+/// Text read at run time goes through `double_parse.rs`; Rust's own parser,
+/// which folds a literal's, says what it has to answer.
+#[test]
+fn run_time_text_parses_to_the_nearest_double() {
+    let mut lines: Vec<String> = [
+        "3.14",
+        " 1.5\t",
+        "",
+        "-",
+        ".",
+        "1.",
+        "-.5e3",
+        "1e",
+        "1e+",
+        "1E-5",
+        "inf",
+        "-Infinity",
+        "infinit",
+        "1.2.3",
+        "-0",
+        "0e999999999999999999999",
+        "1e999999999999999999999",
+        "1e-99999999999999999999",
+        "1_0",
+        "0x10",
+        "1 2",
+        "0.1",
+        "123456789012345678901234567890",
+        // Halfway between two Doubles, and either side of it.
+        "9007199254740993",
+        "9007199254740993.00000000000000000000000000000000000001",
+        "9007199254740992.99999999999999999999999999999999999999",
+        // The ends of the range.
+        "2.4703282292062327e-324",
+        "2.4703282292062328e-324",
+        "4.9e-324",
+        "2.2250738585072011e-308",
+        "2.2250738585072014e-308",
+        "1.7976931348623157e308",
+        "1.7976931348623158e308",
+        "1.7976931348623159e308",
+    ]
+    .map(String::from)
+    .to_vec();
+    lines.push(format!("0.{}1e701", "0".repeat(700)));
+    lines.push(format!("1{}e-700", "0".repeat(700)));
+    // A tie whose deciding digit comes after more digits than are kept.
+    lines.push(format!("9007199254740993.{}1", "0".repeat(900)));
+
+    let expected: String = lines
+        .iter()
+        .map(|line| match line.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && value.fract() == 0.0 => format!("{value:.1}\n"),
+            Ok(value) => format!("{value}\n"),
+            Err(_) => "no\n".to_string(),
+        })
+        .collect();
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let source = std::env::temp_dir().join(format!("klassic-parse-double-{unique}.kl"));
+    fs::write(
+        &source,
+        "foreach (l in StandardInput#lines()) {\n  if (String#isDouble(l)) println(String#parseDouble(l)) else println(\"no\")\n}\n",
+    )
+    .expect("source should be written");
+    let mut child = Command::new(klassic_bin())
+        .arg(&source)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    child
+        .stdin
+        .take()
+        .expect("stdin should be piped")
+        .write_all(lines.join("\n").as_bytes())
+        .expect("stdin should accept the text");
+    let output = child.wait_with_output().expect("binary should finish");
+    let _ = fs::remove_file(&source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+/// A constant argument is a constant inside an inlined function, and an `if`
+/// that joins it with another `Double` still has to load it.
+#[test]
+fn an_if_joins_a_constant_double_with_another() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "def f(b: Boolean, d: Double): Double = if (b) 7.5 else d\n",
+                "def zero(b: Boolean): Double = if (b) 0.0 else -0.0\n",
+                "val no = Time#nowMillis() < 0L\n",
+                "println(f(no, 2.5))\n",
+                "println(f(!no, 2.5))\n",
+                "println(zero(no))\n",
+                "println(String#parseDoubleOr(\"abc\", 2.5))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2.5\n7.5\n-0.0\n2.5\n()\n"
+    );
 }
 
 #[test]

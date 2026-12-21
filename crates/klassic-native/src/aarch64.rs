@@ -2188,6 +2188,9 @@ impl LoweredFieldRepr {
             crate::EnumFieldRepr::StringField => Self::Str,
             crate::EnumFieldRepr::EnumField => Self::Enum(annotation),
             crate::EnumFieldRepr::DoubleField => Self::Double,
+            crate::EnumFieldRepr::HeapField(_) | crate::EnumFieldRepr::DeclaredField(_) => {
+                unreachable!("the enum lowering makes these for the x86-64 backend only")
+            }
         }
     }
 }
@@ -2756,6 +2759,8 @@ struct Emitter {
     /// The shared run-time Double formatter's entry and the rodata offset
     /// of its table, created on first use and emitted once at the end.
     double_format: Option<(Label, usize)>,
+    /// The shared run-time text-to-Double routine (`double_parse.rs`).
+    double_parse: Option<Label>,
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
@@ -8892,7 +8897,10 @@ impl Emitter {
                     "__isInt64" => {
                         self.emit_str_is_int(b"9223372036854775807", b"9223372036854775808")
                     }
-                    _ => self.emit_str_is_double(),
+                    _ => {
+                        self.emit_str_to_double();
+                        self.asm.mov_reg(Reg::X0, Reg::X1);
+                    }
                 }
                 Ok(Some(ValueType::Bool))
             }
@@ -10425,15 +10433,29 @@ impl Emitter {
                 self.emit_double_to_int(name);
                 Ok(Some(ValueType::Int))
             }
-            // The transcendental functions, `pow`, `atan2` and
-            // `String#parseDouble` are folded when their operands are known
-            // while compiling.
+            // The transcendental functions, `pow` and `atan2` are folded when
+            // their operands are known while compiling. `String#parseDouble` of
+            // any other text is parsed at run time.
             (
                 "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
                 | "String#parseDouble",
                 1,
             )
             | ("pow" | "atan2", 2) => {
+                if name == "String#parseDouble" && self.literal_string(&arguments[0]).is_none() {
+                    if self.expression(&arguments[0])? != ValueType::Str {
+                        return Err(unsupported(arguments[0].span(), "parsing a non-string"));
+                    }
+                    let parsed = self.asm.new_label();
+                    self.emit_str_to_double();
+                    self.asm.cmp_imm(Reg::X1, 0);
+                    self.asm.branch(parsed, BranchKind::Conditional(Cond::Ne));
+                    self.emit_fatal_output(
+                        b"klassic: String#parseDouble failed to parse a number\n",
+                    );
+                    self.asm.bind(parsed);
+                    return Ok(Some(ValueType::Double));
+                }
                 let Some(value) = self.static_math_call(name, arguments) else {
                     return Err(unsupported(span, &format!("{name} of a run-time value")));
                 };
@@ -11132,8 +11154,8 @@ impl Emitter {
     }
 
     /// Leave the trimmed window of the string in x0 as `[x3, x2)` over the
-    /// bytes at x1: the evaluator's `is_int`/`is_double` both start with
-    /// `trim()`, and everything after reads that window.
+    /// bytes at x1: `is_int` starts with `trim()`, and everything after
+    /// reads that window.
     fn emit_trim_window(&mut self) {
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
         self.asm.add_reg_imm(Reg::X1, Reg::X0, 8); // bytes
@@ -11270,155 +11292,29 @@ impl Emitter {
         self.asm.bind(done);
     }
 
-    /// `String#isDouble(s)` for a string only known at run time: what
-    /// `s.trim().parse::<f64>()` accepts -- an optional sign, then `inf`,
-    /// `infinity` or `nan` in either case, or digits with an optional point
-    /// and an optional exponent. Too large to represent parses as infinity
-    /// rather than failing, so there is no range check.
-    fn emit_str_is_double(&mut self) {
-        let no = self.asm.new_label();
-        let yes = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.emit_trim_window();
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Ge));
-        let signed = self.asm.new_label();
-        let after_sign = self.asm.new_label();
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'+'));
-        self.asm.branch(signed, BranchKind::Conditional(Cond::Eq));
-        self.asm.cmp_imm(Reg::X4, u32::from(b'-'));
-        self.asm
-            .branch(after_sign, BranchKind::Conditional(Cond::Ne));
-        self.asm.bind(signed);
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.bind(after_sign);
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Ge));
-        // `inf`, `infinity` and `nan`, in any case.
-        for word in [b"infinity".as_slice(), b"inf".as_slice(), b"nan".as_slice()] {
-            let offset = self.asm.intern_rodata(word);
-            let mismatch = self.asm.new_label();
-            let compare = self.asm.new_label();
-            self.asm.sub_reg(Reg::X5, Reg::X2, Reg::X3);
-            self.asm.cmp_imm(Reg::X5, word.len() as u32);
-            self.asm.branch(mismatch, BranchKind::Conditional(Cond::Ne));
-            self.asm.load_rodata_address(Reg::X6, offset);
-            self.asm.mov_imm64(Reg::X5, 0);
-            self.asm.bind(compare);
-            self.asm.cmp_imm(Reg::X5, word.len() as u32);
-            self.asm.branch(yes, BranchKind::Conditional(Cond::Ge));
-            self.asm.add_reg(Reg::X9, Reg::X3, Reg::X5);
-            self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X9);
-            // Lower-case the input byte; the words above are lower-case.
-            self.asm.mov_imm64(Reg::X10, 0x20);
-            self.asm.orr_reg(Reg::X4, Reg::X4, Reg::X10);
-            self.asm.ldrb_reg_offset(Reg::X8, Reg::X6, Reg::X5);
-            self.asm.cmp_reg(Reg::X4, Reg::X8);
-            self.asm.branch(mismatch, BranchKind::Conditional(Cond::Ne));
-            self.asm.add_reg_imm(Reg::X5, Reg::X5, 1);
-            self.asm.branch(compare, BranchKind::Unconditional);
-            self.asm.bind(mismatch);
-        }
-        // Digits, an optional point with more digits, at least one of the two.
-        self.asm.mov_imm64(Reg::X7, 0);
-        let int_digits = self.asm.new_label();
-        let int_done = self.asm.new_label();
-        self.asm.bind(int_digits);
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm.branch(int_done, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'0'));
-        self.asm.branch(int_done, BranchKind::Conditional(Cond::Lt));
-        self.asm.cmp_imm(Reg::X4, u32::from(b'9'));
-        self.asm.branch(int_done, BranchKind::Conditional(Cond::Gt));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.add_reg_imm(Reg::X7, Reg::X7, 1);
-        self.asm.branch(int_digits, BranchKind::Unconditional);
-        self.asm.bind(int_done);
-        let after_point = self.asm.new_label();
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm
-            .branch(after_point, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'.'));
-        self.asm
-            .branch(after_point, BranchKind::Conditional(Cond::Ne));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        let frac_digits = self.asm.new_label();
-        self.asm.bind(frac_digits);
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm
-            .branch(after_point, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'0'));
-        self.asm
-            .branch(after_point, BranchKind::Conditional(Cond::Lt));
-        self.asm.cmp_imm(Reg::X4, u32::from(b'9'));
-        self.asm
-            .branch(after_point, BranchKind::Conditional(Cond::Gt));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.add_reg_imm(Reg::X7, Reg::X7, 1);
-        self.asm.branch(frac_digits, BranchKind::Unconditional);
-        self.asm.bind(after_point);
-        self.asm.cmp_imm(Reg::X7, 0);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Eq));
-        // An optional exponent, which needs at least one digit of its own.
-        let after_exponent = self.asm.new_label();
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm
-            .branch(after_exponent, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.mov_imm64(Reg::X10, 0x20);
-        self.asm.orr_reg(Reg::X4, Reg::X4, Reg::X10);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'e'));
-        self.asm
-            .branch(after_exponent, BranchKind::Conditional(Cond::Ne));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        let exponent_signed = self.asm.new_label();
-        let exponent_digits = self.asm.new_label();
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'+'));
-        self.asm
-            .branch(exponent_signed, BranchKind::Conditional(Cond::Eq));
-        self.asm.cmp_imm(Reg::X4, u32::from(b'-'));
-        self.asm
-            .branch(exponent_digits, BranchKind::Conditional(Cond::Ne));
-        self.asm.bind(exponent_signed);
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.bind(exponent_digits);
-        self.asm.mov_imm64(Reg::X7, 0);
-        let exponent_loop = self.asm.new_label();
-        let exponent_done = self.asm.new_label();
-        self.asm.bind(exponent_loop);
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm
-            .branch(exponent_done, BranchKind::Conditional(Cond::Ge));
-        self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
-        self.asm.cmp_imm(Reg::X4, u32::from(b'0'));
-        self.asm
-            .branch(exponent_done, BranchKind::Conditional(Cond::Lt));
-        self.asm.cmp_imm(Reg::X4, u32::from(b'9'));
-        self.asm
-            .branch(exponent_done, BranchKind::Conditional(Cond::Gt));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.add_reg_imm(Reg::X7, Reg::X7, 1);
-        self.asm.branch(exponent_loop, BranchKind::Unconditional);
-        self.asm.bind(exponent_done);
-        self.asm.cmp_imm(Reg::X7, 0);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Eq));
-        self.asm.bind(after_exponent);
-        // Anything left over means it was not a number.
-        self.asm.cmp_reg(Reg::X3, Reg::X2);
-        self.asm.branch(no, BranchKind::Conditional(Cond::Ne));
-        self.asm.bind(yes);
-        self.asm.mov_imm64(Reg::X0, 1);
-        self.asm.branch(done, BranchKind::Unconditional);
-        self.asm.bind(no);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.bind(done);
+    /// Parse the string in x0 as `String#parseDouble` does: the bits in x0,
+    /// and in x1 whether it was a number at all. The scratch buffer lives on
+    /// the machine stack. Clobbers x2 and x4-x10.
+    fn emit_str_to_double(&mut self) {
+        let entry = match self.double_parse {
+            Some(entry) => entry,
+            None => {
+                let entry = self.asm.new_label();
+                self.double_parse = Some(entry);
+                entry
+            }
+        };
+        // In two steps: the immediate has 12 bits.
+        const SCRATCH: u32 = (crate::double_parse::SCRATCH_BYTES as u32).next_multiple_of(16);
+        const FIRST: u32 = 4080;
+        self.asm.sub_sp_imm(FIRST);
+        self.asm.sub_sp_imm(SCRATCH - FIRST);
+        self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // V2 = length
+        self.asm.add_reg_imm(Reg::X5, Reg::X0, 8); // V7 = bytes
+        self.asm.add_reg_sp_imm(Reg::X4, 0); // V6 = scratch
+        portable_asm::PortableAsm::call_label(&mut self.asm, entry);
+        self.asm.add_sp_imm(SCRATCH - FIRST);
+        self.asm.add_sp_imm(FIRST);
     }
 
     /// Is every byte of the string in x0 an ASCII digit? x0 becomes the Bool.
@@ -15533,6 +15429,9 @@ pub(crate) fn emit_macho_program(
     }
     if let Some(entry) = emitter.float32_format {
         crate::double_format::emit(&mut emitter.asm, entry, Precision::Single);
+    }
+    if let Some(entry) = emitter.double_parse {
+        crate::double_parse::emit(&mut emitter.asm, entry);
     }
     if let Some(label) = emitter.integer_overflow_label {
         emitter.asm.bind(label);
