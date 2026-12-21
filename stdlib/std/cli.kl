@@ -20,4 +20,6 @@ def option(args: List<String>, name: String): String = if(isEmpty(args)) null el
 // on the original arg list directly.
 def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else if((substring(tok, 0, 2) == "--")) true else false
 
-def positionals(args: List<String>): List<String> = stdlibFilter(args, (tok) => if(isFlagToken(tok)) false else true)
+def cliKeep(xs: List<'a>, p: ('a) => Boolean): List<'a> = if(isEmpty(xs)) xs else if(p(head(xs))) cons(head(xs))(cliKeep(tail(xs), p)) else cliKeep(tail(xs), p)
+
+def positionals(args: List<String>): List<String> = cliKeep(args, (tok) => if(isFlagToken(tok)) false else true)

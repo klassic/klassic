@@ -17,7 +17,14 @@ use klassic_syntax::Expr;
 use crate::map_chain::map_children;
 
 /// The helper definitions, prepended to the prelude of every native build.
+/// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
+/// AArch64 backend's own desugaring of `StandardInput#lines` and
+/// `FileInput#lines` calls them.
 pub const HELPERS: &str = r#"
+def klassicBuiltinTake(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(klassicBuiltinTake(tail(xs), n - 1))
+
+def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
+
 def klassicBuiltinPadding(width: Int, used: Int, pad: String): String = {
   val p = length(pad)
   mutable out = ""

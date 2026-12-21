@@ -1145,15 +1145,15 @@ fn list_foldleft_is_element_typed() {
     );
 }
 
-/// Regressions for three stdlib correctness bugs: `stdlibIsOdd` returned
+/// Regressions for three stdlib correctness bugs: `isOdd` returned
 /// false for negative odd numbers, `sortBy`/`sort` reversed the relative
 /// order of equal-key elements (unstable sort), and `indent("")` produced
 /// bare indentation spaces instead of an empty string.
 #[test]
 fn stdlib_correctness_regressions() {
     let cases = [
-        ("println(stdlibIsOdd(-3))", "true\n()\n"),
-        ("println(stdlibIsOdd(-4))", "false\n()\n"),
+        ("import std.math.{isOdd}\nprintln(isOdd(-3))", "true\n()\n"),
+        ("import std.math.{isOdd}\nprintln(isOdd(-4))", "false\n()\n"),
         // Equal keys keep their input order (stable sort).
         (
             "import std.list.{sortBy}\nprintln(sortBy([[1 100] [1 200] [1 300]], (p) => head(p)))",

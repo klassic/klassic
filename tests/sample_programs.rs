@@ -48,7 +48,7 @@ fn sample_programs() -> Vec<&'static str> {
         "reduce_syntax.kl",
         "set-literal.kl",
         "simple-debug.kl",
-        "stdlib_prelude.kl",
+        "stdlib_list_math.kl",
         "simple-function-type.kl",
         "simple-higher-kinded.kl",
         "string-interpolation.kl",
@@ -103,7 +103,7 @@ Test files cleaned up\n",
         ),
         "set-literal.kl" => Some("%(1, 2, 3)\n%(1, 2, 3)\n%(1, 2, 3)\n"),
         "simple-debug.kl" => Some("Result: [2, 4, 6]\n"),
-        "stdlib_prelude.kl" => Some(
+        "stdlib_list_math.kl" => Some(
             "[0, 1, 2, 3, 4]\n\
 [1, 2, 3, 4]\n\
 [10, 20, 30]\n\

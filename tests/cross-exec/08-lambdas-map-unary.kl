@@ -9,6 +9,14 @@
 // element per iteration while the input cursor and the accumulated output are
 // both live, so a missing root would show up here as a wrong list.
 
+// Local copies of the list helpers the prelude used to provide; the
+// codegen paths they exercise (recursive list builders, lambda arguments
+// threaded through recursion, a found-or-null result) are what this checks.
+def localRange(start, end) = if((start >= end)) [] else cons(start)(localRange(start + 1, end))
+def localRangeInclusive(start, end) = localRange(start, end + 1)
+def localFilter(xs: List<'a>, p: ('a) => Boolean): List<'a> = if(isEmpty(xs)) xs else if(p(head(xs))) cons(head(xs))(localFilter(tail(xs), p)) else localFilter(tail(xs), p)
+def localMap(xs, f) = if(isEmpty(xs)) [] else cons(f(head(xs)))(localMap(tail(xs), f))
+
 val add = (x, y) => x + y
 val twice = (n) => n * 2
 val shout = (s) => s + "!"
@@ -64,11 +72,11 @@ println(label("kota"))
 println(fact(bigger(2, 4)))
 
 assertResult(7)(add(3, 4))
-// A recursive prelude function that builds a list: the inference has to
+// A recursive function that builds a list: the inference has to
 // merge the empty-list branch with the cons branch to get List<Int> rather
 // than the empty list the first branch alone suggests.
-println(stdlibRange(0, 5))
-println(stdlibRangeInclusive(1, 3))
+println(localRange(0, 5))
+println(localRangeInclusive(1, 3))
 
 // Numeric builtins. Doubles travel as raw bits in a general register and
 // move through the FP unit for the operation itself, so these also check that
@@ -81,12 +89,12 @@ println(["a" "b" "c"] reduce "" => r + e)
 println(foldLeft([1 2 3 4])(1)((a, x) => a * x))
 // A lambda passed to a def, including through recursion: the parameter is
 // bound to the lambda at compile time, so a higher-order function needs no
-// closure -- and the prelude threads its function argument through its own
+// closure -- and localFilter threads its function argument through its own
 // recursive calls, which has to keep resolving to the same lambda.
 def applyTwice(f, x) = f(f(x))
 println(applyTwice((n) => n + 3, 10))
-println(stdlibFilter([1, 2, 3, 4, 5, 6], (x) => x > 3))
-println(stdlibMap([1, 2, 3], (x) => x * 10))
+println(localFilter([1, 2, 3, 4, 5, 6], (x) => x > 3))
+println(localMap([1, 2, 3], (x) => x * 10))
 val nothing = null
 // A polymorphic signature the backend cannot model directly: the result is
 // decided by the return annotation being the *same* annotation as a
