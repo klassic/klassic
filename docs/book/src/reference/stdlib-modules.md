@@ -588,7 +588,7 @@ println(below(r, 6) + 1)        // 1: a die roll in 1..6
 r = next(r)
 println(between(r, 10, 20))     // a value in 10..20
 println(chance(r, 50))          // true about half the time
-println(skip(seed(1), 3))       // 1291394886: the state three steps on
+println(skip(1, 3))             // 1291394886: three steps on from state 1
 val fresh = seedFromTime()      // seeded from the wall clock
 ```
 
