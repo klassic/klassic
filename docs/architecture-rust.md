@@ -3400,4 +3400,6 @@ String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both
 
 On AArch64 a top-level def passed by name to a def that is compiled per call site (`apply(g, 5)`) is wrapped in a forwarding lambda and bound like a written-out lambda argument, so the callee can call its function parameter.
 
+The AArch64 backend's argument-only typing (`static_type_of`) now knows a record field's declared type, so an overloaded typeclass method called on `p.x` inside an instance (`show(p.x)` in `instance Show<Point>`) picks the instance for the field's type instead of the innermost one.
+
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.
