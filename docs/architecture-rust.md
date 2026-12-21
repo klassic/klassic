@@ -3395,3 +3395,5 @@ unit-valued statement, so it now runs first and is followed by `println(())`;
 no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
+
+The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.

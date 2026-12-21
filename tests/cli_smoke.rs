@@ -26298,7 +26298,10 @@ fn deep_recursion_survives_stack_growth() {
 /// (issue #437). All six free functions and their method aliases are
 /// exercised here through the evaluator.
 #[test]
-#[ignore = "native gap: recursive generic stdlib list functions"]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: groupBy (a call whose result type cannot be determined)"
+)]
 fn std_list_sort_zip_partition_group_mkstring() {
     // Build the Klassic snippet as a single &str so newlines are literal.
     let snippet = concat!(
