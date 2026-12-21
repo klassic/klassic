@@ -26,7 +26,7 @@ Plain-Klassic list helpers.
 | `take(xs, n)` / `drop(xs, n)` | `take([1, 2, 3], 2)` → `[1, 2]` |
 | `filter(xs, p)` / `find(xs, p)` | `filter([1, 2, 3], (x) => x > 1)` |
 | `any(xs, p)` / `all(xs, p)` / `count(xs, p)` | `any([1, 2, 3], (x) => x > 2)` |
-| `replicate(n, x)` | `replicate(3, "x")` → `["x", "x", "x"]` |
+| `replicate(n, x)` | `replicate(3, "x")` → `[x, x, x]` |
 | `sum(xs)` / `product(xs)` / `last(xs)` | `sum([1, 2, 3])` → `6` |
 | `sumBy(xs, f)` | `sumBy([1, 2, 3, 4], (x) => x * x)` → `30` |
 | `at(xs, i)` | `at([10, 20, 30], 1)` → `20` (out-of-range raises the head-on-empty error) |
@@ -35,7 +35,7 @@ Plain-Klassic list helpers.
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[[1, 3], [2, 4]]` |
 | `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `[[3, 4], [1, 2]]` (not yet in native builds) |
 | `groupBy(xs, key)` | groups into `{key, items}` records |
-| `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `"1-2-3"` |
+| `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `1-2-3` |
 
 The module also installs extension methods on `List<a>` and
 `List<Int>` so the same operations are reachable via dot syntax:
@@ -77,17 +77,17 @@ so they coexist with the existing top-level `length` / `trim` /
 ... builtins:
 
 ```klassic
-println("hello".upper())                  // "HELLO"
-println("  hi  ".trimmed())               // "hi"
-println("a,b,c".lines())                  // ["a,b,c"]
-println("hi there".words())               // ["hi", "there"]
+println("hello".upper())                  // HELLO
+println("  hi  ".trimmed())               // hi
+println("a,b,c".lines())                  // [a,b,c]
+println("hi there".words())               // [hi, there]
 println("klassic".containsText("la"))     // true
 println("klassic".startsWithText("kl"))   // true
 println("klassic".lengthChars())          // 7
-println("hello".reverseChars())           // "olleh"
-println("hello".takeChars(3))             // "hel"
-println("hello".dropChars(2))             // "llo"
-println("hello".sliceFromTo(1, 4))        // "ell"
+println("hello".reverseChars())           // olleh
+println("hello".takeChars(3))             // hel
+println("hello".dropChars(2))             // llo
+println("hello".sliceFromTo(1, 4))        // ell
 ```
 
 ## std.math
@@ -141,10 +141,10 @@ supported.
 ```klassic
 import std.path.{basename, dirname, fileExtension, join}
 
-println(basename("/usr/lib/foo.txt"))      // "foo.txt"
-println(dirname("/usr/lib/foo.txt"))       // "/usr/lib"
-println(fileExtension("/usr/lib/foo.txt")) // ".txt"
-println(join("/usr", "lib"))               // "/usr/lib"
+println(basename("/usr/lib/foo.txt"))      // foo.txt
+println(dirname("/usr/lib/foo.txt"))       // /usr/lib
+println(fileExtension("/usr/lib/foo.txt")) // .txt
+println(join("/usr", "lib"))               // /usr/lib
 ```
 
 The helper is called `fileExtension` rather than `extension` because
@@ -242,9 +242,9 @@ val bad  = err("nope")
 
 println(good.isOk())                   // true
 println(bad.isErr())                   // true
-println(good.unwrapOr("fallback"))     // "payload"
-println(bad.unwrapOr("fallback"))      // "fallback"
-println(good.map((x) => x + "!").unwrapOr("")) // "payload!"
+println(good.unwrapOr("fallback"))     // payload
+println(bad.unwrapOr("fallback"))      // fallback
+println(good.map((x) => x + "!").unwrapOr("")) // payload!
 ```
 
 `unwrapOr` also answers to `getOrElse(r, fallback)` (an alias), and the
@@ -427,11 +427,11 @@ println(getOrElse("HOME", "/unknown"))   // env var or fallback
 println(exists("DEBUG"))                  // Boolean
 ```
 
-`get(name)` is equivalent to `Environment#get(name)` (returns "" or
-the empty string when missing, matching the builtin behaviour),
-`exists` to `Environment#exists`, `vars()` to `Environment#vars()`,
-and `getOrElse(name, fallback)` returns the env var's value when
-present, otherwise the supplied fallback.
+`get(name)` is equivalent to `Environment#get(name)` — it throws a
+runtime error when the variable is not set; use `getOrElse` when a
+fallback is needed. `exists` mirrors `Environment#exists`, `vars()`
+mirrors `Environment#vars()`, and `getOrElse(name, fallback)` returns
+the env var's value when present, otherwise the supplied fallback.
 
 ## std.file
 
@@ -521,10 +521,14 @@ enum Json {
   case JBool(b: Bool)
   case JNum(n: Int)
   case JStr(s: String)
-  case JArr(items: List<Json>)
-  case JObj(entries: List<JsonMember>)
+  case JArr(items: JsonValues)
+  case JObj(entries: JsonMembers)
 }
 ```
+
+Arrays and objects hold their elements in cons-style enums
+(`JsonValues` / `JsonMembers`) rather than `List<Json>` so that the
+module compiles natively on every target.
 
 v1 boundaries: numbers are integers, and `\uXXXX` escapes report an
 error rather than decoding.
@@ -603,12 +607,10 @@ and read each with `fieldCount` / `field`.
 
 ## Native availability
 
-Nearly every stdlib module compiles natively: `import std.<X>` splices
+All stdlib modules compile natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
-`std.math`, `std.option`, `std.result`, `std.time`, and the rest run
-natively. The one current exception is `std.json`, whose `List<Json>`
-payload fields the native enum lowering does not support yet —
-importing it keeps the source-located "not yet available in native
-builds" diagnostic. Some examples on this page use functions the native
-compiler cannot build yet; the test suite tracks them as known gaps.
+`std.math`, `std.option`, `std.result`, `std.time`, `std.json`, and
+the rest run natively. Some examples on this page use functions the
+native compiler cannot build yet; the test suite tracks them as known
+gaps.

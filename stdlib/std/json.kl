@@ -24,9 +24,8 @@ enum JsonMember {
 // An array's elements and an object's members are cons-style enums rather than
 // `List<Json>`. A list whose elements are heap values, built as it is walked,
 // is not something every native target can represent -- so saying it this way
-// is what makes the module compile everywhere rather than only under the
-// evaluator. `jsonValues` / `jsonMembers` convert to ordinary lists for callers
-// that would rather have one.
+// is what makes the module compile on every native target. Walk them with
+// `match` on `ValuesCons` / `MembersCons`.
 enum JsonValues {
   case ValuesNil
   case ValuesCons(head: Json, tail: JsonValues)

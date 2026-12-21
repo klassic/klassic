@@ -6,7 +6,7 @@ Int>` from `std.map` — Klassic's automatic GC means none of this
 touches a heap pointer directly. Run it with `klassic wc.kl -- <path>`
 or build a native executable for any target.
 
-```kl
+```kl,norun
 val args = CommandLine#args()
 if (size(args) != 1) {
   printlnError("usage: wc <path>")
