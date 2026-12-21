@@ -666,19 +666,13 @@ fn free_map_and_set_builtins_are_element_typed() {
             expect: Expect::Error(":1:21: type mismatch: Int is not compatible with String"),
             ..Case::DEFAULT
         },
+        Case {
+            source: "val s: Set<Int> = Set#union(%(1 2), %(2 3))\nSet#toList(s).size()",
+            expect: Expect::Value("3"),
+            aarch64_gap: true,
+            ..Case::DEFAULT
+        },
     ]);
-}
-
-/// Programs the former evaluator ran that the native compiler does not
-/// handle (or handles differently) yet. Run with `--ignored` to track them.
-#[test]
-#[ignore = "native gap"]
-fn free_map_and_set_builtins_are_element_typed_native_gaps() {
-    check(&[Case {
-        source: "val s: Set<Int> = Set#union(%(1 2), %(2 3))\nSet#toList(s).size()",
-        expect: Expect::Value("3"),
-        ..Case::DEFAULT
-    }]);
 }
 
 #[test]

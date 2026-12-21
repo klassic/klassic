@@ -3349,6 +3349,11 @@ directories the program itself created earlier on every path. Before, x86-64
 Linux builds embedded the build machine's file contents, existence checks and
 directory listings into the executable.
 
+The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
+`Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'
+static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
+pair replaces an earlier one with the same key in place).
+
 `Process#run` is built for Linux x86-64. The parent makes three close-on-exec
 pipes (stdout, stderr, exec status) and forks. The child dup2s the first two
 onto fds 1 and 2 and execs the program: directly when the name holds a `/`,
