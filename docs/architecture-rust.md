@@ -1151,12 +1151,8 @@ cargo run -- -e "1 + 2"
   alongside these shims: `emit_dir_mkdirs_label`'s runtime path-prefix
   scanner gained a parallel `\`-handling block (Windows paths may use
   either separator) that restores the original separator byte rather
-  than hardcoding `/`; and `compile_dir_exists`/`_is_directory`/
-  `_is_file` force the runtime (non-folded) path check whenever
-  `self.is_windows`, since their existing compile-time constant fold
-  for a statically-known path argument queries the *compiling host's*
-  filesystem — correct for a same-target build, silently wrong for a
-  Windows cross-build.
+  than hardcoding `/`; and the path checks never fold the build
+  machine's filesystem (see the run-time filesystem note at the end).
 
   `Environment#vars`/`#get`/`#exists` and `CommandLine#args` never
   reached a raw syscall in the first place — they walk the
@@ -1209,13 +1205,7 @@ cargo run -- -e "1 + 2"
   and `win_get_file_attributes` (wraps `GetFileAttributesA`; its
   `INVALID_FILE_ATTRIBUTES` sentinel zero-extends to a *positive*
   64-bit value, so the shim compares against the exact 64-bit constant
-  rather than a sign-extended `-1`). Two `compile_*` entry points
-  (`FileOutput#exists`, `FileInput#all`/`#lines`) also fold a
-  statically-known-constant path's existence/content from the
-  *compiling host's* filesystem at compile time as an optimization;
-  that fold is forced off whenever `self.is_windows`, since a Windows
-  build's path only makes sense to check against the eventual Windows
-  target's filesystem at runtime, not the Linux/macOS build machine's.
+  rather than a sign-extended `-1`).
   `emit_print_expr_fragment`'s `println(FileInput#all(...))`/
   `println(FileInput#lines(...))`/
   `println(FileInput#open(path, s => s.readLines()))` print-fusion
@@ -3350,6 +3340,14 @@ The routine keeps its state in a caller-provided 1152-byte scratch area: a data 
 
 The x86-64 backend accepts the uncurried builtin call `map(xs, f)` and lowers it
 exactly like `map(xs)(f)`, unless a user `def map` shadows the builtin.
+
+Filesystem builtins never read the build machine's filesystem. `FileInput#all`,
+`FileInput#lines`, `FileOutput#exists`, `Dir#exists`, `Dir#isFile`,
+`Dir#isDirectory` and `Dir#list` / `Dir#listFull` on a constant path compile to
+run-time reads on every target; the only folding left is for files and
+directories the program itself created earlier on every path. Before, x86-64
+Linux builds embedded the build machine's file contents, existence checks and
+directory listings into the executable.
 
 The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
 `Set#union`, `Set#intersect` and `Set#subtract`, which reuse the method forms'

@@ -14,7 +14,6 @@ mod gc_windows_tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::fs;
 
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::STDLIB_MODULES;
@@ -22323,20 +22322,10 @@ impl NativeCodeGenerator {
             span,
             "FileOutput#exists",
         )?;
-        // `std::path::Path::exists()` below queries the *compiling
-        // host's* filesystem to fold statically-known-constant paths
-        // at compile time. That's wrong for any cross-target build
-        // (design doc Risk 3): a Windows build's path only makes sense
-        // to check against the eventual Windows target's filesystem at
-        // runtime, not the Linux/macOS build machine's. Force the
-        // runtime (non-constant-folded) `GetFileAttributesA` check
-        // whenever `self.is_windows`, even for a literal path.
-        if self.is_windows || self.unknown_virtual_paths.contains(&path) {
-            self.emit_runtime_path_exists(&path);
+        if self.virtual_files.contains_key(&path) {
+            self.asm.mov_imm64(Reg::Rax, 1);
         } else {
-            let exists =
-                self.virtual_files.contains_key(&path) || std::path::Path::new(&path).exists();
-            self.asm.mov_imm64(Reg::Rax, u64::from(exists));
+            self.emit_runtime_path_exists(&path);
         }
         Ok(NativeValue::Bool)
     }
@@ -23210,22 +23199,9 @@ impl NativeCodeGenerator {
         if let Some(content) = self.virtual_files.get(&path).cloned() {
             return Ok(self.emit_static_string(content));
         }
-        if self.unknown_virtual_paths.contains(&path) {
-            return Ok(self.emit_file_read_to_runtime_string(&path, span, "FileInput#all"));
-        }
-        // `fs::read_to_string` below queries the *compiling host's*
-        // filesystem to fold a statically-known-constant path's
-        // content at compile time -- wrong for a Windows cross-build
-        // (design doc Risk 3), since the file only exists (or has this
-        // content) on the eventual Windows target, not the build
-        // machine. Force the runtime read whenever `self.is_windows`.
-        if self.is_windows {
-            return Ok(self.emit_file_read_to_runtime_string(&path, span, "FileInput#all"));
-        }
-        match fs::read_to_string(&path) {
-            Ok(content) => Ok(self.emit_static_string(content)),
-            Err(_) => Ok(self.emit_file_read_to_runtime_string(&path, span, "FileInput#all")),
-        }
+        // Anything this program did not write itself is read when the
+        // executable runs, never from the build machine.
+        Ok(self.emit_file_read_to_runtime_string(&path, span, "FileInput#all"))
     }
 
     fn compile_file_input_lines(
@@ -23260,37 +23236,13 @@ impl NativeCodeGenerator {
             let label = self.intern_static_list(elements);
             return Ok(NativeValue::StaticList { label });
         }
-        if self.unknown_virtual_paths.contains(&path) {
-            let content = self.emit_file_read_to_runtime_string(&path, span, "FileInput#lines");
-            let NativeValue::RuntimeString { data, len } = content else {
-                return Err(unsupported(span, "native FileInput#lines runtime list"));
-            };
-            return Ok(NativeValue::RuntimeLinesList { data, len });
-        }
-        // See `compile_file_input_all`'s matching comment (design doc
-        // Risk 3): never fold a constant path's content from the
-        // compiling host's filesystem when targeting Windows.
-        let content = if self.is_windows {
-            None
-        } else {
-            fs::read_to_string(&path).ok()
+        // Anything this program did not write itself is read when the
+        // executable runs, never from the build machine.
+        let content = self.emit_file_read_to_runtime_string(&path, span, "FileInput#lines");
+        let NativeValue::RuntimeString { data, len } = content else {
+            return Err(unsupported(span, "native FileInput#lines runtime list"));
         };
-        let content = match content {
-            Some(content) => content,
-            None => {
-                let content = self.emit_file_read_to_runtime_string(&path, span, "FileInput#lines");
-                let NativeValue::RuntimeString { data, len } = content else {
-                    return Err(unsupported(span, "native FileInput#lines runtime list"));
-                };
-                return Ok(NativeValue::RuntimeLinesList { data, len });
-            }
-        };
-        let elements = content
-            .lines()
-            .map(|line| self.static_string_value(line.to_string()))
-            .collect::<Vec<_>>();
-        let label = self.intern_static_list(elements);
-        Ok(NativeValue::StaticList { label })
+        Ok(NativeValue::RuntimeLinesList { data, len })
     }
 
     fn static_file_content(
@@ -23299,12 +23251,12 @@ impl NativeCodeGenerator {
         span: Span,
         name: &str,
     ) -> Result<String, Diagnostic> {
-        if let Some(content) = self.virtual_files.get(path) {
-            return Ok(content.clone());
-        }
-        self.ensure_virtual_path_known(path, span, name)?;
-        fs::read_to_string(path)
-            .map_err(|error| Diagnostic::compile(span, format!("native {name} failed: {error}")))
+        self.virtual_files.get(path).cloned().ok_or_else(|| {
+            unsupported(
+                span,
+                &format!("native {name} of a file this program did not write"),
+            )
+        })
     }
 
     fn emit_file_write(&mut self, path: &str, bytes: &[u8], append: bool, span: Span, name: &str) {
@@ -23892,18 +23844,10 @@ impl NativeCodeGenerator {
         }
         let path =
             self.static_string_from_argument_preserving_effects(&arguments[0], span, "Dir#exists")?;
-        // Risk 3: a statically-known path argument's existence would
-        // otherwise be constant-folded against the *compiling host's*
-        // filesystem (`native_path_exists`) -- correct for a
-        // same-target build but silently wrong for any cross-build,
-        // and unobservable before this un-gate since Windows always
-        // hit the target-unsupported error first. Force the runtime
-        // (non-folded) check whenever `self.is_windows`.
-        if self.is_windows || self.unknown_virtual_paths.contains(&path) {
-            self.emit_runtime_path_exists(&path);
+        if self.native_path_known_to_exist(&path) {
+            self.asm.mov_imm64(Reg::Rax, 1);
         } else {
-            self.asm
-                .mov_imm64(Reg::Rax, u64::from(self.native_path_exists(&path)));
+            self.emit_runtime_path_exists(&path);
         }
         Ok(NativeValue::Bool)
     }
@@ -23925,13 +23869,10 @@ impl NativeCodeGenerator {
             span,
             "Dir#isDirectory",
         )?;
-        // Risk 3 (see `compile_dir_exists`): bypass the host-filesystem
-        // constant fold on Windows.
-        if self.is_windows || self.unknown_virtual_paths.contains(&path) {
-            self.emit_runtime_path_type_check(&path, true, span, "Dir#isDirectory");
+        if self.virtual_dirs.contains(&path) {
+            self.asm.mov_imm64(Reg::Rax, 1);
         } else {
-            self.asm
-                .mov_imm64(Reg::Rax, u64::from(self.native_path_is_dir(&path)));
+            self.emit_runtime_path_type_check(&path, true, span, "Dir#isDirectory");
         }
         Ok(NativeValue::Bool)
     }
@@ -23950,13 +23891,10 @@ impl NativeCodeGenerator {
         }
         let path =
             self.static_string_from_argument_preserving_effects(&arguments[0], span, "Dir#isFile")?;
-        // Risk 3 (see `compile_dir_exists`): bypass the host-filesystem
-        // constant fold on Windows.
-        if self.is_windows || self.unknown_virtual_paths.contains(&path) {
-            self.emit_runtime_path_type_check(&path, false, span, "Dir#isFile");
+        if self.virtual_files.contains_key(&path) {
+            self.asm.mov_imm64(Reg::Rax, 1);
         } else {
-            self.asm
-                .mov_imm64(Reg::Rax, u64::from(self.native_path_is_file(&path)));
+            self.emit_runtime_path_type_check(&path, false, span, "Dir#isFile");
         }
         Ok(NativeValue::Bool)
     }
@@ -24008,59 +23946,20 @@ impl NativeCodeGenerator {
         }
         let path =
             self.static_string_from_argument_preserving_effects(&arguments[0], span, name)?;
-        // Risk 3 (host-vs-target filesystem conflation): on Windows,
-        // never fall through to the `std::path::Path::new(&path).exists()`
-        // constant-fold below, even when the virtual-dir state is fully
-        // known -- that fold queries the *build host's* filesystem, which
-        // is a different machine from the eventual Windows target. Always
-        // take the runtime-emission path instead, exactly as if the
-        // virtual-dir state were unknown.
-        if self.is_windows || self.virtual_dir_state_unknown(&path) {
-            let path_label = self.nul_terminated_data_label(&path);
-            let path_data = self.asm.data_label_with_bytes(path.as_bytes());
-            return Ok(self.emit_dir_list_path_label(
-                path_label,
-                NativeStringRef {
-                    data: path_data,
-                    len: NativeStringLen::Immediate(path.len()),
-                },
-                full,
-                span,
-                name,
-            ));
-        }
-        self.ensure_virtual_dir_state_known(&path, span, name)?;
-        let mut entries = Vec::new();
-        if std::path::Path::new(&path).exists() {
-            let read_dir = fs::read_dir(&path).map_err(|error| {
-                Diagnostic::compile(span, format!("native {name} failed: {error}"))
-            })?;
-            for entry in read_dir {
-                let entry = entry.map_err(|error| {
-                    Diagnostic::compile(span, format!("native {name} failed: {error}"))
-                })?;
-                let value = if full {
-                    entry.path().display().to_string()
-                } else {
-                    entry.file_name().to_string_lossy().into_owned()
-                };
-                entries.push(value);
-            }
-        } else if !self.virtual_dirs.contains(&path) {
-            return Err(Diagnostic::compile(
-                span,
-                format!("native {name} failed: directory does not exist"),
-            ));
-        }
-        entries.extend(self.virtual_dir_entries(&path, full));
-        entries.sort();
-        entries.dedup();
-        let values = entries
-            .into_iter()
-            .map(|entry| self.static_string_value(entry))
-            .collect();
-        let label = self.intern_static_list(values);
-        Ok(NativeValue::StaticList { label })
+        // The listing is taken when the executable runs, never from the
+        // build machine's filesystem.
+        let path_label = self.nul_terminated_data_label(&path);
+        let path_data = self.asm.data_label_with_bytes(path.as_bytes());
+        Ok(self.emit_dir_list_path_label(
+            path_label,
+            NativeStringRef {
+                data: path_data,
+                len: NativeStringLen::Immediate(path.len()),
+            },
+            full,
+            span,
+            name,
+        ))
     }
 
     fn compile_dir_delete(
@@ -24239,64 +24138,12 @@ impl NativeCodeGenerator {
         Ok(NativeValue::Unit)
     }
 
-    fn ensure_virtual_path_known(
-        &self,
-        path: &str,
-        span: Span,
-        name: &str,
-    ) -> Result<(), Diagnostic> {
-        if self.unknown_virtual_paths.contains(path) {
-            Err(unsupported(
-                span,
-                &format!("native {name} after divergent dynamic file state"),
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn ensure_virtual_dir_state_known(
-        &self,
-        path: &str,
-        span: Span,
-        name: &str,
-    ) -> Result<(), Diagnostic> {
-        if self.virtual_dir_state_unknown(path) {
-            Err(unsupported(
-                span,
-                &format!("native {name} after divergent dynamic directory state"),
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn virtual_dir_state_unknown(&self, path: &str) -> bool {
-        self.unknown_virtual_paths
-            .iter()
-            .any(|unknown| unknown == path || virtual_dir_entry(path, unknown, false).is_some())
-    }
-
-    fn native_path_exists(&self, path: &str) -> bool {
-        self.virtual_files.contains_key(path)
-            || self.virtual_dirs.contains(path)
-            || std::path::Path::new(path).exists()
-    }
-
-    fn native_path_is_file(&self, path: &str) -> bool {
-        self.virtual_files.contains_key(path) || std::path::Path::new(path).is_file()
-    }
-
-    fn native_path_is_dir(&self, path: &str) -> bool {
-        self.virtual_dirs.contains(path) || std::path::Path::new(path).is_dir()
-    }
-
-    fn virtual_dir_entries(&self, path: &str, full: bool) -> Vec<String> {
-        self.virtual_files
-            .keys()
-            .chain(self.virtual_dirs.iter())
-            .filter_map(|entry| virtual_dir_entry(path, entry, full))
-            .collect()
+    /// True when this program itself created `path` earlier on every
+    /// path to here. The build machine's filesystem is never consulted:
+    /// the executable runs later, maybe elsewhere, so anything else is a
+    /// run-time check.
+    fn native_path_known_to_exist(&self, path: &str) -> bool {
+        self.virtual_files.contains_key(path) || self.virtual_dirs.contains(path)
     }
 
     fn emit_dir_list_path_label(
@@ -44262,28 +44109,6 @@ fn mkdir_prefixes(path: &str) -> Vec<String> {
         prefixes.push(path.to_string());
     }
     prefixes
-}
-
-fn virtual_dir_entry(base: &str, entry: &str, full: bool) -> Option<String> {
-    let base_path = std::path::Path::new(base);
-    let entry_path = std::path::Path::new(entry);
-    let parent_matches = if base_path == std::path::Path::new(".") {
-        entry_path
-            .parent()
-            .is_none_or(|parent| parent.as_os_str().is_empty() || parent == base_path)
-    } else {
-        entry_path.parent() == Some(base_path)
-    };
-    if !parent_matches {
-        return None;
-    }
-    if full {
-        Some(entry.to_string())
-    } else {
-        entry_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    }
 }
 
 fn flatten_curried_call<'a>(
