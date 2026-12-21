@@ -30826,3 +30826,65 @@ fn std_random_is_deterministic_for_a_seed() {
         "1 3 5 5 2 \n43\n2147483642\n1\n48271\n1291394886\n11\ntrue\nfalse\ntrue\n()\n"
     );
 }
+
+/// A constant path is read when the executable runs, not when it is
+/// built: changing or deleting the file after the build must show up in
+/// the next run. The compiler used to fold the build machine's file
+/// contents, existence checks and directory listings into the binary.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_build_reads_constant_paths_at_run_time() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic_runtime_fs_{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    let data_path = dir.join("data.txt");
+    let source_path = dir.join("main.kl");
+    let bin_path = dir.join("main.bin");
+    fs::write(&data_path, "a\nb\n").expect("data file should write");
+    let data = data_path.display().to_string();
+    let listed = dir.display().to_string();
+    let source = format!(
+        concat!(
+            "println(FileOutput#exists({data:?}))\n",
+            "println(Dir#isFile({data:?}))\n",
+            "if(FileOutput#exists({data:?})) {{\n",
+            "  println(FileInput#all({data:?}))\n",
+            "  println(FileInput#lines({data:?}).size())\n",
+            "}}\n",
+            "println(Dir#list({listed:?}).size())\n",
+        ),
+        data = data,
+        listed = listed,
+    );
+    fs::write(&source_path, source).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args(["build"])
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("klassic should run");
+    assert!(
+        build.status.success(),
+        "build should succeed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = |bin: &std::path::Path| {
+        let output = Command::new(bin).output().expect("binary should run");
+        assert!(
+            output.status.success(),
+            "binary should succeed\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    assert_eq!(run(&bin_path), "true\ntrue\na\nb\n\n2\n3\n");
+    fs::write(&data_path, "x\ny\nz\n").expect("data file should rewrite");
+    assert_eq!(run(&bin_path), "true\ntrue\nx\ny\nz\n\n3\n3\n");
+    fs::remove_file(&data_path).expect("data file should delete");
+    assert_eq!(run(&bin_path), "false\nfalse\n2\n");
+    let _ = fs::remove_dir_all(&dir);
+}
