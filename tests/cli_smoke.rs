@@ -22530,13 +22530,13 @@ fn native_build_runs_recursive_enum_functions_across_collections() {
 /// A function recursing only inside a `match` arm used to slip past the
 /// self-recursion detector (the expression walker treated `Expr::Match`
 /// as reference-free), so a recursive generic-enum helper was call-site
-/// inlined into itself until the compiler overflowed its stack. Without
-/// a return annotation the function still requires call-site inlining
-/// (no return hint), so it keeps the regular recursive-inline
-/// diagnostic; annotating the return moves it onto the by-pointer ABI.
+/// inlined into itself until the compiler overflowed its stack. It has no
+/// return annotation, so it used to need call-site inlining and was
+/// rejected; the checker's concrete `(Option<Int>) => Int` now gives it
+/// one monomorphic copy on the by-pointer ABI.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_build_reports_recursive_generic_enum_functions() {
+fn native_build_compiles_unannotated_recursive_generic_enum_functions() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -22567,15 +22567,16 @@ fn native_build_reports_recursive_generic_enum_functions() {
         .expect("binary should run");
 
     let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(!build.status.success());
     assert!(
-        String::from_utf8_lossy(&build.stderr)
-            .contains("would have to be compiled at each call site"),
+        build.status.success(),
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
+    let run_output = Command::new(&output_path)
+        .output()
+        .expect("native executable should run");
+    let _ = fs::remove_file(&output_path);
+    assert_eq!(String::from_utf8_lossy(&run_output.stdout), "1\n");
 }
 
 /// Functions whose annotations name a fully-applied generic enum
@@ -25724,7 +25725,6 @@ fn stdlib_v0_2_demo_example_round_trips_end_to_end() {
 /// install their constructors, `match` arms bind fields with the
 /// right type, and recursive helpers terminate.
 #[test]
-#[ignore = "native gap: unannotated recursive function over an enum"]
 fn evaluator_handles_recursive_enums() {
     let output = Command::new(klassic_bin())
         .args([
@@ -26141,7 +26141,6 @@ fn cross_module_imports_avoid_var_id_collision() {
 /// `stacker::maybe_grow` in `eval_expr` lifts that ceiling well into
 /// the tens of thousands of frames.
 #[test]
-#[ignore = "native gap: unannotated recursive function"]
 fn deep_recursion_survives_stack_growth() {
     let output = Command::new(klassic_bin())
         .args([
@@ -30089,6 +30088,78 @@ println(label(build(2)))
         );
     }
     let _ = fs::remove_file(&source_path);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn long_ordering_exact_above_two_pow_53() {
+    // 2^53 + 1 and 2^53 differ by 1 but round to the same f64 (9007199254740992.0).
+    // The native backend used to fold constant Long comparisons through f64,
+    // producing false for adjacent pairs.  Test all four orderings plus the
+    // i64 extremes through three code paths: literal expressions (folded at
+    // compile time), immutable bindings, and mutable bindings.
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after epoch")
+        .as_nanos();
+    let source = r#"
+val a = 9007199254740993L
+val b = 9007199254740992L
+mutable c = 9007199254740993L
+mutable d = 9007199254740992L
+println(9007199254740993L > 9007199254740992L)
+println(9007199254740992L < 9007199254740993L)
+println(9007199254740993L >= 9007199254740993L)
+println(9007199254740992L <= 9007199254740992L)
+println(a > b)
+println(b < a)
+println(a >= a)
+println(b <= b)
+println(c > d)
+println(d < c)
+println(c >= c)
+println(d <= d)
+println(9223372036854775807L > 9223372036854775806L)
+println((-9223372036854775808L) < (-9223372036854775807L))
+"#;
+    let source_path = std::env::temp_dir().join(format!(
+        "klassic-long-ord-{}-{unique}.kl",
+        std::process::id()
+    ));
+    let output_path =
+        std::env::temp_dir().join(format!("klassic-long-ord-{}-{unique}", std::process::id()));
+    fs::write(&source_path, source).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args([
+            "build",
+            source_path.to_string_lossy().as_ref(),
+            "-o",
+            output_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "build failed\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output_path)
+        .output()
+        .expect("generated executable should run");
+    let _ = fs::remove_file(&output_path);
+    let _ = fs::remove_file(&source_path);
+    assert!(
+        run.status.success(),
+        "run failed\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // All 14 comparisons should print "true"
+    let expected = "true\n".repeat(14);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "Long ordering above 2^53 should use exact i64 comparison"
+    );
 }
 
 /// `.toIntOr()` on `String` must work natively.  The extension method in
