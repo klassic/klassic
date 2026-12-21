@@ -3338,6 +3338,9 @@ The routine keeps its state in a caller-provided 1152-byte scratch area: a data 
 
 `toString` of a run-time Double (for example one read from an enum payload) now formats through the shared `double_format.rs` routine into a runtime string, instead of failing the build with "native toString for non-static value". This makes the front-page `describe` example in the book compile.
 
+The x86-64 backend accepts the uncurried builtin call `map(xs, f)` and lowers it
+exactly like `map(xs)(f)`, unless a user `def map` shadows the builtin.
+
 Filesystem builtins never read the build machine's filesystem. `FileInput#all`,
 `FileInput#lines`, `FileOutput#exists`, `Dir#exists`, `Dir#isFile`,
 `Dir#isDirectory` and `Dir#list` / `Dir#listFull` on a constant path compile to

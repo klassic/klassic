@@ -8540,6 +8540,19 @@ impl NativeCodeGenerator {
                 span,
             );
         }
+        // `map(xs, f)` is the uncurried spelling of `map(xs)(f)`, unless a
+        // user def or typeclass method named `map` takes two arguments.
+        if let Expr::Identifier { name, .. } = callee
+            && arguments.len() == 2
+            && !self.functions.contains_key(name.as_str())
+            && !self
+                .instance_methods
+                .iter()
+                .any(|method| method.name == *name)
+            && self.builtin_name_for_identifier(name) == "map"
+        {
+            return self.compile_static_map(&arguments[..1], &arguments[1..], span);
+        }
         if let Expr::Call {
             callee: middle_callee,
             arguments: initial_arguments,
