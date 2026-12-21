@@ -185,6 +185,9 @@ struct TypeChecker {
     /// type here (with the top-level `def` it appears in), for
     /// `typecheck_program_function_uses`.
     function_uses: Option<Vec<RecordedUse>>,
+    /// When set, every unannotated `mutable` declaration records its type
+    /// here, for `typecheck_program_mutable_types`.
+    mutable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
 }
@@ -335,6 +338,44 @@ pub fn typecheck_program_function_uses(expr: &Expr) -> Result<Vec<FunctionUse>, 
                     .map(concrete_annotation)
                     .collect::<Option<Vec<_>>>()?,
                 result: concrete_annotation(&result)?,
+            })
+        })
+        .collect())
+}
+
+/// The type of one `mutable` binding declared without an annotation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MutableType {
+    /// The top-level `def` whose body contains the declaration, if any.
+    pub enclosing_def: Option<String>,
+    pub name: String,
+    pub span: Span,
+    /// Spelled as a type annotation.
+    pub annotation: String,
+}
+
+/// Check a standalone program like `typecheck_program_isolated` and report
+/// the types of its unannotated `mutable` bindings, where fully concrete.
+/// What `mutable xs = []` holds is only settled by the assignments to it,
+/// which the native compiler reads after the declaration.
+pub fn typecheck_program_mutable_types(expr: &Expr) -> Result<Vec<MutableType>, Diagnostic> {
+    let _scope = isolated::UserTypesGuard::enter();
+    let mut checker = TypeChecker {
+        mutable_types: Some(Vec::new()),
+        ..TypeChecker::default()
+    };
+    checker.push_scope();
+    checker.install_builtins();
+    checker.infer_program(expr)?;
+    let declarations = checker.mutable_types.take().unwrap_or_default();
+    Ok(declarations
+        .into_iter()
+        .filter_map(|(enclosing_def, name, span, ty)| {
+            Some(MutableType {
+                enclosing_def,
+                name,
+                span,
+                annotation: concrete_annotation(&checker.resolve(&ty))?,
             })
         })
         .collect())
@@ -2071,6 +2112,17 @@ impl TypeChecker {
                     && let Some(locals) = &mut self.inferred_locals
                 {
                     locals.push((name.clone(), *span, final_type.clone()));
+                }
+                if annotation.is_none()
+                    && *mutable
+                    && let Some(types) = &mut self.mutable_types
+                {
+                    types.push((
+                        self.current_top_level_def.clone(),
+                        name.clone(),
+                        *span,
+                        final_type.clone(),
+                    ));
                 }
                 self.declare(
                     name.clone(),

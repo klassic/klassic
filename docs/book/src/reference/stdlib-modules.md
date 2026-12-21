@@ -593,8 +593,7 @@ Reads and writes CSV (RFC 4180). A field may be quoted with `"`;
 inside quotes a doubled `""` is a literal quote, and commas and line
 breaks belong to the field. Records end at `\n` or `\r\n`.
 
-`fieldCount` and `field` read one record without building a list, so
-they work on every backend, also on text read at run time.
+`fieldCount` and `field` read one record without building a list.
 `escapeField`, `formatLine` and `format` write CSV:
 
 ```klassic
@@ -619,10 +618,6 @@ import std.csv.{parse, parseLine}
 println(parse("name,age\r\n\"Smith, J\",42\n"))  // [[name, age], [Smith, J, 42]]
 println(parseLine("a,,\"b\"\"c\""))               // [a, , b"c]
 ```
-
-The x86-64 backend cannot build `parse` and `parseLine` yet (they
-build lists of strings); AArch64 can. On x86-64, loop over the lines
-and read each with `fieldCount` / `field`.
 
 ## std.random
 

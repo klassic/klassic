@@ -23437,59 +23437,162 @@ fn build_target_aarch64_apple_darwin_binary_runs() {
     );
 }
 
+/// Build and run `source` under the default collector and under the settings
+/// that shake out a reference the program failed to keep: collecting before
+/// every allocation, checking references, and the legacy collector.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_output_under_every_gc(source: &str, expected: &str) {
+    for flags in [
+        &[][..],
+        &["--gc-stress"][..],
+        &["--gc-verify"][..],
+        &["--gc=legacy", "--gc-stress"][..],
+    ] {
+        let (stdout, _) = build_and_run_gc_program(source, flags);
+        assert_eq!(stdout, expected, "with flags {flags:?}");
+    }
+}
+
 /// A list built inside a recursive function, out of a list that only exists
-/// while the program runs: this used to compile and print the innermost
-/// element in every position -- `[c, c, c]` for `[a, b, c]` -- because the
-/// result buffer is chosen while compiling, so every activation shared one.
-/// A wrong answer with no warning is the worst thing a compiler can do, so
-/// the build is refused until the backend can put such a list on the heap.
+/// while the program runs. This used to be `[c, c, c]`, then a refusal: the
+/// result buffer was chosen while compiling, so every activation shared it.
+/// Such a list is a chain of managed cells now.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_build_refuses_a_list_built_in_a_recursive_function() {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir();
-    let source_path = dir.join(format!("klassic_rec_cons_{stamp}.kl"));
-    let bin_path = dir.join(format!("klassic_rec_cons_{stamp}.bin"));
-    let source = concat!(
-        "def copyAll(xs: List<String>): List<String> =\n",
-        "  if (isEmpty(xs)) [] else cons(head(xs))(copyAll(tail(xs)))\n",
-        "println(copyAll(split(\"a b c\", \" \")))\n",
-    );
-    fs::write(&source_path, source).expect("temp source file should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            bin_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&bin_path);
-    assert!(
-        !build.status.success(),
-        "a list built inside a recursive function should be refused, not miscompiled"
-    );
-    let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(
-        stderr.contains("inside a recursive function"),
-        "the diagnostic should say what cannot be built\nstderr:\n{stderr}"
+fn native_recursive_functions_build_lists() {
+    assert_output_under_every_gc(
+        concat!(
+            "record P { n: Int; tag: String }\n",
+            "def copyAll(xs: List<String>): List<String> =\n",
+            "  if (isEmpty(xs)) [] else cons(head(xs))(copyAll(tail(xs)))\n",
+            "def down(n: Int): List<Int> = if (n == 0) [] else cons(n)(down(n - 1))\n",
+            "def pairs(n: Int): List<List<Int>> = if (n == 0) [] else cons([n, n * n])(pairs(n - 1))\n",
+            "def records(n: Int): List<P> = if (n == 0) [] else cons(#P(n, \"p\" + n))(records(n - 1))\n",
+            "def powers(x: Double, n: Int): List<Double> = if (n == 0) [] else cons(x)(powers(x * 1.5, n - 1))\n",
+            "println(copyAll(split(\"a b c\", \" \")))\n",
+            "println(down(5))\n",
+            "println(size(down(300)))\n",
+            "println(pairs(3))\n",
+            "foreach (p in records(3)) { println(p.tag) }\n",
+            "println(records(2))\n",
+            "println(powers(1.0, 4))\n",
+            "println(down(3) == [3, 2, 1])\n",
+        ),
+        "[a, b, c]\n[5, 4, 3, 2, 1]\n300\n[[3, 9], [2, 4], [1, 1]]\np3\np2\np1\n\
+         [#P(2, p2), #P(1, p1)]\n[1.0, 1.5, 2.25, 3.375]\ntrue\n",
     );
 }
 
-/// A `List<String>` passed to a real function travels as newline-separated
-/// text whose final newline only terminates the last element. Empty trailing
-/// elements used to vanish on the way in (`["a", ""]` counted as one element),
-/// both for literal lists and for lists assembled at run time; an element that
-/// itself contains a newline has no such encoding and is refused at build time.
+/// A recursive function with a function-typed parameter is compiled once per
+/// function it is given; what that function captured travels along.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_build_keeps_trailing_empty_strings_in_line_list_arguments() {
+fn native_recursive_functions_take_functions() {
+    assert_output_under_every_gc(
+        concat!(
+            "import std.list\n",
+            "def label(xs: List<Int>, f: (Int) => String): List<String> =\n",
+            "  if (isEmpty(xs)) [] else cons(f(head(xs)))(label(tail(xs), f))\n",
+            "val n = length(head(split(\"four five\", \" \")))\n",
+            "val xs = label([1, 2, 3], (x) => \"k\" + x + \"/\" + n)\n",
+            "println(xs)\n",
+            "val ys = map(split(\"a bb ccc dddd\", \" \"), (s) => length(s))\n",
+            "println(filter(ys, (y) => y < n))\n",
+            "println(partition(ys, (y) => y > 2))\n",
+            "println(zip(ys, reverse(ys)))\n",
+            "println(sortBy(ys, (y) => 0 - y))\n",
+            "println(any(ys, (y) => y == n))\n",
+        ),
+        "[k1/4, k2/4, k3/4]\n[1, 2, 3]\n[[3, 4], [1, 2]]\n\
+         [[1, 4], [2, 3], [3, 2], [4, 1]]\n[4, 3, 2, 1]\ntrue\n",
+    );
+}
+
+/// A `mutable` list a loop adds to is a managed list, so neither its length
+/// nor the size of its text is bounded by a buffer.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mutable_lists_grow_in_loops() {
+    assert_output_under_every_gc(
+        concat!(
+            "def upTo(n: Int): List<Int> = {\n",
+            "  mutable xs = []\n",
+            "  mutable i = 0\n",
+            "  while (i < n) {\n",
+            "    if (!isEmpty(xs)) println(head(xs))\n",
+            "    xs = cons(i * 2)(xs)\n",
+            "    i = i + 1\n",
+            "  }\n",
+            "  xs\n",
+            "}\n",
+            "println(upTo(3))\n",
+            "mutable words = []\n",
+            "foreach (w in split(\"a b c\", \" \")) { words = cons(w + \"!\")(words) }\n",
+            "println(join(words, \"/\"))\n",
+            "val add = (w) => { words = cons(w)(words) }\n",
+            "add(\"z\")\n",
+            "println(words)\n",
+            "if (size(words) > 3) { words = [\"only\"] }\n",
+            "println(words == [\"only\"])\n",
+        ),
+        "0\n2\n[4, 2, 0]\nc!/b!/a!\n[z, c!, b!, a!]\ntrue\n",
+    );
+    let (stdout, _) = build_and_run_gc_program(
+        "mutable xs = []\nmutable i = 0\n\
+         while (i < 50000) { xs = cons(\"item number \" + i)(xs); i = i + 1 }\n\
+         println(size(xs))\nprintln(head(xs))\n",
+        &[],
+    );
+    assert_eq!(stdout, "50000\nitem number 49999\n");
+}
+
+/// Strings order by code point also when they are only known at run time, a
+/// prefix before the longer string.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_orders_run_time_strings() {
+    assert_output_under_every_gc(
+        concat!(
+            "import std.list\n",
+            "val ws = split(\"pear fig apple Fig figs\", \" \")\n",
+            "println(sort(ws))\n",
+            "foreach (w in ws) println(\"#{w < \"fig\"} #{w <= \"fig\"} #{w > \"fig\"} #{\"fig\" >= w}\")\n",
+        ),
+        "[Fig, apple, fig, figs, pear]\nfalse false true false\nfalse true false true\n\
+         true true false true\ntrue true false true\nfalse false true false\n",
+    );
+}
+
+/// Double arithmetic with a constant or an Int on either side, and a
+/// `mutable` Double a loop updates.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_double_arithmetic_with_mixed_operands() {
+    assert_output_under_every_gc(
+        concat!(
+            "val n = size(split(\"a b c\", \" \"))\n",
+            "mutable d = 1.0\n",
+            "mutable i = 0\n",
+            "while (i < 5) { d = d * 1.5 - 1; i = i + 1 }\n",
+            "println(d)\n",
+            "println(-d)\n",
+            "println(n * 1.5)\n",
+            "println(3.0 / n)\n",
+            "println(2 / d < 1)\n",
+            "def avg(xs: List<Double>): Double = foldLeft(xs)(0.0)((a, b) => a + b) / size(xs)\n",
+            "println(avg([1.0, 2.0, n * 1.5]))\n",
+        ),
+        "-5.59375\n5.59375\n4.5\n1.0\ntrue\n2.5\n",
+    );
+}
+
+/// A `List<String>` used to be passed to a function as newline-separated
+/// text, where empty trailing elements vanished (`["a", ""]` counted as one
+/// element) and an element containing a newline had no encoding. It is a list
+/// of managed cells now, and arrives as it was.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_build_keeps_every_element_of_string_list_arguments() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -23548,13 +23651,8 @@ fn native_build_keeps_trailing_empty_strings_in_line_list_arguments() {
         "println(c([\"x\\ny\"]))\n",
     );
     fs::write(&source_path, multi_line).expect("temp source file should write");
-    let refused = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            bin_path.to_str().expect("path should be utf-8"),
-        ])
+    let multi_line = Command::new(klassic_bin())
+        .arg(&source_path)
         .output()
         .expect("binary should run");
     for path in [&input_path, &empty_path, &source_path, &bin_path] {
@@ -23566,17 +23664,16 @@ fn native_build_keeps_trailing_empty_strings_in_line_list_arguments() {
         String::from_utf8_lossy(&run.stdout),
         "2\n1\n0\n[a][][b][]\n[][]\n[a][][b][]\n4\n[a][]\n[a][][a][]\n[a][]\n[][a][][b][]\n"
     );
-    assert!(
-        !refused.status.success(),
-        "a list element containing a newline should be refused, not split"
+    assert_eq!(
+        String::from_utf8_lossy(&multi_line.stdout),
+        "1\n",
+        "an element containing a newline is one element"
     );
 }
 
-/// The program the x86-64 backend refuses -- a list built inside a recursive
-/// function out of a list that only exists while the program runs -- run on
-/// Apple Silicon, where every list is a GC-allocated chain and each
-/// activation therefore builds its own. This is the parity story in one
-/// test: the same source, refused there and correct here.
+/// The AArch64 counterpart of `native_recursive_functions_build_lists`: a list
+/// built inside a recursive function out of a list that only exists while the
+/// program runs, each activation building its own.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn build_target_aarch64_apple_darwin_recursive_list_build_runs() {
@@ -28713,135 +28810,57 @@ fn native_double_enum_field_exact_fraction_windows_cross_build() {
     );
 }
 
-/// klassic issue #548: `.map`'s native lowering over a genuinely runtime
-/// (non-constant-folded) list compiles the mapper body once per element via
-/// a Rust-side loop (`compile_compiled_literal_values_map`) whose
-/// `push_scope`/`pop_scope` pair reuses the exact same frame-relative stack
-/// slot for the element parameter on every iteration -- the same
-/// slot-reuse hazard PR #546 guarded for foreach/while bodies, but that
-/// escape-checker never inspects this codegen-synthesized loop. A closure
-/// returned from the mapper that captures the element parameter reads
-/// whatever now occupies that slot once later code reuses it, rather than
-/// the value captured at closure-creation time -- a silent miscompile, not
-/// merely a wrong-but-deterministic answer.
+/// klassic issue #548: a closure made per element of a run-time list, by
+/// `map` or into a `foldLeft` accumulator, keeps the value it captured. It
+/// used to read a stack slot the next element had reused, then was refused;
+/// the captured values are now copied into the list with it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_refuses_closure_escaping_map_lambda_per_element_loop() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-native-mapesc-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-mapesc-{unique}"));
-    fs::write(
-        &source_path,
-        "mutable xs = []\n\
-         mutable i = 0\n\
-         while (i < 2) {\n\
-         \x20 xs = cons(i, xs)\n\
-         \x20 i = i + 1\n\
-         }\n\
-         val fns = xs.map((x) => (() => x * 10))\n\
-         foreach (f in fns) {\n\
-         \x20 println(f())\n\
-         }\n",
-    )
-    .expect("source should write");
-
-    // Native must refuse rather than silently reading a stale/reused stack
-    // slot (previously: built successfully, then printed garbage at run
-    // time -- exit code 0, no diagnostic).
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let binary_created = output_path.exists();
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !build.status.success(),
-        "native must refuse a closure escaping a `.map` lambda's per-element loop, not miscompile it"
-    );
-    assert!(
-        !binary_created,
-        "native must not emit a binary for a refused build"
-    );
-    let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(
-        stderr.contains("captures the element parameter")
-            && stderr.contains("escapes the per-element loop"),
-        "expected a clean unsupported diagnostic, got:\n{stderr}"
+fn native_lists_hold_closures_made_per_element() {
+    assert_output_under_every_gc(
+        concat!(
+            "mutable xs = []\n",
+            "mutable i = 0\n",
+            "while (i < 3) {\n",
+            "  xs = cons(i, xs)\n",
+            "  i = i + 1\n",
+            "}\n",
+            "val fns = xs.map((x) => (() => x * 10))\n",
+            "foreach (f in fns) { println(f()) }\n",
+            "val gs = foldLeft(xs)([])((acc, x) => cons(() => x, acc))\n",
+            "foreach (f in gs) { println(f()) }\n",
+            "println(1 + head(fns)() * 2)\n",
+            "println(fns)\n",
+        ),
+        "20\n10\n0\n0\n1\n2\n41\n[<function>, <function>, <function>]\n",
     );
 }
 
-/// `.foldLeft` counterpart of `native_refuses_closure_escaping_map_lambda_per_element_loop`:
-/// the reducer body is compiled once per element by
-/// `compile_compiled_literal_values_fold_left`, which has the identical
-/// per-iteration stack-slot reuse. Folding a closure that captures the
-/// element parameter into the (list) accumulator lets it escape the
-/// per-element scope.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// Copying a captured value would lose later assignments to it, so a
+/// `mutable` variable captured by a stored closure is refused.
+#[cfg(target_arch = "x86_64")]
 #[test]
-fn native_refuses_closure_escaping_fold_left_reducer_per_element_loop() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-native-foldesc-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-foldesc-{unique}"));
-    fs::write(
-        &source_path,
-        "mutable xs = []\n\
-         mutable i = 0\n\
-         while (i < 2) {\n\
-         \x20 xs = cons(i, xs)\n\
-         \x20 i = i + 1\n\
-         }\n\
-         val fns = foldLeft(xs)([])((acc, x) => cons(() => x, acc))\n\
-         foreach (f in fns) {\n\
-         \x20 println(f())\n\
-         }\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
+fn native_refuses_stored_closures_over_mutable_variables() {
+    let output = Command::new(klassic_bin())
         .args([
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
+            "-e",
+            "mutable xs = []\nmutable i = 0\n\
+             while (i < 2) { xs = cons(i, xs); i = i + 1 }\n\
+             val fns = xs.map((x) => (() => i + x))\n\
+             i = 9\n\
+             foreach (f in fns) { println(f()) }",
         ])
         .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let binary_created = output_path.exists();
-    let _ = fs::remove_file(&output_path);
-
+        .expect("binary should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the program should be refused");
     assert!(
-        !build.status.success(),
-        "native must refuse a closure escaping a `.foldLeft` reducer's per-element loop, not miscompile it"
-    );
-    assert!(
-        !binary_created,
-        "native must not emit a binary for a refused build"
-    );
-    let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(
-        stderr.contains("captures the element parameter")
-            && stderr.contains("escapes the per-element loop"),
-        "expected a clean unsupported diagnostic, got:\n{stderr}"
+        stderr.contains("captures a `mutable` variable"),
+        "expected a clean diagnostic, got:\n{stderr}"
     );
 }
 
-/// No-regression probe alongside `native_refuses_closure_escaping_map_lambda_per_element_loop`:
+/// No-regression probe alongside `native_lists_hold_closures_made_per_element`:
 /// a `.map` lambda that returns a plain (non-closure) value over a
 /// genuinely runtime list must keep compiling and matching eval, since the
 /// returned value never references the per-element stack slot after the
@@ -28968,7 +28987,7 @@ fn builds_native_executable_for_map_lambda_arithmetic_addition() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "2\n1\n");
 }
 
-/// No-regression probe alongside `native_refuses_closure_escaping_fold_left_reducer_per_element_loop`:
+/// No-regression probe alongside `native_lists_hold_closures_made_per_element`:
 /// a `.foldLeft` reducer that only sums scalar values (no closures) over a
 /// genuinely runtime list must keep compiling and matching eval.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -29029,7 +29048,7 @@ fn builds_native_executable_for_fold_left_summing_values() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n");
 }
 
-/// No-regression probe alongside `native_refuses_closure_escaping_map_lambda_per_element_loop`:
+/// No-regression probe alongside `native_lists_hold_closures_made_per_element`:
 /// a closure returned from a `.map` lambda that captures only a pre-loop
 /// `val` (not the element parameter) must keep working, because
 /// `native_value_escapes_loop_scope` only flags a capture whose slot was
@@ -29094,67 +29113,6 @@ fn builds_native_executable_for_map_closure_capturing_pre_loop_val() {
         String::from_utf8_lossy(&eval.stdout)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "100\n100\n");
-}
-
-/// Cross-build-only counterpart to `native_refuses_closure_escaping_map_lambda_per_element_loop`:
-/// the per-element loop and its escape check live in the shared
-/// target-independent codegen (`crates/klassic-native/src/lib.rs`), so the
-/// refusal must reproduce for the Windows PE64 target too, not just the
-/// Linux ELF path this host builds natively.
-#[test]
-fn native_refuses_closure_escaping_map_lambda_windows_cross_build() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir();
-    let source_path = dir.join(format!("klassic_pe_mapesc_{unique}.kl"));
-    let exe_path = dir.join(format!("klassic_pe_mapesc_{unique}.exe"));
-    fs::write(
-        &source_path,
-        "mutable xs = []\n\
-         mutable i = 0\n\
-         while (i < 2) {\n\
-         \x20 xs = cons(i, xs)\n\
-         \x20 i = i + 1\n\
-         }\n\
-         val fns = xs.map((x) => (() => x * 10))\n\
-         foreach (f in fns) {\n\
-         \x20 println(f())\n\
-         }\n",
-    )
-    .expect("temp source file should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "build",
-            source_path.to_str().expect("path should be utf-8"),
-            "-o",
-            exe_path.to_str().expect("path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-
-    let _ = fs::remove_file(&source_path);
-    let exe_created = exe_path.exists();
-    let _ = fs::remove_file(&exe_path);
-
-    assert!(
-        !build.status.success(),
-        "windows cross-build must also refuse a closure escaping a `.map` lambda's per-element loop"
-    );
-    assert!(
-        !exe_created,
-        "windows cross-build must not produce a PE64 file for a refused build"
-    );
-    let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(
-        stderr.contains("captures the element parameter")
-            && stderr.contains("escapes the per-element loop"),
-        "expected a clean unsupported diagnostic, got:\n{stderr}"
-    );
 }
 
 /// The GC stress harness, macOS/arm64-gated: the AArch64 backend's
@@ -30494,12 +30452,7 @@ fn std_csv_formats_records() {
 }
 
 /// `std.csv`'s parser builds lists of lists.
-
 #[test]
-#[cfg_attr(
-    target_arch = "x86_64",
-    ignore = "native gap: the x86-64 backend cannot build lists of run-time strings inside a function"
-)]
 fn std_csv_parses_and_formats_documents() {
     let source = "import std.csv\n\
         val rows = parse(StandardInput#all())\n\

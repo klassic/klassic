@@ -3396,7 +3396,7 @@ no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
 
-String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
+String ordering (`<`, `<=`, `>`, `>=`) compares run-time strings byte by byte on x86-64 (`compile_string_ordering`) and folds at compile time when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
 
 On AArch64 a top-level def passed by name to a def that is compiled per call site (`apply(g, 5)`) is wrapped in a forwarding lambda and bound like a written-out lambda argument, so the callee can call its function parameter.
 
@@ -3407,3 +3407,9 @@ A shaped generic-enum `match` now drops every arm whose variant has an unresolve
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.
 
 On AArch64 `static_type_under` types a structural record literal (interning its shape) and the enum lowering's payload reads (`__gc_read`, `__gc_read_double`, `__gc_read_string`, `__gc_read_ptr`), so a def returning `[record { key: k; items: [x] }]` (`std.list`'s `addToGroup`) or a payload field (`case P(0, y) => y`) has a result type; `__gc_read_double` reads a Double payload's boxed bits.
+
+The x86-64 backend has managed lists and records beside its per-call-site buffers: `NativeValue::Heap` (`heap_values.rs`) is a chain of `[element][rest]` pointer records (null when empty) or a pointer record per record value, with scalars boxed and the element type interned at compile time. Recursive functions, `List<String>` parameters and returns, and `mutable` lists assigned in control flow use it, so none of them has a fixed capacity (#433). An operation whose fixed-representation lowering refuses is rolled back and compiled again over heap lists (`compile_or_on_heap`), and a loop is recompiled until the element types of the lists it assigns settle; `klassic-types` also reports the type of each unannotated `mutable` list (`typecheck_program_mutable_types`).
+
+A recursive function with function-typed parameters is a template on x86-64: each distinct function argument gets an instance, and what a lambda captured becomes extra parameters (`callable_params.rs`). The same lifting stores a closure in a heap list as a record of its captures. A closure no longer captures the compile-time value a `mutable` variable has when the closure is made.
+
+On x86-64 an arithmetic or ordering operator accepts any mix of constant `Double`, run-time `Double` and `Int` operands, converting the `Int`; a `mutable` Double assigned in a loop is kept as its bits.

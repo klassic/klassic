@@ -12,6 +12,7 @@ mod gc_store_fast_tests;
 #[cfg(test)]
 mod gc_windows_tests;
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -544,10 +545,12 @@ pub fn compile_source_to_elf(
 }
 
 mod builtin_helpers;
+mod callable_params;
 mod deprecation;
 mod double_format;
 mod gc_layout;
 mod gc_shape;
+mod heap_values;
 #[allow(clippy::result_large_err)]
 mod map_chain;
 mod monomorphize;
@@ -842,6 +845,7 @@ fn compile_internal(
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site.
     let expr = monomorphize::specialize_recursive_functions(expr);
+    let expr = monomorphize::annotate_mutable_lists(expr);
     // Map every enum variant name to its owning enum — captured before
     // `desugar_enums` erases the monomorphic declarations — so codegen can
     // name the enum behind a receiver's tracked shape when dispatching an
@@ -1924,7 +1928,7 @@ struct GenericEnumInfo {
 /// right per-instance reprs. `nested` is `None` for non-enum payloads and
 /// for enum payloads whose shape could not be tracked (a later match on
 /// such a field emits a precise diagnostic instead of miscompiling).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ShapedField {
     repr: EnumFieldRepr,
     nested: Option<Box<ConcreteEnumShape>>,
@@ -1939,7 +1943,7 @@ struct ShapedField {
 }
 
 /// A variant within a concrete enum shape: its tag index and shaped fields.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ShapedVariant {
     index: i64,
     fields: Vec<ShapedField>,
@@ -1949,7 +1953,7 @@ struct ShapedVariant {
 /// the resolved (possibly nested) field reprs. Built at a construction site
 /// and attached to the value's slot so a later `match` knows how to read
 /// each payload — including descending into nested generic enums.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ConcreteEnumShape {
     variants: HashMap<String, ShapedVariant>,
 }
@@ -3875,6 +3879,12 @@ enum NativeValue {
     /// to the byte-emitting path instead of treating the pointer as an
     /// integer value to render.
     HeapString,
+    /// A list or record on the managed heap, in Rax like `HeapPointer`, with
+    /// the layout of what it refers to (see `heap_values.rs`). The empty
+    /// list is the null reference.
+    Heap {
+        ty: heap_values::HeapTypeId,
+    },
     Bool,
     Null,
     Unit,
@@ -3935,6 +3945,17 @@ enum NativeValue {
         label: BuiltinLabel,
     },
     RuntimeMapCallableDispatch(RuntimeMapCallableDispatchLabel),
+}
+
+impl NativeValue {
+    /// Whether the value is a reference the collector has to know about, so
+    /// that a slot holding it is a root.
+    fn is_managed(self) -> bool {
+        matches!(
+            self,
+            NativeValue::HeapPointer | NativeValue::HeapString | NativeValue::Heap { .. }
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4915,6 +4936,13 @@ struct NativeCodeGenerator {
     /// What the enclosing block worked out about the `val` it is about to
     /// compile; consumed by that `VarDecl`.
     pending_decl_root: Option<DeclRootHint>,
+    /// The `mutable` declaration about to be compiled, when a loop, branch
+    /// or function later in its block assigns it: a list held by it grows by
+    /// an amount only the run knows, so it lives on the heap.
+    pending_growing_decl: Option<*const Expr>,
+    /// What is known by now of the type of each slot holding a heap list or
+    /// record. Copies of a slot (a closure's capture) read it here.
+    heap_slot_types: HashMap<usize, heap_values::HeapTypeId>,
     /// Shared metadata generated while lowering managed code.
     thread_shared_data: BTreeSet<usize>,
     /// What each of those cells holds, for the ones whose value is a lowered
@@ -4969,6 +4997,17 @@ struct NativeCodeGenerator {
     active_function_name: Option<String>,
     instance_methods: Vec<NativeInstanceMethod>,
     record_schemas: HashMap<String, Vec<NativeRecordFieldSchema>>,
+    /// Layouts named by `NativeValue::Heap`, and what `heap_values.rs` needs
+    /// while working one out.
+    heap_types: RefCell<Vec<heap_values::HeapType>>,
+    heap_records_in_progress: RefCell<Vec<String>>,
+    heap_yield_fuel: Cell<usize>,
+    heap_retry_depth: usize,
+    /// Recursive functions with function-typed parameters, by the positions
+    /// of those, and the instances made of them (`callable_params.rs`).
+    callable_templates: HashMap<String, Vec<usize>>,
+    callable_instances: Vec<callable_params::CallableInstance>,
+    heap_scalar_text: Option<(DataLabel, DataLabel)>,
     static_lists: Vec<StaticList>,
     runtime_lists: Vec<RuntimeList>,
     static_records: Vec<StaticRecord>,
@@ -5362,6 +5401,8 @@ impl NativeCodeGenerator {
             unrooted_slots: HashSet::new(),
             mutable_slot_ids: HashSet::new(),
             pending_decl_root: None,
+            pending_growing_decl: None,
+            heap_slot_types: HashMap::new(),
             thread_shared_data: BTreeSet::new(),
             literal_enum_shapes: HashMap::new(),
             gc_bounds_error_text,
@@ -5383,6 +5424,13 @@ impl NativeCodeGenerator {
             active_function_name: None,
             instance_methods: Vec::new(),
             record_schemas,
+            heap_types: RefCell::new(Vec::new()),
+            heap_records_in_progress: RefCell::new(Vec::new()),
+            heap_yield_fuel: Cell::new(0),
+            heap_retry_depth: 0,
+            callable_templates: HashMap::new(),
+            callable_instances: Vec::new(),
+            heap_scalar_text: None,
             static_lists: Vec::new(),
             runtime_lists: Vec::new(),
             static_records: Vec::new(),
@@ -5678,7 +5726,8 @@ impl NativeCodeGenerator {
             NativeValue::Int
             | NativeValue::Bool
             | NativeValue::HeapPointer
-            | NativeValue::HeapString => {
+            | NativeValue::HeapString
+            | NativeValue::Heap { .. } => {
                 let slot = self.allocate_slot(name.clone(), value);
                 self.store_var_slot(slot, Reg::Rax);
                 Ok(name)
@@ -6466,20 +6515,35 @@ impl NativeCodeGenerator {
                     body,
                     ..
                 } => {
+                    // Recursive through *any* path, not only its own name.
+                    let self_recursive = recursive_names.contains(name);
                     let mut flexible_params = Vec::new();
                     let mut param_values = Vec::new();
                     let mut param_unannotated = Vec::new();
                     let mut param_enum_shapes = Vec::new();
+                    let mut callable_params = Vec::new();
                     for (index, annotation) in param_annotations.iter().enumerate() {
+                        if self_recursive
+                            && callable_params::is_function_annotation(annotation.as_ref())
+                        {
+                            // Bound per instance; never passed as a value.
+                            callable_params.push(index);
+                            param_enum_shapes.push(None);
+                            param_unannotated.push(false);
+                            flexible_params.push(false);
+                            param_values.push(NativeValue::Unit);
+                            continue;
+                        }
                         let shape = annotation.as_ref().and_then(|annotation| {
                             self.generic_enum_annotation_shape(&annotation.text)
                         });
                         let value = if shape.is_some() {
                             Some(NativeValue::HeapPointer)
                         } else {
-                            annotation
-                                .as_ref()
-                                .and_then(|annotation| self.native_function_param_value(annotation))
+                            annotation.as_ref().and_then(|annotation| {
+                                self.recursive_function_value(self_recursive, annotation)
+                                    .or_else(|| self.native_function_param_value(annotation))
+                            })
                         };
                         param_enum_shapes.push(shape);
                         param_unannotated.push(annotation.is_none());
@@ -6508,9 +6572,10 @@ impl NativeCodeGenerator {
                     let annotated_return_value = if return_enum_shape.is_some() {
                         Some(NativeValue::HeapPointer)
                     } else {
-                        return_annotation
-                            .as_ref()
-                            .and_then(|annotation| self.native_function_return_value(annotation))
+                        return_annotation.as_ref().and_then(|annotation| {
+                            self.recursive_function_value(self_recursive, annotation)
+                                .or_else(|| self.native_function_return_value(annotation))
+                        })
                     };
                     let return_hint = native_value_hint_from_expr(body);
                     let inferred_return_requires_inline =
@@ -6522,8 +6587,6 @@ impl NativeCodeGenerator {
                     let captured_top_level_names =
                         referenced_top_level_names(body, &top_level_value_names);
                     let captures_top_level_values = !captured_top_level_names.is_empty();
-                    // Recursive through *any* path, not only its own name.
-                    let self_recursive = recursive_names.contains(name);
                     let requires_call_site_inline = !type_params.is_empty()
                         || !constraints.is_empty()
                         || flexible_params.iter().any(|flexible| *flexible)
@@ -6532,6 +6595,10 @@ impl NativeCodeGenerator {
                         || (contains_thread_call && (!self.gc_generational || self.is_windows))
                         || (captures_top_level_values && !self_recursive);
                     let unsupported_recursive_inline = self_recursive && requires_call_site_inline;
+                    if !callable_params.is_empty() {
+                        self.callable_templates
+                            .insert(name.clone(), callable_params);
+                    }
                     // Why it would have to be inlined, in the order a reader
                     // would go about fixing it: a type this backend cannot pass
                     // by itself, then a missing annotation, then the constructs
@@ -6738,7 +6805,8 @@ impl NativeCodeGenerator {
         match expr {
             Expr::Block { expressions, .. } => {
                 let mut last = NativeValue::Unit;
-                for expression in expressions {
+                for (index, expression) in expressions.iter().enumerate() {
+                    self.note_growing_decl(expression, &expressions[index + 1..]);
                     last = self.compile_top_level(expression)?;
                 }
                 Ok(last)
@@ -6805,10 +6873,31 @@ impl NativeCodeGenerator {
         }
     }
 
+    /// How a recursive function takes or returns the types an expansion at
+    /// the call site would handle: a list by reference to a heap list, since
+    /// a fixed buffer would be shared by every activation, and a Double as
+    /// its bits.
+    fn recursive_function_value(
+        &self,
+        recursive: bool,
+        annotation: &TypeAnnotation,
+    ) -> Option<NativeValue> {
+        if !recursive {
+            return None;
+        }
+        if annotation.text.trim() == "Double" {
+            return Some(NativeValue::RuntimeDouble);
+        }
+        self.heap_list_type_from_annotation(&annotation.text)
+            .map(|ty| NativeValue::Heap { ty })
+    }
+
     fn native_function_param_value(&mut self, annotation: &TypeAnnotation) -> Option<NativeValue> {
         match annotation.text.trim() {
             "String" => Some(NativeValue::HeapString),
-            "List<String>" => Some(self.runtime_lines_list_scratch_value()),
+            text @ "List<String>" => self
+                .heap_list_type_from_annotation(text)
+                .map(|ty| NativeValue::Heap { ty }),
             text => self
                 .runtime_record_scratch_value_from_annotation(text)
                 .or_else(|| self.lowered_enum_param_value(text))
@@ -7296,16 +7385,13 @@ impl NativeCodeGenerator {
                         label,
                         len: values.len(),
                     })
-                } else if self.list_literal_needs_runtime_binding(elements) {
-                    self.compile_runtime_list_literal(elements, *span)
+                } else if self.heap_yield(expr).is_some() {
+                    self.compile_heap_list_literal(elements, *span)
                 } else {
-                    let elements = self.static_values_from_arguments_preserving_effects(
-                        elements,
-                        *span,
-                        "native list element with non-static value",
-                    )?;
-                    let value = self.static_list_value_from_elements(elements);
-                    Ok(self.emit_static_value(&value))
+                    self.compile_or_on_heap(
+                        |this| this.compile_fixed_list_literal(elements, *span),
+                        |this| this.compile_heap_list_literal(elements, *span),
+                    )
                 }
             }
             Expr::MapLiteral { entries, span } => self.compile_map_literal(entries, *span),
@@ -7384,6 +7470,7 @@ impl NativeCodeGenerator {
                 for (index, expression) in expressions.iter().enumerate() {
                     self.pending_decl_root =
                         self.decl_root_hint(expression, &expressions[index + 1..]);
+                    self.note_growing_decl(expression, &expressions[index + 1..]);
                     last = self.compile_expr(expression)?;
                     self.pending_decl_root = None;
                 }
@@ -7441,6 +7528,7 @@ impl NativeCodeGenerator {
                         | NativeValue::Bool
                         | NativeValue::HeapPointer
                         | NativeValue::HeapString
+                        | NativeValue::Heap { .. }
                         | NativeValue::RuntimeDouble
                 ) {
                     self.load_var_slot(Reg::Rax, slot);
@@ -7465,6 +7553,10 @@ impl NativeCodeGenerator {
                     .pending_decl_root
                     .take()
                     .filter(|hint| std::ptr::eq(hint.decl, expr));
+                let grows = self
+                    .pending_growing_decl
+                    .take()
+                    .is_some_and(|decl| std::ptr::eq(decl, expr));
                 if !mutable && let Some(alias) = self.builtin_alias_from_expr(value) {
                     let label = self.intern_builtin_alias(alias);
                     self.bind_constant(name.clone(), NativeValue::BuiltinFunction { label });
@@ -7482,6 +7574,11 @@ impl NativeCodeGenerator {
                     return Ok(NativeValue::Unit);
                 }
                 let mut compiled = self.compile_expr(value)?;
+                // Another thread sees an assignment only through a shared
+                // heap value.
+                if grows || (*mutable && self.can_spawn_mutators) {
+                    compiled = self.emit_growable(compiled, annotation.as_ref(), *span);
+                }
                 if *mutable && self.can_spawn_mutators && self.native_string_ref(compiled).is_some()
                 {
                     self.emit_heap_string_concat_fragment(
@@ -7506,6 +7603,7 @@ impl NativeCodeGenerator {
                     | NativeValue::Bool
                     | NativeValue::HeapPointer
                     | NativeValue::HeapString
+                    | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
                         let slot = if root_hint.is_some_and(|hint| !hint.needs_root) {
                             self.allocate_unrooted_slot(name.clone(), compiled)
@@ -7548,7 +7646,7 @@ impl NativeCodeGenerator {
                             *span,
                             "mutable line-list binding exceeds 65536 bytes",
                         );
-                        self.bind_constant(name.clone(), mutable);
+                        self.bind_mutable_constant(name.clone(), mutable);
                         Ok(NativeValue::Unit)
                     }
                     NativeValue::StaticRecord { label }
@@ -7564,7 +7662,7 @@ impl NativeCodeGenerator {
                             *span,
                             "mutable record binding exceeds 65536 bytes",
                         )?;
-                        self.bind_constant(
+                        self.bind_mutable_constant(
                             name.clone(),
                             NativeValue::RuntimeRecord {
                                 label: output.label,
@@ -7583,7 +7681,7 @@ impl NativeCodeGenerator {
                             *span,
                             "mutable record binding exceeds 65536 bytes",
                         )?;
-                        self.bind_constant(
+                        self.bind_mutable_constant(
                             name.clone(),
                             NativeValue::RuntimeRecord {
                                 label: output.label,
@@ -7606,7 +7704,7 @@ impl NativeCodeGenerator {
                             *span,
                             "mutable string binding exceeds 65536 bytes",
                         );
-                        self.bind_constant(name.clone(), mutable);
+                        self.bind_mutable_constant(name.clone(), mutable);
                         Ok(NativeValue::Unit)
                     }
                     NativeValue::Null
@@ -7632,7 +7730,7 @@ impl NativeCodeGenerator {
                         Ok(NativeValue::Unit)
                     }
                     value if *mutable && native_value_can_be_static_mutable(value) => {
-                        self.bind_constant(name.clone(), value);
+                        self.bind_mutable_constant(name.clone(), value);
                         Ok(NativeValue::Unit)
                     }
                     NativeValue::Unit
@@ -7662,7 +7760,7 @@ impl NativeCodeGenerator {
             // therefore agree, which is what let the arms be written for
             // effect at all.
             Expr::Assign { name, value, span } => {
-                let slot = self.lookup_var(name).ok_or_else(|| {
+                let mut slot = self.lookup_var(name).ok_or_else(|| {
                     Diagnostic::compile(*span, format!("undefined native variable `{name}`"))
                 })?;
                 if self.thread_frozen_vars.contains(&slot.id) {
@@ -7777,6 +7875,7 @@ impl NativeCodeGenerator {
                         | NativeValue::Bool
                         | NativeValue::HeapPointer
                         | NativeValue::HeapString
+                        | NativeValue::Heap { .. }
                         | NativeValue::RuntimeDouble
                 ) {
                     return Err(unsupported(*span, "native assignment to this value type"));
@@ -7798,6 +7897,20 @@ impl NativeCodeGenerator {
                         .is_ok()
                 {
                     NativeValue::HeapString
+                } else if let NativeValue::Heap { ty } = slot.value {
+                    let assigned = self.emit_to_heap(compiled, *span)?;
+                    let ty = self.unify_heap_types(ty, assigned).ok_or_else(|| {
+                        unsupported(*span, "native assignment with changed value type")
+                    })?;
+                    // An empty list says nothing about its elements; what is
+                    // assigned later does. The layout is the same either way.
+                    self.heap_slot_types.insert(slot.id, ty);
+                    slot.value = NativeValue::Heap { ty };
+                    slot.value
+                } else if slot.value == NativeValue::RuntimeDouble
+                    && matches!(compiled, NativeValue::StaticDouble { .. })
+                {
+                    self.materialize_runtime_double(compiled, *span)?
                 } else {
                     compiled
                 };
@@ -7891,6 +8004,12 @@ impl NativeCodeGenerator {
             (UnaryOp::Minus, NativeValue::StaticDouble { bits }) => Ok(NativeValue::StaticDouble {
                 bits: (-f64::from_bits(bits)).to_bits(),
             }),
+            (UnaryOp::Plus, NativeValue::RuntimeDouble) => Ok(NativeValue::RuntimeDouble),
+            (UnaryOp::Minus, NativeValue::RuntimeDouble) => {
+                self.asm.mov_imm64(Reg::Rcx, (-0.0_f64).to_bits());
+                self.asm.xor_reg_reg(Reg::Rax, Reg::Rcx);
+                Ok(NativeValue::RuntimeDouble)
+            }
             (UnaryOp::Not, NativeValue::Bool) => {
                 self.asm.cmp_reg_imm8(Reg::Rax, 0);
                 self.asm.setcc_al(Condition::Equal);
@@ -7911,8 +8030,40 @@ impl NativeCodeGenerator {
         if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
             return self.compile_logical(lhs, op, rhs, span);
         }
+        if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+            return self.compile_binary_direct(lhs, op, rhs, span);
+        }
+        let on_heap = |this: &mut Self| {
+            this.compile_heap_equality(lhs, rhs, span)?;
+            if op == BinaryOp::NotEqual {
+                this.asm.cmp_reg_imm8(Reg::Rax, 0);
+                this.asm.setcc_al(Condition::Equal);
+                this.asm.movzx_rax_al();
+            }
+            Ok(NativeValue::Bool)
+        };
+        if self.heap_yield(lhs).is_some() || self.heap_yield(rhs).is_some() {
+            return on_heap(self);
+        }
+        self.compile_or_on_heap(
+            |this| this.compile_binary_direct(lhs, op, rhs, span),
+            on_heap,
+        )
+    }
+
+    fn compile_binary_direct(
+        &mut self,
+        lhs: &Expr,
+        op: BinaryOp,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        let heap_operand = op == BinaryOp::Add
+            && (self.heap_yield(lhs).is_some() || self.heap_yield(rhs).is_some());
         if op == BinaryOp::Add
-            && (self.expr_may_yield_heap_string(lhs) || self.expr_may_yield_heap_string(rhs))
+            && (heap_operand
+                || self.expr_may_yield_heap_string(lhs)
+                || self.expr_may_yield_heap_string(rhs))
         {
             return self.compile_heap_string_concat(lhs, rhs, span);
         }
@@ -7945,8 +8096,6 @@ impl NativeCodeGenerator {
             return Ok(NativeValue::Bool);
         }
         // Ordering of two compile-time-known strings folds to a constant.
-        // Runtime string ordering (sorting variables) is not lowered yet and
-        // falls through to a clean diagnostic.
         if matches!(
             op,
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual
@@ -8265,7 +8414,20 @@ impl NativeCodeGenerator {
             }
             return Ok(NativeValue::Bool);
         }
-        if lhs_value == NativeValue::RuntimeDouble {
+        if matches!(
+            op,
+            BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual
+        ) && (lhs_value == NativeValue::HeapString
+            || self.native_string_ref(lhs_value).is_some())
+        {
+            return self.compile_string_ordering(lhs_value, op, rhs, span);
+        }
+        // Both operands constant would have folded above.
+        if matches!(
+            lhs_value,
+            NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
+        ) {
+            let lhs_value = self.materialize_runtime_double(lhs_value, span)?;
             return self.compile_runtime_double_binary(lhs_value, op, rhs, span);
         }
         if !matches!(lhs_value, NativeValue::Int | NativeValue::HeapPointer) {
@@ -8273,6 +8435,18 @@ impl NativeCodeGenerator {
         }
         self.push_temp_reg(Reg::Rax);
         let rhs_value = self.compile_expr(rhs)?;
+        if lhs_value == NativeValue::Int
+            && matches!(
+                rhs_value,
+                NativeValue::RuntimeDouble | NativeValue::StaticDouble { .. }
+            )
+        {
+            self.materialize_runtime_double(rhs_value, span)?;
+            self.pop_temp_reg(Reg::Rcx);
+            self.asm.cvtsi2sd(XmmReg::Xmm0, Reg::Rcx);
+            self.asm.movq_gpr_from_xmm(Reg::Rcx, XmmReg::Xmm0);
+            return self.emit_double_binary_of_rcx_and_rax(op, span);
+        }
         if !matches!(rhs_value, NativeValue::Int | NativeValue::HeapPointer) {
             return Err(unsupported(span, "native binary operation for non-Int rhs"));
         }
@@ -8380,13 +8554,25 @@ impl NativeCodeGenerator {
         // `StaticDouble` tag; materialize it into Rax like the enum
         // constructor boxing path does (see `materialize_runtime_double`'s
         // doc comment) instead of rejecting it outright.
-        let rhs_value = self
-            .materialize_runtime_double(rhs_value, span)
-            .map_err(|_| unsupported(span, "native Double binary operation for non-Double rhs"))?;
-        debug_assert_eq!(rhs_value, NativeValue::RuntimeDouble);
-        // lhs bits -> Rcx; rhs bits are already in Rax from
-        // `materialize_runtime_double`/`compile_expr`.
+        if rhs_value == NativeValue::Int {
+            self.asm.cvtsi2sd(XmmReg::Xmm0, Reg::Rax);
+            self.asm.movq_gpr_from_xmm(Reg::Rax, XmmReg::Xmm0);
+        } else {
+            self.materialize_runtime_double(rhs_value, span)
+                .map_err(|_| {
+                    unsupported(span, "native Double binary operation for non-Double rhs")
+                })?;
+        }
         self.pop_temp_reg(Reg::Rcx);
+        self.emit_double_binary_of_rcx_and_rax(op, span)
+    }
+
+    /// Rcx = the bits of the left operand, Rax = those of the right one.
+    fn emit_double_binary_of_rcx_and_rax(
+        &mut self,
+        op: BinaryOp,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
         match op {
             BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
                 self.asm.movq_xmm_from_gpr(XmmReg::Xmm0, Reg::Rcx);
@@ -8560,6 +8746,9 @@ impl NativeCodeGenerator {
                 span,
             };
             return self.compile_if(condition, &then_call, Some(&else_call), span);
+        }
+        if let Some(value) = self.compile_heap_builtin_call(callee, arguments, span)? {
+            return Ok(value);
         }
         if let Expr::Call {
             callee: middle_callee,
@@ -8999,6 +9188,11 @@ impl NativeCodeGenerator {
                     return Ok(value);
                 }
                 let value = self.compile_expr(&arguments[0])?;
+                if name == "size" && matches!(value, NativeValue::Heap { .. }) {
+                    return self.with_heap_temp(value, span, |this, list| {
+                        this.compile_heap_size(list, span)
+                    });
+                }
                 if name == "size"
                     && let NativeValue::RuntimeLinesList { data, len } = value
                 {
@@ -9059,6 +9253,11 @@ impl NativeCodeGenerator {
                     return Ok(value);
                 }
                 let value = self.compile_expr(&arguments[0])?;
+                if name == "isEmpty" && matches!(value, NativeValue::Heap { .. }) {
+                    return self.with_heap_temp(value, span, |this, list| {
+                        this.compile_heap_is_empty(list, span)
+                    });
+                }
                 if name == "isEmpty"
                     && let NativeValue::RuntimeLinesList { data, len } = value
                 {
@@ -9117,6 +9316,9 @@ impl NativeCodeGenerator {
                 }
                 let value = self.compile_expr(&arguments[0])?;
                 match value {
+                    NativeValue::Heap { .. } => self.with_heap_temp(value, span, |this, list| {
+                        this.compile_heap_tail(list, span)
+                    }),
                     NativeValue::StaticIntList { label, len } => {
                         let values = self.asm.i64s_for_label(label, len);
                         let tail = values.get(1..).unwrap_or_default();
@@ -9448,6 +9650,15 @@ impl NativeCodeGenerator {
                 ),
             ));
         }
+        if let Some(callable_params) = self.callable_templates.get(name).cloned() {
+            return self.compile_callable_template_call(
+                name,
+                &function,
+                &callable_params,
+                arguments,
+                span,
+            );
+        }
         if function.inline_at_call_site {
             return self.compile_inline_function_call(&function, arguments, span);
         }
@@ -9497,7 +9708,7 @@ impl NativeCodeGenerator {
             NativeValue::Int | NativeValue::Bool | NativeValue::RuntimeDouble => {
                 Some(self.allocate_anonymous_slot(NativeValue::Int))
             }
-            NativeValue::HeapPointer | NativeValue::HeapString => {
+            NativeValue::HeapPointer | NativeValue::HeapString | NativeValue::Heap { .. } => {
                 Some(self.allocate_anonymous_slot(function.return_value))
             }
             _ => None,
@@ -9657,11 +9868,7 @@ impl NativeCodeGenerator {
         arguments: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
-        if function
-            .param_values
-            .iter()
-            .any(|value| matches!(value, NativeValue::HeapPointer | NativeValue::HeapString))
-        {
+        if function.param_values.iter().any(|value| value.is_managed()) {
             return self.compile_pointer_abi_function_call(function, arguments, span);
         }
         let mut staged_runtime_arguments = Vec::new();
@@ -9754,7 +9961,15 @@ impl NativeCodeGenerator {
                 ));
                 continue;
             }
-            if matches!(expected_value, NativeValue::Int | NativeValue::Bool) {
+            if matches!(
+                expected_value,
+                NativeValue::Int | NativeValue::Bool | NativeValue::RuntimeDouble
+            ) {
+                let value = if *expected_value == NativeValue::RuntimeDouble {
+                    self.materialize_runtime_double(value, span)?
+                } else {
+                    value
+                };
                 if value != *expected_value {
                     return Err(unsupported(
                         span,
@@ -9975,6 +10190,11 @@ impl NativeCodeGenerator {
                             ));
                         }
                     }
+                } else if let NativeValue::Heap { ty } = *expected_value {
+                    self.emit_to_heap_expected(value, ty, argument.span())?;
+                    *expected_value
+                } else if *expected_value == NativeValue::RuntimeDouble {
+                    self.materialize_runtime_double(value, argument.span())?
                 } else {
                     value
                 };
@@ -9985,10 +10205,7 @@ impl NativeCodeGenerator {
                         "native function argument for this value type",
                     ));
                 }
-                if matches!(
-                    expected_value,
-                    NativeValue::HeapPointer | NativeValue::HeapString
-                ) {
+                if expected_value.is_managed() {
                     // A generic enum argument with a statically-known
                     // shape must be laid out the way the parameter's
                     // annotation says it will be read.
@@ -10122,7 +10339,10 @@ impl NativeCodeGenerator {
             NativeValue::RuntimeString { .. } | NativeValue::HeapString => {
                 self.expr_may_yield_native_string(argument)
             }
-            NativeValue::RuntimeLinesList { .. } => self.expr_may_yield_native_lines_list(argument),
+            NativeValue::RuntimeLinesList { .. } | NativeValue::Heap { .. } => {
+                self.expr_may_yield_native_lines_list(argument)
+                    || self.heap_yield(argument).is_some()
+            }
             NativeValue::RuntimeRecord { .. } => true,
             _ => false,
         }
@@ -10368,8 +10588,38 @@ impl NativeCodeGenerator {
             self.asm.bind_text_label(ok);
             return Ok(NativeValue::Unit);
         }
+        let on_heap = |this: &mut Self| {
+            this.compile_heap_equality(&expected_arguments[0], &actual_arguments[0], span)?;
+            let ok = this.asm.create_text_label();
+            this.asm.cmp_reg_imm8(Reg::Rax, 0);
+            this.asm.jcc_label(Condition::NotEqual, ok);
+            this.emit_runtime_error(span, "assertResult failed");
+            this.asm.bind_text_label(ok);
+            Ok(NativeValue::Unit)
+        };
+        if self.heap_yield(&expected_arguments[0]).is_some()
+            || self.heap_yield(&actual_arguments[0]).is_some()
+        {
+            return on_heap(self);
+        }
+        self.compile_or_on_heap(
+            |this| this.compile_assert_result_direct(expected_arguments, actual_arguments, span),
+            on_heap,
+        )
+    }
+
+    fn compile_assert_result_direct(
+        &mut self,
+        expected_arguments: &[Expr],
+        actual_arguments: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
         let expected = self.compile_expr(&expected_arguments[0])?;
         match expected {
+            NativeValue::Heap { .. } => Err(unsupported(
+                span,
+                "native assertResult for values with different types",
+            )),
             NativeValue::HeapString => {
                 // Root the expected string and FREE the slot after the
                 // comparison (via the scope). An unfreed slot here is
@@ -10814,6 +11064,11 @@ impl NativeCodeGenerator {
                 continue;
             }
             if matches!(expected_value, NativeValue::RuntimeLinesList { .. }) {
+                if matches!(value, NativeValue::Heap { .. }) {
+                    let slot = self.allocate_slot(param.clone(), value);
+                    self.store_var_slot(slot, Reg::Rax);
+                    continue;
+                }
                 if !matches!(value, NativeValue::RuntimeLinesList { .. })
                     && let Err(diagnostic) = self.static_lines_list_content_from_native(
                         value,
@@ -10863,6 +11118,8 @@ impl NativeCodeGenerator {
             }
             let accepts_call_site_value = flexible
                 || function.flexible_return
+                || (matches!(expected_value, NativeValue::Heap { .. })
+                    && self.native_value_is_list(value))
                 || (unannotated
                     && self.return_value_accepts_unannotated_runtime_argument_value(
                         function.return_value,
@@ -10880,6 +11137,7 @@ impl NativeCodeGenerator {
                 | NativeValue::Bool
                 | NativeValue::HeapPointer
                 | NativeValue::HeapString
+                | NativeValue::Heap { .. }
                 | NativeValue::RuntimeDouble => {
                     let slot = self.allocate_slot(param.clone(), value);
                     self.store_var_slot(slot, Reg::Rax);
@@ -10950,6 +11208,17 @@ impl NativeCodeGenerator {
                 "native inline function return value with this type",
             ));
         }
+        // A call is taken to yield what its function is declared to, expanded
+        // in place or not.
+        if let NativeValue::Heap { ty } = function.return_value
+            && matches!(
+                value,
+                NativeValue::RuntimeList { .. } | NativeValue::RuntimeLinesList { .. }
+            )
+        {
+            self.emit_to_heap_expected(value, ty, span)?;
+            return Ok(function.return_value);
+        }
         Ok(value)
     }
 
@@ -10965,10 +11234,28 @@ impl NativeCodeGenerator {
             NativeValue::RuntimeLinesList { .. } => {
                 self.native_value_is_lines_list_compatible(value)
             }
+            NativeValue::Heap { .. } => self.native_value_is_list(value),
             NativeValue::RuntimeRecord { label } => {
                 self.record_value_matches_runtime_record_shape(value, label)
             }
             _ => false,
+        }
+    }
+
+    /// Whether `value` is a list, in any representation. An expansion in
+    /// place takes and gives back the one at hand.
+    fn native_value_is_list(&self, value: NativeValue) -> bool {
+        match value {
+            NativeValue::Heap { ty } => self.heap_type_is_list(ty),
+            NativeValue::RuntimeList { label } => {
+                self.runtime_list_kind(label) == RuntimeListKind::List
+            }
+            value => matches!(
+                value,
+                NativeValue::StaticIntList { .. }
+                    | NativeValue::StaticList { .. }
+                    | NativeValue::RuntimeLinesList { .. }
+            ),
         }
     }
 
@@ -10987,6 +11274,7 @@ impl NativeCodeGenerator {
             NativeValue::RuntimeLinesList { .. } => {
                 Ok(self.native_value_is_lines_list_compatible(value))
             }
+            NativeValue::Heap { .. } => Ok(value == expected || self.native_value_is_list(value)),
             NativeValue::RuntimeRecord { label } => {
                 Ok(self.record_value_matches_runtime_record_shape(value, label))
             }
@@ -11023,6 +11311,7 @@ impl NativeCodeGenerator {
                     | NativeValue::Bool
                     | NativeValue::HeapPointer
                     | NativeValue::HeapString
+                    | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
                         let slot = self.allocate_slot(param.clone(), value);
                         self.store_var_slot(slot, Reg::Rax);
@@ -11369,14 +11658,27 @@ impl NativeCodeGenerator {
                 "map expects one list and one mapper function",
             ));
         }
-        if let Some(value) =
-            self.compile_list_literal_map(&list_arguments[0], &mapper_arguments[0], span)?
-        {
+        let (list, mapper) = (&list_arguments[0], &mapper_arguments[0]);
+        self.compile_or_on_heap(
+            |this| this.compile_unrolled_map(list, mapper, span),
+            |this| this.compile_heap_map(list, mapper, span),
+        )
+    }
+
+    fn compile_unrolled_map(
+        &mut self,
+        list: &Expr,
+        mapper: &Expr,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        if let Some(value) = self.compile_list_literal_map(list, mapper, span)? {
             return Ok(value);
         }
-        let list = self.compile_expr(&list_arguments[0])?;
-        let mapper = &mapper_arguments[0];
+        let list = self.compile_expr(list)?;
         match list {
+            NativeValue::Heap { .. } => self.with_heap_temp(list, span, |this, list| {
+                this.compile_heap_map(list, mapper, span)
+            }),
             NativeValue::StaticIntList { label, len } => {
                 let elements = self.asm.i64s_for_label(label, len);
                 if let Expr::Lambda { params, body, .. } = mapper
@@ -12124,17 +12426,34 @@ impl NativeCodeGenerator {
                 "foldLeft expects one list, one initial value, and one reducer function",
             ));
         }
-        if let Some(value) = self.compile_list_literal_fold_left(
+        let (list, initial, reducer) = (
             &list_arguments[0],
             &initial_arguments[0],
             &reducer_arguments[0],
-            span,
-        )? {
+        );
+        self.compile_or_on_heap(
+            |this| this.compile_unrolled_fold_left(list, initial_arguments, reducer, span),
+            |this| this.compile_heap_fold_left(list, initial, reducer, span),
+        )
+    }
+
+    fn compile_unrolled_fold_left(
+        &mut self,
+        list: &Expr,
+        initial_arguments: &[Expr],
+        reducer: &Expr,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        if let Some(value) =
+            self.compile_list_literal_fold_left(list, &initial_arguments[0], reducer, span)?
+        {
             return Ok(value);
         }
-        let list = self.compile_expr(&list_arguments[0])?;
-        let reducer = &reducer_arguments[0];
+        let list = self.compile_expr(list)?;
         match list {
+            NativeValue::Heap { .. } => self.with_heap_temp(list, span, |this, list| {
+                this.compile_heap_fold_left(list, &initial_arguments[0], reducer, span)
+            }),
             NativeValue::StaticIntList { label, len } => {
                 if let Expr::Lambda { params, body, .. } = reducer
                     && let [acc_name, element_name] = params.as_slice()
@@ -12631,6 +12950,24 @@ impl NativeCodeGenerator {
         has_runtime
     }
 
+    /// A list literal whose elements are constants or fit in fixed cells.
+    fn compile_fixed_list_literal(
+        &mut self,
+        elements: &[Expr],
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        if self.list_literal_needs_runtime_binding(elements) {
+            return self.compile_runtime_list_literal(elements, span);
+        }
+        let elements = self.static_values_from_arguments_preserving_effects(
+            elements,
+            span,
+            "native list element with non-static value",
+        )?;
+        let value = self.static_list_value_from_elements(elements);
+        Ok(self.emit_static_value(&value))
+    }
+
     fn list_literal_needs_runtime_binding(&mut self, elements: &[Expr]) -> bool {
         let before_static_scopes = self.static_scopes.clone();
         let mut needs_runtime = false;
@@ -13008,6 +13345,9 @@ impl NativeCodeGenerator {
         }
         let value = self.compile_expr(&arguments[0])?;
         match value {
+            NativeValue::Heap { .. } => {
+                self.with_heap_temp(value, span, |this, list| this.compile_heap_head(list, span))
+            }
             NativeValue::StaticIntList { label, len } => {
                 if len == 0 {
                     self.emit_head_empty(span);
@@ -13984,6 +14324,11 @@ impl NativeCodeGenerator {
             return Ok(value);
         }
         let list = self.compile_expr(&arguments[0])?;
+        if matches!(list, NativeValue::Heap { .. }) {
+            return self.with_heap_temp(list, span, |this, list| {
+                this.compile_heap_join(list, &arguments[1], span)
+            });
+        }
         if let NativeValue::RuntimeLinesList { data, len } = list {
             if self.expr_may_yield_runtime_string(&arguments[1]) {
                 let delimiter = self.compile_expr(&arguments[1])?;
@@ -15164,6 +15509,59 @@ impl NativeCodeGenerator {
         Ok(NativeValue::Bool)
     }
 
+    /// `<`, `<=`, `>` or `>=` over two strings of any representation, the
+    /// left one just compiled. UTF-8 bytes order the way code points do, so
+    /// the first differing byte decides, and where there is none the length.
+    fn compile_string_ordering(
+        &mut self,
+        lhs_value: NativeValue,
+        op: BinaryOp,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
+        self.emit_heap_string_concat_fragment(lhs_value, span, "string comparison", false)?;
+        self.push_scope();
+        let lhs_slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
+        self.store_var_slot(lhs_slot, Reg::Rax);
+        let rhs_value = self.compile_expr(rhs)?;
+        self.emit_heap_string_concat_fragment(rhs_value, span, "string comparison", false)?;
+        self.load_var_slot(Reg::R10, lhs_slot);
+        self.asm.load_ptr_disp32(Reg::R8, Reg::R10, 0);
+        self.asm.load_ptr_disp32(Reg::R9, Reg::Rax, 0);
+        self.emit_gc_string_length_check(span, "string comparison", Reg::R8);
+        self.emit_gc_string_length_check(span, "string comparison", Reg::R9);
+        self.asm.mov_reg_reg(Reg::Rsi, Reg::R10);
+        self.asm.add_reg_imm32(Reg::Rsi, 8);
+        self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+        self.asm.add_reg_imm32(Reg::Rdi, 8);
+        // Rcx = the shorter length.
+        let lhs_is_shorter = self.asm.create_text_label();
+        let by_length = self.asm.create_text_label();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::R8);
+        self.asm.cmp_reg_reg(Reg::R8, Reg::R9);
+        self.asm.jcc_label(Condition::LessEqual, lhs_is_shorter);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::R9);
+        self.asm.bind_text_label(lhs_is_shorter);
+        self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+        self.asm.jcc_label(Condition::Equal, by_length);
+        self.asm.repe_cmpsb();
+        self.asm.jcc_label(Condition::Equal, by_length);
+        // Both pointers are one past the byte that differs.
+        self.asm.movzx_byte_disp32(Reg::R8, Reg::Rsi, -1);
+        self.asm.movzx_byte_disp32(Reg::R9, Reg::Rdi, -1);
+        self.asm.bind_text_label(by_length);
+        self.asm.cmp_reg_reg(Reg::R8, Reg::R9);
+        self.asm.setcc_al(match op {
+            BinaryOp::Less => Condition::Less,
+            BinaryOp::LessEqual => Condition::LessEqual,
+            BinaryOp::Greater => Condition::Greater,
+            _ => Condition::GreaterEqual,
+        });
+        self.asm.movzx_rax_al();
+        self.pop_scope();
+        Ok(NativeValue::Bool)
+    }
+
     fn emit_static_string_to_heap_string(&mut self, label: DataLabel, len: usize) {
         let payload_size = (8 + len.next_multiple_of(8)) as u64;
         self.asm.mov_imm64(Reg::Rdi, payload_size);
@@ -15229,6 +15627,7 @@ impl NativeCodeGenerator {
                 Ok(())
             }
             NativeValue::HeapPointer if allow_erased_pointer => Ok(()),
+            NativeValue::Heap { ty } => self.emit_heap_display(ty, span),
             // A number or a flag appended to a heap string: render it the way
             // `toString` does, then copy the text onto the heap so the result
             // is a heap string like the other operand. Without this,
@@ -15548,7 +15947,7 @@ impl NativeCodeGenerator {
             ));
         }
         let addr = self.compile_expr(&arguments[0])?;
-        if !matches!(addr, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if !addr.is_managed() {
             return Err(unsupported(
                 span,
                 &format!("native {name} for non-address argument"),
@@ -15595,7 +15994,7 @@ impl NativeCodeGenerator {
             self.load_var_slot(Reg::Rcx, base_slot);
             self.asm.add_reg_reg(Reg::Rax, Reg::Rcx); // rax = offset + base
         }
-        if matches!(result, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if result.is_managed() {
             // ZGC load barrier: a heap slot holds a COLORED pointer. Save
             // the field address (for self-heal), load the value, and if
             // its color is bad take the slow path; then strip the color
@@ -15789,7 +16188,7 @@ impl NativeCodeGenerator {
             Some(slot) => slot.value,
             None => self.compile_expr(&arguments[0])?,
         };
-        if !matches!(addr, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if !addr.is_managed() {
             return Err(unsupported(
                 span,
                 "native __gc_write for non-address argument",
@@ -15859,6 +16258,7 @@ impl NativeCodeGenerator {
             NativeValue::Int
                 | NativeValue::HeapPointer
                 | NativeValue::HeapString
+                | NativeValue::Heap { .. }
                 | NativeValue::RuntimeDouble
         ) {
             self.pop_scope();
@@ -15878,7 +16278,7 @@ impl NativeCodeGenerator {
         if let Some(offset) = add_offset {
             self.asm.add_reg_imm32(Reg::Rcx, offset); // rcx = base + offset
         }
-        if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if value.is_managed() {
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rcx);
             self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
             self.emit_gc_store_pointer_call();
@@ -15973,11 +16373,7 @@ impl NativeCodeGenerator {
             .values()
             .filter(|slot| {
                 slot.offset > 0
-                    && (self.boxed_thread_vars.contains(&slot.id)
-                        || matches!(
-                            slot.value,
-                            NativeValue::HeapPointer | NativeValue::HeapString
-                        ))
+                    && (self.boxed_thread_vars.contains(&slot.id) || slot.value.is_managed())
             })
             .map(|slot| i64::from(slot.offset))
             .collect();
@@ -16011,6 +16407,7 @@ impl NativeCodeGenerator {
                         | NativeValue::RuntimeDouble
                         | NativeValue::HeapPointer
                         | NativeValue::HeapString
+                        | NativeValue::Heap { .. }
                 );
             if !shareable
                 && expr_references_any_name(&queued_thread.body, &HashSet::from([name.clone()]))
@@ -17710,6 +18107,7 @@ impl NativeCodeGenerator {
                     | NativeValue::Bool
                     | NativeValue::HeapPointer
                     | NativeValue::HeapString
+                    | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
                         let slot = self.allocate_slot(param.clone(), value);
                         self.store_var_slot(slot, Reg::Rax);
@@ -17776,6 +18174,9 @@ impl NativeCodeGenerator {
         }
         let value = self.compile_expr(&arguments[0])?;
         match value {
+            NativeValue::Heap { .. } => self.with_heap_temp(value, span, |this, list| {
+                this.compile_heap_contains(list, &arguments[1], span)
+            }),
             NativeValue::StaticString { .. } | NativeValue::RuntimeString { .. } => {
                 let input = self
                     .native_string_ref(value)
@@ -22689,6 +23090,10 @@ impl NativeCodeGenerator {
         if self.native_string_ref(value).is_some() {
             return Ok(value);
         }
+        if let NativeValue::Heap { ty } = value {
+            self.emit_heap_display(ty, span)?;
+            return Ok(NativeValue::HeapString);
+        }
         if let NativeValue::RuntimeLinesList { data, len } = value {
             return Ok(self.emit_runtime_lines_list_to_runtime_string(
                 NativeStringRef {
@@ -25546,6 +25951,16 @@ impl NativeCodeGenerator {
         fields: &[(String, Expr)],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        if fields
+            .iter()
+            .any(|(_, value)| self.record_field_needs_heap(value))
+        {
+            let fields = fields
+                .iter()
+                .map(|(field, value)| (field.clone(), value))
+                .collect::<Vec<_>>();
+            return self.compile_heap_record(name, &fields, span);
+        }
         let mut static_fields = Vec::with_capacity(fields.len());
         let mut runtime_fields = Vec::with_capacity(fields.len());
         let mut has_runtime_field = false;
@@ -25587,6 +26002,17 @@ impl NativeCodeGenerator {
                     arguments.len()
                 ),
             ));
+        }
+        if arguments
+            .iter()
+            .any(|argument| self.record_field_needs_heap(argument))
+        {
+            let fields = fields
+                .into_iter()
+                .map(|field| field.name)
+                .zip(arguments.iter())
+                .collect::<Vec<_>>();
+            return self.compile_heap_record(name, &fields, span);
         }
         let mut static_fields = Vec::with_capacity(fields.len());
         let mut runtime_fields = Vec::with_capacity(fields.len());
@@ -25655,6 +26081,9 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         let target = self.compile_expr(target)?;
+        if let NativeValue::Heap { ty } = target {
+            return self.emit_heap_field_access(ty, field, span);
+        }
         let is_record = matches!(
             target,
             NativeValue::StaticRecord { .. } | NativeValue::RuntimeRecord { .. }
@@ -25959,6 +26388,10 @@ impl NativeCodeGenerator {
         span: Span,
         overflow_message: &str,
     ) -> Result<(), Diagnostic> {
+        let value = match value {
+            NativeValue::Heap { ty } => self.emit_heap_record_to_runtime(ty, span)?,
+            value => value,
+        };
         match value {
             NativeValue::RuntimeRecord { label } => self.emit_copy_runtime_record_to_branch_output(
                 label,
@@ -27158,6 +27591,7 @@ impl NativeCodeGenerator {
                     | NativeValue::Bool
                     | NativeValue::HeapPointer
                     | NativeValue::HeapString
+                    | NativeValue::Heap { .. }
                     | NativeValue::RuntimeDouble => {
                         let slot = self.allocate_slot(param.clone(), value);
                         self.store_var_slot(slot, Reg::Rax);
@@ -28392,6 +28826,7 @@ impl NativeCodeGenerator {
             NativeValue::Int
             | NativeValue::HeapPointer
             | NativeValue::HeapString
+            | NativeValue::Heap { .. }
             | NativeValue::Bool
             | NativeValue::RuntimeDouble
             | NativeValue::RuntimeString { .. }
@@ -29320,6 +29755,16 @@ impl NativeCodeGenerator {
                 let content = self.emit_runtime_list_join(label, delimiter, span)?;
                 Ok(self.native_string_ref(content))
             }
+            NativeValue::Heap { .. } => {
+                let separator = Expr::String {
+                    value: "\n".to_string(),
+                    span,
+                };
+                let content = self.with_heap_temp(value, span, |this, list| {
+                    this.compile_heap_join(list, &separator, span)
+                })?;
+                Ok(self.native_string_ref_or_copy(content, span, "the lines to write"))
+            }
             _ => Ok(None),
         }
     }
@@ -29629,6 +30074,12 @@ impl NativeCodeGenerator {
                 captures.insert(name.clone(), value.clone());
             }
         }
+        // What a `mutable` variable holds now is not what it will hold when
+        // the closure runs.
+        captures.retain(|name, _| {
+            self.lookup_var(name)
+                .is_none_or(|slot| !self.mutable_slot_ids.contains(&slot.id))
+        });
         captures
     }
 
@@ -29841,6 +30292,7 @@ impl NativeCodeGenerator {
             NativeValue::Int
             | NativeValue::HeapPointer
             | NativeValue::HeapString
+            | NativeValue::Heap { .. }
             | NativeValue::Bool
             | NativeValue::RuntimeDouble
             | NativeValue::Null
@@ -29985,6 +30437,7 @@ impl NativeCodeGenerator {
             NativeValue::Int
             | NativeValue::HeapPointer
             | NativeValue::HeapString
+            | NativeValue::Heap { .. }
             | NativeValue::Bool
             | NativeValue::RuntimeDouble
             | NativeValue::Null
@@ -31684,6 +32137,17 @@ impl NativeCodeGenerator {
         if let Some(value) = self.native_string_ref(value) {
             return Ok(value);
         }
+        if let NativeValue::Heap { ty } = value {
+            self.emit_heap_display(ty, span)?;
+            let rendered = self.coerce_heap_string_to_runtime(
+                NativeValue::HeapString,
+                span,
+                "string concatenation result exceeds 65536 bytes",
+            );
+            return Ok(self
+                .native_string_ref(rendered)
+                .expect("a copied heap string should expose a string ref"));
+        }
         if let NativeValue::RuntimeLinesList { data, len } = value {
             let rendered = self.emit_runtime_lines_list_to_runtime_string(
                 NativeStringRef {
@@ -32770,7 +33234,8 @@ impl NativeCodeGenerator {
         if matches!(
             self.native_value_hint_for_expr(expr),
             Some(NativeValue::HeapString)
-        ) {
+        ) || self.heap_yields_string(expr)
+        {
             return true;
         }
         match expr {
@@ -33396,6 +33861,9 @@ impl NativeCodeGenerator {
         }
     }
 
+    /// How the branches meet is predicted from their expressions. Where the
+    /// prediction missed that one of them comes out as a heap value, the
+    /// branches are compiled again to meet on the heap.
     fn compile_if(
         &mut self,
         condition: &Expr,
@@ -33403,14 +33871,55 @@ impl NativeCodeGenerator {
         else_branch: Option<&Expr>,
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        let checkpoint = self.checkpoint();
+        let compile = |this: &mut Self, join| {
+            this.compile_if_joining(condition, then_branch, else_branch, join, span)
+        };
+        let refusal = match compile(self, BranchJoin::Predicted) {
+            Err(refusal)
+                if refusal.span == Some(span) && refusal.message.contains(BRANCH_MISMATCH) =>
+            {
+                refusal
+            }
+            result => return result,
+        };
+        self.rollback(checkpoint);
+        let checkpoint = self.checkpoint();
+        compile(self, BranchJoin::HeapString).or_else(|_| {
+            self.rollback(checkpoint);
+            compile(self, BranchJoin::Heap).map_err(|_| refusal)
+        })
+    }
+
+    fn compile_if_joining(
+        &mut self,
+        condition: &Expr,
+        then_branch: &Expr,
+        else_branch: Option<&Expr>,
+        join: BranchJoin,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
         const RUNTIME_STRING_CAP: usize = 65_536;
         let else_label = self.asm.create_text_label();
         let end_label = self.asm.create_text_label();
+        // A branch that yields a heap list or record makes the other one
+        // convert to it, whatever representation it has.
+        let branch_heap = else_branch.is_some_and(|else_branch| match join {
+            BranchJoin::Predicted => {
+                self.heap_yield(then_branch).is_some() || self.heap_yield(else_branch).is_some()
+            }
+            BranchJoin::HeapString => false,
+            BranchJoin::Heap => true,
+        });
         // When at least one branch yields a GC heap string, coerce both
         // branches to heap strings and merge them through a rooted stack
         // slot. Static/runtime-only string ifs keep using the fixed-buffer
         // `branch_string_output` path below.
-        let branch_heap_string = if let Some(else_branch) = else_branch {
+        let branch_heap_string = if join == BranchJoin::HeapString {
+            else_branch.is_some()
+        } else if let Some(else_branch) = else_branch
+            && !branch_heap
+        {
             let then_heap = self.expr_may_yield_heap_string(then_branch);
             let else_heap = self.expr_may_yield_heap_string(else_branch);
             let then_stringy = then_heap || self.expr_may_yield_native_string(then_branch);
@@ -33419,10 +33928,17 @@ impl NativeCodeGenerator {
         } else {
             false
         };
+        // The slot has its own scope: an enclosing expression may have a
+        // temporary on the stack that it pops after this `if`.
+        if branch_heap || branch_heap_string {
+            self.push_scope();
+        }
+        let heap_slot = branch_heap.then(|| self.allocate_anonymous_slot(NativeValue::HeapPointer));
         let heap_string_slot =
             branch_heap_string.then(|| self.allocate_anonymous_slot(NativeValue::HeapPointer));
         let branch_string_output = if let Some(else_branch) = else_branch
             && !branch_heap_string
+            && !branch_heap
             && self.expr_may_yield_native_string(then_branch)
             && self.expr_may_yield_native_string(else_branch)
         {
@@ -33433,7 +33949,9 @@ impl NativeCodeGenerator {
         } else {
             None
         };
-        let branch_lines_output = if let Some(else_branch) = else_branch {
+        let branch_lines_output = if let Some(else_branch) = else_branch
+            && !branch_heap
+        {
             let then_lines = self.expr_may_yield_native_lines_list(then_branch);
             let else_lines = self.expr_may_yield_native_lines_list(else_branch);
             if then_lines && else_lines {
@@ -33484,6 +34002,13 @@ impl NativeCodeGenerator {
             )?;
             self.store_var_slot(slot, Reg::Rax);
         }
+        let mut heap_ty = None;
+        if let Some(slot) = heap_slot
+            && !Self::expr_always_diverges(then_branch)
+        {
+            heap_ty = Some(self.emit_to_heap(then_value, then_branch.span())?);
+            self.store_var_slot(slot, Reg::Rax);
+        }
         if self.native_value_captures_current_scope(then_value)
             || self.queued_threads_capture_current_scope()
         {
@@ -33491,12 +34016,14 @@ impl NativeCodeGenerator {
         } else {
             self.pop_scope();
         }
-        let branch_record_output = if else_branch.is_some() {
+        let branch_record_output = if else_branch.is_some() && !branch_heap {
             self.prepare_record_branch_output(then_value, span)?
         } else {
             None
         };
-        let branch_runtime_list_output = if let Some(else_branch) = else_branch {
+        let branch_runtime_list_output = if let Some(else_branch) = else_branch
+            && !branch_heap
+        {
             let branch_may_yield_runtime_list = self.expr_may_yield_runtime_list(then_branch)
                 || self.expr_may_yield_runtime_list(else_branch);
             let then_is_null = matches!(then_branch, Expr::Null { .. });
@@ -33670,6 +34197,19 @@ impl NativeCodeGenerator {
             )?;
             self.store_var_slot(slot, Reg::Rax);
         }
+        if let Some(slot) = heap_slot
+            && let Some(else_branch) = else_branch
+            && !Self::expr_always_diverges(else_branch)
+        {
+            let else_ty = self.emit_to_heap(else_value, else_branch.span())?;
+            heap_ty = Some(match heap_ty {
+                Some(then_ty) => self
+                    .unify_heap_types(then_ty, else_ty)
+                    .ok_or_else(|| unsupported(span, BRANCH_MISMATCH))?,
+                None => else_ty,
+            });
+            self.store_var_slot(slot, Reg::Rax);
+        }
         if self.native_value_captures_current_scope(else_value)
             || self.queued_threads_capture_current_scope()
         {
@@ -33760,6 +34300,13 @@ impl NativeCodeGenerator {
         // `if` yields carries it to its binding. No `compile_expr` runs
         // between here and the returns below, so this survives intact.
         self.pending_enum_shape = merged_enum_shape;
+        if let Some(slot) = heap_slot {
+            self.load_var_slot(Reg::Rax, slot);
+            self.pop_scope_unless_captured();
+            let ty = heap_ty
+                .ok_or_else(|| unsupported(span, "native if whose branches both diverge"))?;
+            return Ok(NativeValue::Heap { ty });
+        }
         // A branch that always diverges (the enum lowering's
         // `__match_fail()` tail, or `exit`) yields no value at the merge
         // point, so the surviving branch's type wins rather than
@@ -33776,6 +34323,7 @@ impl NativeCodeGenerator {
         }
         if let Some(slot) = heap_string_slot {
             self.load_var_slot(Reg::Rax, slot);
+            self.pop_scope_unless_captured();
             return Ok(NativeValue::HeapString);
         }
         if then_value == else_value
@@ -33824,10 +34372,7 @@ impl NativeCodeGenerator {
             // retroactively patch either branch's already-emitted code.
             Ok(NativeValue::RuntimeDouble)
         } else {
-            Err(unsupported(
-                span,
-                "native if branches with different value types",
-            ))
+            Err(unsupported(span, BRANCH_MISMATCH))
         }
     }
 
@@ -34059,7 +34604,23 @@ impl NativeCodeGenerator {
             span,
         )?;
         let saved_static_scopes = self.static_scopes.clone();
-        self.static_scopes = vec![HashMap::new(); saved_static_scopes.len()];
+        self.compile_until_types_settle(|this| this.emit_while_loop(condition, body, span))?;
+        self.static_scopes = saved_static_scopes;
+        if !self.simulate_static_while(condition, body) {
+            for name in assigned_names {
+                self.remove_static_value(&name);
+            }
+        }
+        Ok(NativeValue::Unit)
+    }
+
+    fn emit_while_loop(
+        &mut self,
+        condition: &Expr,
+        body: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.static_scopes = vec![HashMap::new(); self.static_scopes.len()];
         let loop_label = self.asm.create_text_label();
         let end_label = self.asm.create_text_label();
         self.asm.bind_text_label(loop_label);
@@ -34081,13 +34642,7 @@ impl NativeCodeGenerator {
         self.dynamic_control_depth -= 1;
         self.asm.jmp_label(loop_label);
         self.asm.bind_text_label(end_label);
-        self.static_scopes = saved_static_scopes;
-        if !self.simulate_static_while(condition, body) {
-            for name in assigned_names {
-                self.remove_static_value(&name);
-            }
-        }
-        Ok(NativeValue::Unit)
+        Ok(())
     }
 
     fn predict_while_loop_growth(&mut self, condition: &Expr, _body: &Expr) -> Option<usize> {
@@ -34155,6 +34710,9 @@ impl NativeCodeGenerator {
             return Ok(value);
         }
         let iterable_value = self.compile_expr(iterable)?;
+        if matches!(iterable_value, NativeValue::Heap { .. }) {
+            return self.compile_heap_foreach(binding, iterable_value, body, span);
+        }
         match iterable_value {
             NativeValue::StaticIntList { label, len } => {
                 let assigned_names = assigned_names_in_expr(body);
@@ -34351,6 +34909,9 @@ impl NativeCodeGenerator {
         let Expr::ListLiteral { elements, .. } = iterable else {
             return Ok(None);
         };
+        if self.heap_yield(iterable).is_some() {
+            return Ok(None);
+        }
         let elements = self.compile_literal_values(elements)?;
         for element in elements {
             self.push_scope();
@@ -34397,6 +34958,7 @@ impl NativeCodeGenerator {
             | NativeValue::Bool
             | NativeValue::HeapPointer
             | NativeValue::HeapString
+            | NativeValue::Heap { .. }
             | NativeValue::RuntimeDouble => {
                 let slot = self.allocate_slot(binding.to_string(), value);
                 self.store_var_slot(slot, Reg::Rax);
@@ -34567,6 +35129,11 @@ impl NativeCodeGenerator {
         }
 
         let value = self.compile_expr(expr)?;
+        if let NativeValue::Heap { ty } = value {
+            self.emit_heap_display(ty, span)?;
+            self.emit_print_value_fragment(fd, NativeValue::HeapString, span);
+            return Ok(false);
+        }
         if value == NativeValue::HeapPointer {
             // A heap pointer prints as the value it names, never as the
             // address. Without a shape there is no way to name it, and the
@@ -34950,6 +35517,12 @@ impl NativeCodeGenerator {
                 } else {
                     None
                 };
+                let fragment = if let NativeValue::Heap { ty } = fragment {
+                    self.emit_heap_display(ty, span)?;
+                    NativeValue::HeapString
+                } else {
+                    fragment
+                };
                 if let Some(snapshot_slot) = snapshot_slot {
                     // Spill the fragment's payload register, restore the
                     // prefix the hole evaluation clobbered, then reload it.
@@ -35082,6 +35655,11 @@ impl NativeCodeGenerator {
 
     fn emit_print_value_fragment(&mut self, fd: u64, value: NativeValue, span: Span) {
         match value {
+            // Every caller that can meet a heap list or record renders it
+            // first, where failing to is still a diagnostic.
+            NativeValue::Heap { .. } => {
+                self.emit_runtime_error(span, "a heap value reached the fragment printer")
+            }
             NativeValue::Int | NativeValue::HeapPointer => self.emit_print_int(fd, false),
             NativeValue::HeapString if self.gc_gen.is_some() => {
                 let write = self
@@ -36958,6 +37536,13 @@ impl NativeCodeGenerator {
                 data,
                 len: NativeStringLen::Runtime(len),
             }),
+            NativeValue::Heap { ty } => {
+                let (data, len) = self.emit_heap_list_to_lines(ty, span)?;
+                Ok(NativeStringRef {
+                    data,
+                    len: NativeStringLen::Runtime(len),
+                })
+            }
             NativeValue::RuntimeList { label } => {
                 let delimiter = NativeStringRef {
                     data: self.asm.data_label_with_bytes(b"\n"),
@@ -39503,7 +40088,7 @@ impl NativeCodeGenerator {
             for ((param, value, shape), reg) in qword_params.iter().zip(arg_regs) {
                 let slot = self.allocate_param_slot((*param).clone(), *value);
                 self.asm.store_rbp_slot(slot.offset, reg);
-                if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+                if value.is_managed() {
                     heap_param_offsets.push((slot.offset, (*param).clone()));
                     if let Some(shape) = shape {
                         self.enum_shapes.insert(slot.id, shape.clone());
@@ -39517,7 +40102,7 @@ impl NativeCodeGenerator {
                 let offset = 16 + ((param_count - 1 - index) * 8);
                 self.asm.load_rbp_arg(Reg::Rax, offset as i32);
                 self.asm.store_rbp_slot(slot.offset, Reg::Rax);
-                if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+                if value.is_managed() {
                     heap_param_offsets.push((slot.offset, (*param).clone()));
                     if let Some(shape) = shape {
                         self.enum_shapes.insert(slot.id, shape.clone());
@@ -39552,6 +40137,8 @@ impl NativeCodeGenerator {
                 self.bind_constant(param.clone(), value);
             }
         }
+
+        self.bind_callable_instance_params(name);
 
         for name in &function.captured_top_level_names {
             if self.lookup_var(name).is_some() {
@@ -39705,6 +40292,8 @@ impl NativeCodeGenerator {
                     "native function string return value with this type",
                 ))
             }
+            NativeValue::Heap { ty } => self.emit_to_heap_expected(value, ty, span),
+            NativeValue::RuntimeDouble => self.materialize_runtime_double(value, span).map(|_| ()),
             NativeValue::Unit if matches!(value, NativeValue::Unit) => Ok(()),
             expected if value == expected => Ok(()),
             _ => Err(unsupported(
@@ -43651,6 +44240,15 @@ impl NativeCodeGenerator {
         self.static_scopes.pop();
     }
 
+    /// `pop_scope` for a scope a queued thread may still read.
+    fn pop_scope_unless_captured(&mut self) {
+        if self.queued_threads_capture_current_scope() {
+            self.pop_scope_preserving_allocations();
+        } else {
+            self.pop_scope();
+        }
+    }
+
     fn pop_scope_preserving_allocations(&mut self) {
         self.scope_base_offsets
             .pop()
@@ -43761,7 +44359,7 @@ impl NativeCodeGenerator {
             offset: self.next_stack_offset,
             value,
         };
-        if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if value.is_managed() {
             self.register_heap_pointer_slot(slot.offset);
         }
         // A generic enum value just constructed carries a pending shape;
@@ -43783,7 +44381,7 @@ impl NativeCodeGenerator {
     /// where the collector can run (`RootLiveness`): the slot keeps the raw
     /// payload address, like a register, and takes no RootCell.
     fn allocate_unrooted_slot(&mut self, name: String, value: NativeValue) -> VarSlot {
-        if !matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if !value.is_managed() {
             return self.allocate_slot(name, value);
         }
         self.next_stack_offset += 8;
@@ -43847,7 +44445,7 @@ impl NativeCodeGenerator {
             offset: self.next_stack_offset,
             value,
         };
-        if matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if value.is_managed() {
             self.register_heap_pointer_slot(slot.offset);
         }
         slot
@@ -43856,7 +44454,7 @@ impl NativeCodeGenerator {
     /// `allocate_anonymous_slot` for a managed temporary that is not live
     /// across a GC point: no RootCell, the raw address in the slot.
     fn allocate_unrooted_anonymous_slot(&mut self, value: NativeValue) -> VarSlot {
-        if !matches!(value, NativeValue::HeapPointer | NativeValue::HeapString) {
+        if !value.is_managed() {
             return self.allocate_anonymous_slot(value);
         }
         self.next_stack_offset += 8;
@@ -43875,10 +44473,7 @@ impl NativeCodeGenerator {
     /// pointer. The caller's rax is preserved.
     fn initialize_thread_box(&mut self, slot: VarSlot) {
         use crate::gc_shape::BuiltinShape;
-        let heap = matches!(
-            slot.value,
-            NativeValue::HeapPointer | NativeValue::HeapString
-        );
+        let heap = slot.value.is_managed();
         let shape = if heap {
             // Keep the initializer movable across the box allocation itself.
             self.store_value_slot(slot.offset, Reg::Rax, slot.value);
@@ -43907,10 +44502,7 @@ impl NativeCodeGenerator {
     /// is the plain frame store.
     fn store_var_slot(&mut self, slot: VarSlot, src: Reg) {
         if self.boxed_thread_vars.contains(&slot.id) {
-            if matches!(
-                slot.value,
-                NativeValue::HeapPointer | NativeValue::HeapString
-            ) {
+            if slot.value.is_managed() {
                 self.asm.push_reg(Reg::Rdi);
                 self.asm.push_reg(Reg::Rsi);
                 self.asm.mov_reg_reg(Reg::Rsi, src);
@@ -43999,10 +44591,7 @@ impl NativeCodeGenerator {
     /// Load a variable slot into `dst`; see `store_var_slot`.
     fn load_var_slot(&mut self, dst: Reg, slot: VarSlot) {
         if self.boxed_thread_vars.contains(&slot.id) {
-            if matches!(
-                slot.value,
-                NativeValue::HeapPointer | NativeValue::HeapString
-            ) {
+            if slot.value.is_managed() {
                 assert!(self.gc_gen.is_some(), "thread runtime");
                 if dst != Reg::Rax {
                     self.asm.push_reg(Reg::Rax);
@@ -44140,8 +44729,7 @@ impl NativeCodeGenerator {
         pick: impl Fn(&gc_codegen::production::Labels<TextLabel>) -> TextLabel,
     ) -> Option<TextLabel> {
         let runtime = self.gc_gen.as_ref()?;
-        matches!(value, NativeValue::HeapPointer | NativeValue::HeapString)
-            .then(|| pick(&runtime.labels))
+        value.is_managed().then(|| pick(&runtime.labels))
     }
 
     fn register_heap_pointer_slot(&mut self, rbp_offset: i32) {
@@ -44174,6 +44762,11 @@ impl NativeCodeGenerator {
         slot
     }
 
+    fn bind_mutable_constant(&mut self, name: String, value: NativeValue) {
+        let slot = self.bind_constant(name, value);
+        self.mutable_slot_ids.insert(slot.id);
+    }
+
     fn fresh_var_slot_id(&mut self) -> usize {
         let id = self.next_var_slot_id;
         self.next_var_slot_id += 1;
@@ -44196,6 +44789,7 @@ impl NativeCodeGenerator {
             | NativeValue::Bool
             | NativeValue::HeapPointer
             | NativeValue::HeapString
+            | NativeValue::Heap { .. }
             | NativeValue::RuntimeDouble => {
                 let slot = self.allocate_slot(name.clone(), native);
                 self.store_var_slot(slot, Reg::Rax);
@@ -44296,6 +44890,11 @@ impl NativeCodeGenerator {
 
     /// The root decision for `decl` (a statement of a block, followed by
     /// `rest`), or `None` when it is not a `val`.
+    fn note_growing_decl(&mut self, decl: &Expr, rest: &[Expr]) {
+        self.pending_growing_decl =
+            assigned_in_control_flow(decl, rest).then_some(decl as *const Expr);
+    }
+
     fn decl_root_hint(&self, decl: &Expr, rest: &[Expr]) -> Option<DeclRootHint> {
         if !self.root_liveness_enabled() {
             return None;
@@ -44340,10 +44939,7 @@ impl NativeCodeGenerator {
         let slot = self.lookup_var(name)?;
         (self.gc_gen.is_some()
             && slot.offset > 0
-            && matches!(
-                slot.value,
-                NativeValue::HeapPointer | NativeValue::HeapString
-            )
+            && slot.value.is_managed()
             && !self.boxed_thread_vars.contains(&slot.id)
             && !self.mutable_slot_ids.contains(&slot.id)
             && !self.unrooted_slots.contains(&slot.offset))
@@ -44356,10 +44952,7 @@ impl NativeCodeGenerator {
     fn root_alias_slot(&self, hint: &DeclRootHint) -> Option<VarSlot> {
         let slot = self.lookup_var(hint.alias_source.as_deref()?)?;
         (slot.offset > 0
-            && matches!(
-                slot.value,
-                NativeValue::HeapPointer | NativeValue::HeapString
-            )
+            && slot.value.is_managed()
             && !self.boxed_thread_vars.contains(&slot.id)
             && !self.mutable_slot_ids.contains(&slot.id)
             && (!hint.needs_root || !self.unrooted_slots.contains(&slot.offset)))
@@ -44570,10 +45163,15 @@ impl NativeCodeGenerator {
     }
 
     fn lookup_var(&self, name: &str) -> Option<VarSlot> {
-        self.scopes
+        let mut slot = self
+            .scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name).copied())
+            .find_map(|scope| scope.get(name).copied())?;
+        if let Some(ty) = self.heap_slot_types.get(&slot.id) {
+            slot.value = NativeValue::Heap { ty: *ty };
+        }
+        Some(slot)
     }
 }
 
@@ -44734,8 +45332,8 @@ enum SliceInput {
 fn native_param_is_qword(value: &NativeValue) -> bool {
     matches!(
         value,
-        NativeValue::Int | NativeValue::Bool | NativeValue::HeapPointer | NativeValue::HeapString
-    )
+        NativeValue::Int | NativeValue::Bool | NativeValue::RuntimeDouble
+    ) || value.is_managed()
 }
 
 fn mkdir_prefixes(path: &str) -> Vec<String> {
@@ -44831,6 +45429,29 @@ fn frozen_thread_variable(name: &str, span: Span) -> Diagnostic {
             "assigning `{name}` once a native thread shares it (threads share Int, Boolean, Double and enum variables, and string variables of code that runs once)"
         ),
     )
+}
+
+/// Whether `decl` is a `mutable` binding that the rest of its block assigns
+/// anywhere but straight in that block.
+fn assigned_in_control_flow(decl: &Expr, rest: &[Expr]) -> bool {
+    fn assigned(expr: &Expr, name: &str) -> bool {
+        match expr {
+            Expr::Assign { value, .. } | Expr::VarDecl { value, .. } => assigned(value, name),
+            Expr::Block { expressions, .. } => expressions
+                .iter()
+                .any(|expression| assigned(expression, name)),
+            other => assigned_names_in_expr(other).contains(name),
+        }
+    }
+    let Expr::VarDecl {
+        name,
+        mutable: true,
+        ..
+    } = decl
+    else {
+        return false;
+    };
+    rest.iter().any(|expression| assigned(expression, name))
 }
 
 fn assigned_names_in_expr(expr: &Expr) -> HashSet<String> {
@@ -46681,6 +47302,16 @@ fn unsupported(span: Span, feature: &str) -> Diagnostic {
         span,
         format!("{feature} is not supported by the native compiler yet"),
     )
+}
+
+const BRANCH_MISMATCH: &str = "native if branches with different value types";
+
+/// Where the values of two `if` branches meet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BranchJoin {
+    Predicted,
+    HeapString,
+    Heap,
 }
 
 fn native_feature_name(expr: &Expr) -> &'static str {
