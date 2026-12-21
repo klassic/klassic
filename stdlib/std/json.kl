@@ -2,7 +2,8 @@ module std.json
 
 import std.result.{ok, err}
 
-// JSON values as an ADT. Numbers are integers in v1 (the shared
+// JSON values as an ADT. Numbers are integers in v1, held as
+// Longs (the shared
 // stdlib surface has no float runtime yet) and string escapes cover
 // the common set; \uXXXX is reported as an error rather than decoded.
 // `parse` returns Result<Json, String> with the character position in
@@ -11,7 +12,7 @@ import std.result.{ok, err}
 enum Json {
   case JNull
   case JBool(b: Bool)
-  case JNum(n: Int)
+  case JNum(n: Long)
   case JStr(s: String)
   case JArr(items: JsonValues)
   case JObj(entries: JsonMembers)
@@ -81,9 +82,9 @@ def jsonDigitValue(c: String): Int = {
   if (c == "0") 0 else if (c == "1") 1 else if (c == "2") 2 else if (c == "3") 3 else if (c == "4") 4 else if (c == "5") 5 else if (c == "6") 6 else if (c == "7") 7 else if (c == "8") 8 else 9
 }
 
-def jsonParseDigits(text: String, i: Int, acc: Int): JsonStep = {
+def jsonParseDigits(text: String, i: Int, acc: Long): JsonStep = {
   if (i < length(text) && jsonIsDigit(jsonCharAt(text, i))) {
-    jsonParseDigits(text, i + 1, acc * 10 + jsonDigitValue(jsonCharAt(text, i)))
+    jsonParseDigits(text, i + 1, acc * 10 + long(jsonDigitValue(jsonCharAt(text, i))))
   } else {
     Step(JNum(acc), i)
   }

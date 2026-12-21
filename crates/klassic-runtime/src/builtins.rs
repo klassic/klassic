@@ -86,6 +86,71 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 1,
     },
     BuiltinDescriptor {
+        canonical: "float",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "byte",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "long",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "int8",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "int16",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "int32",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "int64",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "uint8",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "uint16",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "uint32",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "uint64",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "float32",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "float64",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
         canonical: "int",
         aliases: &[],
         arity: 1,
@@ -651,6 +716,16 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         canonical: "String#parseDoubleOr",
         aliases: &[],
         arity: 2,
+    },
+    BuiltinDescriptor {
+        canonical: "String#parseLong",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "String#isLong",
+        aliases: &[],
+        arity: 1,
     },
     BuiltinDescriptor {
         canonical: "String#isInt",

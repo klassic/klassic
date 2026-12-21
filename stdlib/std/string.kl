@@ -64,6 +64,8 @@ extension (this: String) {
   // (a Result-returning variant can layer on once parse failures are
   // recoverable in-language).
   def toInt() = String#parseInt(this)
+  // The same for a Long.
+  def toLong() = String#parseLong(this)
   // Floating-point parse; a non-numeric string is a runtime error
   // (same caveat as `toInt`).
   def toDouble() = String#parseDouble(this)
@@ -71,10 +73,12 @@ extension (this: String) {
   // decimal integer.  Never crashes.  Delegates to the native-compatible
   // `parseIntOr` free function; `String#parseIntOr` is not implemented.
   def toIntOr(d) = parseIntOr(this, d)
+  def toLongOr(d) = parseLongOr(this, d)
   // Safe floating-point parse — returns `d` on failure.
   def toDoubleOr(d) = String#parseDoubleOr(this, d)
   // Predicate: true iff the string is a valid decimal integer.
   def isInteger() = String#isInt(this)
+  def isLong() = String#isLong(this)
   // Predicate: true iff the string is a valid floating-point number.
   def isFloat() = String#isDouble(this)
   // Count non-overlapping occurrences of `sub` in `this`. Empty `sub`
@@ -142,6 +146,8 @@ def stripSuffix(s: String, suffix: String): String =
 
 def parseInt(s: String): Int = String#parseInt(s)
 
+def parseLong(s: String): Long = String#parseLong(s)
+
 def parseDouble(s: String): Double = String#parseDouble(s)
 
 // Written over `isInt` / `parseInt` rather than delegating to
@@ -149,6 +155,8 @@ def parseDouble(s: String): Double = String#parseDouble(s)
 // built from are on every target, and the meaning is the evaluator's: the
 // parsed value when the text is a number, the fallback when it is not.
 def parseIntOr(s: String, d: Int): Int = if(String#isInt(s)) String#parseInt(trim(s)) else d
+
+def parseLongOr(s: String, d: Long): Long = if(String#isLong(s)) String#parseLong(trim(s)) else d
 
 // The Double counterpart. `parseDouble` has no native implementation either,
 // so this one still delegates and is refused there; splitting it out keeps

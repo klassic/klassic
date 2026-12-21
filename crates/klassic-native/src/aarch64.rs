@@ -17,8 +17,10 @@
 use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{BinaryOp, Expr, MatchArm, Pattern, StringPart, UnaryOp};
+use klassic_syntax::{ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, StringPart, UnaryOp};
+use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
+use crate::double_format::Precision;
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
 #[path = "gc_codegen/macos_generational.rs"]
@@ -191,6 +193,8 @@ enum Cond {
     Cc = 3,
     /// After `fcmp`: strictly less, unordered fails — the float `<`.
     Mi = 4,
+    /// No signed overflow.
+    Vc = 7,
     /// Unsigned "higher" (strictly greater). The GC port's `Above`.
     /// Inert until the PortableAsm condition mapping (M4).
     #[allow(dead_code)]
@@ -546,6 +550,36 @@ impl Assembler {
                 | ((lhs as u32) << 5)
                 | dst as u32,
         );
+    }
+
+    /// `adds xd, xn, xm`
+    fn adds_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.word(0xab00_0000 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
+    }
+
+    /// `subs xd, xn, xm`
+    fn subs_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.word(0xeb00_0000 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
+    }
+
+    /// `smulh xd, xn, xm` — the high half of the signed 128-bit product.
+    fn smulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.word(0x9b40_7c00 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
+    }
+
+    /// `umulh xd, xn, xm` — the high half of the unsigned 128-bit product.
+    fn umulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.word(0x9bc0_7c00 | ((rhs as u32) << 16) | ((lhs as u32) << 5) | dst as u32);
+    }
+
+    /// `sxtw xd, wn` — sign-extend the low 32 bits.
+    fn sxtw_reg(&mut self, dst: Reg, src: Reg) {
+        self.word(0x9340_7c00 | ((src as u32) << 5) | dst as u32);
+    }
+
+    /// `cmp xn, xm, asr #63`
+    fn cmp_reg_sign_of(&mut self, lhs: Reg, rhs: Reg) {
+        self.word(0xeb80_fc1f | ((rhs as u32) << 16) | ((lhs as u32) << 5));
     }
 
     /// `cmp xn, xm` (subs xzr, xn, xm)
@@ -961,6 +995,21 @@ impl Assembler {
     /// `f64::round`).
     fn frinta_d(&mut self, dd: u32, dn: u32) {
         self.word(0x1e66_4000 | (dn << 5) | dd);
+    }
+
+    /// `frintz dd, dn` — round toward zero.
+    fn frintz_d(&mut self, dd: u32, dn: u32) {
+        self.word(0x1e65_c000 | (dn << 5) | dd);
+    }
+
+    /// `fcvt sd, dn` — round to a 32-bit float.
+    fn fcvt_s_from_d(&mut self, sd: u32, dn: u32) {
+        self.word(0x1e62_4000 | (dn << 5) | sd);
+    }
+
+    /// `fcvt dd, sn`
+    fn fcvt_d_from_s(&mut self, dd: u32, sn: u32) {
+        self.word(0x1e22_c000 | (sn << 5) | dd);
     }
 
     /// `fcmp dn, dm` — sets NZCV for a conditional-set.
@@ -2707,6 +2756,10 @@ struct Emitter {
     /// The shared run-time Double formatter's entry and the rodata offset
     /// of its table, created on first use and emitted once at the end.
     double_format: Option<(Label, usize)>,
+    /// The same routine for a `Float32`, sharing the table.
+    float32_format: Option<Label>,
+    /// Where checked arithmetic reports an overflow, emitted once when used.
+    integer_overflow_label: Option<Label>,
     member_string_label: Option<Label>,
     /// Membership for elements that are heap values (a lowered enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
@@ -3008,8 +3061,8 @@ impl Emitter {
             return self.instantiate_generic_record(head, &arguments, span);
         }
         match trimmed {
-            "Int" | "Long" | "Short" | "Byte" => Ok(ValueType::Int),
-            "Double" | "Float" => Ok(ValueType::Double),
+            "Int" => Ok(ValueType::Int),
+            "Double" => Ok(ValueType::Double),
             "Bool" | "Boolean" => Ok(ValueType::Bool),
             "String" => Ok(ValueType::Str),
             "List<Int>" => Ok(ValueType::List(ListElem::Int)),
@@ -4044,6 +4097,9 @@ impl Emitter {
                 Ok(ValueType::Str)
             }
             Expr::Identifier { name, span } => {
+                if let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX) {
+                    return Err(unsupported(*span, what));
+                }
                 // A nullary constructor is a value, not a call: `None`.
                 if self.lookup(name).is_none()
                     && let Some((enum_index, tag, 0)) = self.enum_variant(name)
@@ -4099,7 +4155,24 @@ impl Emitter {
                         self.asm.mov_reg(Reg::X1, Reg::X0);
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+                        self.emit_int_range_check();
                         Ok(ValueType::Int)
+                    }
+                    (UnaryOp::Narrow(NarrowKind::Range { min, max }), ValueType::Int) => {
+                        self.asm.mov_imm64(Reg::X1, *min as u64);
+                        self.asm.cmp_reg(Reg::X0, Reg::X1);
+                        self.emit_overflow_unless(Cond::Ge);
+                        self.asm.mov_imm64(Reg::X1, *max as u64);
+                        self.asm.cmp_reg(Reg::X0, Reg::X1);
+                        self.emit_overflow_unless(Cond::Le);
+                        Ok(ValueType::Int)
+                    }
+                    (UnaryOp::Narrow(NarrowKind::Float32), ValueType::Double) => {
+                        self.asm.fmov_d_from_x(0, Reg::X0);
+                        self.asm.fcvt_s_from_d(0, 0);
+                        self.asm.fcvt_d_from_s(0, 0);
+                        self.asm.fmov_x_from_d(Reg::X0, 0);
+                        Ok(ValueType::Double)
                     }
                     (UnaryOp::Not, ValueType::Bool) => {
                         // Bools are 0/1, so flipping the low bit negates.
@@ -4258,6 +4331,7 @@ impl Emitter {
                     .map(|(_, argument)| argument);
                 for (argument, (_, expected)) in stored.zip(fields.iter()) {
                     let ty = self.expression(argument)?;
+                    let ty = self.unbox_nullable_for(ty, *expected);
                     if !assignable(ty, *expected) {
                         return Err(unsupported(argument.span(), "a record field of this type"));
                     }
@@ -4321,6 +4395,11 @@ impl Emitter {
                 arguments,
                 span,
             } => {
+                if let Expr::Identifier { name, span } = callee.as_ref()
+                    && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
+                {
+                    return Err(unsupported(*span, what));
+                }
                 // Curried builtins: the callee is itself a call, so the
                 // whole thing reads `f(a)(b)`. The language has no general
                 // first-class application in this backend yet, but several
@@ -5336,24 +5415,23 @@ impl Emitter {
             };
         }
         match op {
-            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Long(_)
+            | BinaryOp::ULong(_) => {
                 if lhs_ty != ValueType::Int {
                     return Err(unsupported(span, "arithmetic on non-Int operands"));
                 }
+                self.emit_int_arithmetic(op);
+                Ok(ValueType::Int)
+            }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor if lhs_ty == ValueType::Int => {
                 match op {
-                    BinaryOp::Add => self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1),
-                    BinaryOp::Subtract => self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1),
-                    BinaryOp::Multiply => self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1),
-                    _ => {
-                        // Match the evaluator: division by zero is a
-                        // runtime error, not an arm64 zero result.
-                        let ok_label = self.asm.new_label();
-                        self.asm
-                            .branch(ok_label, BranchKind::CompareNonZero(Reg::X1));
-                        self.emit_fatal_output(b"klassic: division by zero\n");
-                        self.asm.bind(ok_label);
-                        self.asm.sdiv_reg(Reg::X0, Reg::X0, Reg::X1);
-                    }
+                    BinaryOp::BitAnd => self.asm.and_reg(Reg::X0, Reg::X0, Reg::X1),
+                    BinaryOp::BitOr => self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X1),
+                    _ => self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1),
                 }
                 Ok(ValueType::Int)
             }
@@ -5421,6 +5499,134 @@ impl Emitter {
                 Ok(ValueType::Bool)
             }
             _ => Err(unsupported(span, "this binary operator")),
+        }
+    }
+
+    /// `x0 op x1` into x0, reporting a result outside the range the operator
+    /// names instead of wrapping. An `Int` lives in the full register, so its
+    /// operations are done in 64 bits, where they cannot overflow, and only
+    /// the result is checked. Clobbers x2.
+    fn emit_int_arithmetic(&mut self, op: BinaryOp) {
+        let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
+        if matches!(
+            op,
+            BinaryOp::Divide | BinaryOp::Long(ArithOp::Divide) | BinaryOp::ULong(ArithOp::Divide)
+        ) {
+            // The instruction answers 0 for a division by zero.
+            let ok_label = self.asm.new_label();
+            self.asm.branch(ok_label, BranchKind::CompareNonZero(x1));
+            self.emit_fatal_output(b"klassic: division by zero\n");
+            self.asm.bind(ok_label);
+        }
+        match op {
+            BinaryOp::Add => self.asm.add_reg(x0, x0, x1),
+            BinaryOp::Subtract => self.asm.sub_reg(x0, x0, x1),
+            BinaryOp::Multiply => self.asm.mul_reg(x0, x0, x1),
+            BinaryOp::Long(op) => {
+                match op {
+                    ArithOp::Add => {
+                        self.asm.adds_reg(x0, x0, x1);
+                        self.emit_overflow_unless(Cond::Vc);
+                    }
+                    ArithOp::Subtract => {
+                        self.asm.subs_reg(x0, x0, x1);
+                        self.emit_overflow_unless(Cond::Vc);
+                    }
+                    ArithOp::Multiply => {
+                        // In range when the high half is the low one's sign.
+                        self.asm.smulh_reg(x2, x0, x1);
+                        self.asm.mul_reg(x0, x0, x1);
+                        self.asm.cmp_reg_sign_of(x2, x0);
+                        self.emit_overflow_unless(Cond::Eq);
+                    }
+                    ArithOp::Divide => {
+                        // Only i64::MIN / -1 leaves the range, where the
+                        // instruction answers i64::MIN.
+                        let ok = self.asm.new_label();
+                        self.asm.mov_imm64(x2, u64::MAX);
+                        self.asm.cmp_reg(x1, x2);
+                        self.asm.branch(ok, BranchKind::Conditional(Cond::Ne));
+                        self.asm.mov_imm64(x2, i64::MIN as u64);
+                        self.asm.cmp_reg(x0, x2);
+                        self.emit_overflow_unless(Cond::Ne);
+                        self.asm.bind(ok);
+                        self.asm.sdiv_reg(x0, x0, x1);
+                    }
+                }
+                return;
+            }
+            BinaryOp::ULong(op) => {
+                match op {
+                    ArithOp::Add => {
+                        self.asm.adds_reg(x0, x0, x1);
+                        self.emit_overflow_unless(Cond::Cc);
+                    }
+                    ArithOp::Subtract => {
+                        self.asm.subs_reg(x0, x0, x1);
+                        self.emit_overflow_unless(Cond::Hs);
+                    }
+                    ArithOp::Multiply => {
+                        self.asm.umulh_reg(x2, x0, x1);
+                        self.asm.mul_reg(x0, x0, x1);
+                        self.asm.cmp_imm(x2, 0);
+                        self.emit_overflow_unless(Cond::Eq);
+                    }
+                    ArithOp::Divide => self.asm.udiv_reg(x0, x0, x1),
+                }
+                return;
+            }
+            _ => self.asm.sdiv_reg(x0, x0, x1),
+        }
+        self.emit_int_range_check();
+    }
+
+    /// Report an x0 outside the range of `Int`. Clobbers x2.
+    fn emit_int_range_check(&mut self) {
+        self.asm.sxtw_reg(Reg::X2, Reg::X0);
+        self.asm.cmp_reg(Reg::X2, Reg::X0);
+        self.emit_overflow_unless(Cond::Eq);
+    }
+
+    /// Stop the program with `integer overflow` unless `cond` holds. The
+    /// report itself is emitted once, out of line.
+    fn emit_overflow_unless(&mut self, cond: Cond) {
+        let overflow = match self.integer_overflow_label {
+            Some(label) => label,
+            None => {
+                let label = self.asm.new_label();
+                self.integer_overflow_label = Some(label);
+                label
+            }
+        };
+        let ok = self.asm.new_label();
+        self.asm.branch(ok, BranchKind::Conditional(cond));
+        self.asm.branch(overflow, BranchKind::Unconditional);
+        self.asm.bind(ok);
+    }
+
+    /// The Double whose bits are in x0 as an integer in x0, rounded the way
+    /// `name` says. NaN and values outside the result type report an
+    /// overflow. Clobbers x2, d0 and d1.
+    fn emit_double_to_int(&mut self, name: &str) {
+        self.asm.fmov_d_from_x(0, Reg::X0);
+        match name {
+            "ceil" => self.asm.frintp_d(0, 0),
+            "round" => self.asm.frinta_d(0, 0),
+            _ => self.asm.frintz_d(0, 0),
+        }
+        // The conversion saturates, and gives 0 for NaN; converting back
+        // shows either, except that 2^63 looks right after saturating to
+        // i64::MAX, which no Double is.
+        self.asm.fcvtzs_x_from_d(Reg::X0, 0);
+        self.asm.scvtf_d_from_x(1, Reg::X0);
+        self.asm.fcmp_d(0, 1);
+        self.emit_overflow_unless(Cond::Eq);
+        if name == "__float64ToInt64" {
+            self.asm.mov_imm64(Reg::X2, i64::MAX as u64);
+            self.asm.cmp_reg(Reg::X0, Reg::X2);
+            self.emit_overflow_unless(Cond::Ne);
+        } else {
+            self.emit_int_range_check();
         }
     }
 
@@ -5536,6 +5742,22 @@ impl Emitter {
 
     /// Unbox a scalar: load it from the single-slot box whose user
     /// pointer is in x0.
+    /// The value in x0, of type `ty`, about to fill a slot of type `expected`.
+    /// A scalar that may be null (what `Map#get` answers) is a pointer to its
+    /// box, so a slot for the scalar itself takes what is in the box. As with
+    /// an operand, one that *is* null faults rather than reading as zero.
+    fn unbox_nullable_for(&mut self, ty: ValueType, expected: ValueType) -> ValueType {
+        match ty {
+            ValueType::Nullable(elem)
+                if is_boxed_scalar(expected) && elem_value_type(elem) == expected =>
+            {
+                self.emit_unbox_scalar();
+                expected
+            }
+            _ => ty,
+        }
+    }
+
     fn emit_unbox_scalar(&mut self) {
         crate::portable_asm::emit_gc_unbox_scalar(&mut self.asm);
     }
@@ -7249,7 +7471,7 @@ impl Emitter {
     fn emit_print_double(&mut self) {
         self.asm.sub_sp_imm(DOUBLE_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X12, 0);
-        self.emit_runtime_double_ascii(Reg::X12);
+        self.emit_runtime_double_ascii(Reg::X12, Precision::Double);
         self.asm.mov_imm64(Reg::X0, STDOUT_FD);
         self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
         self.emit_gen_native_syscall();
@@ -7261,9 +7483,13 @@ impl Emitter {
     /// buffer the same way, so the allocation that follows cannot disturb
     /// the bytes it is about to copy.
     fn emit_double_to_str(&mut self) {
+        self.emit_number_to_str(Precision::Double);
+    }
+
+    fn emit_number_to_str(&mut self, precision: Precision) {
         self.asm.sub_sp_imm(DOUBLE_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X12, 0);
-        self.emit_runtime_double_ascii(Reg::X12);
+        self.emit_runtime_double_ascii(Reg::X12, precision);
         self.emit_alloc_raw_string(Reg::X2);
         self.asm.str_imm(Reg::X2, Reg::X5, 0);
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
@@ -7279,7 +7505,7 @@ impl Emitter {
     /// `inf` -- from the formatter shared with x86-64
     /// (`double_format.rs`). Clobbers x0-x11; the caller reserves and
     /// releases the stack space.
-    fn emit_runtime_double_ascii(&mut self, buffer: Reg) {
+    fn emit_runtime_double_ascii(&mut self, buffer: Reg, precision: Precision) {
         use portable_asm::{PortableAsm, Reg as P};
         let (entry, table) = match self.double_format {
             Some(routine) => routine,
@@ -7292,6 +7518,17 @@ impl Emitter {
                 self.double_format = Some((entry, table));
                 (entry, table)
             }
+        };
+        let entry = match precision {
+            Precision::Double => entry,
+            Precision::Single => match self.float32_format {
+                Some(entry) => entry,
+                None => {
+                    let entry = self.asm.new_label();
+                    self.float32_format = Some(entry);
+                    entry
+                }
+            },
         };
         self.asm.mov_reg(Reg::X5, Reg::X0); // V7 = bits
         self.asm.mov_reg(Reg::X4, buffer); // V6 = scratch
@@ -8492,6 +8729,17 @@ impl Emitter {
                 self.emit_value_to_str(ty, "toString of", span)?;
                 Ok(Some(ValueType::Str))
             }
+            ("__float32ToString", 1) => {
+                match self.expression(&arguments[0])? {
+                    ValueType::Double => {}
+                    // What `Map#get` answers; the key was just read off the
+                    // map, so the value is there.
+                    ValueType::Nullable(ListElem::Double) => self.emit_unbox_scalar(),
+                    _ => return Err(unsupported(span, "Float text of this type")),
+                }
+                self.emit_number_to_str(Precision::Single);
+                Ok(Some(ValueType::Str))
+            }
             ("toUpperCase", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "toUpperCase of a non-string"));
@@ -8626,12 +8874,12 @@ impl Emitter {
             // `String#isInt` / `String#isDouble`: folded when the text is known
             // while compiling (Rust's own parse decides, so the answer is the
             // evaluator's by construction), scanned when it is not.
-            ("String#isInt", 1) | ("String#isDouble", 1) => {
+            ("String#isInt" | "__isInt64" | "String#isDouble", 1) => {
                 if let Some(text) = self.literal_string(&arguments[0]) {
-                    let answer = if name == "String#isInt" {
-                        text.trim().parse::<i64>().is_ok()
-                    } else {
+                    let answer = if name == "String#isDouble" {
                         text.trim().parse::<f64>().is_ok()
+                    } else {
+                        crate::numeric_fold::parse_int(name, text.trim()).is_some()
                     };
                     self.asm.mov_imm64(Reg::X0, u64::from(answer));
                     return Ok(Some(ValueType::Bool));
@@ -8639,10 +8887,12 @@ impl Emitter {
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "a string test of a non-string"));
                 }
-                if name == "String#isInt" {
-                    self.emit_str_is_int();
-                } else {
-                    self.emit_str_is_double();
+                match name {
+                    "String#isInt" => self.emit_str_is_int(b"2147483647", b"2147483648"),
+                    "__isInt64" => {
+                        self.emit_str_is_int(b"9223372036854775807", b"9223372036854775808")
+                    }
+                    _ => self.emit_str_is_double(),
                 }
                 Ok(Some(ValueType::Bool))
             }
@@ -8838,6 +9088,8 @@ impl Emitter {
                 self.asm.mov_reg(Reg::X1, Reg::X2);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
+                // gcd(-2^31, 0) is 2^31.
+                self.emit_int_range_check();
                 Ok(Some(ValueType::Int))
             }
             ("Math#powInt", 2) => {
@@ -8849,7 +9101,7 @@ impl Emitter {
                     return Err(unsupported(span, "Math#powInt of a non-Int"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0); // exponent
-                self.asm.pop(Reg::X2); // base
+                self.asm.pop(Reg::X4); // base
                 let non_negative = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
@@ -8866,10 +9118,17 @@ impl Emitter {
                 self.asm.mov_imm64(Reg::X3, 1);
                 self.asm.tst_reg(Reg::X1, Reg::X3);
                 self.asm.branch(skip, BranchKind::Conditional(Cond::Eq));
-                self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X2);
+                self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X4);
+                self.emit_int_range_check();
                 self.asm.bind(skip);
                 self.asm.lsr_imm(Reg::X1, Reg::X1, 1);
-                self.asm.mul_reg(Reg::X2, Reg::X2, Reg::X2);
+                self.asm.branch(done, BranchKind::CompareZero(Reg::X1));
+                // A set bit is left, so a base past Int takes the result
+                // with it.
+                self.asm.mul_reg(Reg::X4, Reg::X4, Reg::X4);
+                self.asm.sxtw_reg(Reg::X2, Reg::X4);
+                self.asm.cmp_reg(Reg::X2, Reg::X4);
+                self.emit_overflow_unless(Cond::Eq);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
                 Ok(Some(ValueType::Int))
@@ -9493,11 +9752,17 @@ impl Emitter {
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
-            // `String#parseInt(text)`: a decimal integer, with an optional
-            // leading `-`. Anything else stops the program with the same
+            // `String#parseInt(text)`: a decimal integer in the range of its
+            // type, with an optional sign. Anything else stops the program with the same
             // message the evaluator gives, since there is no value to answer
             // with that would not be a lie.
-            ("String#parseInt", 1) => {
+            ("String#parseInt" | "__parseInt64", 1) => {
+                // The magnitude of the least value.
+                let limit: u64 = if name == "String#parseInt" {
+                    1 << 31
+                } else {
+                    1 << 63
+                };
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(arguments[0].span(), "parsing a non-string"));
                 }
@@ -9505,6 +9770,7 @@ impl Emitter {
                 let done = self.asm.new_label();
                 let digits = self.asm.new_label();
                 let negative = self.asm.new_label();
+                let sign = self.asm.new_label();
                 let signed = self.asm.new_label();
                 self.asm.ldr_imm(Reg::X10, Reg::X0, 0); // length
                 self.asm.add_reg_imm(Reg::X9, Reg::X0, 8); // bytes
@@ -9517,11 +9783,14 @@ impl Emitter {
                 self.asm.ldrb_reg_offset(Reg::X2, Reg::X9, Reg::X11);
                 self.asm.cmp_imm(Reg::X2, u32::from(b'-'));
                 self.asm.branch(negative, BranchKind::Conditional(Cond::Eq));
+                self.asm.cmp_imm(Reg::X2, u32::from(b'+'));
+                self.asm.branch(sign, BranchKind::Conditional(Cond::Eq));
                 self.asm.branch(digits, BranchKind::Unconditional);
                 self.asm.bind(negative);
                 self.asm.mov_imm64(Reg::X1, 1);
+                self.asm.bind(sign);
                 self.asm.mov_imm64(Reg::X11, 1);
-                // `-` on its own is not a number.
+                // A sign on its own is not a number.
                 self.asm.cmp_reg(Reg::X11, Reg::X10);
                 self.asm.branch(fail, BranchKind::Conditional(Cond::Ge));
                 self.asm.bind(digits);
@@ -9534,6 +9803,11 @@ impl Emitter {
                 self.asm.branch(fail, BranchKind::Conditional(Cond::Lt));
                 self.asm.cmp_imm(Reg::X2, u32::from(b'9'));
                 self.asm.branch(fail, BranchKind::Conditional(Cond::Gt));
+                // Past a tenth of the limit, one more digit is too many. This
+                // also keeps the product inside 64 bits.
+                self.asm.mov_imm64(Reg::X3, limit / 10);
+                self.asm.cmp_reg(Reg::X12, Reg::X3);
+                self.asm.branch(fail, BranchKind::Conditional(Cond::Hi));
                 self.asm.mov_imm64(Reg::X3, 10);
                 self.asm.mul_reg(Reg::X12, Reg::X12, Reg::X3);
                 self.asm.sub_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
@@ -9541,6 +9815,11 @@ impl Emitter {
                 self.asm.add_reg_imm(Reg::X11, Reg::X11, 1);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(signed);
+                // The magnitude may be the limit itself only for a negative.
+                self.asm.mov_imm64(Reg::X3, limit - 1);
+                self.asm.add_reg(Reg::X3, Reg::X3, Reg::X1);
+                self.asm.cmp_reg(Reg::X12, Reg::X3);
+                self.asm.branch(fail, BranchKind::Conditional(Cond::Hi));
                 self.asm.mov_reg(Reg::X0, Reg::X12);
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm.branch(done, BranchKind::Conditional(Cond::Eq));
@@ -9548,9 +9827,11 @@ impl Emitter {
                 self.asm.sub_reg(Reg::X0, Reg::X3, Reg::X0);
                 self.asm.branch(done, BranchKind::Unconditional);
                 self.asm.bind(fail);
-                self.emit_fatal_output(
-                    b"klassic: String#parseInt failed to parse a decimal integer\n",
-                );
+                self.emit_fatal_output(if name == "String#parseInt" {
+                    b"klassic: String#parseInt failed to parse a decimal integer\n".as_slice()
+                } else {
+                    b"klassic: String#parseLong failed to parse a decimal integer\n"
+                });
                 self.asm.bind(done);
                 Ok(Some(ValueType::Int))
             }
@@ -10141,9 +10422,7 @@ impl Emitter {
                     ValueType::Int => return Ok(Some(ValueType::Int)),
                     _ => return Err(unsupported(span, "round of this type")),
                 }
-                self.asm.fmov_d_from_x(0, Reg::X0);
-                self.asm.frinta_d(0, 0);
-                self.asm.fcvtzs_x_from_d(Reg::X0, 0);
+                self.emit_double_to_int(name);
                 Ok(Some(ValueType::Int))
             }
             // The transcendental functions, `pow`, `atan2` and
@@ -10181,10 +10460,9 @@ impl Emitter {
                 }
             }
             // `int` and `floor` are the same builtin in this language and
-            // both *truncate toward zero* -- `floor(-4.7)` is -4, not -5 --
-            // which is exactly what `fcvtzs` does on its own. `ceil` is a true
-            // ceiling, so it rounds up first. Both are Int-valued.
-            ("floor", 1) | ("int", 1) | ("ceil", 1) => {
+            // both *truncate toward zero* -- `floor(-4.7)` is -4, not -5.
+            // `ceil` is a true ceiling. All are Int-valued.
+            ("floor" | "int" | "ceil" | "__float64ToInt64", 1) => {
                 let ty = self.expression(&arguments[0])?;
                 match ty {
                     ValueType::Double => {}
@@ -10192,11 +10470,7 @@ impl Emitter {
                     ValueType::Int => return Ok(Some(ValueType::Int)),
                     _ => return Err(unsupported(span, &format!("{name} of this type"))),
                 }
-                self.asm.fmov_d_from_x(0, Reg::X0);
-                if name == "ceil" {
-                    self.asm.frintp_d(0, 0);
-                }
-                self.asm.fcvtzs_x_from_d(Reg::X0, 0);
+                self.emit_double_to_int(name);
                 Ok(Some(ValueType::Int))
             }
             ("abs", 1) => {
@@ -10217,6 +10491,7 @@ impl Emitter {
                         self.asm.mov_reg(Reg::X1, Reg::X0);
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+                        self.emit_int_range_check();
                         self.asm.bind(non_negative);
                         Ok(Some(ValueType::Int))
                     }
@@ -10900,12 +11175,13 @@ impl Emitter {
     }
 
     /// `String#isInt(s)` for a string only known at run time: what
-    /// `s.trim().parse::<i64>()` accepts, range included. Nineteen digits is
-    /// the only length that needs comparing, and it compares digits, so no
+    /// Rust's `s.trim().parse()` accepts, range included. Only a number as
+    /// long as the limits needs comparing, and it compares digits, so no
     /// 128-bit arithmetic is involved.
-    fn emit_str_is_int(&mut self) {
-        let positive = self.asm.intern_rodata(b"9223372036854775807");
-        let negative = self.asm.intern_rodata(b"9223372036854775808");
+    fn emit_str_is_int(&mut self, positive_limit: &[u8], negative_limit: &[u8]) {
+        let limit_digits = positive_limit.len() as u32;
+        let positive = self.asm.intern_rodata(positive_limit);
+        let negative = self.asm.intern_rodata(negative_limit);
         let no = self.asm.new_label();
         let yes = self.asm.new_label();
         let done = self.asm.new_label();
@@ -10960,7 +11236,7 @@ impl Emitter {
         self.asm.branch(digit_loop, BranchKind::Unconditional);
         self.asm.bind(digits_done);
         self.asm.sub_reg(Reg::X5, Reg::X2, Reg::X3);
-        self.asm.cmp_imm(Reg::X5, 19);
+        self.asm.cmp_imm(Reg::X5, limit_digits);
         self.asm.branch(no, BranchKind::Conditional(Cond::Gt));
         self.asm.branch(yes, BranchKind::Conditional(Cond::Lt));
         let use_negative = self.asm.new_label();
@@ -10976,7 +11252,7 @@ impl Emitter {
         let compare_loop = self.asm.new_label();
         self.asm.mov_imm64(Reg::X5, 0);
         self.asm.bind(compare_loop);
-        self.asm.cmp_imm(Reg::X5, 19);
+        self.asm.cmp_imm(Reg::X5, limit_digits);
         self.asm.branch(yes, BranchKind::Conditional(Cond::Ge));
         self.asm.ldrb_reg_offset(Reg::X4, Reg::X1, Reg::X3);
         self.asm.ldrb_reg_offset(Reg::X8, Reg::X6, Reg::X5);
@@ -11906,10 +12182,13 @@ impl Emitter {
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"
                     | "containsValue" | "Map#containsKey" | "Map#isEmpty" | "Map#containsValue"
                     | "Set#isEmpty" | "Set#contains" | "startsWith" | "endsWith"
-                    | "String#isInt" | "String#isDouble" => {
+                    | "String#isInt" | "__isInt64" | "String#isDouble" => {
                         return Some(ValueType::Bool);
                     }
-                    "String#parseInt" => return Some(ValueType::Int),
+                    "String#parseInt" | "__parseInt64" | "__float64ToInt64" => {
+                        return Some(ValueType::Int);
+                    }
+                    "__float32ToString" => return Some(ValueType::Str),
                     // The set builders, so `std.set`'s extension methods can
                     // be typed: two of them answer with a set, and reading one
                     // as a list keeps the element type.
@@ -12643,6 +12922,7 @@ impl Emitter {
             self.emit_root_frame_slot(elem_slot);
         }
         let folded = self.expression(body)?;
+        let folded = self.unbox_nullable_for(folded, acc_ty);
         if !assignable(folded, acc_ty) {
             return Err(unsupported(
                 body.span(),
@@ -12743,6 +13023,9 @@ impl Emitter {
             Expr::Unary { op, expr, .. } => match op {
                 UnaryOp::Minus => Some(-self.static_double_of(expr)?),
                 UnaryOp::Plus => self.static_double_of(expr),
+                UnaryOp::Narrow(kind) => {
+                    crate::numeric_fold::narrow_double(*kind, self.static_double_of(expr)?)
+                }
                 _ => None,
             },
             Expr::Binary { lhs, op, rhs, .. } => {
@@ -13490,6 +13773,7 @@ impl Emitter {
         let mut rooted = Vec::with_capacity(arguments.len());
         for (argument, (_, expected)) in arguments.iter().zip(params.iter()) {
             let ty = self.expression(argument)?;
+            let ty = self.unbox_nullable_for(ty, *expected);
             if !assignable(ty, *expected) {
                 return Err(unsupported(argument.span(), "an argument of this type"));
             }
@@ -13615,6 +13899,7 @@ impl Emitter {
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
         // shape knows lives in a table here.
+        let body_ty = self.unbox_nullable_for(body_ty, ret);
         let fits = assignable(body_ty, ret)
             || self
                 .merge_types(body_ty, ret)
@@ -14075,6 +14360,7 @@ impl Emitter {
                     return Err(unsupported(*span, &format!("assignment to `{name}`")));
                 };
                 let ty = self.expression(value)?;
+                let ty = self.unbox_nullable_for(ty, expected);
                 // A slot typed for everything assigned to it accepts a value
                 // that is narrower than it: two shapes of one enum have the
                 // same representation, and the slot was widened to hold both.
@@ -15243,7 +15529,14 @@ pub(crate) fn emit_macho_program(
         emitter.emit_member_scalar_routine(label);
     }
     if let Some((entry, _)) = emitter.double_format {
-        crate::double_format::emit(&mut emitter.asm, entry);
+        crate::double_format::emit(&mut emitter.asm, entry, Precision::Double);
+    }
+    if let Some(entry) = emitter.float32_format {
+        crate::double_format::emit(&mut emitter.asm, entry, Precision::Single);
+    }
+    if let Some(label) = emitter.integer_overflow_label {
+        emitter.asm.bind(label);
+        emitter.emit_fatal_output(b"klassic: integer overflow\n");
     }
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);

@@ -38,7 +38,7 @@ fn most_negative_int_literal_round_trips() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "val low = -9223372036854775808\nprintln(low)\nprintln(low + 1)\nprintln(low match { case -9223372036854775808 => \"min\"; case _ => \"other\" })",
+            "val low = -2147483648\nprintln(low)\nprintln(low + 1)\nprintln(low match { case -2147483648 => \"min\"; case _ => \"other\" })\nval lowest = -9223372036854775808L\nprintln(lowest + 1)",
         ])
         .output()
         .expect("binary should run");
@@ -49,10 +49,15 @@ fn most_negative_int_literal_round_trips() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "-9223372036854775808\n-9223372036854775807\nmin\n()\n"
+        "-2147483648\n-2147483647\nmin\n-9223372036854775807\n()\n"
     );
 
-    for source in ["9223372036854775808", "-9223372036854775809"] {
+    for source in [
+        "2147483648",
+        "-2147483649",
+        "9223372036854775808L",
+        "-9223372036854775809L",
+    ] {
         let rejected = Command::new(klassic_bin())
             .args(["-e", source])
             .output()
@@ -62,7 +67,7 @@ fn most_negative_int_literal_round_trips() {
             "{source} should stay out of range"
         );
         assert!(
-            String::from_utf8_lossy(&rejected.stderr).contains("integer literal is out of range"),
+            String::from_utf8_lossy(&rejected.stderr).contains("is out of range"),
             "{source} should report the range, got:\n{}",
             String::from_utf8_lossy(&rejected.stderr)
         );
@@ -18767,8 +18772,10 @@ fn native_string_parse_int_handles_runtime_strings() {
         "println(String#parseInt(\"\" + 42))\n\
          println(String#parseInt(\"-\" + 7))\n\
          println(String#parseInt(\"+\" + 5))\n\
-         println(String#parseInt(\"922337203685477580\" + 7))\n\
-         println(String#parseInt(\"-922337203685477580\" + 8))\n",
+         println(String#parseInt(\"214748364\" + 7))\n\
+         println(String#parseInt(\"-214748364\" + 8))\n\
+         println(String#parseLong(\"922337203685477580\" + 7))\n\
+         println(String#parseLong(\"-922337203685477580\" + 8))\n",
     )
     .expect("temp source should be writable");
 
@@ -18797,7 +18804,7 @@ fn native_string_parse_int_handles_runtime_strings() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "42\n-7\n5\n9223372036854775807\n-9223372036854775808\n"
+        "42\n-7\n5\n2147483647\n-2147483648\n9223372036854775807\n-9223372036854775808\n"
     );
 }
 
@@ -18811,7 +18818,11 @@ fn native_string_parse_int_rejects_bad_runtime_strings() {
         ),
         (
             "klassic-parse-int-runtime-overflow",
-            "String#parseInt(\"922337203685477580\" + 8)\n",
+            "String#parseInt(\"214748364\" + 8)\n",
+        ),
+        (
+            "klassic-parse-long-runtime-overflow",
+            "String#parseLong(\"922337203685477580\" + 8)\n",
         ),
     ];
     for (prefix, source) in cases {
@@ -18851,8 +18862,8 @@ fn native_string_parse_int_rejects_bad_runtime_strings() {
             String::from_utf8_lossy(&output.stdout)
         );
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("String#parseInt"),
-            "stderr should mention String#parseInt; got:\n{}",
+            String::from_utf8_lossy(&output.stderr).contains("failed to parse"),
+            "stderr should report the parse; got:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -19178,7 +19189,7 @@ fn std_math_mod_by_minus_one_does_not_overflow() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "import std.math.{mod}\nprintln(mod(-9223372036854775807 - 1, -1))\nprintln(mod(7, -1))\nprintln(mod(-7, 3))",
+            "import std.math.{mod}\nprintln(mod(-2147483647 - 1, -1))\nprintln(mod(7, -1))\nprintln(mod(-7, 3))",
         ])
         .output()
         .expect("binary should run");
@@ -21088,7 +21099,7 @@ fn native_integer_overflow_is_a_clean_error() {
         .as_nanos();
     let source_path = std::env::temp_dir().join(format!("klassic_overflow_{stamp}.kl"));
     let output_path = std::env::temp_dir().join(format!("klassic_overflow_{stamp}.bin"));
-    fs::write(&source_path, "println(9223372036854775807 + 1)\n").expect("source should write");
+    fs::write(&source_path, "println(2147483647 + 1)\n").expect("source should write");
     let build = Command::new(klassic_bin())
         .args([
             "build",
@@ -21117,9 +21128,7 @@ fn native_integer_overflow_is_a_clean_error() {
     );
 }
 
-/// Dividing i64::MIN by -1 overflows (the quotient is unrepresentable):
-/// the evaluator reports a clean `integer overflow`; the bare idiv used
-/// to raise SIGFPE (exit 136) with no diagnostic at all.
+/// Dividing the least Int by -1 overflows (the quotient is not an Int).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_min_int_division_by_minus_one_is_a_clean_error() {
@@ -21129,8 +21138,7 @@ fn native_min_int_division_by_minus_one_is_a_clean_error() {
         .as_nanos();
     let source_path = std::env::temp_dir().join(format!("klassic_divmin_{stamp}.kl"));
     let output_path = std::env::temp_dir().join(format!("klassic_divmin_{stamp}.bin"));
-    fs::write(&source_path, "println((-9223372036854775807 - 1) / -1)\n")
-        .expect("source should write");
+    fs::write(&source_path, "println((-2147483647 - 1) / -1)\n").expect("source should write");
     let build = Command::new(klassic_bin())
         .args([
             "build",
@@ -21221,8 +21229,7 @@ fn native_abs_min_int_is_a_clean_error() {
         .as_nanos();
     let source_path = std::env::temp_dir().join(format!("klassic_absmin_{stamp}.kl"));
     let output_path = std::env::temp_dir().join(format!("klassic_absmin_{stamp}.bin"));
-    fs::write(&source_path, "println(abs(-9223372036854775807 - 1))\n")
-        .expect("source should write");
+    fs::write(&source_path, "println(abs(-2147483647 - 1))\n").expect("source should write");
     let build = Command::new(klassic_bin())
         .args([
             "build",
@@ -21280,9 +21287,7 @@ fn native_abs_of_ordinary_negative_works() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "5\n7\n");
 }
 
-/// Negating i64::MIN overflows: the evaluator reports `integer overflow
-/// in unary negation`; native used to wrap silently and print
-/// -9223372036854775808.
+/// Negating the least Int overflows.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_min_int_negation_is_a_clean_error() {
@@ -21292,11 +21297,7 @@ fn native_min_int_negation_is_a_clean_error() {
         .as_nanos();
     let source_path = std::env::temp_dir().join(format!("klassic_negmin_{stamp}.kl"));
     let output_path = std::env::temp_dir().join(format!("klassic_negmin_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "val x = -9223372036854775807 - 1\nprintln(-x)\n",
-    )
-    .expect("source should write");
+    fs::write(&source_path, "val x = -2147483647 - 1\nprintln(-x)\n").expect("source should write");
     let build = Command::new(klassic_bin())
         .args([
             "build",
@@ -21970,9 +21971,9 @@ fn native_gc_marks_a_live_list_longer_than_the_former_worklist() {
          def hd(l: IL): Int = l match { case INil => 0; case ICons(h, t) => h }\n\
          val big = build(132000)\n\
          mutable i = 0\n\
-         mutable s = 0\n\
-         while (i < 200000) { s = s + hd(ICons(i, INil)); i = i + 1 }\n\
-         println(s + hd(big))\n";
+         mutable s = 0L\n\
+         while (i < 200000) { s = s + long(hd(ICons(i, INil))); i = i + 1 }\n\
+         println(s + long(hd(big)))\n";
     let (stdout, stderr) = build_and_run_legacy_gc_program(program, &["--gc-log"]);
     assert_eq!(stdout, "20000031999\n", "stderr:\n{stderr}");
 }
@@ -30667,13 +30668,14 @@ fn runtime_doubles_print_like_rust_display() {
     let source = format!(
         concat!(
             "import std.math\n",
-            "mutable s = 12345\n",
+            "def rem(n: Long, m: Long): Long = n - (n / m) * m\n",
+            "mutable s = 12345L\n",
             "mutable n = 0\n",
             "while (n < {count}) {{\n",
-            "  s = mod(s * 1103515245 + 12345, 2147483648)\n",
-            "  val a = mod(s, 1000000007)\n",
-            "  s = mod(s * 1103515245 + 12345, 2147483648)\n",
-            "  val b = mod(s, 9973) + 1\n",
+            "  s = rem(s * 1103515245 + 12345, 2147483648)\n",
+            "  val a = rem(s, 1000000007)\n",
+            "  s = rem(s * 1103515245 + 12345, 2147483648)\n",
+            "  val b = rem(s, 9973) + 1\n",
             "  val k = mod(n, 6)\n",
             "  val x = double(a) / double(b)\n",
             "  if (k == 0) println(x)\n",

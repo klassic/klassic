@@ -17,6 +17,8 @@ use klassic_syntax::Expr;
 use crate::map_chain::map_children;
 
 /// The helper definitions, prepended to the prelude of every native build.
+/// The `klassicNumeric` functions are what `klassic_types::numeric::lower`
+/// calls for operations on the types the backends do not know.
 /// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
 /// AArch64 backend's own desugaring of `StandardInput#lines` and
 /// `FileInput#lines` calls them.
@@ -98,6 +100,23 @@ def klassicBuiltinFormat(t: String, args: List<'a>): String = {
   }
   out + klassicBuiltinFormatText(t, pos, n)
 }
+
+def klassicNumericAbs(x: Long): Long = if (x < 0L) 0L - x else x
+
+def klassicNumericUInt64ToString(x: UInt64): String = {
+  val tens = x / 10UL
+  if (tens == 0UL) toString(int64(x)) else toString(int64(tens)) + toString(int64(x - tens * 10UL))
+}
+
+def klassicNumericUInt64ToDouble(x: UInt64): Double =
+  if (x <= 9223372036854775807UL) double(int64(x)) else {
+    val half = x / 2UL
+    val odd = x - half * 2UL
+    double(int64(half | odd)) * 2.0
+  }
+
+def klassicNumericDoubleToUInt64(x: Double): UInt64 =
+  if (x < 9223372036854775808.0) uint64(int64(x)) else uint64(int64(x - 9223372036854775808.0)) + 9223372036854775808UL
 "#;
 
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.

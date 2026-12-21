@@ -10,6 +10,10 @@
 //! `def filter__at_0(xs: List<Int>, p: (Int) => Boolean): List<Int>`, its
 //! recursive calls renamed to match.
 //!
+//! A generic function used at a numeric type other than `Int` and `Double`
+//! gets a copy too, recursive or not: which arithmetic a body needs follows
+//! from its types, and the backends only tell those two apart.
+//!
 //! The pass runs a few rounds, because a specialized body can itself call
 //! another recursive generic function at concrete types only once it exists.
 //! Anything it cannot make concrete is left alone, so the backend reports it
@@ -17,17 +21,39 @@
 
 use std::collections::{HashMap, HashSet};
 
-use klassic_span::Span;
+use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
-use klassic_types::{FunctionUse, typecheck_program_function_uses};
+use klassic_types::{FunctionUse, numeric, typecheck_program_function_uses};
 
-const MAX_ROUNDS: usize = 4;
+/// A round reaches one call deeper into generic functions that call generic
+/// functions, so this bounds that nesting, not the size of the program.
+const MAX_ROUNDS: usize = 16;
 
-/// Specialize every recursive generic function in `expr` that is used at
-/// concrete types. Returns `expr` unchanged when nothing applies, or when
-/// the specialized program would not type-check (a polymorphically
-/// recursive function, for example), so the original diagnostic stands.
-pub(crate) fn specialize_recursive_functions(expr: Expr) -> Expr {
+/// Turn a checked program into the one the backends compile: generic
+/// functions copied where they have to be, and every numeric type expressed
+/// through `Int` and `Double` (see `klassic_types::numeric`).
+pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnostic> {
+    let mut expr = specialize_generic_functions(expr)?;
+    let uses = typecheck_program_function_uses(&expr)?;
+    let mut declared = HashSet::new();
+    collect_declared(&mut expr, &mut declared);
+    numeric::mark_unsupported_uses(&mut expr, &uses, &declared);
+    numeric::lower(&mut expr)?;
+    Ok(expr)
+}
+
+fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
+    if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &*expr {
+        out.insert(name.clone());
+    }
+    expr.for_each_child_mut(&mut |child| collect_declared(child, out));
+}
+
+/// Specialize the generic functions in `expr` that need it. Leaves `expr`
+/// unchanged when nothing applies, or when the specialized program would not
+/// type-check (a polymorphically recursive function, for example), so the
+/// original diagnostic stands.
+fn specialize_generic_functions(expr: Expr) -> Result<Expr, Diagnostic> {
     let mut current = expr.clone();
     let mut next_id = 0usize;
     let mut changed = false;
@@ -35,16 +61,23 @@ pub(crate) fn specialize_recursive_functions(expr: Expr) -> Expr {
         let Ok(uses) = typecheck_program_function_uses(&current) else {
             break;
         };
-        let Some(specialized) = specialize_round(&current, &uses, &mut next_id) else {
+        let specialized = specialize_round(&current, &uses, &mut next_id);
+        let copied = specialized.is_some();
+        if let Some(specialized) = specialized {
+            current = specialized;
+        }
+        // Extension and type class methods become plain functions, which the
+        // next round can copy, once their receiver's type is concrete.
+        let resolved = numeric::resolve_dispatch(&mut current).unwrap_or(false);
+        if !copied && !resolved {
             break;
-        };
-        current = specialized;
+        }
         changed = true;
     }
     if changed && typecheck_program_function_uses(&current).is_err() {
-        return expr;
+        return Ok(expr);
     }
-    current
+    Ok(current)
 }
 
 /// One round: find the candidates, specialize their concrete uses, and
@@ -53,11 +86,20 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
     let Expr::Block { expressions, span } = expr else {
         return None;
     };
-    let candidates: HashMap<&str, &Expr> = expressions
+    let used_at_sized_type: HashSet<&str> = uses
+        .iter()
+        .filter(|usage| usage.generic_at_sized_type)
+        .map(|usage| usage.name.as_str())
+        .collect();
+    // Definition, and whether every use of it is worth a copy rather than
+    // only those at a sized numeric type.
+    let candidates: HashMap<&str, (&Expr, bool)> = expressions
         .iter()
         .filter_map(|expression| match expression {
-            Expr::DefDecl { name, .. } if is_candidate(expression) => {
-                Some((name.as_str(), expression))
+            Expr::DefDecl { name, .. } => {
+                let recursive = is_candidate(expression);
+                (recursive || used_at_sized_type.contains(name.as_str()))
+                    .then_some((name.as_str(), (expression, recursive)))
             }
             _ => None,
         })
@@ -73,9 +115,12 @@ fn specialize_round(expr: &Expr, uses: &[FunctionUse], next_id: &mut usize) -> O
     let mut specializations: HashMap<(String, Vec<String>, String), String> = HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
     for usage in uses {
-        let Some(original) = candidates.get(usage.name.as_str()) else {
+        let Some((original, recursive)) = candidates.get(usage.name.as_str()) else {
             continue;
         };
+        if !recursive && !usage.generic_at_sized_type {
+            continue;
+        }
         if usage.enclosing_def.as_deref() == Some(usage.name.as_str()) {
             continue;
         }

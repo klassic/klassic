@@ -1,0 +1,59 @@
+// Cross-target fixture: the sized numeric types.
+//
+// Every value is derived from `size(args())`, which is zero but not known
+// at build time, so the arithmetic, the conversions and the decimal
+// formatters all run in the executable.
+
+import std.process as R
+
+val k = size(R.args())
+
+// Limits of each integer type, reached at run time.
+val i8: Int8 = int8(126 + k) + 1
+val u8: UInt8 = uint8(254 + k) + 1
+val i16: Int16 = int16(32766 + k) + 1
+val u16: UInt16 = uint16(65534 + k) + 1
+val i32: Int32 = 2147483646 + k + 1
+val u32: UInt32 = uint32(k) + 4294967295U
+val i64: Int64 = long(k) + 9223372036854775807L
+val u64: UInt64 = uint64(k) + 18446744073709551615UL
+println(i8)
+println(u8)
+println(i16)
+println(u16)
+println(i32)
+println(u32)
+println(i64)
+println(u64)
+println(int8(k) - 127 - 1)
+println(long(k) - 9223372036854775807L - 1)
+
+// Unsigned division and ordering use the whole word.
+println(u64 / 10)
+println(u64 > uint64(k) + 1)
+println(i64 / -7)
+
+// Conversions.
+println(long(i32) * 4)
+println(int(2.99 + double(k)))
+println(int(-2.99 + double(k)))
+println(double(u64))
+println(uint64(1.0e19 + double(k)))
+println(byte(255 + k))
+
+// Float32 rounds to single precision and prints its own shortest digits.
+val tenth: Float32 = float32(0.1 + double(k))
+println(tenth)
+println(tenth + 0.2F)
+println(double(tenth) == 0.1)
+println(float(16777216 + k))
+
+// Parsing.
+val text = "" + i64
+println(String#parseLong(text))
+println(String#isInt(text))
+println(String#isLong(text))
+
+def twice(x) = x + x
+println(twice(uint32(k) + 2000000000U))
+println(twice(long(k) + 2000000000L))

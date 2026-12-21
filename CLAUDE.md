@@ -192,6 +192,12 @@ When adding syntax or semantics:
 ## Language Surface (quick reference)
 
 - `val` (immutable) / `mutable` (reassignable) bindings.
+- Numeric types: `Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, `Float64`.
+  Aliases: `Byte`=`UInt8`, `Int`=`Int32`, `Long`=`Int64`, `Float`=`Float32`,
+  `Double`=`Float64` (there is no `Short`). Literal suffixes `BY` / `U` / `UL` /
+  `L` / `F`; an unsuffixed literal adapts to the type its context expects.
+  Integer arithmetic is overflow-checked in every width; conversions are explicit
+  calls (`long(x)`, `uint8(x)`) that fail when the value does not fit.
 - `def f(x) = ...` and `(x) => ...` lambdas; placeholders like `_ + 1`. Top-level
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.

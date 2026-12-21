@@ -24,30 +24,76 @@ def square(n: Int): Int = n * n
 
 ## Built-in scalar types
 
-| Type | Examples |
+| Type | Values | Examples |
+|---|---|---|
+| `Int8`, `Int16`, `Int32`, `Int64` | signed integers of that many bits | `42`, `-7`, `0xff`, `42L` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | unsigned integers of that many bits | `42`, `200BY`, `42U`, `42UL` |
+| `Float32`, `Float64` | IEEE 754 floating point | `3.14F`, `3.14`, `1.0e9` |
+| `Boolean` | | `true`, `false` |
+| `String` | | `"hello"`, `"interpolated #{x}"` |
+| `Null` | | `null` (singleton) |
+| `Unit` | | `()` (the only inhabitant) |
+
+The everyday names are aliases of the sized types. Either name means
+the same type:
+
+| Alias | Type |
 |---|---|
-| `Int` | `0`, `42`, `-7`, `0xff` |
-| `Long` | `42L`, `1_000_000_000L` |
-| `Byte` | `0BY`, `127BY`, `-1BY` |
-| `Short` | `0S`, `1000S`, `-32768S` |
-| `Float` | `3.14F`, `1.0e9F` |
-| `Double` | `3.14`, `1.0e9` |
-| `Boolean` | `true`, `false` |
-| `String` | `"hello"`, `"interpolated #{x}"` |
-| `Null` | `null` (singleton) |
-| `Unit` | `()` (the only inhabitant) |
+| `Byte` | `UInt8` |
+| `Int` | `Int32` |
+| `Long` | `Int64` |
+| `Float` | `Float32` |
+| `Double` | `Float64` |
 
 ## Numeric literals
 
 ```klassic
-val big = 1000L             // L → Long
-val small = 42BY            // BY → Byte
-val mid = 1000S             // S → Short
-val pi = 3.14F              // F → Float, no suffix → Double
+val big = 1000L             // L -> Long (Int64)
+val octet = 200BY           // BY -> Byte (UInt8)
+val word = 4000000000U      // U -> UInt32
+val huge = 18446744073709551615UL  // UL -> UInt64
+val pi = 3.14F              // F -> Float (Float32), no suffix -> Double
 val mask = 0xFF             // hex (radix 16)
-val avo = 6.022e23          // scientific notation → Double
+val avo = 6.022e23          // scientific notation -> Double
 val readable = 1_000_000    // `_` digit separators, anywhere between digits
 ```
+
+A literal without a suffix is an `Int` (or a `Double` when it has a
+fraction or an exponent), unless the context asks for another numeric
+type. Then the literal takes that type:
+
+```klassic
+val port: UInt16 = 8080
+val offset: Int8 = -5
+val total = 10L + 1         // the 1 is a Long
+println(total)              // 11
+```
+
+A literal that does not fit its type is a compile error:
+`val b: Byte = 256` is rejected, and so is `val n = 3000000000`,
+which needs `3000000000L`.
+
+## Converting between numeric types
+
+Values of different numeric types do not mix on their own, except that
+an `Int` operand widens next to a `Double`. Everything else is
+converted by calling the function named after the target type: `int8`,
+`int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`,
+`float32` and `float64`, or the aliases `byte`, `int`, `long`, `float`
+and `double`.
+
+```klassic
+val count = 7
+val bytes: Long = long(count) * 1000000000
+println(bytes)              // 7000000000
+println(byte(count))        // 7
+println(int(3.99))          // 3
+println(float(0.1))         // 0.1
+```
+
+A conversion to an integer type drops the fraction. When the result does not
+fit the target type (or the value is not a number), the program stops
+with an error instead of producing a different number.
 
 ## Operators
 
@@ -62,14 +108,22 @@ val ok = (1 + 2) * 3 == 9 && true
 println(ok)   // true
 ```
 
-Comparing two `Int` values uses their exact signed 64-bit values, including
-adjacent numbers above 2^53 and at either limit. For example:
+Integer arithmetic is checked in every width. A result that does not
+fit the type of its operands stops the program with `integer overflow`;
+it never wraps around. Use a wider type when the range is too small:
 
 ```klassic
-val high = 9223372036854775807
+val n = 2000000000
+println(long(n) + long(n))   // 4000000000
+```
+
+Integers of the same type compare exactly, up to the limits of
+`Int64` and `UInt64`, never through `Double`:
+
+```klassic
+val high = 9223372036854775807L
 println(high > high - 1)  // true
 ```
 
-Integer ordering compares the integers exactly, never through `Double`.
 Comparisons involving floating values
 retain their numeric promotions and floating-point rounding.

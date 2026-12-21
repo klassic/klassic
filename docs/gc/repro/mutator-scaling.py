@@ -11,11 +11,11 @@ import time
 
 
 def workload(rounds):
-    lines = ["""def work(rounds: Int): Int = {
+    lines = ["""def work(rounds: Int): Long = {
     mutable n = 0
-    mutable total = 0
+    mutable total = 0L
     while (n < rounds) {
-        total += (n - (n / 97) * 97) + 1
+        total += long(n - (n / 97) * 97 + 1)
         n += 1
     }
     total
@@ -26,7 +26,7 @@ mutable start = false""", f"val each = {rounds} / workers"]
     for index in range(1, 8):
         result = f"result{index}"
         lines.extend([
-            f"mutable {result} = 0",
+            f"mutable {result} = 0L",
             f"if (workers > {index}) {{ thread(() => {{ {result} = -1; "
             f"while (!start) {{ sleep(1) }}; {result} = work(each) }}); () }} else ()",
         ])

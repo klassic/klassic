@@ -84,7 +84,7 @@ println("epoch ms: #{nowMs}")
 ```
 
 `Time#nowMillis()` returns wall-clock milliseconds since the UNIX
-epoch. Same surface in eval and native — the native code lowers to
+epoch as a `Long`. The native code lowers to
 `clock_gettime(CLOCK_REALTIME)` (Windows target:
 `GetSystemTimeAsFileTime`, converted from its 100ns-tick FILETIME
 epoch to unix millis). Use `stopwatch` for "how long did this take",
@@ -100,8 +100,9 @@ println(Math#powInt(-2, 3))  //   -8
 ```
 
 `Math#powInt(base, exp)` computes `base^exp` for non-negative `exp`
-using square-and-multiply (O(log exp) multiplies). Result wraps on
-i64 overflow — same as the rest of Klassic's integer arithmetic.
+using square-and-multiply (O(log exp) multiplies). A result
+that does not fit `Int` stops the program with `integer overflow`, like
+the rest of Klassic's integer arithmetic.
 Negative exponents are rejected at runtime with a stderr
 diagnostic.
 
@@ -113,7 +114,7 @@ println(Math#gcd(-12, 18))    //   6 (operates on |a|, |b|)
 ```
 
 `Math#sqrtInt(n)` floors the integer square root via Newton iteration
-(O(log n) i64 divides). Negative `n` is a runtime error.
+(O(log n) divides). Negative `n` is a runtime error.
 `Math#gcd(a, b)` is the Euclidean algorithm on the absolute values;
 `Math#gcd(0, 0)` is `0`.
 
@@ -126,8 +127,9 @@ println(String#parseInt("" + 5)) // 5
 ```
 
 `String#parseInt(s)` reads a decimal integer (leading `+`/`-`
-optional, no surrounding whitespace). Malformed input is a runtime
-error. Native build folds literal/static-string arguments at compile
+optional, no surrounding whitespace). Malformed input, or a number
+that does not fit `Int`, is a runtime error; `String#parseLong` reads the
+`Long` range. Native build folds literal/static-string arguments at compile
 time and emits a strict parser for fixed-buffer runtime strings such
 as concatenation or input-derived values.
 
