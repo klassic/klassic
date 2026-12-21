@@ -2454,10 +2454,6 @@ fn math_builtins_fold_constant_operands() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: String#parseDouble through std.string's wrappers"
-)]
 fn floating_point_math_builtins() {
     let output = Command::new(klassic_bin())
         .args([
