@@ -104,7 +104,6 @@ const KNOWN_NATIVE_GAPS: &[&str] = &[
     "reference/pending-builtins.md#1",
     "tour/collections.md#6",
     "tour/collections.md#8",
-    "tour/strings.md#4",
     "tour/strings.md#7",
     "tour/strings.md#8",
 ];

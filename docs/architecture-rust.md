@@ -3396,4 +3396,6 @@ no backend has to display a loop as a value.
 
 The AArch64 backend builds `Set#union`, `Set#intersect`, `Set#subtract`, `Set#remove` (and their method forms) and `Map#fromPairs` by rewriting each call into a `foldLeft` over the builtins it already has (`Set#add`, `Set#contains`, `Map#put`), with each operand bound once to a fresh `val`; `s.add(x)` on a set and `m.put(k, v)` dispatch to `Set#add` and `Map#put`.
 
+String ordering (`<`, `<=`, `>`, `>=`) folds at compile time on x86-64 when both sides are static strings, which lets `std.list`'s recursive `insertSorted` stay static over a list of string literals (`sort(["banana", "apple"])`). AArch64 compares run-time strings byte by byte (`emit_str_order`, UTF-8 byte order equals code point order, a proper prefix first).
+
 The static evaluator with bindings folds an `if` whose condition folds, so a recursive stdlib function stays static when its predicate lambda is a conditional: `std.list`'s `partition` passes `(x) => if(p(x)) false else true` to `filter`.

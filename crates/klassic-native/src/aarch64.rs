@@ -5275,6 +5275,25 @@ impl Emitter {
                     self.asm.cset(Reg::X0, Cond::Eq);
                     Ok(ValueType::Bool)
                 }
+                BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual => {
+                    // 0 / 1 / 2 for less / equal / greater, then one
+                    // unsigned compare against 1 answers the operator.
+                    self.emit_str_order();
+                    self.asm.cmp_imm(Reg::X0, 1);
+                    self.asm.cset(
+                        Reg::X0,
+                        match op {
+                            BinaryOp::Less => Cond::Cc,
+                            BinaryOp::LessEqual => Cond::Ls,
+                            BinaryOp::Greater => Cond::Hi,
+                            _ => Cond::Hs,
+                        },
+                    );
+                    Ok(ValueType::Bool)
+                }
                 _ => Err(unsupported(span, "this string operator")),
             };
         }
@@ -6404,6 +6423,42 @@ impl Emitter {
     }
 
     /// String equality: a in x0, b in x1 → Bool in x0.
+    /// Order two strings by code point, which is UTF-8 byte order: lhs in
+    /// x0, rhs in x1 -> x0 = 0 (less), 1 (equal) or 2 (greater). A proper
+    /// prefix orders first.
+    fn emit_str_order(&mut self) {
+        let less = self.asm.new_label();
+        let greater = self.asm.new_label();
+        let lhs_end = self.asm.new_label();
+        let end = self.asm.new_label();
+        self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
+        self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X1, 8);
+        let byte_loop = self.asm.new_label();
+        self.asm.bind(byte_loop);
+        self.asm.branch(lhs_end, BranchKind::CompareZero(Reg::X2));
+        self.asm.branch(greater, BranchKind::CompareZero(Reg::X3));
+        self.asm.ldrb_post_increment(Reg::X4, Reg::X6);
+        self.asm.ldrb_post_increment(Reg::X5, Reg::X7);
+        self.asm.cmp_reg(Reg::X4, Reg::X5);
+        self.asm.branch(less, BranchKind::Conditional(Cond::Cc));
+        self.asm.branch(greater, BranchKind::Conditional(Cond::Hi));
+        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
+        self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
+        self.asm.branch(byte_loop, BranchKind::Unconditional);
+        self.asm.bind(lhs_end);
+        self.asm.branch(less, BranchKind::CompareNonZero(Reg::X3));
+        self.asm.mov_imm64(Reg::X0, 1);
+        self.asm.branch(end, BranchKind::Unconditional);
+        self.asm.bind(less);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.branch(end, BranchKind::Unconditional);
+        self.asm.bind(greater);
+        self.asm.mov_imm64(Reg::X0, 2);
+        self.asm.bind(end);
+    }
+
     fn emit_str_eq(&mut self) {
         let differ = self.asm.new_label();
         let same = self.asm.new_label();
