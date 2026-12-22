@@ -26960,7 +26960,8 @@ fn arguments_do_not_see_the_parameters_of_the_call() {
                 "println(untyped(x, y))\n",
                 "val lambda = (y, x) => y - x * 10\n",
                 "println(lambda(x, y))\n",
-                "val captures = { val n = 100\n  (x) => x + n }\n",
+                "def adder(n: Int) = (x) => x + n\n",
+                "val captures = adder(100)\n",
                 "println(captures(n))\n",
             ),
         ])

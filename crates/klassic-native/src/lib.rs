@@ -30625,7 +30625,12 @@ impl NativeCodeGenerator {
 
     fn current_runtime_captures(&self) -> HashMap<String, VarSlot> {
         let mut captures = HashMap::new();
-        for scope in &self.scopes {
+        for (depth, scope) in self.scopes.iter().enumerate() {
+            // A name known only as a constant here, such as a parameter given
+            // a literal, hides a variable of the same name further out.
+            if let Some(constants) = self.static_scopes.get(depth) {
+                captures.retain(|name, _| !constants.contains_key(name));
+            }
             for (name, slot) in scope {
                 captures.insert(name.clone(), *slot);
             }

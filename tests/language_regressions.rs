@@ -516,6 +516,16 @@ fn constrained_binding_indirect_reference_carries_constraint() {
 }
 
 #[test]
+fn closures_keep_the_innermost_binding_of_a_captured_name() {
+    check(&[Case {
+        source: "val n = 3\nval captures = { val n = 100\n  (x) => x + n }\ncaptures(n)",
+        expect: Expect::Value("103"),
+        aarch64_gap: true,
+        ..Case::DEFAULT
+    }]);
+}
+
+#[test]
 fn exhaustiveness_checks_refutable_payload_subpatterns() {
     check(&[
         Case {
