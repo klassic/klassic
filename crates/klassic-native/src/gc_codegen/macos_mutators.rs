@@ -117,8 +117,7 @@ pub(super) fn emit_heap_write(a: &mut Assembler, t: Mutators, l: &Labels<Label>)
     a.mov_reg(Reg::X0, Reg::X24);
     a.add_reg_sp_imm(Reg::X1, 0);
     a.mov_reg(Reg::X2, Reg::X4);
-    a.mov_imm64(Reg::X16, u64::from(super::super::SYS_WRITE));
-    a.svc_0x80();
+    a.os_call(super::super::OsCall::Write);
     a.branch(written, BranchKind::Conditional(Cond::Cc));
     call(a, t.unblock);
     a.cmp_imm(Reg::X0, 4); // EINTR leaves the native buffer untouched.
@@ -158,8 +157,6 @@ fn emit_pinned_regular_heap_write(
     done: Label,
     error: Label,
 ) {
-    const SYS_FSTAT64: u64 = 339;
-    const STAT_MODE: u32 = 4;
     const MAX_WRITE: u64 = 64 * 1024;
     let next = a.new_label();
     let sized = a.new_label();
@@ -170,15 +167,12 @@ fn emit_pinned_regular_heap_write(
     call(a, t.block);
     a.mov_reg(Reg::X0, Reg::X24);
     a.add_reg_sp_imm(Reg::X1, 0);
-    a.mov_imm64(Reg::X16, SYS_FSTAT64);
-    a.svc_0x80();
+    a.os_call(super::super::OsCall::StatDescriptor);
     a.cset(Reg::X7, Cond::Hs);
     call(a, t.unblock);
     a.branch(fallback, BranchKind::CompareNonZero(Reg::X7));
     a.add_reg_sp_imm(Reg::X1, 0);
-    a.ldrh_imm(Reg::X0, Reg::X1, STAT_MODE);
-    a.lsr_imm(Reg::X0, Reg::X0, 12);
-    a.cmp_imm(Reg::X0, super::super::S_IFREG_SHIFTED);
+    a.os_compare_stat_kind(Reg::X1, super::super::FileKind::Regular);
     a.branch(fallback, BranchKind::Conditional(Cond::Ne));
 
     a.bind(next);
@@ -195,8 +189,7 @@ fn emit_pinned_regular_heap_write(
     a.branch(sized, BranchKind::Conditional(Cond::Hs));
     a.mov_reg(Reg::X2, Reg::X20);
     a.bind(sized);
-    a.mov_imm64(Reg::X16, u64::from(super::super::SYS_WRITE));
-    a.svc_0x80();
+    a.os_call(super::super::OsCall::Write);
     a.cset(Reg::X7, Cond::Hs);
     call(a, t.unblock);
     a.mov_reg(Reg::X8, Reg::X0);

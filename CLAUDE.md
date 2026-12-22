@@ -99,6 +99,7 @@ monolith:
 - `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
 - `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
   Its codegen is separate, but it uses the shared moving GC emitter.
+  `os_darwin.rs` holds every Darwin system-call detail the generator needs.
 
 ### The garbage collectors
 

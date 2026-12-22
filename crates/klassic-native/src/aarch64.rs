@@ -29,64 +29,15 @@ use crate::portable_asm;
 mod gc_generational;
 #[path = "gc_codegen/macos.rs"]
 mod gc_macos;
+#[path = "os_darwin.rs"]
+mod os;
 
-const SYS_EXIT: u16 = 1;
-const SYS_WRITE: u16 = 4;
-/// Darwin `read`.
-const SYS_READ: u16 = 3;
-/// Darwin `open`.
-const SYS_OPEN: u16 = 5;
-/// Darwin `close`.
-const SYS_CLOSE: u16 = 6;
-/// Darwin `unlink`.
-const SYS_UNLINK: u16 = 10;
-/// Darwin `access(path, mode)`. `mode = 0` (`F_OK`) checks existence.
-const SYS_ACCESS: u16 = 33;
-/// Darwin `rmdir`.
-const SYS_RMDIR: u16 = 137;
-/// Darwin `mkdir`.
-const SYS_MKDIR: u16 = 136;
-/// Darwin `fstatat64` -- used with `AT_FDCWD` for a plain `stat`.
-const SYS_FSTATAT64: u16 = 470;
-/// Darwin `rename`.
-const SYS_RENAME: u16 = 128;
-/// Darwin `gettimeofday`. `syscalls.master` (apple-oss-distributions/xnu)
-/// defines this as a **3-argument** syscall marked `NO_SYSCALL_STUB`:
-/// `int gettimeofday(struct timeval *tp, struct timezone *tzp,
-/// uint64_t *mach_absolute_time)`. An earlier attempt at this builtin
-/// called it with only 2 arguments (leaving x2 whatever it happened
-/// to hold), which produced inconsistent real-hardware behavior
-/// across two CI runs of the same binary depending on call order --
-/// a clean syscall-failure abort in one ordering, a SIGSEGV in
-/// another, a hallmark of the kernel misinterpreting a garbage x2 as
-/// a pointer to write `mach_absolute_time` through. This time x2 is
-/// explicitly zeroed (NULL) before the trap, matching the real ABI.
-const SYS_GETTIMEOFDAY: u16 = 116;
-/// Darwin's `AT_FDCWD` is `-2`, not Linux's `-100` (bsd/sys/fcntl.h).
-const AT_FDCWD: i64 = -2;
-/// Darwin's `O_*` open flags (bsd/sys/fcntl.h) -- numerically
-/// different from Linux's; reusing Linux values would silently
-/// corrupt file-open semantics.
-const O_RDONLY: u64 = 0;
-const O_WRONLY: u64 = 1;
-const O_APPEND: u64 = 0x8;
-const O_CREAT: u64 = 0x200;
-const O_TRUNC: u64 = 0x400;
-/// `0o644`: rw-r--r--, the default mode for a newly created file.
-const DEFAULT_FILE_MODE: u64 = 0o644;
-/// `0o755`: rwxr-xr-x, the default mode for a newly created directory.
-const DEFAULT_DIR_MODE: u64 = 0o755;
-/// Darwin `mmap`. Heap segments come straight from the kernel.
-const SYS_MMAP: u16 = 197;
+use os::{FileKind, OpenFor, OsCall, OsError};
 
 /// Bytes reserved on the machine stack for one rendered Double: the shared
 /// formatter's scratch, whose front receives the text.
 const DOUBLE_BUFFER_BYTES: u32 = crate::double_format::SCRATCH_BYTES as u32;
 
-/// `S_IFDIR` (0o040000) >> 12, the value `st_mode`'s type field takes for a
-/// directory; `S_IFREG` (0o100000) >> 12 for a regular file.
-const S_IFDIR_SHIFTED: u32 = 0o4;
-const S_IFREG_SHIFTED: u32 = 0o10;
 const STDOUT_FD: u64 = 1;
 const STDERR_FD: u64 = 2;
 /// One bump-allocator segment. Exhaustion mmaps a fresh segment (the
@@ -360,11 +311,9 @@ impl Assembler {
         self.mov_imm64(Reg::X0, 2);
         self.load_rodata_address(Reg::X1, offset);
         self.mov_imm64(Reg::X2, message.len() as u64);
-        self.mov_imm64(Reg::X16, SYS_WRITE as u64);
-        self.svc_0x80();
+        self.os_call(OsCall::Write);
         self.mov_imm64(Reg::X0, 1);
-        self.mov_imm64(Reg::X16, SYS_EXIT as u64);
-        self.svc_0x80();
+        self.os_call(OsCall::Exit);
         self.word(0xd420_0000); // brk: exit cannot return
         self.bind(done);
         self.bt_pending = false;
@@ -824,36 +773,12 @@ impl Assembler {
         self.mov_imm64(Reg::X0, fd);
         self.load_rodata_address(Reg::X1, data_offset);
         self.mov_imm64(Reg::X2, bytes.len() as u64);
-        self.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.svc_0x80();
-    }
-
-    /// `x0 = 1` if the preceding Darwin syscall succeeded (carry
-    /// clear), `0` otherwise — the qword-per-value sentinel `Dir#exists`
-    /// and friends return instead of aborting. Darwin's `svc #0x80`
-    /// carry-flag convention is the mirror image of Linux's
-    /// negative-rax convention (see issue #538, M11).
-    fn cset_syscall_succeeded(&mut self) {
-        self.cset(Reg::X0, Cond::Cc);
-    }
-
-    /// Abort with `message` to stderr and `exit(1)` if the preceding
-    /// Darwin syscall's carry flag signals failure (carry set). The
-    /// abort-on-failure counterpart to `cset_syscall_succeeded`,
-    /// deferred from M11 until a caller (M14 file I/O) actually
-    /// needed it.
-    fn emit_abort_if_syscall_failed(&mut self, message: &[u8]) {
-        let ok = self.new_label();
-        self.branch(ok, BranchKind::Conditional(Cond::Cc));
-        self.emit_write_rodata(STDERR_FD, message);
-        self.emit_exit(1);
-        self.bind(ok);
+        self.os_call(OsCall::Write);
     }
 
     fn emit_exit(&mut self, status: u64) {
         self.mov_imm64(Reg::X0, status);
-        self.mov_imm64(Reg::X16, u64::from(SYS_EXIT));
-        self.svc_0x80();
+        self.os_call(OsCall::Exit);
     }
 
     /// Decompose the signed integer in x0 into decimal digits at the
@@ -900,7 +825,6 @@ impl Assembler {
         self.add_reg_sp_imm(Reg::X2, 32);
         self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
         self.mov_imm64(Reg::X0, STDOUT_FD);
-        self.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
     }
 
     /// `cmp x0, #0`
@@ -1883,13 +1807,11 @@ impl portable_asm::PortableAsm for Assembler {
             PortDataAddr::Mutator(off) => self.add_reg_imm(Reg::X1, Reg::X28, off),
         }
         Assembler::mov_imm64(self, Reg::X2, len as u64);
-        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_WRITE));
-        self.svc_0x80();
+        self.os_call(OsCall::Write);
     }
     fn plat_exit(&mut self, code: u64) {
         Assembler::mov_imm64(self, Reg::X0, code);
-        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_EXIT));
-        self.svc_0x80();
+        self.os_call(OsCall::Exit);
     }
     fn const_bytes(&mut self, bytes: &[u8]) -> PortDataAddr {
         PortDataAddr::Rodata(self.intern_rodata(bytes))
@@ -1901,8 +1823,7 @@ impl portable_asm::PortableAsm for Assembler {
         Assembler::mov_imm64(self, Reg::X3, MMAP_ANON_PRIVATE);
         Assembler::mov_imm64(self, Reg::X4, u64::MAX); // fd = -1
         Assembler::mov_imm64(self, Reg::X5, 0);
-        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_MMAP));
-        self.svc_0x80();
+        self.os_call(OsCall::Map);
         self.emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
     }
     fn plat_report_text(&mut self, text: &[u8]) {
@@ -1916,8 +1837,7 @@ impl portable_asm::PortableAsm for Assembler {
         self.add_reg_sp_imm(Reg::X2, 32);
         self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
         Assembler::mov_imm64(self, Reg::X0, STDERR_FD);
-        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_WRITE));
-        self.svc_0x80();
+        self.os_call(OsCall::Write);
         self.add_sp_imm(32);
     }
     fn plat_read_monotonic_ns(&mut self) {
@@ -4853,14 +4773,12 @@ impl Emitter {
     /// content bytes, then closes -- aborting with a source-located
     /// message on any syscall failure (M14, issue #538).
     fn emit_file_write(&mut self, append: bool) {
-        let flags = if append {
-            O_WRONLY | O_CREAT | O_APPEND
+        self.asm.os_open_arguments(if append {
+            OpenFor::Appending
         } else {
-            O_WRONLY | O_CREAT | O_TRUNC
-        };
-        self.asm.mov_imm64(Reg::X1, flags);
-        self.asm.mov_imm64(Reg::X2, DEFAULT_FILE_MODE);
-        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
+            OpenFor::Writing
+        });
+        self.emit_path_call(OsCall::Open, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to open file\n");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
@@ -4871,15 +4789,13 @@ impl Emitter {
             self.asm.ldr_imm(Reg::X2, Reg::X4, 0); // content len
             self.asm.add_reg_imm(Reg::X1, Reg::X4, 8); // content bytes
             self.asm.mov_reg(Reg::X0, Reg::X3); // fd
-            self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-            self.asm.svc_0x80();
+            self.asm.os_call(OsCall::Write);
         }
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to write file\n");
 
         self.asm.mov_reg(Reg::X0, Reg::X3); // fd
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
-        self.emit_gen_native_syscall();
+        self.emit_os_call(OsCall::Close);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to close file\n");
 
@@ -4896,9 +4812,8 @@ impl Emitter {
     /// clobbers x6 and only preserves x0-x5 across its heap-grow
     /// path -- the same lesson #563's bug taught for `trim`.
     fn emit_file_read_all(&mut self) {
-        self.asm.mov_imm64(Reg::X1, O_RDONLY);
-        self.asm.mov_imm64(Reg::X2, 0);
-        self.emit_path_syscall(SYS_OPEN, &[Reg::X0]);
+        self.asm.os_open_arguments(OpenFor::Reading);
+        self.emit_path_call(OsCall::Open, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to open file\n");
         self.emit_read_fd_to_string(true);
@@ -4925,8 +4840,7 @@ impl Emitter {
         self.asm.mov_reg(Reg::X0, Reg::X3);
         self.asm.add_reg_imm(Reg::X1, Reg::X5, 8);
         self.asm.mov_imm64(Reg::X2, READ_CAP);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_READ));
-        self.asm.svc_0x80();
+        self.asm.os_call(OsCall::Read);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
         // x0 = bytes actually read
@@ -4934,8 +4848,7 @@ impl Emitter {
         self.asm.push(Reg::X5); // scratch buffer ptr
         if close_fd {
             self.asm.mov_reg(Reg::X0, Reg::X3);
-            self.asm.mov_imm64(Reg::X16, u64::from(SYS_CLOSE));
-            self.asm.svc_0x80();
+            self.asm.os_call(OsCall::Close);
             self.asm
                 .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
         }
@@ -4963,12 +4876,10 @@ impl Emitter {
     /// `std::io::ErrorKind::NotFound` leniency; any other failure
     /// aborts with a source-located message (M14, issue #538).
     fn emit_file_delete(&mut self) {
-        const ENOENT: u32 = 2;
-        self.emit_path_syscall(SYS_UNLINK, &[Reg::X0]);
+        self.emit_path_call(OsCall::Unlink, &[Reg::X0]);
         let ok = self.asm.new_label();
-        self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
-        self.asm.cmp_imm(Reg::X0, ENOENT);
-        self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
+        self.asm.os_branch_if_ok(ok);
+        self.asm.os_branch_if_error(OsError::NotFound, ok);
         self.emit_fatal_output(b"klassic: FileOutput#delete failed\n");
         self.asm.bind(ok);
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4980,8 +4891,8 @@ impl Emitter {
     /// evaluator's `fs::create_dir` (which errors on an
     /// already-existing path) (M15, issue #538).
     fn emit_dir_mkdir(&mut self) {
-        self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
+        self.asm.os_mkdir_arguments();
+        self.emit_path_call(OsCall::Mkdir, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#mkdir failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -4996,13 +4907,11 @@ impl Emitter {
     /// callers run this once per `/`-separated prefix and set the
     /// `Unit` result after the last one (M15, issue #538).
     fn emit_dir_mkdir_tolerating_eexist(&mut self) {
-        const EEXIST: u32 = 17;
-        self.asm.mov_imm64(Reg::X1, DEFAULT_DIR_MODE);
-        self.emit_path_syscall(SYS_MKDIR, &[Reg::X0]);
+        self.asm.os_mkdir_arguments();
+        self.emit_path_call(OsCall::Mkdir, &[Reg::X0]);
         let ok = self.asm.new_label();
-        self.asm.branch(ok, BranchKind::Conditional(Cond::Cc));
-        self.asm.cmp_imm(Reg::X0, EEXIST);
-        self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
+        self.asm.os_branch_if_ok(ok);
+        self.asm.os_branch_if_error(OsError::AlreadyExists, ok);
         self.emit_fatal_output(b"klassic: Dir#mkdirs failed\n");
         self.asm.bind(ok);
     }
@@ -5013,61 +4922,38 @@ impl Emitter {
     /// (errors on a non-empty or missing directory) (M15, issue
     /// #538).
     fn emit_dir_delete(&mut self) {
-        self.emit_path_syscall(SYS_RMDIR, &[Reg::X0]);
+        self.emit_path_call(OsCall::Rmdir, &[Reg::X0]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#delete failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
-    /// `Dir#isDirectory`(path): `fstatat64(AT_FDCWD, path, &buf, 0)`
-    /// then tests whether `buf.st_mode`'s file-type bits equal
-    /// `S_IFDIR`. Darwin's `stat64` places `st_mode` as a 2-byte
-    /// halfword at offset 4 (not 8 bytes at offset 24 like Linux); the
-    /// 144-byte buffer is a fresh bump-heap allocation per call (no
-    /// GC exists yet on this backend to worry about tracing raw stat
-    /// bytes as pointers -- directory checks are not hot-path enough
-    /// to justify a reusable scratch slot). Shifts `st_mode` right by
-    /// 12 bits to compare only the file-type nibble against `S_IFDIR
-    /// >> 12` rather than emitting an `AND`-immediate (Darwin's
-    /// `S_IFMT` bitmask encoding is annoying to construct; a value
-    /// with a clean high nibble and zero low bits is bit-identical to
-    /// its own top bits after this shift). A failed stat (e.g. a
-    /// missing path) reports `false` rather than aborting, matching
-    /// the evaluator's `Path::is_dir()` (M15, issue #538).
-    /// Whether the path in x0 stats to a file of the given type, where the
-    /// type is `st_mode >> 12` -- `S_IFDIR_SHIFTED` for a directory,
-    /// `S_IFREG_SHIFTED` for a regular file. A path that does not stat at all
-    /// answers false, which is what the evaluator's `is_dir`/`is_file` do.
-    fn emit_dir_stat_mode_is(&mut self, kind: u32) {
-        const STAT_BUF_SIZE: u64 = 144;
-
+    /// `Dir#isDirectory` and `Dir#isFile`: whether the path in x0 stats to
+    /// a file of the given type. A path that does not stat at all, such as
+    /// a missing one, answers false rather than aborting.
+    fn emit_dir_stat_kind_is(&mut self, kind: FileKind) {
         self.asm.mov_reg(Reg::X7, Reg::X0); // the path, past the buffer setup
 
         // A transient syscall buffer, so it lives on the machine stack, not
         // in the GC heap: the collector's sweep walks a region block by
         // block through object headers, and a raw header-less block would
         // desynchronise that walk.
-        self.asm.sub_sp_imm(STAT_BUF_SIZE as u32);
+        self.asm.sub_sp_imm(os::STAT_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X6, 0);
 
-        self.asm.mov_imm64(Reg::X0, AT_FDCWD as u64);
-        self.asm.mov_reg(Reg::X1, Reg::X7);
-        self.asm.mov_reg(Reg::X2, Reg::X6);
-        self.asm.mov_imm64(Reg::X3, 0);
-        self.emit_path_syscall(SYS_FSTATAT64, &[Reg::X1]);
+        let path = self.asm.os_stat_arguments(Reg::X7, Reg::X6);
+        self.emit_path_call(OsCall::Stat, &[path]);
 
         let success = self.asm.new_label();
         let done = self.asm.new_label();
-        self.asm.branch(success, BranchKind::Conditional(Cond::Cc));
+        self.asm.os_branch_if_ok(success);
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(success);
-        self.asm.ldrh_imm(Reg::X0, Reg::X6, 4);
-        self.asm.lsr_imm(Reg::X0, Reg::X0, 12);
-        self.asm.cmp_imm(Reg::X0, kind);
+        self.asm.os_compare_stat_kind(Reg::X6, kind);
         self.asm.cset(Reg::X0, Cond::Eq);
         self.asm.bind(done);
-        self.asm.add_sp_imm(STAT_BUF_SIZE as u32);
+        self.asm.add_sp_imm(os::STAT_BUFFER_BYTES);
     }
 
     /// `Dir#move`(source, target): rename syscall on the two
@@ -5075,7 +4961,7 @@ impl Emitter {
     /// Aborts with a source-located message on any failure, matching
     /// the evaluator's `fs::rename` (M15, issue #538).
     fn emit_dir_move(&mut self) {
-        self.emit_path_syscall(SYS_RENAME, &[Reg::X0, Reg::X1]);
+        self.emit_path_call(OsCall::Rename, &[Reg::X0, Reg::X1]);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: Dir#move failed\n");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
@@ -5167,37 +5053,10 @@ impl Emitter {
         Ok(())
     }
 
-    /// `Time#nowMillis`(): `gettimeofday(&buf, NULL, NULL)` (all
-    /// three arguments -- see the `SYS_GETTIMEOFDAY` doc comment for
-    /// why the third one, previously omitted, is believed to be the
-    /// actual cause of this builtin's prior real-hardware crash) into
-    /// a fresh 16-byte bump-heap buffer laid out as Darwin's actual
-    /// `struct timeval` (`tv_sec: i64` at offset 0, `tv_usec: i32` at
-    /// offset 8 followed by 4 bytes of padding -- read with a 32-bit
-    /// load so the result never depends on those padding bytes being
-    /// zero), then computes `tv_sec*1000 + tv_usec/1000` (M16, issue
-    /// #538 / #570).
+    /// `Time#nowMillis`(): milliseconds since the epoch.
     fn emit_time_now_millis(&mut self) {
-        // Transient syscall scratch: the machine stack, not the GC heap
-        // (see emit_dir_is_directory).
-        self.asm.sub_sp_imm(16);
-        self.asm.add_reg_sp_imm(Reg::X6, 0);
-
-        self.asm.mov_reg(Reg::X0, Reg::X6);
-        self.asm.mov_imm64(Reg::X1, 0); // tzp = NULL
-        self.asm.mov_imm64(Reg::X2, 0); // mach_absolute_time = NULL
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_GETTIMEOFDAY));
-        self.asm.svc_0x80();
         self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Time#nowMillis failed\n");
-
-        self.asm.ldr_imm(Reg::X0, Reg::X6, 0); // tv_sec
-        self.asm.ldr_imm32(Reg::X1, Reg::X6, 8); // tv_usec (32-bit field)
-        self.asm.mov_imm64(Reg::X2, 1000);
-        self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X2); // tv_sec * 1000
-        self.asm.sdiv_reg(Reg::X1, Reg::X1, Reg::X2); // tv_usec / 1000
-        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
-        self.asm.add_sp_imm(16);
+            .os_wall_clock_millis(b"klassic: Time#nowMillis failed\n");
     }
 
     fn binary(
@@ -6134,7 +5993,7 @@ impl Emitter {
 
     fn emit_print_int_line(&mut self) {
         self.asm.prepare_int_line_write();
-        self.emit_gen_native_syscall();
+        self.emit_os_call(OsCall::Write);
         self.asm.add_sp_imm(32);
     }
 
@@ -7435,8 +7294,7 @@ impl Emitter {
         self.asm.add_reg_sp_imm(Reg::X12, 0);
         self.emit_runtime_double_ascii(Reg::X12, Precision::Double);
         self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.emit_gen_native_syscall();
+        self.emit_os_call(OsCall::Write);
         self.asm.add_sp_imm(DOUBLE_BUFFER_BYTES);
     }
 
@@ -8168,8 +8026,7 @@ impl Emitter {
                 self.asm.add_reg_sp_imm(Reg::X2, 32);
                 self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
                 self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-                self.emit_gen_native_syscall();
+                self.emit_os_call(OsCall::Write);
                 self.asm.add_sp_imm(32);
             }
             ListElem::Str => {
@@ -8499,8 +8356,7 @@ impl Emitter {
         self.asm.mov_imm64(Reg::X0, fd);
         self.asm.load_rodata_address(Reg::X1, data);
         self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.emit_gen_native_syscall();
+        self.emit_os_call(OsCall::Write);
     }
 
     /// A program-level fatal diagnostic: written like any other program
@@ -8520,8 +8376,7 @@ impl Emitter {
             self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
             self.asm.add_reg_imm(Reg::X1, Reg::X0, 8);
             self.asm.mov_imm64(Reg::X0, fd);
-            self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-            self.asm.svc_0x80();
+            self.asm.os_call(OsCall::Write);
         }
     }
 
@@ -9806,8 +9661,7 @@ impl Emitter {
                     return Err(unsupported(arguments[0].span(), "exiting with a non-Int"));
                 }
                 self.asm.mov_reg(Reg::X0, Reg::X0);
-                self.asm.mov_imm64(Reg::X16, u64::from(SYS_EXIT));
-                self.asm.svc_0x80();
+                self.asm.os_call(OsCall::Exit);
                 // Never returns, so the value left behind is unreachable.
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Never))
@@ -10487,7 +10341,7 @@ impl Emitter {
             ("Dir#exists", 1) | ("FileOutput#exists", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
                 self.asm.mov_imm64(Reg::X1, 0); // F_OK
-                self.emit_path_syscall(SYS_ACCESS, &[Reg::X0]);
+                self.emit_path_call(OsCall::Access, &[Reg::X0]);
                 self.asm.cset_syscall_succeeded();
                 Ok(Some(ValueType::Bool))
             }
@@ -10671,12 +10525,12 @@ impl Emitter {
             }
             ("Dir#isDirectory", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
-                self.emit_dir_stat_mode_is(S_IFDIR_SHIFTED);
+                self.emit_dir_stat_kind_is(FileKind::Directory);
                 Ok(Some(ValueType::Bool))
             }
             ("Dir#isFile", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
-                self.emit_dir_stat_mode_is(S_IFREG_SHIFTED);
+                self.emit_dir_stat_kind_is(FileKind::Regular);
                 Ok(Some(ValueType::Bool))
             }
             ("Dir#move", 2) => {
@@ -14813,12 +14667,10 @@ pub(super) fn gc_clock_test_image() -> Vec<u8> {
     asm.cmp_reg(Reg::X20, Reg::X21);
     asm.branch(failed, BranchKind::Conditional(Cond::Ls));
     asm.mov_imm64(Reg::X0, 0);
-    asm.mov_imm64(Reg::X16, SYS_EXIT as u64);
-    asm.svc_0x80();
+    asm.os_call(OsCall::Exit);
     asm.bind(failed);
     asm.mov_imm64(Reg::X0, 1);
-    asm.mov_imm64(Reg::X16, SYS_EXIT as u64);
-    asm.svc_0x80();
+    asm.os_call(OsCall::Exit);
     asm.finish();
     macho::write_executable(
         asm.code,

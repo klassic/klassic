@@ -24,9 +24,6 @@ use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 #[path = "macos_mutators.rs"]
 mod mutators;
 
-/// Darwin `munmap`.
-const SYS_MUNMAP: u64 = 73;
-
 /// The generational routines' labels and data, present under the flag.
 pub(super) struct GenRuntime {
     labels: Labels<Label>,
@@ -144,12 +141,14 @@ impl Emitter {
         true
     }
 
-    /// Syscall whose arguments and live temporary values are native or rooted.
-    pub(super) fn emit_gen_native_syscall(&mut self) {
+    /// An OS call whose arguments and live temporary values are native or
+    /// rooted, so other threads may collect while it blocks.
+    pub(super) fn emit_os_call(&mut self, call: super::OsCall) {
+        self.asm.os_select(call);
         if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
             self.asm.push_frame_record();
             self.asm.branch(threads.block, BranchKind::Link);
-            self.asm.svc_0x80();
+            self.asm.os_trap();
             self.asm.push(Reg::X10);
             self.asm.word(0xd53b_420a); // mrs x10, nzcv
             self.asm.push(Reg::X10);
@@ -159,7 +158,7 @@ impl Emitter {
             self.asm.pop(Reg::X10);
             self.asm.pop_frame_record();
         } else {
-            self.asm.svc_0x80();
+            self.asm.os_trap();
         }
     }
 
@@ -180,17 +179,15 @@ impl Emitter {
 
     /// File operations can sleep. Copy their pathname arguments out of
     /// the managed heap before publishing the blocked state.
-    pub(super) fn emit_path_syscall(&mut self, syscall: u16, paths: &[Reg]) {
+    pub(super) fn emit_path_call(&mut self, call: super::OsCall, paths: &[Reg]) {
         if self.gen_thread_spawn().is_none() {
-            self.asm.mov_imm64(Reg::X16, u64::from(syscall));
-            self.asm.svc_0x80();
+            self.asm.os_call(call);
             return;
         }
-        // XNU's MAXLONGPATHLEN includes the final NUL. Reserve the stack
-        // space in chunks that fit the AArch64 immediate form.
-        const PATH_BYTES: u32 = 8192;
+        // Reserve the stack space in chunks that fit the AArch64 immediate
+        // form.
+        const PATH_BYTES: u32 = super::os::PATH_BYTES;
         const STACK_CHUNK: u32 = 2048;
-        const ENAMETOOLONG: u64 = 63;
         let chunks = paths.len() as u32 * PATH_BYTES / STACK_CHUNK;
         for _ in 0..chunks {
             self.asm.sub_sp_imm(STACK_CHUNK);
@@ -218,12 +215,10 @@ impl Emitter {
             self.asm.bind(ready);
             self.asm.mov_reg(path, Reg::X8);
         }
-        self.asm.mov_imm64(Reg::X16, u64::from(syscall));
-        self.emit_gen_native_syscall();
+        self.emit_os_call(call);
         self.asm.branch(finished, BranchKind::Unconditional);
         self.asm.bind(too_long);
-        self.asm.mov_imm64(Reg::X0, ENAMETOOLONG);
-        self.asm.cmp_x0_zero(); // carry set, as on a failed Darwin syscall
+        self.asm.os_fail_path_too_long();
         self.asm.bind(finished);
         for _ in 0..chunks {
             self.asm.add_sp_imm(STACK_CHUNK);
@@ -279,8 +274,7 @@ impl Emitter {
         self.asm.ldr_imm(Reg::X0, Reg::X4, 16);
         self.asm.ldr_imm(Reg::X1, Reg::X4, 32);
         self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
-        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_READ));
-        self.emit_gen_native_syscall();
+        self.emit_os_call(super::OsCall::Read);
         self.asm
             .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
         self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
@@ -295,8 +289,7 @@ impl Emitter {
         self.asm.push(Reg::X0); // bytes read
         if close_fd {
             self.asm.mov_reg(Reg::X0, Reg::X3);
-            self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_CLOSE));
-            self.emit_gen_native_syscall();
+            self.emit_os_call(super::OsCall::Close);
             self.asm
                 .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
         }
@@ -312,8 +305,7 @@ impl Emitter {
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
         self.asm.pop(Reg::X0); // buffer
         self.asm.mov_imm64(Reg::X1, cap);
-        self.asm.mov_imm64(Reg::X16, SYS_MUNMAP);
-        self.asm.svc_0x80();
+        self.asm.os_call(super::OsCall::Unmap);
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
@@ -505,8 +497,7 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.mov_imm64(Reg::X3, super::MMAP_ANON_PRIVATE);
     asm.mov_imm64(Reg::X4, u64::MAX);
     asm.mov_imm64(Reg::X5, 0);
-    asm.mov_imm64(Reg::X16, u64::from(super::SYS_MMAP));
-    asm.svc_0x80();
+    asm.os_call(super::OsCall::Map);
     asm.branch(ok, super::BranchKind::Conditional(super::Cond::Cc));
     asm.mov_imm64(Reg::X0, 0);
     asm.bind(ok);
@@ -514,7 +505,6 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.ret();
 }
 
-const SYS_MADVISE: u64 = 75;
 /// Darwin `MADV_FREE_REUSABLE` / `MADV_FREE_REUSE`: release the pages from
 /// the process footprint, and account them again before reuse.
 const MADV_FREE_REUSABLE: u64 = 7;
@@ -532,8 +522,7 @@ fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
     asm.bind(entry);
     asm.mov_reg(Reg::X0, Reg::X5);
     asm.mov_imm64(Reg::X2, advice);
-    asm.mov_imm64(Reg::X16, SYS_MADVISE);
-    asm.svc_0x80();
+    asm.os_call(super::OsCall::Advise);
     if !always {
         asm.branch(ok, super::BranchKind::Conditional(super::Cond::Cc));
         asm.mov_imm64(Reg::X0, 0);

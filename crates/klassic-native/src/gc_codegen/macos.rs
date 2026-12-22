@@ -613,12 +613,10 @@ mod tests {
         a.branch(metadata_unmap, B::Link);
         a.branch(failed, B::CompareZero(R::X0));
         a.mov_imm64(R::X0, 0);
-        a.mov_imm64(R::X16, super::super::SYS_EXIT as u64);
-        a.svc_0x80();
+        a.os_call(super::super::OsCall::Exit);
         a.bind(failed);
         a.mov_imm64(R::X0, 1);
-        a.mov_imm64(R::X16, super::super::SYS_EXIT as u64);
-        a.svc_0x80();
+        a.os_call(super::super::OsCall::Exit);
         for (&name, &label) in names.iter().zip(&labels) {
             a.bind(label);
             match name {
