@@ -1,4 +1,3 @@
-
 // ---- AppKit, through the Objective-C runtime. Controls are placed by the
 // program; a window keeps the size it was made with.
 

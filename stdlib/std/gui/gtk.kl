@@ -1,4 +1,3 @@
-
 // ---- GTK 3, which lays out its boxes itself
 
 extern "libgtk-3.so.0" def gtkInitCheck(argc: Long, argv: Long): Int = "gtk_init_check"

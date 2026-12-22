@@ -1,0 +1,91 @@
+//! What an editor asks the compiler: the mistakes in a program, and the types
+//! in it. Positions are offsets in the text the editor has.
+
+use klassic_span::{Diagnostic, Severity, Span};
+use klassic_types::{ProgramNotes, TypeNote, program_notes};
+
+use crate::{
+    NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, bundle,
+    compile_internal, resolve_program,
+};
+
+/// An error or a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The imported module it is in, or `None` for the program itself.
+    pub module: Option<String>,
+    pub span: Span,
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// Everything a build of the program would complain about.
+pub fn find_problems(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Vec<Problem> {
+    let (source, view) = bundle(name, prelude_text, user_text, user_modules);
+    let mut found = Vec::new();
+    if let Err(error) = compile_internal(source, view, user_modules, config, &mut found) {
+        found.push(error);
+    }
+    found.iter().flat_map(problems_of).collect()
+}
+
+fn problems_of(error: &NativeCompileError) -> impl Iterator<Item = Problem> {
+    std::iter::once(&error.diagnostic)
+        .chain(&error.diagnostic.further)
+        .map(|diagnostic| problem(error, diagnostic))
+}
+
+fn problem(error: &NativeCompileError, diagnostic: &Diagnostic) -> Problem {
+    let place = diagnostic.span.and_then(|span| {
+        let (file, start) = error.user_view.origin(span.start)?;
+        let end = (start + (span.end - span.start)).min(file.text().len());
+        let own = file.name() == error.user_view.source.name();
+        Some((
+            (!own).then(|| file.name().to_string()),
+            Span::new(start, end),
+        ))
+    });
+    let (module, span) = place.unwrap_or((None, Span::new(0, 0)));
+    Problem {
+        module,
+        span,
+        severity: diagnostic.severity,
+        message: diagnostic.message.clone(),
+    }
+}
+
+/// The types of the names in `user_text`, and the members that fit in place
+/// of the field that ends at `members_at`. Empty if it has a syntax error.
+pub fn notes_for(
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    members_at: Option<usize>,
+) -> ProgramNotes {
+    let (source, mut view) = bundle("", prelude_text, user_text, user_modules);
+    let offset = view.prelude_byte_offset;
+    let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
+    let Ok(expr) = resolve_program(&source, &mut view, user_modules, target, &mut Vec::new())
+    else {
+        return ProgramNotes::default();
+    };
+    let notes = program_notes(&expr, members_at.map(|at| at + offset));
+    ProgramNotes {
+        types: notes
+            .types
+            .into_iter()
+            .filter(|note| note.span.start >= offset && note.span.end <= source.text().len())
+            .map(|note| TypeNote {
+                span: Span::new(note.span.start - offset, note.span.end - offset),
+                ty: note.ty,
+            })
+            .collect(),
+        members: notes.members,
+    }
+}

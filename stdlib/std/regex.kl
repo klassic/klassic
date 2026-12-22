@@ -1,0 +1,732 @@
+module std.regex
+
+import std.string.{fromCodePoint}
+
+// Regular expressions. A pattern becomes a program for a machine that follows
+// all ways to match at once, so the time grows with the length of the text
+// times the length of the pattern, whatever they are. That is also why there
+// are no references to groups inside a pattern and no lookaround.
+//
+// The machine works on the bytes of the text and reads whole characters.
+
+// ---------- patterns ---------------------------------------------------------
+
+enum RegexNode {
+  case RegexEmpty
+  case RegexChar(c: Int)
+  // Bounds of ranges: `from`, `to`, `from`, `to`, ...
+  case RegexSet(ranges: List<Int>, negated: Boolean)
+  // `^`, `$`, `\b`, `\B`, as the instruction that tests it.
+  case RegexTest(op: Int)
+  case RegexGroup(node: RegexNode, index: Int)
+  case RegexThen(first: RegexNode, second: RegexNode)
+  case RegexEither(first: RegexNode, second: RegexNode)
+  // `most` is -1 without a limit.
+  case RegexRepeat(node: RegexNode, least: Int, most: Int, lazy: Boolean)
+}
+
+// A pattern being read. `state` holds the position, the number of groups, and
+// the flags i, s and m as 0 or 1.
+record RegexReader { pattern: String; state: Array<Int>; names: Array<String> }
+
+def regexFail(r: #RegexReader, message: String): 'a =
+  __fail("#{message} at position #{length(String#byteSlice(r.pattern, 0, r.state[0]))} of the pattern")
+
+// The byte at the position, or -1 at the end.
+def regexPeek(r: #RegexReader): Int =
+  if(r.state[0] < String#byteLength(r.pattern)) String#byteAt(r.pattern, r.state[0]) else -1
+
+def regexSkip(r: #RegexReader, n: Int): Unit = { r.state[0] = r.state[0] + n }
+
+def regexTake(r: #RegexReader, byte: Int): Boolean = if(regexPeek(r) == byte) { regexSkip(r, 1); true } else false
+
+def regexLooksAt(r: #RegexReader, text: String): Boolean = {
+  val from = r.state[0]
+  val to = from + String#byteLength(text)
+  mutable i = from
+  while(i < to) {
+    if(i >= String#byteLength(r.pattern) || String#byteAt(r.pattern, i) != String#byteAt(text, i - from)) return false
+    i += 1
+  }
+  true
+}
+
+// The character at byte `i` and its length in bytes, as `length * 2097152 +
+// character`. Bytes that are not UTF-8 read as U+FFFD, one at a time.
+def regexCharacter(text: String, i: Int): Int = {
+  val first = String#byteAt(text, i)
+  if(first < 128) return 2097152 + first
+  val size = if(first < 194) 1 else if(first < 224) 2 else if(first < 240) 3 else if(first < 245) 4 else 1
+  if(size == 1 || i + size > String#byteLength(text)) return 2097152 + 65533
+  mutable c = if(size == 2) first & 31 else if(size == 3) first & 15 else first & 7
+  mutable k = 1
+  while(k < size) {
+    val byte = String#byteAt(text, i + k)
+    if((byte & 192) != 128) return 2097152 + 65533
+    c = c * 64 + (byte & 63)
+    k += 1
+  }
+  size * 2097152 + c
+}
+
+def regexReadCharacter(r: #RegexReader): Int = {
+  val read = regexCharacter(r.pattern, r.state[0])
+  regexSkip(r, read / 2097152)
+  read % 2097152
+}
+
+def regexIsDigit(c: Int): Boolean = 48 <= c && c <= 57
+
+def regexNumber(r: #RegexReader): Int = {
+  mutable n = 0
+  if(!regexIsDigit(regexPeek(r))) regexFail(r, "expected a number")
+  while(regexIsDigit(regexPeek(r))) {
+    n = n * 10 + regexPeek(r) - 48
+    if(n > 1000) regexFail(r, "more than 1000 repetitions")
+    regexSkip(r, 1)
+  }
+  n
+}
+
+def regexHexDigit(r: #RegexReader): Int = {
+  val c = regexPeek(r)
+  val value = if(regexIsDigit(c)) c - 48
+    else if(97 <= c && c <= 102) c - 87
+    else if(65 <= c && c <= 70) c - 55
+    else regexFail(r, "expected a hexadecimal digit")
+  regexSkip(r, 1)
+  value
+}
+
+// `\x41`, `\u3042` or `\u{1F600}`, from behind the letter.
+def regexHex(r: #RegexReader, digits: Int): Int = {
+  mutable value = 0
+  if(regexTake(r, 123)) {
+    while(!regexTake(r, 125)) {
+      value = value * 16 + regexHexDigit(r)
+      if(value > 1114111) regexFail(r, "no such character")
+    }
+  } else {
+    mutable i = 0
+    while(i < digits) {
+      value = value * 16 + regexHexDigit(r)
+      i += 1
+    }
+  }
+  value
+}
+
+// The ranges of `\d`, `\w` and `\s`, or an empty list for another letter.
+def regexClass(letter: Int): List<Int> =
+  if(letter == 100) [48 57]
+  else if(letter == 119) [48 57 65 90 95 95 97 122]
+  else if(letter == 115) [9 13 32 32 133 133 160 160 5760 5760 8192 8202 8232 8233 8239 8239 8287 8287 12288 12288]
+  else []
+
+// What is between the ranges. They are in order.
+def regexOutside(ranges: List<Int>): List<Int> = {
+  val outside: Array<Int> = Array#fromList([0])
+  mutable rest = ranges
+  while(!isEmpty(rest)) {
+    val from = head(rest)
+    val to = head(tail(rest))
+    if(from == 0) { outside.pop(); () } else outside.push(from - 1)
+    outside.push(to + 1)
+    rest = tail(tail(rest))
+  }
+  outside.push(1114111)
+  outside.toList()
+}
+
+// The character an escape stands for, from behind the `\`.
+def regexEscape(r: #RegexReader): Int = {
+  if(regexPeek(r) == -1) regexFail(r, "a `\\` at the end")
+  val c = regexReadCharacter(r)
+  if(c == 110) 10
+  else if(c == 116) 9
+  else if(c == 114) 13
+  else if(c == 102) 12
+  else if(c == 118) 11
+  else if(c == 48) 0
+  else if(c == 120) regexHex(r, 2)
+  else if(c == 117) regexHex(r, 4)
+  else if(regexIsDigit(c)) regexFail(r, "a pattern cannot refer to a group")
+  else if(65 <= c && c <= 90 || 97 <= c && c <= 122) regexFail(r, "unknown escape `\\#{fromCodePoint(c)}`")
+  else c
+}
+
+def regexBrackets(r: #RegexReader): RegexNode = {
+  val negated = regexTake(r, 94)
+  val ranges: Array<Int> = Array#empty()
+  mutable first = true
+  while(first || regexPeek(r) != 93) {
+    first = false
+    if(regexPeek(r) == -1) regexFail(r, "expected `]`")
+    val from = regexMember(r, ranges)
+    if(from >= 0) {
+      // `a-z`, but `a-]` ends with a `-`.
+      val range = regexPeek(r) == 45 && !regexLooksAt(r, "-]")
+      val to = if(range) { regexSkip(r, 1); regexMember(r, ranges) } else from
+      if(to < from) regexFail(r, "a range that ends before it starts")
+      ranges.push(from)
+      ranges.push(to)
+    }
+  }
+  regexSkip(r, 1)
+  if(r.state[2] == 1) regexAddOtherCase(ranges)
+  RegexSet(ranges.toList(), negated)
+}
+
+// A character in brackets, or -1 for a class, which goes into `ranges`.
+def regexMember(r: #RegexReader, ranges: Array<Int>): Int = {
+  if(regexPeek(r) == -1) regexFail(r, "expected `]`")
+  if(!regexTake(r, 92)) return regexReadCharacter(r)
+  val letter = regexPeek(r)
+  val class = regexClass(letter | 32)
+  if(isEmpty(class) || (letter | 32) != letter && (letter < 65 || letter > 90)) return regexEscape(r)
+  regexSkip(r, 1)
+  foreach(bound in if(letter < 97) regexOutside(class) else class) ranges.push(bound)
+  -1
+}
+
+// For each range of letters from A to Z the one from a to z, and the reverse.
+def regexAddOtherCase(ranges: Array<Int>): Unit = {
+  val n = ranges.size()
+  def add(from: Int, to: Int, by: Int): Unit =
+    if(from <= to) {
+      ranges.push(from + by)
+      ranges.push(to + by)
+    }
+  mutable i = 0
+  while(i < n) {
+    val from = ranges[i]
+    val to = ranges[i + 1]
+    add(if(from < 65) 65 else from, if(to > 90) 90 else to, 32)
+    add(if(from < 97) 97 else from, if(to > 122) 122 else to, -32)
+    i += 2
+  }
+}
+
+def regexLiteral(r: #RegexReader, c: Int): RegexNode = {
+  val letter = 65 <= c && c <= 90 || 97 <= c && c <= 122
+  if(letter && r.state[2] == 1) RegexSet([c, c, c ^ 32, c ^ 32], false) else RegexChar(c)
+}
+
+def regexAtom(r: #RegexReader): RegexNode = {
+  val c = regexPeek(r)
+  if(regexTake(r, 40)) regexParentheses(r)
+  else if(regexTake(r, 91)) regexBrackets(r)
+  else if(regexTake(r, 46)) { if(r.state[3] == 1) RegexSet([], true) else RegexSet([10 10], true) }
+  else if(regexTake(r, 94)) RegexTest(if(r.state[4] == 1) 6 else 4)
+  else if(regexTake(r, 36)) RegexTest(if(r.state[4] == 1) 7 else 5)
+  else if(c == 42 || c == 43 || c == 63) regexFail(r, "nothing to repeat")
+  else if(regexTake(r, 92)) {
+    val letter = regexPeek(r)
+    val class = if(letter < 65) [] else regexClass(letter | 32)
+    if(!isEmpty(class)) {
+      regexSkip(r, 1)
+      RegexSet(class, letter < 97)
+    }
+    else if(regexTake(r, 98)) RegexTest(8)
+    else if(regexTake(r, 66)) RegexTest(9)
+    else regexLiteral(r, regexEscape(r))
+  }
+  else regexLiteral(r, regexReadCharacter(r))
+}
+
+// From behind the `(`. Flags hold up to the end of the group around them.
+def regexParentheses(r: #RegexReader): RegexNode = {
+  val flags = [r.state[2] r.state[3] r.state[4]]
+  if(!regexTake(r, 63)) return regexNumbered(r, "")
+  if(regexTake(r, 58)) return regexClosed(r, regexAlternatives(r))
+  if(regexLooksAt(r, "P<")) regexSkip(r, 1)
+  if(regexLooksAt(r, "=") || regexLooksAt(r, "!") || regexLooksAt(r, "<=") || regexLooksAt(r, "<!")) {
+    regexFail(r, "lookaround is not supported")
+  }
+  if(regexTake(r, 60)) {
+    val from = r.state[0]
+    while(regexPeek(r) != 62) {
+      val c = regexPeek(r)
+      if(!(regexIsDigit(c) || c == 95 || 65 <= c && c <= 90 || 97 <= c && c <= 122)) regexFail(r, "expected a group name and `>`")
+      regexSkip(r, 1)
+    }
+    if(r.state[0] == from) regexFail(r, "expected a group name")
+    val name = String#byteSlice(r.pattern, from, r.state[0])
+    foreach(known in r.names) if(known == name) regexFail(r, "two groups are called `#{name}`")
+    regexSkip(r, 1)
+    return regexNumbered(r, name)
+  }
+  mutable value = 1
+  while(regexPeek(r) != 41 && regexPeek(r) != 58) {
+    if(regexTake(r, 45)) value = 0
+    else if(regexTake(r, 105)) r.state[2] = value
+    else if(regexTake(r, 115)) r.state[3] = value
+    else if(regexTake(r, 109)) r.state[4] = value
+    else regexFail(r, "expected a flag, `i`, `s` or `m`")
+  }
+  if(regexTake(r, 41)) return RegexEmpty
+  regexSkip(r, 1)
+  val node = regexClosed(r, regexAlternatives(r))
+  regexRestore(r, flags)
+  node
+}
+
+def regexRestore(r: #RegexReader, flags: List<Int>): Unit = {
+  r.state[2] = head(flags)
+  r.state[3] = head(tail(flags))
+  r.state[4] = head(tail(tail(flags)))
+}
+
+def regexNumbered(r: #RegexReader, name: String): RegexNode = {
+  val flags = [r.state[2] r.state[3] r.state[4]]
+  val index = r.state[1] + 1
+  r.state[1] = index
+  r.names.push(name)
+  val node = regexClosed(r, regexAlternatives(r))
+  regexRestore(r, flags)
+  RegexGroup(node, index)
+}
+
+def regexClosed(r: #RegexReader, node: RegexNode): RegexNode = {
+  if(!regexTake(r, 41)) regexFail(r, "expected `)`")
+  node
+}
+
+def regexRepeated(r: #RegexReader): RegexNode = {
+  mutable node = regexAtom(r)
+  mutable more = true
+  while(more) {
+    val c = regexPeek(r)
+    mutable least = 0
+    mutable most = -1
+    if(regexTake(r, 42)) ()
+    else if(regexTake(r, 43)) least = 1
+    else if(regexTake(r, 63)) most = 1
+    else if(regexTake(r, 123)) {
+      least = regexNumber(r)
+      if(!regexTake(r, 44)) most = least
+      else if(regexPeek(r) != 125) most = regexNumber(r)
+      if(!regexTake(r, 125)) regexFail(r, "expected `}`")
+      if(most >= 0 && most < least) regexFail(r, "a repetition with its limits reversed")
+    }
+    else more = false
+    if(more) node = RegexRepeat(node, least, most, regexTake(r, 63))
+  }
+  node
+}
+
+def regexSequence(r: #RegexReader): RegexNode = {
+  // Built from the back, so that it nests to the right.
+  mutable parts: List<RegexNode> = []
+  while(regexPeek(r) != -1 && regexPeek(r) != 124 && regexPeek(r) != 41) { parts = cons(regexRepeated(r))(parts) }
+  if(isEmpty(parts)) return RegexEmpty
+  mutable node = head(parts)
+  foreach(part in tail(parts)) { node = RegexThen(part, node) }
+  node
+}
+
+def regexAlternatives(r: #RegexReader): RegexNode = {
+  val first = regexSequence(r)
+  if(regexTake(r, 124)) RegexEither(first, regexAlternatives(r)) else first
+}
+
+// ---------- programs ---------------------------------------------------------
+
+// Instruction `i` is `ops[i]` with `xs[i]` and `ys[i]`:
+//   0  the character x            4  start of the text    8  edge of a word
+//   1  a set: x is the start of   5  end of the text      9  no edge of a word
+//      its y ranges in `bounds`   6  start of a line     10  go on at x or y,
+//   2  not in that set            7  end of a line           rather at x
+//   3  a match                                           11  go on at x
+//                                                        12  note the position
+//                                                            as number x
+// `starts` tells for each ASCII character whether a match can start with it;
+// it is empty if a match can be empty.
+record Regex {
+  pattern: String
+  ops: Array<Int>
+  xs: Array<Int>
+  ys: Array<Int>
+  bounds: Array<Int>
+  starts: Array<Boolean>
+  names: Array<String>
+}
+
+def regexEmit(p: #Regex, op: Int, x: Int, y: Int): Int = {
+  val at = Array#size(p.ops)
+  if(at >= 20000) __fail("the pattern is too large")
+  p.ops.push(op)
+  p.xs.push(x)
+  p.ys.push(y)
+  at
+}
+
+def regexCompile(p: #Regex, node: RegexNode): Unit = node match {
+  case RegexEmpty => ()
+  case RegexChar(c) => { regexEmit(p, 0, c, 0); () }
+  case RegexSet(ranges, negated) => {
+    regexEmit(p, if(negated) 2 else 1, Array#size(p.bounds), size(ranges) / 2)
+    foreach(bound in ranges) p.bounds.push(bound)
+  }
+  case RegexTest(op) => { regexEmit(p, op, 0, 0); () }
+  case RegexGroup(inner, index) => {
+    regexEmit(p, 12, index * 2, 0)
+    regexCompile(p, inner)
+    regexEmit(p, 12, index * 2 + 1, 0)
+    ()
+  }
+  case RegexThen(first, second) => {
+    regexCompile(p, first)
+    regexCompile(p, second)
+  }
+  case RegexEither(first, second) => {
+    val split = regexEmit(p, 10, 0, 0)
+    regexCompile(p, first)
+    val jump = regexEmit(p, 11, 0, 0)
+    p.xs[split] = split + 1
+    p.ys[split] = jump + 1
+    regexCompile(p, second)
+    p.xs[jump] = Array#size(p.ops)
+  }
+  case RegexRepeat(inner, least, most, lazy) => {
+    mutable i = 0
+    mutable again = Array#size(p.ops) + (if(least == 0) 1 else 0)
+    while(i < least) {
+      again = Array#size(p.ops)
+      regexCompile(p, inner)
+      i += 1
+    }
+    if(most < 0) {
+      // The choice comes behind `inner`. In front of it, an `inner` that can
+      // be empty would run into its own start and drop out.
+      val around = if(least == 0) regexEmit(p, 10, 0, 0) else -1
+      if(least == 0) regexCompile(p, inner)
+      val split = regexEmit(p, 10, 0, 0)
+      regexAim(p, split, lazy)
+      if(lazy) p.ys[split] = again else p.xs[split] = again
+      if(around >= 0) regexAim(p, around, lazy)
+    } else {
+      val splits: Array<Int> = Array#empty()
+      while(i < most) {
+        splits.push(regexEmit(p, 10, 0, 0))
+        regexCompile(p, inner)
+        i += 1
+      }
+      foreach(split in splits) regexAim(p, split, lazy)
+    }
+  }
+}
+
+// Let the choice at `split` be between what follows it and what comes next.
+def regexAim(p: #Regex, split: Int, lazy: Boolean): Unit = {
+  val end = Array#size(p.ops)
+  p.xs[split] = if(lazy) end else split + 1
+  p.ys[split] = if(lazy) split + 1 else end
+}
+
+// Find out how a match can start. False if it can be empty.
+def regexFirst(p: #Regex, at: Int, seen: Array<Boolean>): Boolean = {
+  if(seen[at]) return true
+  seen[at] = true
+  val op = p.ops[at]
+  if(op == 3) false
+  else if(op <= 2) {
+    mutable c = 0
+    while(c < 128) {
+      if(regexAccepts(p, at, c)) p.starts[c] = true
+      c += 1
+    }
+    true
+  }
+  else if(op == 10) regexFirst(p, p.xs[at], seen) && regexFirst(p, p.ys[at], seen)
+  else regexFirst(p, if(op == 11) p.xs[at] else at + 1, seen)
+}
+
+def regexAccepts(p: #Regex, at: Int, c: Int): Boolean = {
+  val op = p.ops[at]
+  val x = p.xs[at]
+  if(op == 0) return c == x
+  if(op > 2) return false
+  val end = x + p.ys[at] * 2
+  mutable i = x
+  while(i < end) {
+    if(p.bounds[i] <= c && c <= p.bounds[i + 1]) return op == 1
+    i += 2
+  }
+  op == 2
+}
+
+// The regular expression `pattern`. Fails if there is a mistake in it.
+def regex(pattern: String): #Regex = {
+  val reader = #RegexReader(pattern, Array#fromList([0 0 0 0 0]), Array#fromList([""]))
+  val node = regexAlternatives(reader)
+  if(regexPeek(reader) == 41) regexFail(reader, "a `)` without its `(`")
+  val p = #Regex(pattern, Array#empty(), Array#empty(), Array#empty(), Array#empty(), Array#new(128, false), reader.names)
+  regexCompile(p, RegexGroup(node, 0))
+  regexEmit(p, 3, 0, 0)
+  if(!regexFirst(p, 0, Array#new(Array#size(p.ops), false))) {
+    while(!p.starts.isEmpty()) p.starts.pop()
+  }
+  p
+}
+
+// ---------- matching ---------------------------------------------------------
+
+// The ways to go on from one position, the preferred one first. `slots` holds
+// the noted positions of each, `width` of them in a row. An instruction is in
+// the list once; `seen` has the last step that put it there.
+record RegexThreads { list: Array<Int>; slots: Array<Int>; count: Array<Int> }
+
+record RegexRun {
+  text: String
+  width: Int
+  whole: Boolean
+  seen: Array<Int>
+  noted: Array<Int>
+}
+
+def regexIsWord(text: String, i: Int): Boolean =
+  if(i < 0 || i >= String#byteLength(text)) false
+  else {
+    val c = String#byteAt(text, i)
+    regexIsDigit(c) || c == 95 || 65 <= c && c <= 90 || 97 <= c && c <= 122
+  }
+
+def regexHolds(text: String, op: Int, at: Int): Boolean = {
+  val n = String#byteLength(text)
+  if(op == 4) at == 0
+  else if(op == 5) at == n
+  else if(op == 6) at == 0 || String#byteAt(text, at - 1) == 10
+  else if(op == 7) at == n || String#byteAt(text, at) == 10
+  else (regexIsWord(text, at - 1) != regexIsWord(text, at)) == (op == 8)
+}
+
+// Add instruction `from`, or what it leads to without reading a character.
+def regexAdd(p: #Regex, run: #RegexRun, threads: #RegexThreads, from: Int, at: Int): Unit = {
+  mutable i = from
+  while(run.seen[i] != at) {
+    run.seen[i] = at
+    val op = p.ops[i]
+    if(op <= 3) {
+      val count = threads.count[0]
+      val width = run.width
+      val base = count * width
+      threads.list[count] = i
+      threads.count[0] = count + 1
+      mutable k = 0
+      while(k < width) {
+        threads.slots[base + k] = run.noted[k]
+        k += 1
+      }
+      return ()
+    }
+    if(op == 10) {
+      regexAdd(p, run, threads, p.xs[i], at)
+      i = p.ys[i]
+    } else if(op == 11) i = p.xs[i]
+    else if(op == 12) {
+      val slot = p.xs[i]
+      if(slot < run.width) {
+        val old = run.noted[slot]
+        run.noted[slot] = at
+        regexAdd(p, run, threads, i + 1, at)
+        run.noted[slot] = old
+        return ()
+      }
+      i += 1
+    }
+    else if(regexHolds(run.text, op, at)) i += 1
+    else return ()
+  }
+}
+
+// Look for a match that starts at byte `start` or, unless it has to be the
+// whole text, later. The answer holds the first `width` noted positions: the
+// start and end of the match and of its groups, -1 for a group that has no
+// part in it. It is empty if there is no match.
+def regexSearch(p: #Regex, text: String, start: Int, whole: Boolean, width: Int): Array<Int> = {
+  val n = String#byteLength(text)
+  val m = Array#size(p.ops)
+  val run = #RegexRun(text, width, whole, Array#new(m, -1), Array#new(width, -1))
+  mutable now = #RegexThreads(Array#new(m, 0), Array#new(m * width, 0), Array#new(1, 0))
+  mutable next = #RegexThreads(Array#new(m, 0), Array#new(m * width, 0), Array#new(1, 0))
+  val found: Array<Int> = Array#empty()
+  val skips = !whole && !p.starts.isEmpty()
+  mutable at = start
+  while(true) {
+    if(found.isEmpty() && (at == start || !whole)) {
+      if(skips && now.count[0] == 0) {
+        mutable byte = if(at < n) String#byteAt(text, at) else 128
+        while(byte < 128 && !p.starts[byte]) {
+          at += 1
+          byte = if(at < n) String#byteAt(text, at) else 128
+        }
+        if(at == n) return found
+      }
+      // Behind the ways that started earlier.
+      regexAdd(p, run, now, 0, at)
+    }
+    val count = now.count[0]
+    if(count == 0 && (whole || !found.isEmpty())) return found
+    val read = if(at < n) regexCharacter(text, at) else 0
+    val c = read % 2097152
+    val after = at + read / 2097152
+    next.count[0] = 0
+    mutable k = 0
+    while(k < count) {
+      val i = now.list[k]
+      if(p.ops[i] == 3) {
+        if(!whole || at == n) {
+          while(!found.isEmpty()) found.pop()
+          mutable s = 0
+          while(s < width) {
+            found.push(now.slots[k * width + s])
+            s += 1
+          }
+          // What comes later in the list is less preferred.
+          k = count
+        }
+      } else if(at < n && regexAccepts(p, i, c)) {
+        mutable s = 0
+        while(s < width) {
+          run.noted[s] = now.slots[k * width + s]
+          s += 1
+        }
+        regexAdd(p, run, next, i + 1, after)
+      }
+      k += 1
+    }
+    if(at >= n) return found
+    mutable s = 0
+    while(s < width) {
+      run.noted[s] = -1
+      s += 1
+    }
+    val spare = now
+    now = next
+    next = spare
+    at = after
+  }
+  found
+}
+
+// ---------- what programs use ------------------------------------------------
+
+// A part of `input` that matched. `slots` has the first byte of the match and
+// the one behind it, then the same for each group.
+record Match { input: String; slots: Array<Int>; names: Array<String> }
+
+// Whether `pattern` matches all of `text`. The builtin `matches` is this.
+def matchesAll(text: String, pattern: String): Boolean = !regexSearch(regex(pattern), text, 0, true, 2).isEmpty()
+
+def regexMatchFrom(p: #Regex, text: String, start: Int): Option<#Match> = {
+  val slots = regexSearch(p, text, start, false, Array#size(p.names) * 2)
+  if(slots.isEmpty()) None else Some(#Match(text, slots, p.names))
+}
+
+def regexGroup(m: #Match, index: Int): Option<String> =
+  if(index < 0 || index * 2 >= Array#size(m.slots)) __fail("the pattern has no group #{index}")
+  else if(m.slots[index * 2] < 0) None
+  else Some(String#byteSlice(m.input, m.slots[index * 2], m.slots[index * 2 + 1]))
+
+def regexNamed(m: #Match, name: String): Option<String> = {
+  mutable i = 1
+  while(i < Array#size(m.names)) {
+    if(m.names[i] == name) return regexGroup(m, i)
+    i += 1
+  }
+  __fail("the pattern has no group `#{name}`")
+}
+
+// Call `f` on each match, from the first to the last.
+def regexEach(p: #Regex, text: String, f: (#Match) => Unit): Unit = {
+  val n = String#byteLength(text)
+  mutable from = 0
+  while(from <= n) {
+    regexMatchFrom(p, text, from) match {
+      case None => { from = n + 1; () }
+      case Some(m) => {
+        f(m)
+        // An empty match must not be found again.
+        val end = m.slots[1]
+        from = if(end > m.slots[0]) end else if(end < n) end + regexCharacter(text, end) / 2097152 else n + 1
+        ()
+      }
+    }
+  }
+}
+
+def regexReplace(p: #Regex, text: String, f: (#Match) => String): String = {
+  val parts: Array<String> = Array#empty()
+  mutable copied = 0
+  regexEach(p, text, (m) => {
+    parts.push(String#byteSlice(text, copied, m.slots[0]))
+    parts.push(f(m))
+    copied = m.slots[1]
+    ()
+  })
+  parts.push(String#byteSlice(text, copied, String#byteLength(text)))
+  join(parts.toList(), "")
+}
+
+// `text` with every character that means something in a pattern escaped.
+def escapeRegex(text: String): String = {
+  val parts: Array<String> = Array#empty()
+  foreach(c in split(text, "")) {
+    if(contains("\\^$.|?*+()[]{}", c)) parts.push("\\")
+    parts.push(c)
+  }
+  join(parts.toList(), "")
+}
+
+extension (this: Regex) {
+  // Whether all of `text` matches.
+  def matchesAll(text: String): Boolean = !regexSearch(this, text, 0, true, 2).isEmpty()
+
+  // Whether some part of `text` matches.
+  def isIn(text: String): Boolean = !regexSearch(this, text, 0, false, 2).isEmpty()
+
+  // The first match.
+  def find(text: String): Option<#Match> = regexMatchFrom(this, text, 0)
+
+  // All matches, which do not overlap.
+  def findAll(text: String): List<#Match> = {
+    val found: Array<#Match> = Array#empty()
+    regexEach(this, text, (m) => found.push(m))
+    found.toList()
+  }
+
+  // `text` with each match replaced by what `f` makes of it.
+  def replace(text: String, f: (#Match) => String): String = regexReplace(this, text, f)
+
+  // The parts of `text` between the matches.
+  def split(text: String): List<String> = {
+    val parts: Array<String> = Array#empty()
+    mutable from = 0
+    regexEach(this, text, (m) => {
+      // Not in front of the first character or behind the last one.
+      if(m.slots[1] > m.slots[0] || m.slots[0] > 0 && m.slots[0] < String#byteLength(text)) {
+        parts.push(String#byteSlice(text, from, m.slots[0]))
+        from = m.slots[1]
+      }
+    })
+    parts.push(String#byteSlice(text, from, String#byteLength(text)))
+    parts.toList()
+  }
+}
+
+extension (this: Match) {
+  def text(): String = String#byteSlice(this.input, this.slots[0], this.slots[1])
+
+  // Group `index`, counted from 1 by its `(`, or `None` if it has no part in
+  // the match. Group 0 is the match.
+  def group(index: Int): Option<String> = regexGroup(this, index)
+
+  // The group written as `(?<name>...)`.
+  def named(name: String): Option<String> = regexNamed(this, name)
+
+  // The position of the first character of the match in the text, and that
+  // behind its last.
+  def start(): Int = length(String#byteSlice(this.input, 0, this.slots[0]))
+  def end(): Int = length(String#byteSlice(this.input, 0, this.slots[1]))
+}

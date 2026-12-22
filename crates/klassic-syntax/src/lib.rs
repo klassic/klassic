@@ -1,6 +1,8 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
 pub mod arguments;
+pub mod format;
+pub mod names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
@@ -3779,12 +3781,18 @@ impl Parser {
                 continue;
             }
 
-            if matches!(self.peek().kind, TokenKind::Dot)
+            // No statement starts with a `.`, so a chain of calls may go on in
+            // the next line.
+            let dot = (self.index..self.tokens.len())
+                .find(|&at| !matches!(self.tokens[at].kind, TokenKind::Newline))
+                .filter(|&at| matches!(self.tokens[at].kind, TokenKind::Dot));
+            if let Some(dot) = dot
                 && matches!(
-                    self.tokens.get(self.index + 1).map(|token| &token.kind),
+                    self.tokens.get(dot + 1).map(|token| &token.kind),
                     Some(TokenKind::Identifier(_))
                 )
             {
+                self.index = dot;
                 let dot_span = self.bump().span;
                 let (field, field_span) = self.expect_identifier()?;
                 let span = expr.span().merge(dot_span).merge(field_span);

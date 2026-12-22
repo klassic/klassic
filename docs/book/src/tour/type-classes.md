@@ -22,7 +22,7 @@ instance Show<Int> where {
 }
 
 instance Show<Boolean> where {
-  def show(b: Boolean): String = if (b) "yes" else "no"
+  def show(b: Boolean): String = if(b) "yes" else "no"
 }
 ```
 
@@ -50,7 +50,7 @@ instance Eq<Int> where {
 }
 
 def show_equal<Show 'a, Eq 'a>(x: 'a, y: 'a): String =
-  if (equals(x, y)) show(x) + " equals " + show(y)
+  if(equals(x, y)) show(x) + " equals " + show(y)
   else show(x) + " not equals " + show(y)
 ```
 
@@ -75,7 +75,7 @@ constraints if that reads better:
 
 ```klassic,norun
 def both<Show 'a>(x: 'a, y: 'a): String where Eq<'a> =
-  if (equals(x, y)) show(x) else show(y)
+  if(equals(x, y)) show(x) else show(y)
 ```
 
 When the type checker sees `display(42)`, it picks `Show<Int>` from

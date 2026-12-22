@@ -17,12 +17,12 @@ def durationMillis(startMillis: Long, endMillis: Long): Long = endMillis - start
 // non-zero remainder, matching Python's `//` semantics.
 def timeFloorDiv(a: Long, b: Long): Long = {
   val q = a / b
-  if (a - q * b != 0 && a < 0) q - 1 else q
+  if(a - q * b != 0 && a < 0) q - 1 else q
 }
 
-def timePad2(n: Int): String = if (n < 10) "0#{n}" else "#{n}"
+def timePad2(n: Int): String = if(n < 10) "0#{n}" else "#{n}"
 
-def timePad3(n: Int): String = if (n < 10) "00#{n}" else if (n < 100) "0#{n}" else "#{n}"
+def timePad3(n: Int): String = if(n < 10) "00#{n}" else if(n < 100) "0#{n}" else "#{n}"
 
 def timeRenderCivil(z0: Int, hour: Int, minute: Int, second: Int, ms: Int): String = {
   val z = z0 + 719468
@@ -32,8 +32,8 @@ def timeRenderCivil(z0: Int, hour: Int, minute: Int, second: Int, ms: Int): Stri
   val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
   val mp = (5 * doy + 2) / 153
   val day = doy - (153 * mp + 2) / 5 + 1
-  val month = if (mp < 10) mp + 3 else mp - 9
-  val year = yoe + era * 400 + (if (month <= 2) 1 else 0)
+  val month = if(mp < 10) mp + 3 else mp - 9
+  val year = yoe + era * 400 + (if(month <= 2) 1 else 0)
   "#{year}-" + timePad2(month) + "-" + timePad2(day) + "T" + timePad2(hour) + ":" + timePad2(minute) + ":" + timePad2(second) + "." + timePad3(ms) + "Z"
 }
 
@@ -64,16 +64,16 @@ def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
   val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
   val mp = (5 * doy + 2) / 153
   val dy = doy - (153 * mp + 2) / 5 + 1
-  val mo = if (mp < 10) mp + 3 else mp - 9
-  val yr = yoe + era * 400 + (if (mo <= 2) 1 else 0)
+  val mo = if(mp < 10) mp + 3 else mp - 9
+  val yr = yoe + era * 400 + (if(mo <= 2) 1 else 0)
   record { year: yr; month: mo; day: dy }
 }
 
 // Hinnant's days_from_civil: convert (year, month, day) to epoch-days.
 def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
-  val yr = if (month0 <= 2) year0 - 1 else year0
-  val mo = if (month0 <= 2) month0 + 9 else month0 - 3
-  val era = if (yr >= 0) yr / 400 else (yr - 399) / 400
+  val yr = if(month0 <= 2) year0 - 1 else year0
+  val mo = if(month0 <= 2) month0 + 9 else month0 - 3
+  val era = if(yr >= 0) yr / 400 else (yr - 399) / 400
   val yoe = yr - era * 400
   val doy = (153 * mo + 2) / 5 + day0 - 1
   val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
@@ -126,7 +126,7 @@ def toDate(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: 
 def formatHuman(millis: Long): String = {
   val dt = timeDecompose(millis)
   "#{dt.year}-" + timePad2(dt.month) + "-" + timePad2(dt.day) + " " +
-  timePad2(dt.hour) + ":" + timePad2(dt.minute) + ":" + timePad2(dt.second)
+    timePad2(dt.hour) + ":" + timePad2(dt.minute) + ":" + timePad2(dt.second)
 }
 
 // Parse "YYYY-MM-DDTHH:MM:SS.mmmZ" back to epoch milliseconds.
@@ -149,7 +149,7 @@ def parseIso(s: String): Long = {
   val sc = String#parseInt(head(dotParts))
   // Scale the fractional part positionally: ".5" is 500ms, ".05" is
   // 50ms, ".123" is 123ms. Pad to (and truncate at) three digits.
-  val ms = if (isEmpty(tail(dotParts))) 0 else String#parseInt(substring(head(tail(dotParts)) + "000", 0, 3))
+  val ms = if(isEmpty(tail(dotParts))) 0 else String#parseInt(substring(head(tail(dotParts)) + "000", 0, 3))
   val days = timeDaysFromCivil(yr, mo, dy)
   (long(days) * 86400 + long(hr * 3600 + mn * 60 + sc)) * 1000 + long(ms)
 }

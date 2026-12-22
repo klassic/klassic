@@ -1288,7 +1288,11 @@ impl Lowering<'_> {
             Expr::Call { .. } => self.lower_call(expr, span),
             // A displaying builtin passed as a value: `map(xs)(toString)`.
             Expr::Identifier { name, .. }
-                if builtin && matches!(name.as_str(), "toString" | "println" | "printlnError") =>
+                if builtin
+                    && matches!(
+                        name.as_str(),
+                        "toString" | "println" | "print" | "printlnError" | "printError"
+                    ) =>
             {
                 let Type::Function(params, _) = ty? else {
                     return None;
@@ -1464,7 +1468,7 @@ impl Lowering<'_> {
                     span,
                 })
             }
-            "println" | "printlnError" => {
+            "println" | "print" | "printlnError" | "printError" => {
                 arguments.iter_mut().for_each(|it| self.show_in_place(it));
                 None
             }

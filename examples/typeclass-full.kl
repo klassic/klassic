@@ -5,7 +5,7 @@ typeclass Show<'a> where {
   show: ('a) => String
 }
 
-// Define Eq type class  
+// Define Eq type class
 typeclass Eq<'a> where {
   equals: ('a, 'a) => Boolean
   notEquals: ('a, 'a) => Boolean
@@ -34,7 +34,7 @@ def display<'a>(x: 'a): String where Show<'a> = {
 
 // Function using multiple constraints
 def showEqual<'a>(x: 'a, y: 'a): String where Show<'a>, Eq<'a> = {
-  if (equals(x, y)) {
+  if(equals(x, y)) {
     show(x) + " equals " + show(y)
   } else {
     show(x) + " not equals " + show(y)

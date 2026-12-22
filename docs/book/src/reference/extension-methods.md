@@ -18,6 +18,16 @@ println("ab".repeatN(3))     // ababab
 println("a\nb\nc".lines())   // [a, b, c]
 ```
 
+A long chain of calls can go on in the next line, which then starts with
+the `.`:
+
+```kl
+val total = [1 2 3 4]
+  .map((x) => x * x)
+  .foldLeft(0, (sum, x) => sum + x)
+println(total)               // 30
+```
+
 The compiler looks up the receiver's hardcoded builtin methods first
 (`s.length()`, `xs.map(f)`, etc.), then a user-extension table keyed
 by receiver type, before falling back to record-field access. That

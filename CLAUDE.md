@@ -32,6 +32,7 @@ cargo run                                            # REPL (`:history`, `:exit`
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
 cargo run -- check path/to/dir                       # report the errors of files / directories
 cargo run -- test path/to/dir                        # run their `@test` functions
+cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -65,7 +66,8 @@ compiler: the C code is test-only.
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
-   `klassic check` / `klassic test` (`src/project.rs`)
+   `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
+   and the language server `klassic lsp` (`src/lsp.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -74,7 +76,8 @@ interpreter to fall back to. Tests pin expected output directly.
 ### Crates
 
 - `crates/klassic-span` — spans / diagnostics
-- `crates/klassic-syntax` — parser + AST
+- `crates/klassic-syntax` — parser + AST; `format.rs`, the token-based formatter;
+  `names.rs`, where names are declared (for the language server)
 - `crates/klassic-rewrite` — rewrite passes
 - `crates/klassic-types` — static checking
 - `crates/klassic-native` — all native code generation (see below)
@@ -142,7 +145,8 @@ program.
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
-  - `tests/project_commands.rs` — `klassic check` and `klassic test`.
+  - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
+  - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
@@ -211,6 +215,7 @@ When adding syntax or semantics:
   calls (`long(x)`, `uint8(x)`) that fail when the value does not fit. `%` is the
   remainder, `<<` / `>>` shift; all three take integers only.
 - A call in tail position reuses the frame, so recursion can stand for a loop.
+- A line may start with the `.` of a method call on the line before.
 - `break` and `continue` act on the innermost loop, `return` on the `def`; none
   of them can leave a lambda. `cleanup` clauses in between run.
 - `def f(x: Int, y: Int = 3)`, `f(y = 1, x = 2)`: the parser declares a function
@@ -248,8 +253,9 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.test`, `std.gui` (one source per operating
-  system under `stdlib/std/gui/`).
+  `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
+  `std.regex` (the builtin `matches` uses it as well), `std.gui` (one source per
+  operating system under `stdlib/std/gui/`).
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system (`generator_ffi.rs`).
 - Type classes with constraints, including higher-kinded examples.
