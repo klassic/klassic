@@ -46960,6 +46960,8 @@ struct Assembler {
     text: Vec<u8>,
     data: Vec<u8>,
     text_labels: Vec<Option<usize>>,
+    /// Where the text label bound last points.
+    last_bound: usize,
     data_labels: Vec<usize>,
     thread_data: Option<ThreadData>,
     windows_current_mutator: Option<TextLabel>,
@@ -47151,6 +47153,7 @@ impl Assembler {
             .expect("text label should exist");
         assert!(slot.is_none(), "text label should be bound once");
         *slot = Some(self.text.len());
+        self.last_bound = self.text.len();
     }
 
     fn data_label_with_bytes(&mut self, bytes: &[u8]) -> DataLabel {

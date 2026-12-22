@@ -444,6 +444,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     type Shared = NativeCodeGenerator;
 
     const HAS_COLOR_REGISTERS: bool = false;
+    const ATOMIC_TEMPORARIES: &'static [Reg] = &[];
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
@@ -780,6 +781,30 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn pop(&mut self, reg: Reg) {
         self.asm().pop_reg(r(reg));
         self.lea(R::Rsp, R::Rsp, 8);
+    }
+    fn code_end(&mut self) -> usize {
+        self.asm().text.len()
+    }
+    fn undo_to(&mut self, end: usize) -> bool {
+        let asm = self.asm();
+        if asm.last_bound > end {
+            return false;
+        }
+        asm.text.truncate(end);
+        while asm.relocs.last().is_some_and(|reloc| reloc.pos >= end) {
+            asm.relocs.pop();
+        }
+        true
+    }
+    fn push_group(&mut self, regs: &[Reg]) {
+        for &reg in regs {
+            self.asm().push_reg(r(reg));
+        }
+    }
+    fn pop_group(&mut self, regs: &[Reg]) {
+        for &reg in regs.iter().rev() {
+            self.asm().pop_reg(r(reg));
+        }
     }
     fn sub_sp_imm(&mut self, imm: u32) {
         self.lea(R::Rsp, R::Rsp, -(imm as i32));

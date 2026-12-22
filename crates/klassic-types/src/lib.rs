@@ -1040,7 +1040,18 @@ impl TypeChecker {
                     }
                     _ => {}
                 }
-                Type::Applied(Box::new(head), args)
+                match (&head, args.as_slice()) {
+                    (Type::Named(name), [inner]) if name == "List" => {
+                        Type::List(Box::new(inner.clone()))
+                    }
+                    (Type::Named(name), [inner]) if name == "Set" => {
+                        Type::Set(Box::new(inner.clone()))
+                    }
+                    (Type::Named(name), [key, value]) if name == "Map" => {
+                        Type::Map(Box::new(key.clone()), Box::new(value.clone()))
+                    }
+                    _ => Type::Applied(Box::new(head), args),
+                }
             }
             Type::Named(name) if self.enum_schemas.contains_key(name) => {
                 Type::Enum(name.clone(), Vec::new())

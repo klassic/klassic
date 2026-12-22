@@ -273,24 +273,26 @@ impl TypeChecker {
         }
     }
 
-    /// Whether the first parameter of a type class method is a value of the
-    /// class's own type, so that its type names the instance.
-    fn dispatches_on_first_argument(&self, class_name: &str, method: &str) -> bool {
-        let Some(class) = self.typeclasses.get(class_name) else {
-            return false;
-        };
+    /// The first parameter of a type class method that is a value of the
+    /// class's own type (`'a`, or `'f<'a>` for a class of type constructors),
+    /// so that its type names the instance.
+    fn dispatch_argument(&self, class_name: &str, method: &str) -> Option<usize> {
+        let class = self.typeclasses.get(class_name)?;
         let [type_param] = class.type_params.as_slice() else {
-            return false;
+            return None;
         };
-        class
-            .methods
-            .iter()
-            .find(|candidate| candidate.name == method)
-            .is_some_and(|candidate| {
-                matches!(&candidate.ty, Type::Function(params, _)
-                    if matches!(params.first(), Some(Type::Generic(name))
-                        if name.trim_start_matches('\'') == type_param.trim_start_matches('\'')))
-            })
+        let is_class_type = |ty: &Type| {
+            matches!(ty, Type::Generic(name)
+                if name.trim_start_matches('\'') == type_param.trim_start_matches('\''))
+        };
+        let method = class.methods.iter().find(|found| found.name == method)?;
+        let Type::Function(params, _) = &method.ty else {
+            return None;
+        };
+        params.iter().position(|param| match param {
+            Type::Applied(head, _) => is_class_type(head),
+            other => is_class_type(other),
+        })
     }
 
     pub(super) fn mentions_sized_type(&self, ty: &Type) -> bool {
@@ -880,6 +882,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                             vec![Candidate {
                                 index,
                                 any_receiver: false,
+                                argument: 0,
                                 receiver: None,
                                 function,
                             }],
@@ -908,15 +911,15 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                         let receiver = checker.normalize_constraint_type(
                             parse_schema_type_annotation(&for_type_annotation.text, &[]),
                         );
-                        let method_name = method.clone();
+                        let argument = checker.dispatch_argument(class_name, &method);
+                        let any_receiver = argument.is_some() && !shadowed.contains(&method);
                         methods
                             .entry((String::new(), method))
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
-                                any_receiver: checker
-                                    .dispatches_on_first_argument(class_name, &method_name)
-                                    && !shadowed.contains(&method_name),
+                                any_receiver,
+                                argument: argument.unwrap_or(0),
                                 receiver: Some(checker.resolve(&receiver)),
                                 function,
                             });
@@ -1005,6 +1008,8 @@ struct Candidate {
     /// Whether to use it for receivers of every type, not only for those a
     /// backend would mistake for another.
     any_receiver: bool,
+    /// Which argument the receiver is.
+    argument: usize,
     function: Expr,
 }
 
@@ -1027,13 +1032,16 @@ impl Dispatch<'_> {
                 Expr::FieldAccess { target, field, .. } => {
                     self.checker.node_type(target).and_then(|receiver| {
                         let key = dispatch_key_for_type(&receiver)?;
-                        self.find(key, field, &receiver)
+                        self.find(key, field, &[Some(receiver)])
                     })
                 }
-                Expr::Identifier { name, .. } => arguments
-                    .first()
-                    .and_then(|argument| self.checker.node_type(argument))
-                    .and_then(|receiver| self.find(String::new(), name, &receiver)),
+                Expr::Identifier { name, .. } => {
+                    let types: Vec<Option<Type>> = arguments
+                        .iter()
+                        .map(|argument| self.checker.node_type(argument))
+                        .collect();
+                    self.find(String::new(), name, &types)
+                }
                 _ => None,
             };
             if let Some((index, function)) = found
@@ -1058,20 +1066,39 @@ impl Dispatch<'_> {
         expr.for_each_child_mut(&mut |child| self.visit(child));
     }
 
-    fn find(&self, key: String, method: &str, receiver: &Type) -> Option<(usize, Expr)> {
-        let sized = self.checker.mentions_sized_type(receiver);
-        let known = !self.checker.is_open(receiver);
+    fn find(&self, key: String, method: &str, arguments: &[Option<Type>]) -> Option<(usize, Expr)> {
         self.methods
             .get(&(key, method.to_string()))?
             .iter()
             .rev()
-            .filter(|candidate| sized || (known && candidate.any_receiver))
             .find(|candidate| {
-                candidate.receiver.as_ref().is_none_or(|expected| {
-                    match_type_pattern(expected, receiver, &mut HashMap::new())
-                })
+                let Some(Some(receiver)) = arguments.get(candidate.argument) else {
+                    return false;
+                };
+                let usable = self.checker.mentions_sized_type(receiver)
+                    || (candidate.any_receiver && !self.checker.is_open(receiver));
+                usable
+                    && candidate.receiver.as_ref().is_none_or(|expected| {
+                        match_type_pattern(expected, receiver, &mut HashMap::new())
+                            || is_constructor_of(expected, receiver)
+                    })
             })
             .map(|candidate| (candidate.index, candidate.function.clone()))
+    }
+}
+
+/// Whether `ty` is built by the type constructor an instance of a higher-kinded
+/// class names: `List` for `List<Int>`.
+fn is_constructor_of(constructor: &Type, ty: &Type) -> bool {
+    let Type::Named(name) = constructor else {
+        return false;
+    };
+    match ty {
+        Type::List(_) => name == "List",
+        Type::Set(_) => name == "Set",
+        Type::Map(..) => name == "Map",
+        Type::Enum(actual, _) | Type::Record(actual, _) => name == actual,
+        _ => false,
     }
 }
 

@@ -139,6 +139,59 @@ fn curried_cons(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
     }
 }
 
+/// A value a pattern is tested against.
+#[derive(Clone, Copy)]
+struct Matched {
+    /// The frame slot that holds it.
+    slot: u32,
+    /// The slot its tag was read into, for an enum with several arms.
+    tag_slot: Option<u32>,
+    ty: ValueType,
+}
+
+/// One of the texts that a concatenation joins.
+enum TextPiece<'a> {
+    Literal(&'a str),
+    Value(&'a Expr),
+}
+
+/// Whether `expr` is a string by its form alone.
+fn is_text(expr: &Expr) -> bool {
+    match expr {
+        Expr::String { value, .. } => !value.contains("#{"),
+        Expr::StringInterpolation { .. } => true,
+        Expr::Binary {
+            lhs,
+            op: BinaryOp::Add,
+            rhs,
+            ..
+        } => is_text(lhs) || is_text(rhs),
+        _ => false,
+    }
+}
+
+/// The pieces of `expr`, an operand of a concatenation, in evaluation order.
+fn collect_text_pieces<'a>(expr: &'a Expr, out: &mut Vec<TextPiece<'a>>) {
+    match expr {
+        Expr::String { value, .. } if is_text(expr) => out.push(TextPiece::Literal(value)),
+        Expr::StringInterpolation { parts, .. } => collect_interpolation_pieces(parts, out),
+        Expr::Binary { lhs, rhs, .. } if is_text(expr) => {
+            collect_text_pieces(lhs, out);
+            collect_text_pieces(rhs, out);
+        }
+        _ => out.push(TextPiece::Value(expr)),
+    }
+}
+
+fn collect_interpolation_pieces<'a>(parts: &'a [StringPart], out: &mut Vec<TextPiece<'a>>) {
+    for part in parts {
+        match part {
+            StringPart::Literal(text) => out.push(TextPiece::Literal(text)),
+            StringPart::Interpolation(hole) => collect_text_pieces(hole, out),
+        }
+    }
+}
+
 /// Whether every value of the type has a text `emit_value_to_str` can build.
 fn is_plain_text_type(ty: ValueType) -> bool {
     match ty {
@@ -1162,6 +1215,9 @@ struct Emitter<M: Machine> {
     /// Slots are handed back when an inlined lambda's parameters die, so the
     /// current offset is not the frame's size -- this is.
     max_local_offset: u32,
+    /// Where the code of the latest `push_rooted` starts and ends, and the
+    /// register it pushed.
+    last_rooted_push: Option<(usize, usize, Reg)>,
     box_mutable_captures: bool,
     boxed_mutable_slots: HashSet<u32>,
     /// Slots that hold a `mutable` itself rather than its box.
@@ -1975,13 +2031,13 @@ impl<M: Machine> Emitter<M> {
     /// Between the tests only loads happen, so nothing can move in between.
     fn emit_pattern(
         &mut self,
-        slot: u32,
-        ty: ValueType,
+        matched: Matched,
         pattern: &Pattern,
         next: Label,
         bound: &mut Vec<(String, u32, ValueType)>,
         span: Span,
     ) -> Result<bool, Diagnostic> {
+        let Matched { slot, tag_slot, ty } = matched;
         match pattern {
             Pattern::Wildcard { .. } => return Ok(true),
             Pattern::Variable { name, .. } => {
@@ -2051,9 +2107,10 @@ impl<M: Machine> Emitter<M> {
                 if fields.contains(&ValueType::Never) {
                     return Ok(false);
                 }
-                self.load_slot(Reg::X0, slot);
-                self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-                self.emit_unbox_scalar();
+                match tag_slot {
+                    Some(tag_slot) => self.load_slot(Reg::X0, tag_slot),
+                    None => self.emit_enum_tag(slot),
+                }
                 self.asm.cmp_imm(Reg::X0, tag as u32);
                 self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
                 for (position, argument) in args.iter().enumerate() {
@@ -2068,7 +2125,12 @@ impl<M: Machine> Emitter<M> {
                     }
                     let field_slot = self.reserve_locals(8);
                     self.store_slot(Reg::X0, field_slot);
-                    if !self.emit_pattern(field_slot, field_ty, argument, next, bound, span)? {
+                    let field = Matched {
+                        slot: field_slot,
+                        tag_slot: None,
+                        ty: field_ty,
+                    };
+                    if !self.emit_pattern(field, argument, next, bound, span)? {
                         return Ok(false);
                     }
                 }
@@ -2079,6 +2141,13 @@ impl<M: Machine> Emitter<M> {
                 &format!("this pattern on {}", type_display_name(ty)),
             )),
         }
+    }
+
+    /// Load the tag of the enum value in `slot` into x0.
+    fn emit_enum_tag(&mut self, slot: u32) {
+        self.load_slot(Reg::X0, slot);
+        self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
+        self.emit_unbox_scalar();
     }
 
     /// `foreach (x in xs) { ... }`: walk a cons chain, binding each element and
@@ -2174,6 +2243,20 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(scrutinee_ty) {
             self.emit_root_frame_slot(value);
         }
+        // Several arms look at the tag: read it once.
+        let tag = (matches!(scrutinee_ty, ValueType::Enum(_))
+            && !self.mentions_null
+            && arms
+                .iter()
+                .filter(|arm| matches!(arm.pattern, Pattern::Constructor { .. }))
+                .count()
+                > 1)
+        .then(|| {
+            self.emit_enum_tag(value);
+            let slot = self.reserve_locals(8);
+            self.store_slot(Reg::X0, slot);
+            slot
+        });
 
         let end = self.asm.new_label();
         let mut result: Option<ValueType> = None;
@@ -2190,8 +2273,11 @@ impl<M: Machine> Emitter<M> {
             let next = self.asm.new_label();
             let mut bound = Vec::new();
             let reachable = self.emit_pattern(
-                value,
-                scrutinee_ty,
+                Matched {
+                    slot: value,
+                    tag_slot: tag,
+                    ty: scrutinee_ty,
+                },
                 &arm.pattern,
                 next,
                 &mut bound,
@@ -2364,15 +2450,16 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The portable root barrier preserves the other portable registers.
-    /// AArch64's atomic sequences also use these three assembler temporaries.
     fn emit_root_cell_call(&mut self, label: Label) {
-        for reg in [Reg::X10, Reg::X11, Reg::X12] {
-            self.asm.push(reg);
+        self.emit_root_cell_calls(label, 1);
+    }
+
+    fn emit_root_cell_calls(&mut self, label: Label, count: usize) {
+        self.asm.push_group(M::ATOMIC_TEMPORARIES);
+        for _ in 0..count {
+            self.asm.shared().call_label(label);
         }
-        self.asm.shared().call_label(label);
-        for reg in [Reg::X12, Reg::X11, Reg::X10] {
-            self.asm.pop(reg);
-        }
+        self.asm.pop_group(M::ATOMIC_TEMPORARIES);
     }
 
     fn adopt_binding_root(&mut self, offset: u32) {
@@ -2401,16 +2488,7 @@ impl<M: Machine> Emitter<M> {
 
     fn emit_pop_cells(&mut self, count: usize) {
         if count != 0 {
-            let pop = self.gen_labels().root_pop;
-            for reg in [Reg::X10, Reg::X11, Reg::X12] {
-                self.asm.push(reg);
-            }
-            for _ in 0..count {
-                self.asm.shared().call_label(pop);
-            }
-            for reg in [Reg::X12, Reg::X11, Reg::X10] {
-                self.asm.pop(reg);
-            }
+            self.emit_root_cell_calls(self.gen_labels().root_pop, count);
         }
     }
 
@@ -2504,33 +2582,10 @@ impl<M: Machine> Emitter<M> {
                 self.emit_heap_string_copy();
                 Ok(ValueType::Str)
             }
-            // `#{...}` holes: fold parts left to right through the
-            // existing `emit_str_concat`, converting each hole's value
-            // to `Str` first (M12, issue #538). Aarch64 strings are
-            // already exact-size heap objects, so unlike the x86_64
-            // backend's fixed-buffer path there's no capacity to
-            // track -- every intermediate concat result is a fresh,
-            // correctly-sized allocation.
             Expr::StringInterpolation { parts, .. } => {
-                let mut iter = parts.iter();
-                match iter.next() {
-                    None => {
-                        let offset = self.asm.intern_string_object("");
-                        self.asm.load_rodata_address(Reg::X0, offset);
-                        self.emit_heap_string_copy();
-                    }
-                    Some(first) => self.emit_string_part(first)?,
-                }
-                for part in iter {
-                    // The accumulated prefix waits while the next part is
-                    // built (which allocates), so root its stack slot.
-                    self.push_rooted(Reg::X0);
-                    self.emit_string_part(part)?;
-                    self.asm.mov_reg(Reg::X1, Reg::X0);
-                    self.pop_rooted(Reg::X0);
-                    self.emit_str_concat();
-                }
-                Ok(ValueType::Str)
+                let mut pieces = Vec::new();
+                collect_interpolation_pieces(parts, &mut pieces);
+                self.emit_joined_text(&pieces)
             }
             Expr::Identifier { name, span } => {
                 if let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX) {
@@ -3266,31 +3321,137 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// One `#{...}` interpolation part, leaving a `Str` value in x0.
-    /// A literal segment interns directly; a hole is evaluated and
-    /// converted to `Str` (`Int`/`Bool` supported for now — a nested
-    /// interpolation or enum/record hole is deferred, matching the
-    /// x86_64 backend's own incremental history).
-    fn emit_string_part(&mut self, part: &StringPart) -> Result<(), Diagnostic> {
-        match part {
-            StringPart::Literal(text) => {
-                let offset = self.asm.intern_string_object(text);
-                self.asm.load_rodata_address(Reg::X0, offset);
-                self.emit_heap_string_copy();
-                Ok(())
-            }
-            StringPart::Interpolation(hole) => {
-                if let Some(number) = self.static_double_of(hole) {
-                    let offset = self.asm.intern_string_object(&format_double(number));
-                    self.asm.load_rodata_address(Reg::X0, offset);
-                    self.emit_heap_string_copy();
-                    return Ok(());
+    /// The text of `pieces` one after another, as a new string in x0. Every
+    /// piece is evaluated first, so the string is allocated once, at its final
+    /// length. Integers stay numbers until then and are written into the stack.
+    fn emit_joined_text(&mut self, pieces: &[TextPiece]) -> Result<ValueType, Diagnostic> {
+        /// `add_reg_sp_imm` reaches 4095 bytes.
+        const MAX_INTEGERS: usize = 64;
+        const DIGITS: u32 = 32;
+        enum Part {
+            Literal {
+                offset: usize,
+                length: usize,
+            },
+            /// A frame slot that holds the string.
+            Text(u32),
+            /// A frame slot that holds the integer, then its number of digits.
+            Integer(u32),
+        }
+        let mark = self.open_temp_roots();
+        let locals = self.next_local_offset;
+        let mut parts = Vec::new();
+        let mut integers = 0;
+        let mut literal = String::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            let hole = match piece {
+                TextPiece::Literal(text) => {
+                    literal.push_str(text);
+                    None
                 }
-                let ty = self.expression(hole)?;
-                self.emit_value_to_str(ty, "string interpolation of", hole.span())?;
-                Ok(())
+                TextPiece::Value(value) => match self.static_double_of(value) {
+                    Some(number) => {
+                        literal.push_str(&format_double(number));
+                        None
+                    }
+                    None => Some(*value),
+                },
+            };
+            if !literal.is_empty() && (hole.is_some() || index + 1 == pieces.len()) {
+                let length = literal.len();
+                let offset = self.asm.intern_string_object(&literal);
+                parts.push(Part::Literal { offset, length });
+                literal.clear();
+            }
+            let Some(value) = hole else {
+                continue;
+            };
+            let ty = self.expression(value)?;
+            if ty == ValueType::Int && integers < MAX_INTEGERS {
+                integers += 1;
+                let slot = self.reserve_locals(8);
+                self.store_slot(Reg::X0, slot);
+                parts.push(Part::Integer(slot));
+                continue;
+            }
+            self.emit_value_to_str(ty, "string interpolation of", value.span())?;
+            let slot = self.reserve_locals(8);
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+            parts.push(Part::Text(slot));
+        }
+
+        // Where the digits of integer `index` end, above the stack pointer.
+        let digits_end = |index: usize| (integers - index) as u32 * DIGITS;
+        match parts.as_slice() {
+            [] => self.emit_interned_string(""),
+            [Part::Literal { offset, .. }] => {
+                self.asm.load_rodata_address(Reg::X0, *offset);
+                self.emit_heap_string_copy();
+            }
+            [Part::Text(slot)] => self.load_slot(Reg::X0, *slot),
+            parts => {
+                let mut fixed = 0;
+                for part in parts {
+                    match part {
+                        Part::Literal { length, .. } => fixed += length,
+                        Part::Text(_) => {}
+                        Part::Integer(slot) => {
+                            self.asm.sub_sp_imm(DIGITS);
+                            self.load_slot(Reg::X0, *slot);
+                            self.asm.emit_int_digits(false);
+                            self.asm.add_reg_sp_imm(Reg::X2, DIGITS);
+                            self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+                            self.store_slot(Reg::X2, *slot);
+                        }
+                    }
+                }
+                self.asm.mov_imm64(Reg::X2, fixed as u64);
+                for part in parts {
+                    match part {
+                        Part::Literal { .. } => continue,
+                        Part::Text(slot) => {
+                            self.load_slot(Reg::X1, *slot);
+                            self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+                        }
+                        Part::Integer(slot) => self.load_slot(Reg::X1, *slot),
+                    }
+                    self.asm.add_reg(Reg::X2, Reg::X2, Reg::X1);
+                }
+                self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept
+                self.asm.str_imm(Reg::X2, Reg::X5, 0);
+                self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+                let mut integer = 0;
+                for part in parts {
+                    match part {
+                        Part::Literal { offset, length } => {
+                            self.asm.load_rodata_address(Reg::X6, *offset);
+                            self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+                            self.asm.mov_imm64(Reg::X2, *length as u64);
+                        }
+                        Part::Text(slot) => {
+                            self.load_slot(Reg::X6, *slot);
+                            self.asm.ldr_imm(Reg::X2, Reg::X6, 0);
+                            self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+                        }
+                        Part::Integer(slot) => {
+                            self.load_slot(Reg::X2, *slot);
+                            self.asm.add_reg_sp_imm(Reg::X6, digits_end(integer));
+                            self.asm.sub_reg(Reg::X6, Reg::X6, Reg::X2);
+                            integer += 1;
+                        }
+                    }
+                    self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+                }
+                self.asm.mov_reg(Reg::X0, Reg::X5);
+                if integers != 0 {
+                    self.asm.add_sp_imm(digits_end(0));
+                }
             }
         }
+        self.close_temp_roots(mark);
+        self.release_locals_to(locals);
+        Ok(ValueType::Str)
     }
 
     /// `FileOutput#write`/`FileOutput#append`(path, content): x0 is
@@ -3604,6 +3765,13 @@ impl<M: Machine> Emitter<M> {
         rhs: &Expr,
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        if op == BinaryOp::Add && (is_text(lhs) || is_text(rhs)) {
+            let mut pieces = Vec::new();
+            collect_text_pieces(lhs, &mut pieces);
+            collect_text_pieces(rhs, &mut pieces);
+            return self.emit_joined_text(&pieces);
+        }
+
         // Short-circuit logic first: rhs must not evaluate eagerly.
         if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
             let lhs_ty = self.present_expression(lhs)?;
@@ -4494,6 +4662,12 @@ impl<M: Machine> Emitter<M> {
     /// Under `--gc=generational` the machine-stack slot holds a RootCell
     /// pointer instead of the value, so a pause has no slot to visit.
     fn push_rooted(&mut self, reg: Reg) {
+        let start = self.asm.code_end();
+        self.emit_push_rooted(reg);
+        self.last_rooted_push = Some((start, self.asm.code_end(), reg));
+    }
+
+    fn emit_push_rooted(&mut self, reg: Reg) {
         if self.gc_gen.is_some() {
             let adopt = self.gen_labels().root_adopt;
             self.asm.push(reg); // [sp] = the value, then its cell
@@ -4515,6 +4689,17 @@ impl<M: Machine> Emitter<M> {
 
     /// Pop a `push_rooted` temporary into `reg`, dropping its root.
     fn pop_rooted(&mut self, reg: Reg) {
+        // Nothing ran since the push, as for the last argument of a call: the
+        // value is still in its register.
+        if let Some((start, end, pushed)) = self.last_rooted_push.take()
+            && end == self.asm.code_end()
+            && self.asm.undo_to(start)
+        {
+            if pushed != reg {
+                self.asm.mov_reg(reg, pushed);
+            }
+            return;
+        }
         if self.gc_gen.is_some() {
             // Read the value through the cell before the cell is popped.
             self.asm.pop(reg);
@@ -4873,21 +5058,30 @@ impl<M: Machine> Emitter<M> {
     /// routine clobbers cannot be forgotten at one site and remembered at
     /// another.
     fn emit_gc_call_trampolines(&mut self) {
-        let store_wrapper = self.store_trampoline_label();
-        let store = self.gc_store_pointer_entry();
-        self.asm.bind(store_wrapper);
-        self.asm.push_frame_record();
-        self.asm.push(Reg::X0);
-        for reg in ALLOC_SAVED {
-            self.asm.push(reg);
+        // The generational collector's own wrappers serve these two.
+        if self.gc_gen.is_none() {
+            let store_wrapper = self.store_trampoline_label();
+            let store = self.gc_store_pointer_entry();
+            self.asm.bind(store_wrapper);
+            self.asm.push_frame_record();
+            self.asm.push(Reg::X0);
+            self.asm.push_group(&ALLOC_SAVED);
+            self.asm.branch(store, BranchKind::Link);
+            self.asm.pop_group(&ALLOC_SAVED);
+            self.asm.pop(Reg::X0);
+            self.asm.pop_frame_record();
+            self.asm.ret();
+
+            let alloc_wrapper = self.alloc_trampoline_label();
+            let alloc = self.gc_alloc_entry_label();
+            self.asm.bind(alloc_wrapper);
+            self.asm.push_frame_record();
+            self.asm.push_group(&ALLOC_SAVED);
+            self.asm.branch(alloc, BranchKind::Link);
+            self.asm.pop_group(&ALLOC_SAVED);
+            self.asm.pop_frame_record();
+            self.asm.ret();
         }
-        self.asm.branch(store, BranchKind::Link);
-        for reg in ALLOC_SAVED.into_iter().rev() {
-            self.asm.pop(reg);
-        }
-        self.asm.pop(Reg::X0);
-        self.asm.pop_frame_record();
-        self.asm.ret();
 
         let barrier = self.barrier_trampoline_label();
         let slow = match &self.gc_gen {
@@ -4896,13 +5090,9 @@ impl<M: Machine> Emitter<M> {
         };
         self.asm.bind(barrier);
         self.asm.push_frame_record(); // the bl clobbers x30
-        for reg in BARRIER_SAVED {
-            self.asm.push(reg);
-        }
+        self.asm.push_group(&BARRIER_SAVED);
         self.asm.branch(slow, BranchKind::Link);
-        for reg in BARRIER_SAVED.into_iter().rev() {
-            self.asm.pop(reg);
-        }
+        self.asm.pop_group(&BARRIER_SAVED);
         self.asm.pop_frame_record();
         self.asm.ret();
 
@@ -4913,13 +5103,9 @@ impl<M: Machine> Emitter<M> {
             let wrapper = self.check_trampoline_label();
             self.asm.bind(wrapper);
             self.asm.push_frame_record();
-            for reg in BARRIER_SAVED {
-                self.asm.push(reg);
-            }
+            self.asm.push_group(&BARRIER_SAVED);
             self.asm.branch(check, BranchKind::Link);
-            for reg in BARRIER_SAVED.into_iter().rev() {
-                self.asm.pop(reg);
-            }
+            self.asm.pop_group(&BARRIER_SAVED);
             self.asm.pop_frame_record();
             self.asm.ret();
 
@@ -4929,30 +5115,12 @@ impl<M: Machine> Emitter<M> {
             let wrapper = self.store_check_trampoline_label();
             self.asm.bind(wrapper);
             self.asm.push_frame_record();
-            for reg in BARRIER_SAVED {
-                self.asm.push(reg);
-            }
+            self.asm.push_group(&BARRIER_SAVED);
             self.asm.branch(check, BranchKind::Link);
-            for reg in BARRIER_SAVED.into_iter().rev() {
-                self.asm.pop(reg);
-            }
+            self.asm.pop_group(&BARRIER_SAVED);
             self.asm.pop_frame_record();
             self.asm.ret();
         }
-
-        let alloc_wrapper = self.alloc_trampoline_label();
-        let alloc = self.gc_alloc_entry_label();
-        self.asm.bind(alloc_wrapper);
-        self.asm.push_frame_record();
-        for reg in ALLOC_SAVED {
-            self.asm.push(reg);
-        }
-        self.asm.branch(alloc, BranchKind::Link);
-        for reg in ALLOC_SAVED.into_iter().rev() {
-            self.asm.pop(reg);
-        }
-        self.asm.pop_frame_record();
-        self.asm.ret();
     }
 
     /// M7: load a heap *pointer* out of `[base + offset]` through the GC

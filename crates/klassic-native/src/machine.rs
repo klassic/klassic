@@ -283,6 +283,10 @@ pub(crate) trait Machine: Sized {
     /// Whether three registers are set aside for the legacy collector's
     /// colours. Otherwise `PortableAsm`'s owner register is free as a scratch.
     const HAS_COLOR_REGISTERS: bool;
+
+    /// Generator registers the shared interface's atomic operations use as
+    /// temporaries. A call to a collector routine keeps every other one.
+    const ATOMIC_TEMPORARIES: &'static [Reg];
     /// Bytes `OsCall::Stat` fills in.
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
@@ -402,6 +406,15 @@ pub(crate) trait Machine: Sized {
 
     fn push(&mut self, reg: Reg);
     fn pop(&mut self, reg: Reg);
+    /// The end of the code so far, for `undo_to`.
+    fn code_end(&mut self) -> usize;
+    /// Drop the code after `end`, unless a label points into it or to its
+    /// end. Answers whether it did.
+    fn undo_to(&mut self, end: usize) -> bool;
+    /// Save several registers around a call. Only `pop_group` with the same
+    /// list reads them back, so a machine lays them out as it likes.
+    fn push_group(&mut self, regs: &[Reg]);
+    fn pop_group(&mut self, regs: &[Reg]);
     fn sub_sp_imm(&mut self, imm: u32);
     fn add_sp_imm(&mut self, imm: u32);
     /// `dst = sp + imm`

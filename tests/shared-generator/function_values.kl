@@ -41,3 +41,7 @@ while (i < 2) { val seen = i; late = cons(() => seen, late); i = i + 1 }
 foreach (each in late) { println(each()) }
 val table = %["up": toUpperCase, "low": toLowerCase]
 println(table.get("up")("aB") + table.get("up"))
+
+// A function whose every branch is `()`.
+def each(o: List<Int>, f) = if (o == []) () else { f(head(o)); () }
+each([7], (x) => println("got " + x))
