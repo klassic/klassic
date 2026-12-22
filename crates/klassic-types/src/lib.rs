@@ -230,6 +230,8 @@ struct TypeChecker {
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
     installing_builtins: bool,
+    /// What `program_notes` looks for, when it runs.
+    notes: Option<notes::Notes>,
     /// What the numeric lowering needs to know about each expression.
     numeric: numeric::NodeInfo,
 }
@@ -389,7 +391,9 @@ pub fn builtin_names() -> HashSet<String> {
 mod check_order;
 mod isolated;
 mod method_calls;
+mod notes;
 pub use method_calls::arrange_method_calls;
+pub use notes::{Member, ProgramNotes, TypeNote, program_notes};
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -2009,6 +2013,7 @@ impl TypeChecker {
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         let ty = self.infer_expr_type(expr)?;
         self.numeric.record(expr, &ty);
+        self.note(expr, &ty);
         Ok(ty)
     }
 
@@ -2812,6 +2817,7 @@ impl TypeChecker {
                     return Ok(self.instantiate(&binding));
                 }
                 let target_type = self.infer_expr(target)?;
+                self.note_members(*span, &target_type);
                 self.select_method(None);
                 if let Some(method_type) = self.builtin_value_method_type(&target_type, field) {
                     return Ok(method_type);
@@ -6875,15 +6881,17 @@ impl TypeVarNamer {
 }
 
 /// Which embedded stdlib module defines a `def` with this name, if any, and
-/// whether it is a free function (as opposed to an extension method).
+/// whether it is only a free function, and not an extension method.
 /// A text search over the module sources, which is all a diagnostic needs.
 fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
     let needle = format!("def {name}(");
     let free_needle = format!("\n{needle}");
+    let method_needle = format!("\n  {needle}");
     klassic_runtime::STDLIB_MODULES.iter().find_map(|module| {
         // A top-level `def` starts its line; extension methods are indented.
+        let is_method = module.source.contains(&method_needle);
         let is_free = module.source.starts_with(&needle) || module.source.contains(&free_needle);
-        (is_free || module.source.contains(&needle)).then_some((module.path, is_free))
+        (is_free || is_method).then_some((module.path, !is_method))
     })
 }
 

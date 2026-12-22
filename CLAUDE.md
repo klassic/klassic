@@ -66,7 +66,8 @@ compiler: the C code is test-only.
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
-   `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`)
+   `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
+   and the language server `klassic lsp` (`src/lsp.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -75,7 +76,8 @@ interpreter to fall back to. Tests pin expected output directly.
 ### Crates
 
 - `crates/klassic-span` — spans / diagnostics
-- `crates/klassic-syntax` — parser + AST; `format.rs`, the token-based formatter
+- `crates/klassic-syntax` — parser + AST; `format.rs`, the token-based formatter;
+  `names.rs`, where names are declared (for the language server)
 - `crates/klassic-rewrite` — rewrite passes
 - `crates/klassic-types` — static checking
 - `crates/klassic-native` — all native code generation (see below)
@@ -144,6 +146,7 @@ program.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
   - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
+  - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.

@@ -86,6 +86,8 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         check: bool,
     },
+    /// `lsp`: answer an editor over standard input and output.
+    ServeEditor,
     StartRepl,
     ListTargets,
     ShowVersion,
@@ -319,6 +321,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
+        // Editors like to say that they use standard input and output.
+        [command, rest @ ..]
+            if command == "lsp"
+                && matches!(rest, [] | [_])
+                && rest.iter().all(|flag| flag == "--stdio") =>
+        {
+            RunAction::ServeEditor
+        }
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -381,7 +391,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | check <path>... | test [<path>...] | \
-         fmt [--check] <path>... | targets) [-- <script args>...]\n\
+         fmt [--check] <path>... | lsp | targets) [-- <script args>...]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
@@ -415,6 +425,7 @@ in these directories, without running anything\n\
 (default: the current directory)\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
+       lsp                : serve an editor through the Language Server Protocol\n\
        targets            : list known native targets and their support status\n\
        --                 : separates klassic flags from arguments visible to \
 the user script via CommandLine#args()\n",

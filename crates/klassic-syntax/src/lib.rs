@@ -2,6 +2,7 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 
 pub mod arguments;
 pub mod format;
+pub mod names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {

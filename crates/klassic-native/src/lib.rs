@@ -508,16 +508,12 @@ impl ProgramSource {
 #[derive(Clone, Debug)]
 pub struct NativeCompileError {
     source: SourceFile,
-    user_view: Option<UserSourceView>,
+    user_view: UserSourceView,
     diagnostic: Diagnostic,
 }
 
 impl NativeCompileError {
-    fn with_view(
-        source: SourceFile,
-        user_view: Option<UserSourceView>,
-        diagnostic: Diagnostic,
-    ) -> Self {
+    fn with_view(source: SourceFile, user_view: UserSourceView, diagnostic: Diagnostic) -> Self {
         Self {
             source,
             user_view,
@@ -532,8 +528,8 @@ impl NativeCompileError {
 
 impl NativeCompileError {
     fn write_one(&self, f: &mut fmt::Formatter<'_>, diagnostic: &Diagnostic) -> fmt::Result {
-        if let (Some(view), Some(span)) = (&self.user_view, diagnostic.span)
-            && let Some(place) = view.locate(span)
+        if let Some(span) = diagnostic.span
+            && let Some(place) = self.user_view.locate(span)
         {
             let severity = match diagnostic.severity {
                 klassic_span::Severity::Error => "",
@@ -580,6 +576,7 @@ mod function_values;
 mod gc_layout;
 mod gc_options;
 mod gc_shape;
+mod inspect;
 mod legacy_gc;
 mod local_functions;
 #[allow(clippy::result_large_err)]
@@ -595,6 +592,7 @@ mod pe;
 mod portable_asm;
 mod source_view;
 mod windows_system;
+pub use inspect::{Problem, find_problems, notes_for};
 use source_view::UserSourceView;
 mod elf;
 mod x64_asm;
@@ -621,7 +619,8 @@ pub fn compile_source_for_target(
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
     let source = SourceFile::new(name, text);
-    compile_internal(source, None, &[], config).map(|(bytes, _)| bytes)
+    let user_view = UserSourceView::new(source.clone(), 0);
+    compile_and_warn(source, user_view, &[], config).map(|(bytes, _)| bytes)
 }
 
 /// Compile `user_text` as if `prelude_text` were prepended in front of it.
@@ -653,22 +652,13 @@ pub fn compile_source_with_prelude_for_target(
     compile_source_with_prelude_and_modules_for_target(name, prelude_text, user_text, &[], config)
 }
 
-/// A user module discovered next to the program being compiled: its
-/// dotted import path (`mylib`, `util.text`) and the file's source.
-#[derive(Clone, Debug)]
-pub struct UserModuleSource {
-    pub path: String,
-    pub source: String,
-}
-
-#[allow(clippy::result_large_err)]
-pub fn compile_source_with_prelude_and_modules_for_target(
+/// The text the compiler works on, and where the user's program is in it.
+fn bundle(
     name: &str,
     prelude_text: &str,
     user_text: &str,
     user_modules: &[UserModuleSource],
-    config: NativeCompilerConfig,
-) -> Result<Vec<u8>, NativeCompileError> {
+) -> (SourceFile, UserSourceView) {
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
     if !prelude_text.ends_with('\n') {
@@ -690,7 +680,27 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     bundled.push_str(user_text);
     let source = SourceFile::new("<bundled>", bundled);
     let user_view = UserSourceView::new(SourceFile::new(name, user_text), prelude_byte_offset);
-    compile_internal(source, Some(user_view), user_modules, config).map(|(bytes, _)| bytes)
+    (source, user_view)
+}
+
+/// A user module discovered next to the program being compiled: its
+/// dotted import path (`mylib`, `util.text`) and the file's source.
+#[derive(Clone, Debug)]
+pub struct UserModuleSource {
+    pub path: String,
+    pub source: String,
+}
+
+#[allow(clippy::result_large_err)]
+pub fn compile_source_with_prelude_and_modules_for_target(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<Vec<u8>, NativeCompileError> {
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    compile_and_warn(source, user_view, user_modules, config).map(|(bytes, _)| bytes)
 }
 
 /// Like `compile_source_with_prelude_and_modules_for_target`, but also
@@ -706,27 +716,8 @@ pub fn compile_source_with_prelude_and_modules_typed(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
-    let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
-    bundled.push_str(prelude_text);
-    if !prelude_text.ends_with('\n') {
-        bundled.push('\n');
-    }
-    bundled.push_str(builtin_helpers::HELPERS);
-    if builtin_helpers::uses_math(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_math(&module.source))
-    {
-        bundled.push_str(builtin_helpers::MATH_HELPERS);
-    }
-    if !prelude_text.ends_with('\n') {
-        bundled.push('\n');
-    }
-    let prelude_byte_offset = bundled.len();
-    bundled.push_str(user_text);
-    let source = SourceFile::new("<bundled>", bundled);
-    let user_view = UserSourceView::new(SourceFile::new(name, user_text), prelude_byte_offset);
-    compile_internal(source, Some(user_view), user_modules, config)
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    compile_and_warn(source, user_view, user_modules, config)
         .map(|(bytes, ty)| (bytes, ty.unwrap_or_else(|| "Unit".to_owned())))
 }
 
@@ -801,12 +792,51 @@ fn print_final_value(expr: Expr, user_offset: usize) -> Expr {
     Expr::Block { expressions, span }
 }
 
+/// `compile_internal`, with the warnings on standard error.
+#[allow(clippy::result_large_err)]
+fn compile_and_warn(
+    source: SourceFile,
+    user_view: UserSourceView,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+    let mut warnings = Vec::new();
+    let result = compile_internal(source, user_view, user_modules, config, &mut warnings);
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    result
+}
+
+/// Parse the program with everything it imports, and give names and
+/// arguments the form the type checker expects.
+fn resolve_program(
+    source: &SourceFile,
+    view: &mut UserSourceView,
+    user_modules: &[UserModuleSource],
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<Expr, Diagnostic> {
+    let prelude_offset = view.prelude_byte_offset;
+    let expr = parse_source(source)?;
+    warnings.extend(deprecation::deprecation_warnings(
+        &expr,
+        prelude_offset,
+        user_modules,
+    ));
+    let expr = rewrite_expression(expr);
+    view.note_functions(&expr);
+    let expr = inline_module_imports(expr, prelude_offset, user_modules, view)?;
+    let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
+    arguments::arrange_arguments(expr).and_then(arrange_method_calls)
+}
+
 #[allow(clippy::result_large_err)]
 fn compile_internal(
     source: SourceFile,
-    user_view: Option<UserSourceView>,
+    mut user_view: UserSourceView,
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
+    warnings: &mut Vec<NativeCompileError>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
@@ -851,35 +881,17 @@ fn compile_internal(
             Diagnostic::compile(Span::new(0, 0), message),
         )
     })?;
-    let mut user_view = user_view;
-    let expr = parse_source(&source).map_err(|diagnostic| {
-        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
-    })?;
-    let prelude_offset = user_view
-        .as_ref()
-        .map_or(0, |view| view.prelude_byte_offset);
-    for warning in deprecation::deprecation_warnings(&expr, prelude_offset, user_modules) {
-        eprintln!(
-            "{}",
+    let prelude_offset = user_view.prelude_byte_offset;
+    let mut found = Vec::new();
+    let resolved = resolve_program(&source, &mut user_view, user_modules, &mut found);
+    warnings.extend(
+        found.into_iter().map(|warning| {
             NativeCompileError::with_view(source.clone(), user_view.clone(), warning)
-        );
-    }
-    let expr = rewrite_expression(expr);
-    let mut view = user_view
-        .take()
-        .unwrap_or_else(|| UserSourceView::new(source.clone(), 0));
-    view.note_functions(&expr);
-    let inlined = inline_module_imports(expr, prelude_offset, user_modules, &mut view);
-    let user_view = Some(view);
-    let expr = inlined.map_err(|diagnostic| {
+        }),
+    );
+    let expr = resolved.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
-    let expr = arguments::arrange_arguments(expr)
-        .and_then(arrange_method_calls)
-        .map_err(|diagnostic| {
-            NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
-        })?;
     let mut final_type = None;
     let expr = if config.print_final_value {
         final_type = Some(
@@ -917,7 +929,7 @@ fn compile_internal(
     let expr = function_values::declare_proofs_used_as_values(expr);
     let program = ProgramSource {
         source: source.clone(),
-        user_view: user_view.clone(),
+        user_view: Some(user_view.clone()),
     };
     let emit = match config.target {
         NativeTarget::MacosAarch64 => generator::emit_program::<generator::Darwin>,

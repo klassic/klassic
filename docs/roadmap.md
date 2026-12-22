@@ -9,7 +9,7 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Tools around the compiler
 
-- A language server.
+- An extension for Visual Studio Code, with syntax highlighting.
 - Dependencies between projects.
 
 ## 2. Reach

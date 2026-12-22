@@ -1,4 +1,6 @@
 mod cli;
+mod json;
+mod lsp;
 mod project;
 
 use std::fs;
@@ -15,7 +17,7 @@ use klassic_native::{
     compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
     if let Err(error) = fs::write(output, bytes) {
@@ -234,6 +236,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             project::test(&paths, native_config(target), &command.script_args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
+        RunAction::ServeEditor => lsp::serve(native_config(direct_target.unwrap_or_default())),
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
             start_repl(native_config(target), &command.script_args);
@@ -281,15 +284,7 @@ fn collect_user_modules(
             candidates.push(parent.to_string());
         }
         let resolved = candidates.iter().find_map(|module_path| {
-            let slashed = base_dir.join(format!("{}.kl", module_path.replace('.', "/")));
-            let dotted = base_dir.join(format!("{module_path}.kl"));
-            if slashed.is_file() {
-                Some((module_path.clone(), slashed))
-            } else if dotted.is_file() {
-                Some((module_path.clone(), dotted))
-            } else {
-                None
-            }
+            Some((module_path.clone(), module_file(base_dir, module_path)?))
         });
         let Some((module_path, file)) = resolved else {
             continue;
@@ -317,6 +312,14 @@ fn collect_user_modules(
     Ok(())
 }
 
+/// The file of the module `a.b`: `a/b.kl` or `a.b.kl`.
+fn module_file(base_dir: &Path, module_path: &str) -> Option<PathBuf> {
+    [module_path.replace('.', "/"), module_path.to_string()]
+        .map(|name| base_dir.join(format!("{name}.kl")))
+        .into_iter()
+        .find(|file| file.is_file())
+}
+
 /// Where the imports of the program at `path` start from: its directory, or
 /// for a module `a.b` in `a/b.kl` the directory that holds `a`.
 fn import_base<'a>(path: &'a Path, text: &str) -> &'a Path {
@@ -336,13 +339,15 @@ fn import_base<'a>(path: &'a Path, text: &str) -> &'a Path {
 }
 
 fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {
-    let base_dir = import_base(path, text);
-    let mut modules = Vec::new();
-    let mut loading = Vec::new();
-    if let Err(error) = collect_user_modules(base_dir, text, &mut loading, &mut modules) {
+    find_user_modules(path, text).map_err(|error| {
         eprintln!("{error}");
-        return Err(1);
-    }
+        1
+    })
+}
+
+fn find_user_modules(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, String> {
+    let mut modules = Vec::new();
+    collect_user_modules(import_base(path, text), text, &mut Vec::new(), &mut modules)?;
     Ok(modules)
 }
 

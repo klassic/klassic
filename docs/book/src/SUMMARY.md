@@ -8,6 +8,7 @@
 - [Hello, World](./getting-started/hello-world.md)
 - [The REPL](./getting-started/repl.md)
 - [Checking, Testing and Laying Out](./getting-started/checking-and-testing.md)
+- [Editors](./getting-started/editors.md)
 
 # Language Tour
 

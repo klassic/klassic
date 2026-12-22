@@ -40,9 +40,15 @@ impl UserSourceView {
     /// `file:line:column` of a position in the user's program or a module;
     /// `None` for one in the prelude.
     pub(crate) fn locate(&self, span: Span) -> Option<String> {
-        let after = self
-            .modules
-            .partition_point(|(base, _)| *base <= span.start);
+        let (source, start) = self.origin(span.start)?;
+        let (line, column) = source.line_col(start);
+        Some(format!("{}:{line}:{column}", source.name()))
+    }
+
+    /// The file a position is in and the offset there; `None` for one in the
+    /// prelude.
+    pub(crate) fn origin(&self, position: usize) -> Option<(&SourceFile, usize)> {
+        let after = self.modules.partition_point(|(base, _)| *base <= position);
         let (base, source) = match after.checked_sub(1) {
             Some(index) => {
                 let (base, source) = &self.modules[index];
@@ -50,8 +56,7 @@ impl UserSourceView {
             }
             None => (self.prelude_byte_offset, &self.source),
         };
-        let (line, column) = source.line_col(span.start.checked_sub(base)?);
-        Some(format!("{}:{line}:{column}", source.name()))
+        Some((source, position.checked_sub(base)?))
     }
 
     /// Record where the functions of the program or a module were written,
