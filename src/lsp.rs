@@ -17,7 +17,8 @@ use klassic_syntax::names::{Name, NameKind, Names, Word, close_brackets, names_o
 use klassic_types::{TypeNote, builtin_names};
 
 use crate::json::Json;
-use crate::{STDLIB_PRELUDE, find_user_modules, import_base, module_file, strip_shebang};
+use crate::modules::find_modules;
+use crate::{STDLIB_PRELUDE, find_user_modules, strip_shebang};
 
 /// How long the editor has to be quiet before the text is checked.
 const QUIET: Duration = Duration::from_millis(150);
@@ -660,7 +661,6 @@ fn imported_name(
     word: &Word,
     modules: &[UserModuleSource],
 ) -> Option<Imported> {
-    let base_dir = import_base(&document.path, document.text());
     names.imports.iter().find_map(|import| {
         // `M.name` with `import module as M`.
         let through_alias = matches!(&word.behind, Some(Some(before))
@@ -691,7 +691,13 @@ fn imported_name(
                     name.top_level
                 }
         })?;
-        let file = user.and_then(|module| module_file(base_dir, &module.path));
+        let file = user.and_then(|module| {
+            find_modules(&document.path, document.text())
+                .ok()?
+                .into_iter()
+                .find(|found| found.module.path == module.path)
+                .map(|found| found.file)
+        });
         Some(Imported { source, name, file })
     })
 }

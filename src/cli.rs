@@ -86,6 +86,11 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         check: bool,
     },
+    /// `fetch`: bring the packages here that `klassic.toml` names. With
+    /// `--update`, look again at what tags and branches stand for.
+    FetchPackages {
+        update: bool,
+    },
     /// `lsp`: answer an editor over standard input and output.
     ServeEditor,
     StartRepl,
@@ -94,13 +99,16 @@ pub enum RunAction {
 }
 
 impl RunAction {
-    /// Every action except `fmt` / `targets` / `--version` compiles programs
+    /// Every action except `fmt` / `fetch` / `targets` / `--version` compiles programs
     /// natively: `build` writes the executable, `check` drops it, the others
     /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
         !matches!(
             self,
-            RunAction::FormatFiles { .. } | RunAction::ListTargets | RunAction::ShowVersion
+            RunAction::FormatFiles { .. }
+                | RunAction::FetchPackages { .. }
+                | RunAction::ListTargets
+                | RunAction::ShowVersion
         )
     }
 }
@@ -329,6 +337,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         {
             RunAction::ServeEditor
         }
+        [command] if command == "fetch" => RunAction::FetchPackages { update: false },
+        [command, flag] if command == "fetch" && flag == "--update" => {
+            RunAction::FetchPackages { update: true }
+        }
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -391,7 +403,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
          build <fileName> -o <output> | check <path>... | test [<path>...] | \
-         fmt [--check] <path>... | lsp | targets) [-- <script args>...]\n\
+         fmt [--check] <path>... | fetch [--update] | lsp | targets) [-- <script args>...]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
@@ -425,6 +437,8 @@ in these directories, without running anything\n\
 (default: the current directory)\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
+       fetch              : bring the packages here that klassic.toml names, as \
+klassic.lock has them; with --update look for newer commits\n\
        lsp                : serve an editor through the Language Server Protocol\n\
        targets            : list known native targets and their support status\n\
        --                 : separates klassic flags from arguments visible to \

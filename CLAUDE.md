@@ -33,6 +33,7 @@ cargo run -- build path/to/program.kl -o program     # native build (host-detect
 cargo run -- check path/to/dir                       # report the errors of files / directories
 cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
+cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -67,7 +68,9 @@ compiler: the C code is test-only.
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
-   and the language server `klassic lsp` (`src/lsp.rs`)
+   the language server `klassic lsp` (`src/lsp.rs`), the search for imported
+   modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
+   (`src/packages.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -241,7 +244,8 @@ When adding syntax or semantics:
   an `Err(message)`.
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
-  (there is no block form); imports may be selective or aliased.
+  (there is no block form); imports may be selective or aliased. It is looked
+  for next to the program, then in the packages of `klassic.toml`.
 - Mutable arrays: `Array#new(n, v)`, `Array#empty()`, `Array#fromList(xs)`,
   `a[i]`, `a[i] = v`, `a.push(v)`, `a.pop()`. The type is the prelude's
   `enum Array<a>`; `generator_arrays.rs` lays the values out. `a[i]` needs the

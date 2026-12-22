@@ -7,11 +7,7 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
-## 1. Tools around the compiler
-
-- Dependencies between projects.
-
-## 2. Reach
+## Reach
 
 - Sockets, then HTTP.
 - `aarch64-unknown-linux-gnu`, then the other planned targets in
