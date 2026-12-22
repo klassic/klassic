@@ -1,0 +1,52 @@
+[1, 3, 5, 7, 9]
+[a, b]
+[z, z, z]
+[1.5, 1.5]
+[Some(1), Some(1)]
+#Stack([3, 4], ints)
+34
+[0, 0, 0, 7, 9, 100]
+[%[a: 1], %[a: 1, b: 2]]
+[0, 0, 0, 7, 9, 100] false
+#Cell([[1], [4]], [a])
+[[0, 0, 0], [1, 1, 1], [2, 2, 2]]
+0
+q
+%[k: [1, 2, 3]]
+%([1])
+[[0, 0], [1, 1]]
+[1, 2]
+9z
+[(9, z), (2, b)]
+Node([Leaf, Node([], 3)], 1)
+23416728348467685
+true
+false
+none
+[Some(x), None]
+[6, 9000000000]
+[255, 0]
+[18446744073709551615]
+[18446744073709551615]
+[0.1, 2.25]
+2.35
+[1.0, 1.0]
+Err(index 5 is out of range for an array of size 2)
+Err(index -1 is out of range for an array of size 2)
+Err(Array#new got a negative size)
+Err(Array#pop got an empty array)
+4
+g
+f
+[1, 6]
+[1, 3, 3, 5, 7, 9]
+[9, 7, 5, 3, 3, 1]
+[5, 1, 7, 3, 3, 9]
+v1+v3+v3+v5+v7+v9
+[v1, v3, v3, v5, v7, v9]
+[z, z, z, z, z, z]
+28
+[0, 1, 4, 9]
+[]
+[(1, a), (2, b)]
+true

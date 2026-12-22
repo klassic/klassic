@@ -115,6 +115,13 @@ Details worth knowing:
   iteration, equality) lists its items first. After a removal two equal tables
   may differ in structure, so types that contain one are compared by functions
   of their own rather than by `gc_deep_equal`.
+- A mutable array is an object of its size and a reference to its storage, which
+  is replaced by a larger one when it is full. Numbers and Booleans are stored
+  as they are, other elements as references. Its type is the prelude's
+  `enum Array<a>`, so the checker and the generator treat it like any generic
+  enum; `generator_arrays.rs` has the operations. How an array is stored
+  depends on the element type, so a function that makes one is copied for each
+  type it is used at (`monomorphize.rs`).
 - Keys of maps and elements of sets compare by content. A lookup that finds
   nothing gives null, which prints as `null`.
 - Elements of a list, map or set may have any type; elements of different but

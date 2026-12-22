@@ -325,6 +325,9 @@ fn dispatch_key_for_type(ty: &Type) -> Option<String> {
     })
 }
 
+/// The type of mutable arrays, which the prelude declares.
+const ARRAY: &str = "Array";
+
 /// (receiver type constructor, method name) -> the method per receiver
 /// annotation it was declared for, in declaration order.
 type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
@@ -1628,6 +1631,18 @@ impl TypeChecker {
         }
         let mut args = Vec::with_capacity(left_args.len());
         for (left, right) in left_args.into_iter().zip(right_args) {
+            // What goes into an array comes out again, so nothing widens.
+            let mixed = name == ARRAY
+                && matches!(
+                    (self.resolve(&left), self.resolve(&right)),
+                    (Type::Int, Type::Double) | (Type::Double, Type::Int)
+                );
+            if mixed {
+                return Err(type_error(
+                    span,
+                    "type mismatch: Array<Int> is not compatible with Array<Double>",
+                ));
+            }
             args.push(self.unify(left, right, span)?);
         }
         Ok(Type::Enum(name, args))
@@ -2262,8 +2277,10 @@ impl TypeChecker {
                 // Type::List / Type::Enum("List", ...) mismatch that
                 // appears as a confusing unification error rather than a
                 // clear declaration error.
-                const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map"];
-                if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) {
+                const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map", ARRAY];
+                let is_prelude_array = matches!(expr, Expr::EnumDeclaration { variants, .. }
+                    if variants.iter().any(|variant| variant.name == "__Array"));
+                if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) && !is_prelude_array {
                     return Err(type_error(
                         *span,
                         format!(
@@ -2362,8 +2379,12 @@ impl TypeChecker {
                     value_type
                 };
                 let final_type = self.resolve(&final_type);
-                let (final_type, generalized_vars, constraints) = if *mutable {
-                    // Mutable bindings don't generalize; any operator
+                let (final_type, generalized_vars, constraints) = if *mutable
+                    || (!matches!(value.as_ref(), Expr::Lambda { .. })
+                        && self.holds_array(&final_type))
+                {
+                    // Mutable bindings don't generalize, and neither does an
+                    // array, which every use can change; any operator
                     // constraints they introduced settle at program end.
                     (final_type, Vec::new(), Vec::new())
                 } else {
@@ -2977,6 +2998,7 @@ impl TypeChecker {
                 let iterable_type = self.infer_expr(iterable)?;
                 let element_type = match self.resolve(&iterable_type) {
                     Type::List(inner) => *inner,
+                    Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
                     _ => Type::Dynamic,
                 };
                 self.push_scope();
@@ -3812,6 +3834,7 @@ impl TypeChecker {
         );
         self.install_module_imports("Map", None, None, &[]);
         self.install_module_imports("Set", None, None, &[]);
+        self.install_module_imports("Array", Some("Array"), None, &[]);
         self.install_module_imports("FileInput", None, None, &[]);
         self.install_module_imports("FileOutput", None, None, &[]);
         self.declare_poly(
@@ -3853,7 +3876,9 @@ impl TypeChecker {
         members: Option<&[String]>,
         excludes: &[String],
     ) {
+        let arrays = array_module_types();
         let entries: &[(&str, Type)] = match path {
+            "Array" => &arrays,
             "Map" => &[
                 (
                     "containsKey",
@@ -4704,6 +4729,20 @@ impl TypeChecker {
                     )?);
                 }
                 Ok(Type::Record(expected_name, args))
+            }
+            (Type::Enum(expected_name, expected_args), Type::Enum(actual_name, actual_args))
+                if expected_name == actual_name && expected_args.len() == actual_args.len() =>
+            {
+                let mut args = Vec::with_capacity(expected_args.len());
+                for (expected, actual) in expected_args.into_iter().zip(actual_args) {
+                    args.push(self.match_generic_annotation(
+                        expected,
+                        actual,
+                        span,
+                        substitutions,
+                    )?);
+                }
+                Ok(Type::Enum(expected_name, args))
             }
             (expected, actual) => self.enforce_assignable(expected, actual, span),
         }
@@ -5569,8 +5608,37 @@ fn process_run_result_type() -> Type {
     Type::StructuralRecord(Box::new(row))
 }
 
+/// Arrays are the prelude's `enum Array<a>`, whose values only these make.
+fn array_module_types() -> Vec<(&'static str, Type)> {
+    let element = || Type::Var(0);
+    let array = || Type::Enum(ARRAY.to_string(), vec![element()]);
+    let function = |params, result| Type::Function(params, Box::new(result));
+    vec![
+        ("new", function(vec![Type::Int, element()], array())),
+        ("empty", function(vec![], array())),
+        (
+            "fromList",
+            function(vec![Type::List(Box::new(element()))], array()),
+        ),
+        (
+            "toList",
+            function(vec![array()], Type::List(Box::new(element()))),
+        ),
+        ("size", function(vec![array()], Type::Int)),
+        ("get", function(vec![array(), Type::Int], element())),
+        (
+            "set",
+            function(vec![array(), Type::Int, element()], Type::Unit),
+        ),
+        ("push", function(vec![array(), element()], Type::Unit)),
+        ("pop", function(vec![array()], element())),
+    ]
+}
+
 fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
+    let arrays = array_module_types();
     let entries: &[(&str, Type)] = match path {
+        "Array" => &arrays,
         "Map" => &[
             (
                 "containsKey",

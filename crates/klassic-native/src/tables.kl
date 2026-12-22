@@ -202,3 +202,7 @@ def klassicListsSame(left, right): Boolean =
   else false
 
 def klassicValuesSame(left, right): Boolean = __samePart(left, right)
+
+// How a list, a map or a set is shown.
+def klassicTextOfParts(open: String, parts, close: String): Ref =
+  __ref("#{open}#{join(parts, ", ")}#{close}")

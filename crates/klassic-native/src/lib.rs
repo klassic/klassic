@@ -1888,6 +1888,7 @@ fn is_builtin_module(path: &str) -> bool {
         path,
         "Map"
             | "Set"
+            | "Array"
             | "FileInput"
             | "FileOutput"
             | "StandardInput"
@@ -2053,6 +2054,16 @@ fn is_native_builtin_method_name(name: &str) -> bool {
             | "length"
             | "repeat"
             | "reverse"
+            | "toList"
+            | "add"
+            | "remove"
+            | "union"
+            | "intersect"
+            | "subtract"
+            | "put"
+            | "keys"
+            | "values"
+            | "getOrElse"
     )
 }
 
@@ -2586,7 +2597,8 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Dir#temp"
         | "Time#nowMillis"
         | "Map#empty"
-        | "Set#empty" => Some(0),
+        | "Set#empty"
+        | "Array#empty" => Some(0),
         "println"
         | "printlnError"
         | "sleep"
@@ -2615,6 +2627,10 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Map#keys"
         | "Map#values"
         | "Set#toList"
+        | "Array#fromList"
+        | "Array#toList"
+        | "Array#size"
+        | "Array#pop"
         | "Set#fromList"
         | "Set#size"
         | "isEmpty"
@@ -2663,6 +2679,9 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "join"
         | "contains"
         | "Set#contains"
+        | "Array#new"
+        | "Array#get"
+        | "Array#push"
         | "Set#add"
         | "Map#containsKey"
         | "containsKey"
@@ -2678,7 +2697,9 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Dir#move"
         | "Math#powInt"
         | "Math#gcd" => Some(2),
-        "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" => Some(3),
+        "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" | "Array#set" => {
+            Some(3)
+        }
         _ => None,
     }
 }

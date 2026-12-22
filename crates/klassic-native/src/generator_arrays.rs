@@ -1,0 +1,576 @@
+//! Mutable arrays.
+//!
+//! The prelude declares `enum Array<a>`, which gives arrays a type everywhere
+//! types are handled: an array is a `ValueType::Enum` whose only payload is the
+//! element type. The value is not laid out like an enum's:
+//!
+//!   array    [size | storage]
+//!   storage  [capacity | element 0 | element 1 | ...], or null if it never
+//!            held anything
+//!
+//! `size` and `capacity` are plain numbers. Numbers and Booleans are stored as
+//! they are, in an object the collector does not look into; other elements are
+//! references. An access checks both the size and the capacity: with two
+//! threads changing an array at once, the two can disagree.
+
+use klassic_span::{Diagnostic, Span};
+use klassic_syntax::Expr;
+
+use super::{
+    Emitter, ValueType, elem_value_type, is_boxed_scalar, is_heap_pointer, list_elem_of,
+    unsupported,
+};
+use crate::gc_shape::BuiltinShape;
+use crate::machine::{BranchKind, Cond, Machine, Reg};
+
+const ARRAY: &str = "Array";
+const SIZE: u32 = 0;
+const STORAGE: u32 = 8;
+/// Where the elements begin in the storage, behind the capacity.
+const ELEMENTS: u32 = 8;
+
+/// The object that holds elements of this type.
+fn storage_shape(element: ValueType) -> BuiltinShape {
+    if is_boxed_scalar(element) {
+        BuiltinShape::RawBytes
+    } else {
+        BuiltinShape::PointerList
+    }
+}
+
+impl<M: Machine> Emitter<M> {
+    /// The type of an array's elements, `Never` if nothing says what they are.
+    pub(super) fn array_element(&self, ty: ValueType) -> Option<ValueType> {
+        let ValueType::Enum(shape) = ty else {
+            return None;
+        };
+        let (index, payloads) = &self.enum_shapes[shape as usize];
+        self.is_array_enum(*index).then(|| payloads[0][0])
+    }
+
+    pub(super) fn is_array_enum(&self, index: usize) -> bool {
+        self.generic_enums[index].0 == ARRAY
+    }
+
+    fn array_of(&mut self, element: ValueType, span: Span) -> Option<ValueType> {
+        let index = self
+            .generic_enums
+            .iter()
+            .position(|(name, _)| name == ARRAY)?;
+        let shape = match self.canonical_applied_enum_shape(index, 0, &[element], span) {
+            Some(shape) => shape,
+            None => self.intern_enum_shape(index, 0, vec![element]),
+        };
+        Some(ValueType::Enum(shape))
+    }
+
+    /// Whether arrays of these elements are stored in the same way.
+    pub(super) fn same_storage(left: ValueType, right: ValueType) -> bool {
+        left == ValueType::Never
+            || right == ValueType::Never
+            || is_boxed_scalar(left) == is_boxed_scalar(right)
+    }
+
+    /// Replace the array in x0 by a list of its elements, and give its type.
+    pub(super) fn emit_array_list(
+        &mut self,
+        element: ValueType,
+        array: ValueType,
+        span: Span,
+    ) -> Result<ValueType, Diagnostic> {
+        let Some(elem) = list_elem_of(element) else {
+            // Of `Never`, so without elements.
+            self.asm.mov_imm64(Reg::X0, 0);
+            return Ok(ValueType::EmptyList);
+        };
+        let slots = self.reserve_locals(24);
+        self.store_slot(Reg::X0, slots);
+        self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
+        self.store_slot(Reg::X0, slots + 8);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, slots + 16);
+        self.call_table_function(
+            "klassicArrayList",
+            &[
+                (slots, array),
+                (slots + 8, ValueType::Int),
+                (slots + 16, ValueType::Ptr),
+            ],
+            span,
+        )?;
+        Ok(ValueType::List(elem))
+    }
+
+    /// Whether computing `expr` leaves the collector alone, so that a
+    /// reference can wait for it without being a root.
+    fn is_quiet(&mut self, expr: &Expr) -> bool {
+        let quiet = match expr {
+            Expr::Int { .. } | Expr::Double { .. } | Expr::Bool { .. } => return true,
+            Expr::Identifier { .. } => true,
+            Expr::Binary { lhs, rhs, .. } => self.is_quiet(lhs) && self.is_quiet(rhs),
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "Array#get")
+                    && matches!(arguments.as_slice(), [Expr::Identifier { .. }, at] if self.is_quiet(at))
+            }
+            _ => false,
+        };
+        quiet
+            && self
+                .static_type_under(expr, &mut Vec::new(), 0)
+                .is_some_and(is_boxed_scalar)
+    }
+
+    /// Evaluate an array and keep it on the stack, as a root unless what
+    /// follows is quiet. Answers its type and its elements'.
+    fn push_array(
+        &mut self,
+        array: &Expr,
+        quiet: bool,
+    ) -> Result<(ValueType, ValueType), Diagnostic> {
+        let ty = self.present_expression(array)?;
+        let Some(element) = self.array_element(ty) else {
+            return Err(unsupported(
+                array.span(),
+                "an array operation on this value",
+            ));
+        };
+        self.push_value(!quiet);
+        Ok((ty, element))
+    }
+
+    fn array_index(&mut self, at: &Expr) -> Result<(), Diagnostic> {
+        if self.present_expression(at)? != ValueType::Int {
+            return Err(unsupported(at.span(), "an array index of this type"));
+        }
+        Ok(())
+    }
+
+    /// Evaluate `value` into x0, represented as an element of type `element`.
+    fn array_value(&mut self, value: &Expr, element: ValueType) -> Result<(), Diagnostic> {
+        let ty = self.expression(value)?;
+        let ty = self.unbox_nullable_for(ty, element);
+        if let ValueType::Nullable(inner) = element
+            && is_boxed_scalar(ty)
+            && elem_value_type(inner) == ty
+        {
+            self.emit_box_scalar();
+            return Ok(());
+        }
+        let ty = self.narrow_record(ty, element);
+        if ty == ValueType::Never || self.fits(ty, element) && Self::same_storage(ty, element) {
+            return Ok(());
+        }
+        Err(unsupported(
+            value.span(),
+            "an array element of another type",
+        ))
+    }
+
+    /// x0 = 8 bytes before the address of element x4 of the array in x3.
+    /// Fails if there is no such element. Keeps x2.
+    fn emit_array_element(&mut self, span: Span) -> Result<(), Diagnostic> {
+        let bad = self.asm.new_label();
+        let good = self.asm.new_label();
+        self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
+        self.asm.cmp_reg(Reg::X4, Reg::X1);
+        self.asm.branch(bad, BranchKind::Conditional(Cond::Hs));
+        self.emit_gc_load_ptr(Reg::X3, STORAGE);
+        self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+        self.asm.cmp_reg(Reg::X4, Reg::X1);
+        self.asm.branch(good, BranchKind::Conditional(Cond::Cc));
+        self.asm.bind(bad);
+        self.emit_array_range_error(span)?;
+        self.asm.bind(good);
+        self.asm.lsl_imm(Reg::X4, Reg::X4, 3);
+        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X4);
+        Ok(())
+    }
+
+    /// Fail because index x4 is not below x1.
+    fn emit_array_range_error(&mut self, span: Span) -> Result<(), Diagnostic> {
+        let slots = self.reserve_locals(16);
+        self.store_slot(Reg::X4, slots);
+        self.store_slot(Reg::X1, slots + 8);
+        self.call_table_function(
+            "klassicArrayRange",
+            &[(slots, ValueType::Int), (slots + 8, ValueType::Int)],
+            span,
+        )?;
+        self.emit_fail(self.error_site.span);
+        Ok(())
+    }
+
+    /// Compile an `Array#` builtin or an operation of `arrays.kl`.
+    pub(super) fn array_operation(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Option<ValueType>, Diagnostic> {
+        Ok(Some(match (name, arguments) {
+            ("Array#empty", []) => {
+                self.emit_empty_array();
+                self.array_of(ValueType::Never, span)
+                    .ok_or_else(|| unsupported(span, "an array without the prelude"))?
+            }
+            ("Array#new", [size, value]) => {
+                self.array_index(size)?;
+                let slots = self.reserve_locals(16);
+                self.store_slot(Reg::X0, slots);
+                let ok = self.asm.new_label();
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.asm.branch(ok, BranchKind::Conditional(Cond::Ge));
+                self.emit_call_error("got a negative size");
+                self.asm.bind(ok);
+                let element = self.expression(value)?;
+                self.store_slot(Reg::X0, slots + 8);
+                self.call_table_function(
+                    "klassicArrayNew",
+                    &[(slots, ValueType::Int), (slots + 8, element)],
+                    span,
+                )?;
+                self.array_of(element, span)
+                    .ok_or_else(|| unsupported(span, "an array without the prelude"))?
+            }
+            ("Array#fromList", [list]) => {
+                let list_ty = self.present_expression(list)?;
+                let element = match list_ty {
+                    ValueType::List(elem) => elem_value_type(elem),
+                    ValueType::EmptyList => ValueType::Never,
+                    _ => return Err(unsupported(list.span(), "an array of this value")),
+                };
+                let array = self
+                    .array_of(element, span)
+                    .ok_or_else(|| unsupported(span, "an array without the prelude"))?;
+                self.push_rooted(Reg::X0);
+                self.emit_empty_array();
+                let slots = self.reserve_locals(16);
+                self.store_slot(Reg::X0, slots);
+                self.pop_rooted(Reg::X0);
+                self.store_slot(Reg::X0, slots + 8);
+                if element == ValueType::Never {
+                    self.load_slot(Reg::X0, slots);
+                } else {
+                    self.call_table_function(
+                        "klassicArrayPushAll",
+                        &[(slots, array), (slots + 8, list_ty)],
+                        span,
+                    )?;
+                }
+                array
+            }
+            ("Array#toList", [array]) => {
+                let ty = self.present_expression(array)?;
+                let Some(element) = self.array_element(ty) else {
+                    return Err(unsupported(array.span(), "a list of this value"));
+                };
+                self.emit_array_list(element, ty, span)?
+            }
+            ("Array#size", [array]) => {
+                let ty = self.present_expression(array)?;
+                if self.array_element(ty).is_none() {
+                    return Err(unsupported(array.span(), "the array size of this value"));
+                }
+                self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
+                ValueType::Int
+            }
+            ("Array#get", [array, at]) => {
+                let quiet = self.is_quiet(at);
+                let (_, element) = self.push_array(array, quiet)?;
+                self.array_index(at)?;
+                self.asm.mov_reg(Reg::X4, Reg::X0);
+                self.pop_value(!quiet, Reg::X3);
+                self.emit_array_element(span)?;
+                self.emit_load_element(element);
+                element
+            }
+            ("Array#set", [array, at, value]) => {
+                let quiet_value = self.is_quiet(value);
+                let quiet = quiet_value && self.is_quiet(at);
+                let (_, element) = self.push_array(array, quiet)?;
+                self.array_index(at)?;
+                self.asm.push(Reg::X0);
+                self.array_value(value, element)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.asm.pop(Reg::X4);
+                self.pop_value(!quiet, Reg::X3);
+                self.emit_array_element(span)?;
+                self.emit_store_element(element);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("Array#push", [array, value]) => {
+                let (ty, element) = self.push_array(array, false)?;
+                if element == ValueType::Never {
+                    return Err(unsupported(
+                        array.span(),
+                        "adding to an array whose element type is not known here",
+                    ));
+                }
+                self.array_value(value, element)?;
+                let slots = self.reserve_locals(16);
+                self.store_slot(Reg::X0, slots + 8);
+                self.pop_rooted(Reg::X0);
+                self.store_slot(Reg::X0, slots);
+                self.call_table_function(
+                    "klassicArrayPush",
+                    &[(slots, ty), (slots + 8, element)],
+                    span,
+                )?;
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("Array#pop", [array]) => {
+                let ty = self.present_expression(array)?;
+                let Some(element) = self.array_element(ty) else {
+                    return Err(unsupported(array.span(), "`pop` on this value"));
+                };
+                let some = self.asm.new_label();
+                self.asm.mov_reg(Reg::X3, Reg::X0);
+                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.asm.branch(some, BranchKind::CompareNonZero(Reg::X4));
+                self.emit_call_error("got an empty array");
+                self.asm.bind(some);
+                self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
+                self.asm.push(Reg::X4);
+                self.asm.push(Reg::X3);
+                self.emit_array_element(span)?;
+                self.asm.mov_reg(Reg::X3, Reg::X0);
+                self.emit_load_element(element);
+                // Let go of the element, then make the array shorter.
+                self.asm.mov_reg(Reg::X6, Reg::X0);
+                if !is_boxed_scalar(element) {
+                    self.asm.mov_reg(Reg::X0, Reg::X3);
+                    self.asm.mov_imm64(Reg::X2, 0);
+                    self.asm.push(Reg::X6);
+                    self.emit_store_element(element);
+                    self.asm.pop(Reg::X6);
+                }
+                self.asm.pop(Reg::X3);
+                self.asm.pop(Reg::X4);
+                self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
+                self.asm.mov_reg(Reg::X0, Reg::X6);
+                element
+            }
+            ("__arrayNew", [size, value]) => {
+                let element = self.new_array(size, value)?;
+                debug_assert_ne!(element, ValueType::Never);
+                ValueType::Ptr
+            }
+            ("__arrayIsFull", [array]) => {
+                self.expression(array)?;
+                self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+                self.emit_gc_load_ptr(Reg::X0, STORAGE);
+                let none = self.asm.new_label();
+                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                self.asm.bind(none);
+                self.asm.cmp_reg(Reg::X1, Reg::X0);
+                self.asm.cset(Reg::X0, Cond::Hs);
+                ValueType::Bool
+            }
+            ("__arrayGrow", [array, value]) => {
+                self.grow_array(array, value)?;
+                ValueType::Ptr
+            }
+            // Put an element behind the last one, where there is room.
+            ("__arrayAppend", [array, value]) => {
+                self.expression(array)?;
+                self.asm.push(Reg::X0);
+                let element = self.expression(value)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.asm.pop(Reg::X3);
+                let room = self.asm.new_label();
+                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.emit_gc_load_ptr(Reg::X3, STORAGE);
+                self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+                self.asm.cmp_reg(Reg::X4, Reg::X1);
+                self.asm.branch(room, BranchKind::Conditional(Cond::Cc));
+                // Another thread filled it.
+                self.emit_runtime_error("an array was changed by two threads at once");
+                self.asm.bind(room);
+                self.asm.push(Reg::X3);
+                self.asm.push(Reg::X4);
+                self.asm.lsl_imm(Reg::X4, Reg::X4, 3);
+                self.asm.add_reg(Reg::X0, Reg::X0, Reg::X4);
+                self.emit_store_element(element);
+                self.asm.pop(Reg::X4);
+                self.asm.pop(Reg::X3);
+                self.asm.add_reg_imm(Reg::X4, Reg::X4, 1);
+                self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Ptr
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// x0 = the element behind the address `emit_array_element` gives.
+    fn emit_load_element(&mut self, element: ValueType) {
+        if is_boxed_scalar(element) {
+            self.asm.ldr_imm(Reg::X0, Reg::X0, ELEMENTS);
+        } else {
+            self.emit_gc_load_ptr(Reg::X0, ELEMENTS);
+        }
+    }
+
+    /// Store x2 as the element behind that address, in x0.
+    fn emit_store_element(&mut self, element: ValueType) {
+        if is_boxed_scalar(element) {
+            self.asm.str_imm(Reg::X2, Reg::X0, ELEMENTS);
+        } else {
+            self.emit_gc_store_field(Reg::X0, ELEMENTS, Reg::X2);
+        }
+    }
+
+    /// x0 = a new array without storage.
+    fn emit_empty_array(&mut self) {
+        self.emit_gc_alloc_object(2, BuiltinShape::PointerList);
+        self.asm.mov_imm64(Reg::X1, 0);
+        self.asm.str_imm(Reg::X1, Reg::X0, SIZE);
+        self.asm.str_imm(Reg::X1, Reg::X0, STORAGE);
+    }
+
+    /// x0 = new storage for as many elements as slot `capacity` says.
+    fn emit_array_storage(&mut self, capacity: u32, element: ValueType) {
+        self.load_slot(Reg::X5, capacity);
+        self.asm.add_reg_imm(Reg::X5, Reg::X5, 1);
+        self.asm.lsl_imm(Reg::X5, Reg::X5, 3);
+        self.emit_gc_alloc_call(storage_shape(element));
+        self.load_slot(Reg::X1, capacity);
+        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+    }
+
+    /// `size` times `value`; both are names of parameters.
+    fn new_array(&mut self, size: &Expr, value: &Expr) -> Result<ValueType, Diagnostic> {
+        let mark = self.open_temp_roots();
+        let slots = self.reserve_locals(24);
+        let (count, filler, storage) = (slots, slots + 8, slots + 16);
+        self.expression(size)?;
+        self.store_slot(Reg::X0, count);
+        let element = self.expression(value)?;
+        self.store_slot(Reg::X0, filler);
+        if is_heap_pointer(element) {
+            self.emit_root_frame_slot(filler);
+        }
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, storage);
+        self.emit_root_frame_slot(storage);
+        let next = self.asm.new_label();
+        let filled = self.asm.new_label();
+        self.load_slot(Reg::X0, count);
+        self.asm.branch(filled, BranchKind::CompareZero(Reg::X0));
+        self.emit_array_storage(count, element);
+        self.store_slot(Reg::X0, storage);
+        self.load_slot(Reg::X2, filler);
+        self.load_slot(Reg::X3, count);
+        self.load_slot(Reg::X0, storage);
+        self.asm.bind(next);
+        self.emit_store_element(element);
+        self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+        self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
+        self.asm.branch(next, BranchKind::CompareNonZero(Reg::X3));
+        self.asm.bind(filled);
+        self.emit_empty_array();
+        self.asm.mov_reg(Reg::X3, Reg::X0);
+        self.load_slot(Reg::X1, storage);
+        self.emit_gc_init_field(Reg::X3, STORAGE, Reg::X1);
+        self.load_slot(Reg::X1, count);
+        self.asm.str_imm(Reg::X1, Reg::X3, SIZE);
+        self.asm.mov_reg(Reg::X0, Reg::X3);
+        self.close_temp_roots(mark);
+        Ok(element)
+    }
+
+    /// Give a full array storage of more than twice the size. `value`, of the
+    /// element type, is not looked at.
+    fn grow_array(&mut self, array: &Expr, value: &Expr) -> Result<(), Diagnostic> {
+        let mark = self.open_temp_roots();
+        let capacity = self.reserve_locals(16);
+        let grown = capacity + 8;
+        let element = self.expression(value)?;
+        self.expression(array)?;
+        self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+        self.asm.lsl_imm(Reg::X1, Reg::X1, 1);
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 6);
+        self.store_slot(Reg::X1, capacity);
+        self.emit_array_storage(capacity, element);
+        self.store_slot(Reg::X0, grown);
+        // Nothing allocates from here on.
+        self.expression(array)?;
+        self.asm.ldr_imm(Reg::X3, Reg::X0, SIZE);
+        self.emit_gc_load_ptr(Reg::X0, STORAGE);
+        let next = self.asm.new_label();
+        let bounded = self.asm.new_label();
+        let copied = self.asm.new_label();
+        self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
+        // The old storage is full; its capacity says how much there is.
+        self.asm.ldr_imm(Reg::X3, Reg::X0, 0);
+        self.load_slot(Reg::X1, capacity);
+        self.asm.cmp_reg(Reg::X3, Reg::X1);
+        self.asm.branch(bounded, BranchKind::Conditional(Cond::Cc));
+        self.asm.mov_reg(Reg::X3, Reg::X1);
+        self.asm.bind(bounded);
+        self.asm.branch(copied, BranchKind::CompareZero(Reg::X3));
+        self.asm.mov_reg(Reg::X4, Reg::X0);
+        self.load_slot(Reg::X6, grown);
+        self.asm.bind(next);
+        self.asm.mov_reg(Reg::X0, Reg::X4);
+        self.emit_load_element(element);
+        self.asm.mov_reg(Reg::X2, Reg::X0);
+        self.asm.mov_reg(Reg::X0, Reg::X6);
+        self.emit_store_element(element);
+        self.asm.add_reg_imm(Reg::X4, Reg::X4, 8);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
+        self.asm.branch(next, BranchKind::CompareNonZero(Reg::X3));
+        self.asm.bind(copied);
+        self.expression(array)?;
+        self.asm.mov_reg(Reg::X3, Reg::X0);
+        self.load_slot(Reg::X2, grown);
+        self.emit_gc_store_field(Reg::X3, STORAGE, Reg::X2);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// The type of an `Array#` builtin's result.
+    pub(super) fn array_builtin_type(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> Option<ValueType> {
+        let first = arguments
+            .first()
+            .and_then(|argument| self.static_type_under(argument, locals, depth + 1));
+        let element = first.and_then(|ty| self.array_element(ty));
+        match name {
+            "Array#size" => Some(ValueType::Int),
+            "Array#set" | "Array#push" => Some(ValueType::Unit),
+            "Array#get" | "Array#pop" => element,
+            "Array#toList" => match element? {
+                ValueType::Never => Some(ValueType::EmptyList),
+                element => list_elem_of(element).map(ValueType::List),
+            },
+            "Array#empty" => self.array_of(ValueType::Never, span),
+            "Array#new" => {
+                let value = self.static_type_under(arguments.get(1)?, locals, depth + 1)?;
+                self.array_of(value, span)
+            }
+            "Array#fromList" => {
+                let element = match first? {
+                    ValueType::List(elem) => elem_value_type(elem),
+                    ValueType::EmptyList => ValueType::Never,
+                    _ => return None,
+                };
+                self.array_of(element, span)
+            }
+            _ => None,
+        }
+    }
+}

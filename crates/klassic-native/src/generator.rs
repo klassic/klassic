@@ -34,6 +34,8 @@ mod asm;
 mod gc_generational;
 #[path = "gc_codegen/macos.rs"]
 mod gc_macos;
+#[path = "generator_arrays.rs"]
+mod generator_arrays;
 #[path = "generator_calls.rs"]
 mod generator_calls;
 #[path = "generator_closures.rs"]
@@ -1942,6 +1944,7 @@ impl<M: Machine> Emitter<M> {
                 let (actual_enum, actual) = &self.enum_shapes[actual as usize];
                 let (expected_enum, expected) = &self.enum_shapes[expected as usize];
                 actual_enum == expected_enum
+                    && !self.is_array_enum(*actual_enum)
                     && actual.iter().zip(expected).all(|(actual, expected)| {
                         actual.len() == expected.len()
                             && actual.iter().zip(expected).all(|(actual, expected)| {
@@ -2025,7 +2028,14 @@ impl<M: Machine> Emitter<M> {
                     // Payloads can be enums themselves -- `Ok(Step(...))` --
                     // so this recurses. It terminates because a payload's
                     // shape is always interned before the shape holding it.
-                    fields.push(self.merge_types(*left_field, *right_field)?);
+                    let field = self.merge_types(*left_field, *right_field)?;
+                    if self.is_array_enum(left_enum)
+                        && !(Self::same_storage(*left_field, field)
+                            && Self::same_storage(*right_field, field))
+                    {
+                        return None;
+                    }
+                    fields.push(field);
                 }
                 merged.push(fields);
             }
@@ -2264,7 +2274,11 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
-        let elem = match self.present_expression(iterable)? {
+        let mut iterated = self.present_expression(iterable)?;
+        if let Some(element) = self.array_element(iterated) {
+            iterated = self.emit_array_list(element, iterated, iterable.span())?;
+        }
+        let elem = match iterated {
             ValueType::List(elem) => elem,
             ValueType::Set(elem) => {
                 self.emit_table_list(KEYS, span)?;
@@ -2634,13 +2648,16 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
             }
-            // An assignment or a loop in expression position: done for its
-            // effect, so it yields unit. Two `match` arms that both end in one
+            // An assignment, a loop or an `if` without `else` in expression
+            // position: done for its effect, so it yields unit. Two `match` arms that both end in one
             // therefore agree, which is what lets a `match` be written for
             // effect.
             Expr::Assign { .. }
             | Expr::While { .. }
             | Expr::Foreach { .. }
+            | Expr::If {
+                else_branch: None, ..
+            }
             | Expr::PegRuleBlock { .. } => {
                 self.statement(expr)?;
                 self.asm.mov_imm64(Reg::X0, 0);
@@ -3318,12 +3335,9 @@ impl<M: Machine> Emitter<M> {
             Expr::If {
                 condition,
                 then_branch,
-                else_branch,
+                else_branch: Some(else_branch),
                 span,
             } => {
-                let Some(else_branch) = else_branch else {
-                    return Err(unsupported(*span, "if without else as an expression"));
-                };
                 // A condition settled while compiling takes only its own
                 // branch. The other one is unreachable for *this*
                 // specialisation, and compiling it anyway is what refuses a
@@ -6589,12 +6603,15 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         self.emit_table_list(ITEMS, span)?;
         let mark = self.open_temp_roots();
-        let (cursor, acc) = self.open_text("%[");
+        let (cursor, acc) = self.open_text("");
+        let texts = self.open_chain();
         let entry = self.asm.new_label();
         let done = self.asm.new_label();
+        self.asm.bind(entry);
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        self.asm.bind(entry);
+        self.emit_interned_string("");
+        self.store_slot(Reg::X0, acc);
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 0);
         self.emit_append_field(acc, 0, elem_value_type(key), span)?;
@@ -6602,15 +6619,15 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 0);
         self.emit_append_field(acc, 8, elem_value_type(value), span)?;
+        self.load_slot(Reg::X0, acc);
+        self.push_rooted(Reg::X0);
+        self.emit_chain_append(texts);
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 8);
         self.store_slot(Reg::X0, cursor);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        self.emit_append_literal(acc, ", ");
         self.asm.branch(entry, BranchKind::Unconditional);
         self.asm.bind(done);
-        self.emit_append_literal(acc, "]");
-        self.load_slot(Reg::X0, acc);
+        self.emit_joined_texts(texts, "%[", "]", span)?;
         self.close_temp_roots(mark);
         Ok(())
     }
@@ -7279,6 +7296,11 @@ impl<M: Machine> Emitter<M> {
     /// or inside a record. The value is `[tag][payload...]`, so this is a
     /// comparison per variant against the tag the constructor stored.
     fn emit_print_enum_inline(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.array_element(ValueType::Enum(shape)).is_some() {
+            self.emit_enum_to_str(shape, span)?;
+            self.emit_print_str_fragment();
+            return Ok(());
+        }
         if self.printing_enums.contains(&shape) {
             self.emit_text_by_call(ValueType::Enum(shape), span)?;
             self.emit_print_str_fragment();
@@ -7623,6 +7645,9 @@ impl<M: Machine> Emitter<M> {
             }
             .to_owned(),
         });
+        if let Some(ty) = self.array_operation(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         if let Some(ty) = self.system_builtin(name, arguments, span)? {
             return Ok(Some(ty));
         }
@@ -9421,82 +9446,59 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
-        let cursor = self.reserve_locals(24);
-        let acc = cursor + 8;
-        let sep = acc + 8;
+        let cursor = self.reserve_locals(8);
         self.store_slot(Reg::X0, cursor);
         self.emit_root_frame_slot(cursor);
-        let open_offset = self.asm.intern_string_object(open);
-        self.asm.load_rodata_address(Reg::X0, open_offset);
-        self.emit_heap_string_copy();
-        self.store_slot(Reg::X0, acc);
-        self.emit_root_frame_slot(acc);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.store_slot(Reg::X0, sep);
-
+        let texts = self.open_chain();
         let loop_start = self.asm.new_label();
         let done = self.asm.new_label();
-        let no_sep = self.asm.new_label();
         self.asm.bind(loop_start);
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        // Separator before every element but the first.
-        self.load_slot(Reg::X0, sep);
-        self.asm.branch(no_sep, BranchKind::CompareZero(Reg::X0));
-        let comma_offset = self.asm.intern_string_object(", ");
-        self.asm.load_rodata_address(Reg::X0, comma_offset);
-        self.emit_heap_string_copy();
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.load_slot(Reg::X0, acc);
-        self.emit_str_concat();
-        self.store_slot(Reg::X0, acc);
-        self.asm.bind(no_sep);
-        self.asm.mov_imm64(Reg::X0, 1);
-        self.store_slot(Reg::X0, sep);
-        // The element's own text.
         let elem_ty = elem_value_type(elem);
-        self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
             self.emit_unbox_scalar();
         }
-        match elem {
-            ListElem::Int => self.emit_int_to_str(),
-            ListElem::Bool => self.emit_bool_to_str(),
-            ListElem::Str => {}
-            ListElem::Enum(shape) => self.emit_enum_to_str(shape, span)?,
-            ListElem::Map(..) | ListElem::Record(_) | ListElem::Other(_) => {
-                self.emit_value_to_str(elem_ty, "rendering", span)?;
-            }
-            // Same renderer one level down; the element pointer is already in
-            // x0, and the result replaces it.
-            ListElem::Nested { .. } => {
-                let inner = elem
-                    .nested_inner()
-                    .expect("a nested element is a list of its inner element");
-                self.emit_list_to_str(inner, "[", "]", span)?;
-            }
-            ListElem::Double => self.emit_double_to_str(),
-        }
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.load_slot(Reg::X0, acc);
-        self.emit_str_concat();
-        self.store_slot(Reg::X0, acc);
-        // Advance.
+        self.emit_value_to_str(elem_ty, "rendering", span)?;
+        self.push_rooted(Reg::X0);
+        self.emit_chain_append(texts);
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 8);
         self.store_slot(Reg::X0, cursor);
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
-
-        let close_offset = self.asm.intern_string_object(close);
-        self.asm.load_rodata_address(Reg::X0, close_offset);
-        self.emit_heap_string_copy();
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.load_slot(Reg::X0, acc);
-        self.emit_str_concat();
+        self.emit_joined_texts(texts, open, close, span)?;
         self.close_temp_roots(mark);
         Ok(())
+    }
+
+    /// x0 = `open`, the texts in the chain with commas between them, `close`.
+    /// Joining them at the end takes time in proportion to their length.
+    fn emit_joined_texts(
+        &mut self,
+        texts: ChainSlots,
+        open: &str,
+        close: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let slots = self.reserve_locals(24);
+        for (slot, text) in [(slots, open), (slots + 8, close)] {
+            self.emit_interned_string(text);
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+        }
+        self.load_slot(Reg::X0, texts.first);
+        self.store_slot(Reg::X0, slots + 16);
+        self.call_table_function(
+            "klassicTextOfParts",
+            &[
+                (slots, ValueType::Str),
+                (slots + 16, ValueType::List(ListElem::Str)),
+                (slots + 8, ValueType::Str),
+            ],
+            span,
+        )
     }
 
     /// Append the text of a literal to the string builder in `acc`.
@@ -9518,7 +9520,12 @@ impl<M: Machine> Emitter<M> {
             return self.emit_text_by_call(ValueType::Enum(shape), span);
         }
         self.printing_enums.push(shape);
-        let result = self.emit_enum_to_str_variants(shape, span);
+        let result = match self.array_element(ValueType::Enum(shape)) {
+            Some(element) => self
+                .emit_array_list(element, ValueType::Enum(shape), span)
+                .and_then(|list| self.emit_value_to_str(list, "rendering", span)),
+            None => self.emit_enum_to_str_variants(shape, span),
+        };
         self.printing_enums.pop();
         result
     }
@@ -10097,6 +10104,9 @@ impl<M: Machine> Emitter<M> {
             | Expr::Assign { .. }
             | Expr::While { .. }
             | Expr::Foreach { .. }
+            | Expr::If {
+                else_branch: None, ..
+            }
             | Expr::VarDecl { .. }
             | Expr::DefDecl { .. } => Some(ValueType::Unit),
             Expr::ExitTarget {
@@ -10191,10 +10201,16 @@ impl<M: Machine> Emitter<M> {
                         name,
                         value,
                         mutable,
+                        annotation,
                         ..
                     } = expression
                         && let Some(mut ty) = self.static_type_under(value, locals, depth + 1)
                     {
+                        if let Some(annotation) = annotation
+                            && self.array_element(ty).is_some()
+                        {
+                            ty = self.declared_mutable_type(annotation, ty);
+                        }
                         if *mutable {
                             let mut assigned = Vec::new();
                             collect_block_assignments(
@@ -10544,6 +10560,9 @@ impl<M: Machine> Emitter<M> {
                 // `Environment#get` and not for `getEnv` would refuse a body
                 // the emitter can compile.
                 let name = Self::canonical_builtin_name(name);
+                if name.starts_with("Array#") {
+                    return self.array_builtin_type(name, arguments, callee.span(), locals, depth);
+                }
                 match name {
                     // head/tail matter more than they look: they are how the
                     // prelude's recursive list functions are written, so
@@ -11297,7 +11316,10 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(initial_ty) {
             self.emit_root_frame_slot(acc);
         }
-        let list_ty = self.present_expression(list)?;
+        let mut list_ty = self.present_expression(list)?;
+        if let Some(element) = self.array_element(list_ty) {
+            list_ty = self.emit_array_list(element, list_ty, list.span())?;
+        }
         let elem = match list_ty {
             ValueType::List(elem) => elem,
             // Folding an empty list is the initial value.
@@ -13003,7 +13025,10 @@ impl<M: Machine> Emitter<M> {
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
                 let ty = match annotation {
-                    Some(annotation) if *mutable => self.declared_mutable_type(annotation, ty),
+                    // An array changes in place, whatever its name is.
+                    Some(annotation) if *mutable || self.array_element(ty).is_some() => {
+                        self.declared_mutable_type(annotation, ty)
+                    }
                     _ => ty,
                 };
                 let boxed = *mutable

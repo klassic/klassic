@@ -619,6 +619,51 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 0,
     },
     BuiltinDescriptor {
+        canonical: "Array#new",
+        aliases: &[],
+        arity: 2,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#empty",
+        aliases: &[],
+        arity: 0,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#fromList",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#toList",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#size",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#get",
+        aliases: &[],
+        arity: 2,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#set",
+        aliases: &[],
+        arity: 3,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#push",
+        aliases: &[],
+        arity: 2,
+    },
+    BuiltinDescriptor {
+        canonical: "Array#pop",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
         canonical: "Set#contains",
         aliases: &[],
         arity: 2,

@@ -210,8 +210,85 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     let mut declared = HashSet::new();
     collect_declared(&mut expr, &mut declared);
     numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
+    annotate_new_arrays(&mut expr, &uses.functions);
     numeric::lower(&mut expr)?;
     Ok(expr)
+}
+
+/// The builtins that make an array.
+const ARRAY_MAKERS: [&str; 3] = ["Array#new", "Array#empty", "Array#fromList"];
+
+/// Turn `Array#empty()` into `{ val $new: Array<Int> = Array#empty(); $new }`,
+/// and likewise the other ways to make an array: what is put into it later
+/// can say more about the element type than what it starts with.
+fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
+    fn visit(
+        expr: &mut Expr,
+        enclosing: Option<&str>,
+        types: &HashMap<DeclarationSite, Option<String>>,
+    ) {
+        let own = match expr {
+            Expr::DefDecl { name, .. } if enclosing.is_none() => Some(name.clone()),
+            _ => None,
+        };
+        let enclosing = own.as_deref().or(enclosing);
+        expr.for_each_child_mut(&mut |child| visit(child, enclosing, types));
+        let Expr::Call { callee, span, .. } = &*expr else {
+            return;
+        };
+        let Expr::Identifier { name, span: at } = callee.as_ref() else {
+            return;
+        };
+        let span = *span;
+        let site = (
+            enclosing.map(str::to_owned),
+            name.clone(),
+            (at.start, at.end),
+        );
+        let Some(Some(text)) = types.get(&site) else {
+            return;
+        };
+        const NEW: &str = "$new";
+        let made = std::mem::replace(expr, crate::en_ident(NEW, span));
+        *expr = crate::en_block(
+            vec![
+                Expr::VarDecl {
+                    mutable: false,
+                    name: NEW.to_owned(),
+                    annotation: Some(TypeAnnotation {
+                        text: text.clone(),
+                        span,
+                    }),
+                    value: Box::new(made),
+                    span,
+                },
+                crate::en_ident(NEW, span),
+            ],
+            span,
+        );
+    }
+    let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::new();
+    for usage in uses {
+        if !ARRAY_MAKERS.contains(&usage.name.as_str()) || usage.result.contains("=>") {
+            continue;
+        }
+        let site = (
+            usage.enclosing_def.clone(),
+            usage.name.clone(),
+            (usage.span.start, usage.span.end),
+        );
+        types
+            .entry(site)
+            .and_modify(|known| {
+                if known.as_ref() != Some(&usage.result) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(usage.result.clone()));
+    }
+    if !types.is_empty() {
+        visit(expr, None, &types);
+    }
 }
 
 fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
@@ -364,18 +441,28 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         .map(|method| method.name.as_str())
         .collect();
     // Worth a copy at any concrete type: the type picks the instance whose
-    // methods a function calls.
+    // methods a function calls, or says how an array is stored.
+    let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
+    let mut array_users: HashMap<&str, &Expr> = HashMap::new();
+    let mut array_methods: HashSet<&str> = HashSet::new();
+    add_generic_callers(
+        expressions,
+        &extensions,
+        &ARRAY_MAKERS,
+        &mut array_users,
+        &mut array_methods,
+    );
     let mut candidates: HashMap<&str, &Expr> = definitions()
         .filter(|(_, definition)| {
             is_candidate(definition) || calls_class_method(definition, &class_methods)
         })
         .collect();
-    if candidates.is_empty() && sized_candidates.is_empty() {
+    let mut methods = array_methods.clone();
+    candidates.extend(array_users.iter().map(|(name, def)| (*name, *def)));
+    if candidates.is_empty() && sized_candidates.is_empty() && methods.is_empty() {
         return None;
     }
-    let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
-    let mut methods: HashSet<&str> = HashSet::new();
-    add_generic_callers(expressions, &extensions, &mut candidates, &mut methods);
+    add_generic_callers(expressions, &extensions, &[], &mut candidates, &mut methods);
 
     // (enclosing def, span) -> specialized name. A use inside the
     // candidate's own body is its recursion and follows the copy instead.
@@ -398,6 +485,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         if usage.constrained
             && !usage.generic_at_sized_type
             && !calls_class_method(original, &class_methods)
+            && !array_users.contains_key(usage.name.as_str())
         {
             continue;
         }
@@ -444,7 +532,9 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let mut method_copies = Vec::new();
     for usage in &uses.methods {
         if !methods.contains(usage.name.as_str())
-            || (usage.constrained && !usage.generic_at_sized_type)
+            || (usage.constrained
+                && !usage.generic_at_sized_type
+                && !array_methods.contains(usage.name.as_str()))
         {
             continue;
         }
@@ -604,9 +694,11 @@ fn extension_method_for<'a, 'b>(
 /// reach a candidate. Such a function (`partition`, which calls the recursive
 /// `filter` twice) uses the candidate at its own type variables, so the use
 /// only becomes concrete once the caller itself has a copy per concrete type.
+/// The names in `roots` count as candidates.
 fn add_generic_callers<'a>(
     expressions: &'a [Expr],
     extensions: &'a [ExtensionMethod<'a>],
+    roots: &[&str],
     candidates: &mut HashMap<&'a str, &'a Expr>,
     methods: &mut HashSet<&'a str>,
 ) {
@@ -621,8 +713,9 @@ fn add_generic_callers<'a>(
             &locals,
             &mut |site, locals| match site {
                 Site::Reference { name, .. } => {
-                    found |=
-                        candidates.contains_key(name.as_str()) && !locals.contains(name.as_str());
+                    found |= (candidates.contains_key(name.as_str())
+                        && !locals.contains(name.as_str()))
+                        || roots.contains(&name.as_str());
                 }
                 Site::MethodCall { call } => {
                     if let Expr::Call { callee, .. } = call

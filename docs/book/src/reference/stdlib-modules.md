@@ -12,7 +12,7 @@ import std.list.{range, filter, sum}
 import std.path.{basename, join}
 ```
 
-Only `Option` (`Some` / `None`) is in scope without an import; see
+Only `Option` (`Some` / `None`) and the basics of `Array` are in scope without an import; see
 [Standard Prelude](./stdlib-prelude.md).
 
 ## std.list
@@ -94,6 +94,29 @@ uses one prints a warning naming the replacement:
 | `.chunked(n)` / `.sliced(a, b)` / `.scanned(init)` | `.chunk(n)` / `.slice(a, b)` / `.scanLeft(init)` |
 | `.isEmptyList()` / `.lengthOf()` | `.isEmpty()` / `.size()` |
 | `.total()` / `.productOf()` / `.minimum()` / `.maximum()` | `.sum()` / `.product()` / `.min()` / `.max()` |
+
+## std.array
+
+More for [mutable arrays](../tour/collections.md#arrays). What changes an array
+changes it in place and returns nothing.
+
+| Member | Behaviour |
+| --- | --- |
+| `tabulate(n, f)` | A new array of `f(0)`, `f(1)`, ..., `f(n - 1)` |
+| `a.copy()`, `a.map(f)` | A new array |
+| `a.foldLeft(init, f)` | As for lists |
+| `a.sort()` | Sort `Int`s, `Double`s or `String`s, ascending |
+| `a.sortBy(key)`, `a.sortWith(before)` | Sort by `key(x)`, or by `before(x, y)`; equal elements keep their order |
+| `a.reverse()`, `a.swap(i, j)`, `a.fill(v)` | Self-explanatory |
+| `a.join(separator)` | The strings of an `Array<String>` in one |
+
+```kl
+import std.array
+
+val a = Array#fromList([3 1 2])
+a.sort()
+println(a.map((x) => x * 10))   // [10, 20, 30]
+```
 
 ## std.string
 

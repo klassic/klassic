@@ -1496,6 +1496,85 @@ fn tuple_name(parts: usize, span: Span) -> Result<String, Diagnostic> {
     }
 }
 
+fn array_call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Identifier {
+            name: name.to_string(),
+            span,
+        }),
+        arguments,
+        span,
+    }
+}
+
+/// The array, the index and the place of `array[index]`.
+fn indexed_element(expr: &Expr) -> Option<(Expr, Expr, Span)> {
+    let Expr::Call {
+        callee,
+        arguments,
+        span,
+    } = expr
+    else {
+        return None;
+    };
+    match (callee.as_ref(), arguments.as_slice()) {
+        (Expr::Identifier { name, .. }, [array, at]) if name == "Array#get" => {
+            Some((array.clone(), at.clone(), *span))
+        }
+        _ => None,
+    }
+}
+
+/// `array[at] = value`, or `array[at] op= value`, which evaluates `array` and
+/// `at` once.
+fn assign_element(
+    array: Expr,
+    at: Expr,
+    compound: Option<BinaryOp>,
+    value: Expr,
+    element: Span,
+) -> Expr {
+    let span = element.merge(value.span());
+    let Some(op) = compound else {
+        return array_call("Array#set", vec![array, at, value], span);
+    };
+    let mut expressions = Vec::new();
+    let mut once = |name: &str, part: Expr| {
+        if matches!(part, Expr::Identifier { .. } | Expr::Int { .. }) {
+            return part;
+        }
+        let part_span = part.span();
+        expressions.push(Expr::VarDecl {
+            mutable: false,
+            name: name.to_string(),
+            annotation: None,
+            value: Box::new(part),
+            span: part_span,
+        });
+        Expr::Identifier {
+            name: name.to_string(),
+            span: part_span,
+        }
+    };
+    let array = once("$array", array);
+    let at = once("$at", at);
+    let changed = Expr::Binary {
+        lhs: Box::new(array_call(
+            "Array#get",
+            vec![array.clone(), at.clone()],
+            element,
+        )),
+        op,
+        rhs: Box::new(value),
+        span,
+    };
+    expressions.push(array_call("Array#set", vec![array, at, changed], span));
+    if expressions.len() == 1 {
+        return expressions.remove(0);
+    }
+    Expr::Block { expressions, span }
+}
+
 fn is_tuple_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Call { callee, .. }
         if matches!(callee.as_ref(), Expr::Identifier { name, .. } if is_tuple_name(name)))
@@ -3106,6 +3185,11 @@ impl Parser {
         };
 
         let token_span = self.bump().span;
+        if let Some((array, at, span)) = indexed_element(&lhs) {
+            self.consume_separators();
+            let value = self.parse_assignment_rhs()?;
+            return Ok(assign_element(array, at, compound, value, span));
+        }
         let Expr::Identifier {
             name,
             span: name_span,
@@ -3113,7 +3197,7 @@ impl Parser {
         else {
             return Err(Diagnostic::parse(
                 token_span,
-                "left-hand side of assignment must be an identifier",
+                "left-hand side of assignment must be an identifier or an array element",
             ));
         };
         self.consume_separators();
@@ -3450,6 +3534,20 @@ impl Parser {
         }
     }
 
+    /// Whether the `[` ahead indexes `expr`: `xs[0]`. After a space it opens
+    /// a list instead, as in `[xs [0]]`.
+    fn at_index(&self, expr: &Expr) -> bool {
+        matches!(self.peek().kind, TokenKind::LBracket)
+            && matches!(
+                expr,
+                Expr::Identifier { .. } | Expr::Call { .. } | Expr::FieldAccess { .. }
+            )
+            && self
+                .index
+                .checked_sub(1)
+                .is_some_and(|before| self.tokens[before].span.end == self.peek().span.start)
+    }
+
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
@@ -3487,6 +3585,24 @@ impl Parser {
                     callee: Box::new(expr),
                     arguments,
                 };
+                continue;
+            }
+
+            if self.at_index(&expr) {
+                self.bump();
+                self.consume_separators();
+                let at = self.parse_expression()?;
+                self.consume_separators();
+                let end = match self.peek().kind {
+                    TokenKind::RBracket => self.bump().span,
+                    TokenKind::Eof => {
+                        return Err(Diagnostic::parse(self.peek().span, "expected `]`")
+                            .with_incomplete_input());
+                    }
+                    _ => return Err(Diagnostic::parse(self.peek().span, "expected `]`")),
+                };
+                let span = expr.span().merge(end);
+                expr = array_call("Array#get", vec![expr, at], span);
                 continue;
             }
 
