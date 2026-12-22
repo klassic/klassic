@@ -1,5 +1,5 @@
 //! Pthread mutator entry points for the direct generational collector.
-use super::super::{Assembler, gc_macos};
+use super::super::{Assembler, DataLabel, PortDataAddr, gc_macos};
 use crate::gc_codegen::production::{Labels, MAX_THREADS, MutatorHooks, thread_offsets};
 use crate::machine::*;
 use crate::macho::ImportSymbol;

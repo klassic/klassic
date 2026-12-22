@@ -130,14 +130,8 @@ impl Cond {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Label(pub(crate) usize);
-
-/// Handle to a zero-initialized cell in the writable `__DATA,__bss`
-/// section; the value is the byte offset from the segment base. The
-/// AArch64 analog of the x86-64 backend's data label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DataLabel(pub(crate) usize);
 
 pub(crate) enum BranchKind {
     /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).
@@ -154,18 +148,6 @@ pub(crate) enum BranchKind {
     CompareZero(Reg),
     /// `cbnz xreg, label`.
     CompareNonZero(Reg),
-}
-
-/// Address of a datum the portable GC codegen references through
-/// `mov_data_addr`: a byte in read-only `__TEXT,__const` (constants,
-/// diagnostic strings) or a cell in writable `__DATA,__bss` (the
-/// collector's mutable globals). The AArch64 `PortableAsm::DataLabel`.
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub(crate) enum PortDataAddr {
-    Rodata(usize),
-    Bss(DataLabel),
-    Mutator(u32),
 }
 
 /// An operating-system call. Arguments go in `x0..` in the order given.
@@ -255,21 +237,33 @@ pub(crate) struct ThreadRoutines {
     pub hooks: MutatorHooks<Label>,
 }
 
-pub(crate) trait Machine: Default {
+/// How a machine's shared routines address data.
+pub(crate) type Address<M> = <<M as Machine>::Shared as PortableAsm>::DataLabel;
+
+/// The labels generated code calls for the collector's main entry points.
+pub(crate) struct CollectorEntries {
+    pub alloc: Label,
+    pub field_store: Label,
+    pub deep_equal: Label,
+}
+
+/// One program's collector.
+pub(crate) struct Collector<M: Machine> {
+    pub labels: Labels<Label>,
+    pub data: Data<Address<M>>,
+    /// The thread routines, when the program can start threads.
+    pub threads: Option<ThreadRoutines>,
+}
+
+pub(crate) trait Machine: Sized {
     /// The interface run-time routines shared between the backends are
     /// written for.
-    type Shared: PortableAsm<TextLabel = Label, DataLabel = PortDataAddr>;
-    /// Labels behind the thread routines, known only to the implementation.
-    type Mutators: Copy;
+    type Shared: PortableAsm<TextLabel = Label>;
 
     /// Bytes `OsCall::Stat` fills in.
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
-    /// See `production::Host`.
-    const SEPARATE_PARKS: bool;
-    const RECOMMIT: bool;
-
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -397,8 +391,10 @@ pub(crate) trait Machine: Default {
     // ---- data
 
     fn load_rodata_address(&mut self, reg: Reg, data_offset: usize);
-    fn reserve_data_cells(&mut self, count: usize) -> DataLabel;
-    fn load_data_address(&mut self, reg: Reg, label: DataLabel);
+    /// The address of `data_offset` in the constant data, for a shared routine.
+    fn rodata_address(&mut self, data_offset: usize) -> Address<Self>;
+    /// Reserve zeroed, writable 8-byte cells.
+    fn reserve_cells(&mut self, count: usize) -> Address<Self>;
 
     // ---- operating system
 
@@ -449,12 +445,27 @@ pub(crate) trait Machine: Default {
 
     // ---- the generational collector
 
-    /// Create the labels of the thread routines.
-    fn create_mutators(&mut self) -> Self::Mutators;
-    fn thread_routines(mutators: &Self::Mutators) -> ThreadRoutines;
-    /// After the collector's startup: make the main thread's record the
-    /// current one. `runtime` is the cell with the runtime's address.
-    fn enter_main_mutator(&mut self, mutators: Option<&Self::Mutators>, runtime: DataLabel);
+    /// Create the collector's labels and diagnostics around the entry points
+    /// in `host`, and the thread routines when `can_spawn`.
+    fn prepare_collector(
+        &mut self,
+        host: CollectorEntries,
+        can_spawn: bool,
+        options: &GcOptions,
+    ) -> Collector<Self>;
+    /// Start the collector and make the main thread's record the current one.
+    fn start_collector(&mut self, collector: &Collector<Self>);
+    /// Start a thread at `entry` on a copy of the first `frame_bytes` of the
+    /// current frame. The slots at `cells` hold RootCell pointers; the new
+    /// thread gets cells of its own holding the same values.
+    fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]);
+    /// First thing at a thread's entry point: make the copied frame the
+    /// current one, so that what follows is an ordinary function body whose
+    /// return ends the thread.
+    fn begin_thread(&mut self, frame_bytes: u32);
+    /// At a function's entry: abort when the stack is nearly used up. A
+    /// machine without a known stack limit does nothing.
+    fn check_stack(&mut self) {}
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
     /// The generational heap-field load: x8 = field address, x0 = payload
@@ -464,21 +475,8 @@ pub(crate) trait Machine: Default {
     /// address or null. `heap_pages` is the heap size less one page; `slow`
     /// is the wrapper around `field_store`.
     fn emit_heap_field_store(&mut self, heap_pages: u32, slow: Label, check: Option<Label>);
-    /// Memory mapping and collector threads.
-    fn emit_collector_leaves(&mut self, labels: &Labels<Label>);
-    fn emit_thread_routines(
-        &mut self,
-        mutators: Self::Mutators,
-        labels: &Labels<Label>,
-        runtime: PortDataAddr,
-    );
-    /// The collector itself.
-    fn emit_collector(
-        &mut self,
-        labels: &Labels<Label>,
-        data: &Data<PortDataAddr>,
-        options: &GcOptions,
-    );
+    /// The collector, the thread routines and the leaves they stand on.
+    fn emit_collector(&mut self, collector: &Collector<Self>, options: &GcOptions);
 
     // ---- built from the operations above
 
@@ -631,7 +629,8 @@ pub(crate) trait Machine: Default {
     }
 
     /// Print `message` to stderr and exit with status 1 if the preceding
-    /// call failed.
+    /// call failed: for the collector and the machine's own calls, which
+    /// have no place in the program to name.
     fn emit_abort_if_syscall_failed(&mut self, message: &[u8]) {
         let ok = self.new_label();
         self.os_branch_if_ok(ok);

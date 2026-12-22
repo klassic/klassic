@@ -13,16 +13,13 @@
 //! proportional to stack depth.
 //! Heap fields use the shared load and store barriers.
 use super::Emitter;
-use crate::gc_codegen::production::{self, Data, Labels};
+use crate::gc_codegen::production::{self, Labels};
 use crate::machine::*;
 use crate::portable_asm::PortableAsm;
 
-/// The generational routines' labels and data, present under the flag.
+/// The collector and the wrappers around it, present under the flag.
 pub(super) struct GenRuntime<M: Machine> {
-    pub(super) labels: Labels<Label>,
-    pub(super) data: Data<PortDataAddr>,
-    /// The thread routines, when the program can start threads.
-    pub(super) mutators: Option<M::Mutators>,
+    pub(super) collector: Collector<M>,
     /// (legacy label every call site uses, generational routine) pairs:
     /// call sites rely on the legacy routines keeping x1-x12, which the
     /// generational ones do not promise, so a wrapper keeps them.
@@ -41,38 +38,21 @@ impl<M: Machine> Emitter<M> {
         let options = self.gc_options;
         let asm = &mut self.asm;
         let inner = [asm.new_label(), asm.new_label(), asm.new_label()];
-        let mutators = self.box_mutable_captures.then(|| asm.create_mutators());
-        let host = production::Host {
+        let entries = CollectorEntries {
             alloc: inner[0],
             field_store: inner[1],
             deep_equal: inner[2],
-            mutators: mutators
-                .as_ref()
-                .map(|mutators| M::thread_routines(mutators).hooks),
-            separate_parks: M::SEPARATE_PARKS,
-            recommit: M::RECOMMIT,
         };
-        let runtime = PortDataAddr::Bss(asm.reserve_data_cells(1));
-        let (labels, data) = production::prepare(asm.shared(), &options, host, runtime);
+        let collector = asm.prepare_collector(entries, self.box_mutable_captures, &options);
         let wrapped = [0, 1, 2].map(|i| (legacy[i], inner[i]));
-        self.gc_gen = Some(GenRuntime {
-            labels,
-            data,
-            mutators,
-            wrapped,
-        });
+        self.gc_gen = Some(GenRuntime { collector, wrapped });
     }
 
-    /// Startup under the flag: map the runtime and find the main mutator's
-    /// record. Roots live in RootCells, so no shadow stack is mapped.
+    /// Startup under the flag. Roots live in RootCells, so no shadow stack
+    /// is mapped.
     pub(super) fn emit_generational_startup(&mut self) {
-        let startup = self.gen_labels().startup;
-        self.asm.shared().call_label(startup);
         let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
-        let PortDataAddr::Bss(cell) = runtime.data.runtime else {
-            unreachable!("generational runtime pointer lives in a writable cell");
-        };
-        self.asm.enter_main_mutator(runtime.mutators.as_ref(), cell);
+        self.asm.start_collector(&runtime.collector);
     }
 
     pub(super) fn gen_labels(&self) -> &Labels<Label> {
@@ -80,13 +60,13 @@ impl<M: Machine> Emitter<M> {
             .gc_gen
             .as_ref()
             .expect("generational runtime prepared")
+            .collector
             .labels
     }
 
     /// The thread routines, when the program can start threads.
     fn thread_routines(&self) -> Option<ThreadRoutines> {
-        let runtime = self.gc_gen.as_ref()?;
-        runtime.mutators.as_ref().map(M::thread_routines)
+        self.gc_gen.as_ref()?.collector.threads
     }
 
     pub(super) fn gen_thread_spawn(&self) -> Option<Label> {
@@ -212,7 +192,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The heap-field load under the flag: x8 = field address, x0 = the
-    /// loaded word on entry and the payload address on exit.
+    /// payload address on exit.
     /// The inline fast path tests the word against this mutator's
     /// `TH_LOAD_BAD` and decodes it; only a miss calls the wrapper around
     /// `field_load`.
@@ -258,8 +238,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X1, Reg::X4, 32);
         self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
         self.emit_os_call(OsCall::Read);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
+        self.emit_abort_if_os_failed("failed to read file");
         self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
         self.asm.add_reg_sp_imm(Reg::X4, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
@@ -273,8 +252,7 @@ impl<M: Machine> Emitter<M> {
         if close_fd {
             self.asm.mov_reg(Reg::X0, Reg::X3);
             self.emit_os_call(OsCall::Close);
-            self.asm
-                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+            self.emit_abort_if_os_failed("failed to close file");
         }
         self.emit_gen_finish_ready();
         self.asm.pop(Reg::X2);
@@ -297,8 +275,8 @@ impl<M: Machine> Emitter<M> {
         let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
         production::emit_exit_report(
             self.asm.shared(),
-            &runtime.labels,
-            &runtime.data,
+            &runtime.collector.labels,
+            &runtime.collector.data,
             &self.gc_options,
         );
     }
@@ -306,19 +284,15 @@ impl<M: Machine> Emitter<M> {
     /// Emit the runtime, the machine's leaves and the root hook.
     pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
-        let l = &runtime.labels;
-        self.asm.emit_collector_leaves(l);
         for (legacy, inner) in runtime.wrapped {
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
-        if let Some(mutators) = runtime.mutators {
-            self.asm
-                .emit_thread_routines(mutators, l, runtime.data.runtime);
-        }
         // Every root is a RootCell, so the hook for raw slots visits nothing.
-        self.asm.shared().bind_text_label(l.literals);
-        self.asm.shared().ret();
-        self.asm.emit_collector(l, &runtime.data, &self.gc_options);
+        let shared = self.asm.shared();
+        shared.bind_text_label(runtime.collector.labels.literals);
+        shared.ret();
+        self.asm
+            .emit_collector(&runtime.collector, &self.gc_options);
         self.gc_gen = Some(runtime);
     }
 }

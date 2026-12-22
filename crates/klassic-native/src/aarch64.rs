@@ -36,17 +36,56 @@ mod generator_gc;
 #[path = "os_darwin.rs"]
 mod os;
 
+pub(crate) use asm::Assembler as Darwin;
 use asm::*;
 use generator_gc::GenRuntime;
 
+/// The one `replaceAll` pattern that is not literal text.
+const DIGIT_CLASS: &[u8] = b"[0-9]";
 /// Bytes reserved on the machine stack for one rendered Double: the shared
 /// formatter's scratch, whose front receives the text.
 const DOUBLE_BUFFER_BYTES: u32 = crate::double_format::SCRATCH_BYTES as u32;
 
+/// What a run-time error names: the expression at fault and, inside a
+/// builtin, the function called.
+#[derive(Clone, Debug)]
+struct ErrorSite {
+    span: Span,
+    call: String,
+}
+
+impl ErrorSite {
+    fn at(span: Span) -> Self {
+        Self {
+            span,
+            call: String::new(),
+        }
+    }
+}
+
+impl Default for ErrorSite {
+    fn default() -> Self {
+        Self::at(Span::new(0, 0))
+    }
+}
+
+/// Whether every value of the type has a text `emit_value_to_str` can build.
+fn is_plain_text_type(ty: ValueType) -> bool {
+    match ty {
+        ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Str => true,
+        ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => true,
+        ValueType::List(elem) | ValueType::Set(elem) => matches!(
+            elem_value_type(elem),
+            ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Str
+        ),
+        _ => false,
+    }
+}
+
 fn unsupported(span: Span, feature: &str) -> Diagnostic {
     Diagnostic::compile(
         span,
-        format!("{feature} is not supported by the aarch64-apple-darwin backend yet"),
+        format!("{feature} is not supported by the native compiler yet"),
     )
 }
 
@@ -911,7 +950,7 @@ struct Emitter<M: Machine> {
     /// The pseudo-random generator's state, reserved the first time a program
     /// asks for a random number. Zero until seeded, which is where the
     /// evaluator's own generator starts.
-    random_state_cell: Option<DataLabel>,
+    random_state_cell: Option<Address<M>>,
     /// Lazily emitted set helpers (called via `bl`): scalar / string
     /// membership scans and a cons-list reverse.
     member_scalar_label: Option<Label>,
@@ -926,7 +965,11 @@ struct Emitter<M: Machine> {
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
-    integer_overflow_label: Option<Label>,
+    /// Reports of `integer overflow` to emit, by the expression at fault.
+    overflow_sites: Vec<(Span, Label)>,
+    /// What a run-time error raised by the code being emitted names.
+    error_site: ErrorSite,
+    source: crate::ProgramSource,
     member_string_label: Option<Label>,
     /// Membership for elements that are heap values (a lowered enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
@@ -1979,7 +2022,7 @@ impl<M: Machine> Emitter<M> {
         }
         // Falling past every arm is the evaluator's match error.
         if !exhaustive {
-            self.emit_fatal_output(b"klassic: no match\n");
+            self.emit_runtime_error("match: no pattern matched");
         }
         self.asm.bind(end);
         self.close_temp_roots(mark);
@@ -2151,6 +2194,13 @@ impl<M: Machine> Emitter<M> {
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        let outer = std::mem::replace(&mut self.error_site, ErrorSite::at(expr.span()));
+        let value = self.expression_with_cells(expr);
+        self.error_site = outer;
+        value
+    }
+
+    fn expression_with_cells(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
         if matches!(
             expr,
             Expr::If { .. }
@@ -3003,8 +3053,7 @@ impl<M: Machine> Emitter<M> {
             OpenFor::Writing
         });
         self.emit_path_call(OsCall::Open, &[Reg::X0]);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to open file\n");
+        self.emit_abort_if_os_failed("failed to open file");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
         self.pop_rooted(Reg::X4); // content object
 
@@ -3015,13 +3064,11 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_reg(Reg::X0, Reg::X3); // fd
             self.asm.os_call(OsCall::Write);
         }
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to write file\n");
+        self.emit_abort_if_os_failed("failed to write file");
 
         self.asm.mov_reg(Reg::X0, Reg::X3); // fd
         self.emit_os_call(OsCall::Close);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileOutput#write failed to close file\n");
+        self.emit_abort_if_os_failed("failed to close file");
 
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
@@ -3038,8 +3085,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_file_read_all(&mut self) {
         self.asm.os_open_arguments(OpenFor::Reading);
         self.emit_path_call(OsCall::Open, &[Reg::X0]);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to open file\n");
+        self.emit_abort_if_os_failed("failed to open file");
         self.emit_read_fd_to_string(true);
     }
 
@@ -3065,16 +3111,14 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X1, Reg::X5, 8);
         self.asm.mov_imm64(Reg::X2, READ_CAP);
         self.asm.os_call(OsCall::Read);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
+        self.emit_abort_if_os_failed("failed to read file");
         // x0 = bytes actually read
         self.asm.push(Reg::X0); // bytes_read
         self.asm.push(Reg::X5); // scratch buffer ptr
         if close_fd {
             self.asm.mov_reg(Reg::X0, Reg::X3);
             self.asm.os_call(OsCall::Close);
-            self.asm
-                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
+            self.emit_abort_if_os_failed("failed to close file");
         }
         self.asm.pop(Reg::X5); // scratch buffer ptr
         self.asm.pop(Reg::X2); // bytes_read (content length)
@@ -3104,7 +3148,7 @@ impl<M: Machine> Emitter<M> {
         let ok = self.asm.new_label();
         self.asm.os_branch_if_ok(ok);
         self.asm.os_branch_if_error(OsError::NotFound, ok);
-        self.emit_fatal_output(b"klassic: FileOutput#delete failed\n");
+        self.emit_call_error("failed to delete file");
         self.asm.bind(ok);
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
@@ -3117,8 +3161,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_dir_mkdir(&mut self) {
         self.asm.os_mkdir_arguments();
         self.emit_path_call(OsCall::Mkdir, &[Reg::X0]);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Dir#mkdir failed\n");
+        self.emit_abort_if_os_failed("failed to create directory");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
@@ -3136,7 +3179,7 @@ impl<M: Machine> Emitter<M> {
         let ok = self.asm.new_label();
         self.asm.os_branch_if_ok(ok);
         self.asm.os_branch_if_error(OsError::AlreadyExists, ok);
-        self.emit_fatal_output(b"klassic: Dir#mkdirs failed\n");
+        self.emit_call_error("failed to create directory");
         self.asm.bind(ok);
     }
 
@@ -3147,8 +3190,7 @@ impl<M: Machine> Emitter<M> {
     /// #538).
     fn emit_dir_delete(&mut self) {
         self.emit_path_call(OsCall::Rmdir, &[Reg::X0]);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Dir#delete failed\n");
+        self.emit_abort_if_os_failed("failed to delete directory");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
@@ -3186,8 +3228,7 @@ impl<M: Machine> Emitter<M> {
     /// the evaluator's `fs::rename` (M15, issue #538).
     fn emit_dir_move(&mut self) {
         self.emit_path_call(OsCall::Rename, &[Reg::X0, Reg::X1]);
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: Dir#move failed\n");
+        self.emit_abort_if_os_failed("failed to move path");
         self.asm.mov_imm64(Reg::X0, 0); // Unit
     }
 
@@ -3456,6 +3497,7 @@ impl<M: Machine> Emitter<M> {
         if lhs_ty == ValueType::Str {
             return match op {
                 BinaryOp::Add => {
+                    self.emit_null_operands_as_text();
                     self.emit_str_concat();
                     Ok(ValueType::Str)
                 }
@@ -3630,7 +3672,7 @@ impl<M: Machine> Emitter<M> {
             // The instruction answers 0 for a division by zero.
             let ok_label = self.asm.new_label();
             self.asm.branch(ok_label, BranchKind::CompareNonZero(x1));
-            self.emit_fatal_output(b"klassic: division by zero\n");
+            self.emit_runtime_error("division by zero");
             self.asm.bind(ok_label);
         }
         match op {
@@ -3703,13 +3745,15 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Stop the program with `integer overflow` unless `cond` holds. The
-    /// report itself is emitted once, out of line.
+    /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
-        let overflow = match self.integer_overflow_label {
-            Some(label) => label,
+        let site = self.error_site.span;
+        let known = self.overflow_sites.iter().find(|(span, _)| *span == site);
+        let overflow = match known {
+            Some(&(_, label)) => label,
             None => {
                 let label = self.asm.new_label();
-                self.integer_overflow_label = Some(label);
+                self.overflow_sites.push((site, label));
                 label
             }
         };
@@ -3750,7 +3794,8 @@ impl<M: Machine> Emitter<M> {
     /// prefix on stderr, which is what the sample programs rely on to fail
     /// loudly rather than print a wrong answer.
     ///
-    /// The comparison reuses the ordinary `==` path, so it inherits its type
+    /// The two values are bound first, so that the report can show them. The
+    /// comparison reuses the ordinary `==` path, so it inherits its type
     /// checking and its per-type semantics (byte-wise for strings, value for
     /// scalars) instead of duplicating them.
     fn emit_assert_result(
@@ -3759,14 +3804,29 @@ impl<M: Machine> Emitter<M> {
         actual: &Expr,
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
-        let ty = self.binary(expected, BinaryOp::Equal, actual, span)?;
-        if ty != ValueType::Bool {
-            return Err(unsupported(span, "assertResult on values of this type"));
-        }
-        let ok = self.asm.new_label();
-        self.asm.branch(ok, BranchKind::CompareNonZero(Reg::X0));
-        self.emit_fatal_output(b"klassic: assertResult failed\n");
-        self.asm.bind(ok);
+        let names = ["expected", "actual"].map(|name| format!("__assert{}_{name}", span.start));
+        let [expected_name, actual_name] = [&names[0], &names[1]];
+        let ident = |name: &str| crate::en_ident(name, span);
+        let same = Expr::Binary {
+            lhs: Box::new(ident(expected_name)),
+            op: BinaryOp::Equal,
+            rhs: Box::new(ident(actual_name)),
+            span,
+        };
+        let report = crate::en_call(
+            "__assert_failed",
+            vec![ident(expected_name), ident(actual_name)],
+            span,
+        );
+        let check = crate::en_block(
+            vec![
+                crate::en_vardecl(expected_name, expected.clone(), span),
+                crate::en_vardecl(actual_name, actual.clone(), span),
+                crate::en_if(same, Expr::Unit { span }, report, span),
+            ],
+            span,
+        );
+        self.expression(&check)?;
         Ok(ValueType::Unit)
     }
 
@@ -3819,15 +3879,13 @@ impl<M: Machine> Emitter<M> {
         self.asm.cmp_x0_zero();
         self.asm
             .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-        self.emit_fatal_output(
-            format!("klassic: {name} expects a non-negative integer index\n").as_bytes(),
-        );
+        self.emit_runtime_error(&format!("{name} expects a non-negative integer index"));
         self.asm.bind(non_negative);
         let valid = self.asm.new_label();
         self.asm.mov_imm64(Reg::X4, maximum);
         self.asm.cmp_reg(Reg::X0, Reg::X4);
         self.asm.branch(valid, BranchKind::Conditional(Cond::Ls));
-        self.emit_fatal_output(format!("klassic: {name} allocation size overflow\n").as_bytes());
+        self.emit_runtime_error(&format!("{name} allocation size overflow"));
         self.asm.bind(valid);
     }
 
@@ -4224,7 +4282,7 @@ impl<M: Machine> Emitter<M> {
         self.emit_native_call(NativeCall::CurrentDirectory);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
-        self.emit_fatal_output(b"klassic: Dir#current failed\n");
+        self.emit_runtime_error("Dir#current failed");
         self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
@@ -5050,12 +5108,9 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
-    /// `replaceAll`(input, pattern, replacement): literal-substring
-    /// replacement (not the evaluator's `"[0-9]"` pseudo-regex special
-    /// case, and an empty pattern aborts rather than replicating
-    /// Rust's between-every-character `str::replace("")` semantics --
-    /// both explicit, documented scope reductions from x86_64
-    /// parity). Non-overlapping matches, scanning left to right.
+    /// `replaceAll`(input, pattern, replacement): the pattern `[0-9]` stands
+    /// for any digit, every other one for itself. An empty pattern aborts.
+    /// Non-overlapping matches, scanning left to right.
     ///
     /// This needs six fixed values alive across the whole two-pass
     /// operation (each of input/pattern/replacement's byte-base
@@ -5065,7 +5120,7 @@ impl<M: Machine> Emitter<M> {
     /// is exactly the register-pressure wall an earlier attempt at
     /// this routine hit and abandoned). Instead of spilling to
     /// individual stack slots, the six fixed values are written once
-    /// into a single 48-byte scratch heap object right after they're
+    /// into a single scratch heap object right after they're
     /// computed, and re-loaded from it by offset wherever needed --
     /// so the only value that must stay resident in a register across
     /// every subsequent `emit_alloc` call is the one pointer to that
@@ -5081,7 +5136,7 @@ impl<M: Machine> Emitter<M> {
         let pattern_ok = self.asm.new_label();
         self.asm
             .branch(pattern_ok, BranchKind::CompareNonZero(Reg::X3));
-        self.emit_fatal_output(b"klassic: replaceAll pattern must not be empty\n");
+        self.emit_runtime_error("replaceAll pattern must not be empty");
         self.asm.bind(pattern_ok);
 
         // The scratch struct lives on the machine stack rather than the GC
@@ -5093,12 +5148,13 @@ impl<M: Machine> Emitter<M> {
         // collector keeps them alive and rewrites them if it moves them;
         // every payload pointer below is re-derived as `object + 8` at the
         // point of use and can therefore never go stale.
-        self.asm.sub_sp_imm(48);
+        self.asm.sub_sp_imm(64);
         self.asm.add_reg_sp_imm(Reg::X6, 0);
 
         // Scratch layout: [0]=input_bytes_base [8]=input_len
         // [16]=pattern_bytes_base [24]=pattern_len
         // [32]=replacement_bytes_base [40]=replacement_len
+        // [48]=whether the pattern is `[0-9]`, any one digit
         self.asm.ldr_imm(Reg::X7, Reg::X0, 0);
         self.asm.str_imm(Reg::X7, Reg::X6, 8); // input_len
         self.asm.str_imm(Reg::X0, Reg::X6, 0); // input object (rooted)
@@ -5108,6 +5164,23 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X7, Reg::X2, 0);
         self.asm.str_imm(Reg::X7, Reg::X6, 40); // replacement_len
         self.asm.str_imm(Reg::X2, Reg::X6, 32); // replacement object (rooted)
+        let class_known = self.asm.new_label();
+        self.asm.mov_imm64(Reg::X3, 0);
+        self.asm.str_imm(Reg::X3, Reg::X6, 48);
+        self.asm.ldr_imm(Reg::X2, Reg::X6, 24);
+        self.asm.cmp_imm(Reg::X2, DIGIT_CLASS.len() as u32);
+        self.asm
+            .branch(class_known, BranchKind::Conditional(Cond::Ne));
+        let class = self.asm.intern_rodata(DIGIT_CLASS);
+        self.asm.add_reg_imm(Reg::X0, Reg::X1, 8);
+        self.asm.load_rodata_address(Reg::X1, class);
+        self.asm
+            .bytes_equal(Reg::X2, Reg::X0, Reg::X1, Reg::X3, Reg::X4, Reg::X12);
+        self.asm
+            .branch(class_known, BranchKind::CompareZero(Reg::X3));
+        self.asm.str_imm(Reg::X3, Reg::X6, 48);
+        self.asm.str_imm(Reg::X3, Reg::X6, 24); // it matches one byte
+        self.asm.bind(class_known);
         self.emit_root_address(Reg::X6, 0);
         self.emit_root_address(Reg::X6, 16);
         self.emit_root_address(Reg::X6, 32);
@@ -5129,11 +5202,7 @@ impl<M: Machine> Emitter<M> {
         self.asm
             .branch(count_done, BranchKind::Conditional(Cond::Gt));
         self.asm.add_reg(Reg::X0, Reg::X8, Reg::X10); // a_ptr
-        self.load_rooted_field(Reg::X1, Reg::X6, 16); // b_ptr = pattern_bytes_base
-        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8); // payload of the rooted object
-        self.asm.mov_reg(Reg::X2, Reg::X7); // len = pattern_len
-        self.asm
-            .bytes_equal(Reg::X2, Reg::X0, Reg::X1, Reg::X3, Reg::X4, Reg::X12);
+        self.emit_replace_pattern_test();
         self.asm
             .branch(count_is_match, BranchKind::CompareNonZero(Reg::X3));
         self.asm.add_reg_imm(Reg::X10, Reg::X10, 1);
@@ -5181,11 +5250,7 @@ impl<M: Machine> Emitter<M> {
         self.load_rooted_field(Reg::X0, Reg::X6, 0); // input_bytes_base
         self.asm.add_reg_imm(Reg::X0, Reg::X0, 8); // payload of the rooted object
         self.asm.add_reg(Reg::X0, Reg::X0, Reg::X10);
-        self.load_rooted_field(Reg::X1, Reg::X6, 16); // pattern_bytes_base
-        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8); // payload of the rooted object
-        self.asm.mov_reg(Reg::X2, Reg::X7);
-        self.asm
-            .bytes_equal(Reg::X2, Reg::X0, Reg::X1, Reg::X3, Reg::X4, Reg::X12);
+        self.emit_replace_pattern_test();
         self.asm
             .branch(copy_is_match, BranchKind::CompareNonZero(Reg::X3));
 
@@ -5210,7 +5275,29 @@ impl<M: Machine> Emitter<M> {
 
         self.asm.mov_reg(Reg::X0, Reg::X5);
         self.emit_shadow_pop(3); // the three rooted scratch slots
-        self.asm.add_sp_imm(48); // then the scratch itself
+        self.asm.add_sp_imm(64); // then the scratch itself
+    }
+
+    /// Whether the pattern matches at x0, in x3. Expects the scratch struct
+    /// of `emit_str_replace_all` in x6 and the matched length in x7.
+    /// Clobbers x0-x4 and x12.
+    fn emit_replace_pattern_test(&mut self) {
+        let literal = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.ldr_imm(Reg::X3, Reg::X6, 48);
+        self.asm.branch(literal, BranchKind::CompareZero(Reg::X3));
+        self.asm.ldrb_post_increment(Reg::X1, Reg::X0);
+        self.asm.sub_reg_imm(Reg::X1, Reg::X1, u32::from(b'0'));
+        self.asm.cmp_imm(Reg::X1, 9);
+        self.asm.cset(Reg::X3, Cond::Ls);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(literal);
+        self.load_rooted_field(Reg::X1, Reg::X6, 16); // the pattern object
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+        self.asm.mov_reg(Reg::X2, Reg::X7);
+        self.asm
+            .bytes_equal(Reg::X2, Reg::X0, Reg::X1, Reg::X3, Reg::X4, Reg::X12);
+        self.asm.bind(done);
     }
 
     /// Build a fresh string object holding `input_bytes_base[start..end]`
@@ -5626,9 +5713,8 @@ impl<M: Machine> Emitter<M> {
         };
         self.asm.mov_reg(Reg::X5, Reg::X0); // V7 = bits
         self.asm.mov_reg(Reg::X4, buffer); // V6 = scratch
-        self.asm
-            .shared()
-            .mov_data_addr(P::V2, PortDataAddr::Rodata(table));
+        let table = self.asm.rodata_address(table);
+        self.asm.shared().mov_data_addr(P::V2, table);
         self.asm.shared().call_label(entry);
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.asm.mov_reg(Reg::X1, Reg::X4);
@@ -6635,19 +6721,66 @@ impl<M: Machine> Emitter<M> {
         self.emit_os_call(OsCall::Write);
     }
 
-    /// A program-level fatal diagnostic: written like any other program
-    /// output (blocked when mutators can spawn), then the process exits.
-    fn emit_fatal_output(&mut self, message: &[u8]) {
-        self.emit_native_output(STDERR_FD, message);
+    /// Stop the program with `message`, placed at the expression being
+    /// emitted. It is written like any other program output (blocked when
+    /// mutators can spawn), then the process exits.
+    fn emit_runtime_error(&mut self, message: &str) {
+        let position = self.source.position(self.error_site.span);
+        let line = format!("{position}: {message}\n");
+        self.emit_native_output(STDERR_FD, line.as_bytes());
         self.asm.emit_exit(1);
+    }
+
+    /// `emit_runtime_error` about the builtin being called.
+    fn emit_call_error(&mut self, what: &str) {
+        let message = format!("{} {what}", self.error_site.call);
+        self.emit_runtime_error(&message);
+    }
+
+    /// `emit_call_error` if the preceding system call failed.
+    pub(super) fn emit_abort_if_os_failed(&mut self, what: &str) {
+        let ok = self.asm.new_label();
+        self.asm.os_branch_if_ok(ok);
+        self.emit_call_error(what);
+        self.asm.bind(ok);
     }
 
     fn emit_print_str_fragment(&mut self) {
         self.emit_print_str_to(STDOUT_FD);
     }
 
+    /// The same for the two operands of a concatenation, in x0 and x1.
+    fn emit_null_operands_as_text(&mut self) {
+        if !self.mentions_null {
+            return;
+        }
+        let rhs_present = self.asm.new_label();
+        self.asm
+            .branch(rhs_present, BranchKind::CompareNonZero(Reg::X1));
+        self.push_rooted(Reg::X0);
+        self.emit_interned_string("null");
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.pop_rooted(Reg::X0);
+        self.asm.bind(rhs_present);
+        let lhs_present = self.asm.new_label();
+        self.asm
+            .branch(lhs_present, BranchKind::CompareNonZero(Reg::X0));
+        self.push_rooted(Reg::X1);
+        self.emit_interned_string("null");
+        self.pop_rooted(Reg::X1);
+        self.asm.bind(lhs_present);
+    }
+
     fn emit_print_str_to(&mut self, fd: u64) {
-        self.emit_null_string_as_text();
+        // Printing must not allocate: callers keep unrooted cursors.
+        if self.mentions_null {
+            let present = self.asm.new_label();
+            self.asm
+                .branch(present, BranchKind::CompareNonZero(Reg::X0));
+            let null = self.asm.intern_string_object("null");
+            self.asm.load_rodata_address(Reg::X0, null);
+            self.asm.bind(present);
+        }
         self.asm.mov_imm64(Reg::X1, fd);
         if !self.emit_gen_string_write(Reg::X1) {
             self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
@@ -6797,6 +6930,15 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
+        self.error_site = ErrorSite {
+            span,
+            call: match name {
+                "FileInput#readAll" => "FileInput#all",
+                "FileInput#readLines" => "FileInput#lines",
+                other => other,
+            }
+            .to_owned(),
+        };
         if let Some(desugared) = self.desugar_collection_op(name, arguments, span) {
             return self.expression(&desugared).map(Some);
         }
@@ -6948,7 +7090,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let ok = self.asm.new_label();
                 self.asm.branch(ok, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_fatal_output(b"klassic: assertion failed\n");
+                self.emit_runtime_error("assertion failed");
                 self.asm.bind(ok);
                 Ok(Some(ValueType::Unit))
             }
@@ -7029,7 +7171,7 @@ impl<M: Machine> Emitter<M> {
                 let valid = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.asm.branch(valid, BranchKind::Conditional(Cond::Ge));
-                self.emit_fatal_output(b"klassic: repeat expects a non-negative integer index\n");
+                self.emit_runtime_error("repeat expects a non-negative integer index");
                 self.asm.bind(valid);
                 self.store_slot(Reg::X0, count);
                 let loop_start = self.asm.new_label();
@@ -7142,7 +7284,7 @@ impl<M: Machine> Emitter<M> {
                 let positive = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X4, 0);
                 self.asm.branch(positive, BranchKind::Conditional(Cond::Gt));
-                self.emit_fatal_output(b"klassic: Random#nextInt expects a positive bound\n");
+                self.emit_runtime_error("Random#nextInt expects a positive bound");
                 self.asm.bind(positive);
                 self.emit_random_state_address();
                 self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
@@ -7207,7 +7349,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_fatal_output(b"klassic: Math#powInt expects a non-negative exponent\n");
+                self.emit_runtime_error("Math#powInt expects a non-negative exponent");
                 self.asm.bind(non_negative);
                 self.asm.mov_imm64(Reg::X0, 1); // result
                 let loop_start = self.asm.new_label();
@@ -7245,7 +7387,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_fatal_output(b"klassic: Math#sqrtInt expects a non-negative argument\n");
+                self.emit_runtime_error("Math#sqrtInt expects a non-negative argument");
                 self.asm.bind(non_negative);
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm.branch(positive, BranchKind::Conditional(Cond::Gt));
@@ -7370,7 +7512,7 @@ impl<M: Machine> Emitter<M> {
                 let non_empty = self.asm.new_label();
                 self.asm
                     .branch(non_empty, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_fatal_output(b"klassic: head expects a non-empty list\n");
+                self.emit_runtime_error("head expects a non-empty list");
                 self.asm.bind(non_empty);
                 self.emit_gc_load_ptr(Reg::X0, 0); // barriered: head is a pointer
                 // Scalar heads are boxed in the cell; unbox before use
@@ -7946,11 +8088,11 @@ impl<M: Machine> Emitter<M> {
                 self.asm.sub_reg(Reg::X0, Reg::X3, Reg::X0);
                 self.asm.branch(done, BranchKind::Unconditional);
                 self.asm.bind(fail);
-                self.emit_fatal_output(if name == "String#parseInt" {
-                    b"klassic: String#parseInt failed to parse a decimal integer\n".as_slice()
-                } else {
-                    b"klassic: String#parseLong failed to parse a decimal integer\n"
-                });
+                let text = match self.literal_string(&arguments[0]) {
+                    Some(text) => format!("{text:?}"),
+                    None => "runtime string".to_owned(),
+                };
+                self.emit_call_error(&format!("failed to parse {text} as a decimal integer"));
                 self.asm.bind(done);
                 Ok(Some(ValueType::Int))
             }
@@ -8052,7 +8194,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_fatal_output(b"klassic: sleep expects a non-negative Int\n");
+                self.emit_runtime_error("sleep expects a non-negative integer index");
                 self.asm.bind(non_negative);
                 self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1); // deadline
                 self.asm.push(Reg::X1);
@@ -8087,9 +8229,6 @@ impl<M: Machine> Emitter<M> {
                 if let Some(spawn) = self.gen_thread_spawn() {
                     let entry = self.asm.new_label();
                     let frame_bytes = self.next_local_offset;
-                    self.asm.mov_reg(Reg::X0, Reg::X29);
-                    self.asm.mov_imm64(Reg::X1, u64::from(frame_bytes));
-                    self.asm.branch(entry, BranchKind::FarAddress(Reg::X2));
                     // A rooted temporary can be a name the body reads (a
                     // `foreach` element, a match binding, an inlined lambda's
                     // parameter), so the child copies those cells as well.
@@ -8099,21 +8238,7 @@ impl<M: Machine> Emitter<M> {
                         .chain(&self.temp_cells)
                         .copied()
                         .collect();
-                    if copied.is_empty() {
-                        self.asm.mov_imm64(Reg::X3, 0);
-                    } else {
-                        let rodata = self.asm.rodata();
-                        rodata.resize(rodata.len().next_multiple_of(8), 0);
-                        let offsets = rodata.len();
-                        for offset in &copied {
-                            rodata.extend_from_slice(&u64::from(*offset).to_le_bytes());
-                        }
-                        rodata.extend_from_slice(&u64::MAX.to_le_bytes());
-                        self.asm.load_rodata_address(Reg::X3, offsets);
-                    }
-                    self.asm.save_link();
-                    self.asm.branch(spawn, BranchKind::Link);
-                    self.asm.restore_link();
+                    self.asm.spawn_thread(spawn, entry, frame_bytes, &copied);
                     self.spawned_threads.push(SpawnedThread {
                         entry,
                         lambda: index,
@@ -8561,7 +8686,9 @@ impl<M: Machine> Emitter<M> {
                 self.emit_str_to_double();
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm.branch(parsed, BranchKind::Conditional(Cond::Ne));
-                self.emit_fatal_output(b"klassic: String#parseDouble failed to parse a number\n");
+                self.emit_runtime_error(
+                    "String#parseDouble failed to parse runtime string as a number",
+                );
                 self.asm.bind(parsed);
                 Ok(Some(ValueType::Double))
             }
@@ -8631,8 +8758,32 @@ impl<M: Machine> Emitter<M> {
                     _ => Err(unsupported(span, "abs of this type")),
                 }
             }
+            ("__assert_failed", 2) => {
+                let types = [
+                    self.expression(&arguments[0])?,
+                    self.expression(&arguments[1])?,
+                ];
+                if !types.iter().all(|ty| is_plain_text_type(*ty)) {
+                    self.emit_runtime_error("assertResult failed");
+                    return Ok(Some(ValueType::Never));
+                }
+                let position = self.source.position(span);
+                let labels = [
+                    format!("{position}: assertResult failed: expected "),
+                    " but got ".to_owned(),
+                ];
+                for (argument, label) in arguments.iter().zip(labels) {
+                    self.emit_native_output(STDERR_FD, label.as_bytes());
+                    let ty = self.expression(argument)?;
+                    self.emit_value_to_str(ty, "assertResult of", span)?;
+                    self.emit_print_str_to(STDERR_FD);
+                }
+                self.emit_native_output(STDERR_FD, b"\n");
+                self.asm.emit_exit(1);
+                Ok(Some(ValueType::Never))
+            }
             ("__match_fail", 0) => {
-                self.emit_fatal_output(b"klassic: match: no pattern matched\n");
+                self.emit_runtime_error("match: no pattern matched");
                 Ok(Some(ValueType::Never))
             }
             // `access(path, F_OK)`: the carry flag (Cond::Cc = success)
@@ -8866,8 +9017,8 @@ impl<M: Machine> Emitter<M> {
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_fatal_output(
-                    b"klassic: failed to get home dir: environment variable HOME is not set\n",
+                self.emit_runtime_error(
+                    "failed to get home dir: environment variable HOME is not set",
                 );
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
@@ -8905,7 +9056,7 @@ impl<M: Machine> Emitter<M> {
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_fatal_output(b"klassic: failed to read environment variable\n");
+                self.emit_runtime_error("failed to read environment variable");
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
                 Ok(Some(ValueType::Str))
@@ -11615,15 +11766,17 @@ impl<M: Machine> Emitter<M> {
             self.asm.mutator_field_address(Reg::X1, offset);
         } else {
             let state = self.random_state_cell();
-            self.asm.load_data_address(Reg::X1, state);
+            self.asm
+                .shared()
+                .mov_data_addr(portable_asm::Reg::V1, state);
         }
     }
 
-    fn random_state_cell(&mut self) -> DataLabel {
+    fn random_state_cell(&mut self) -> Address<M> {
         match self.random_state_cell {
             Some(cell) => cell,
             None => {
-                let cell = self.asm.reserve_data_cells(1);
+                let cell = self.asm.reserve_cells(1);
                 self.random_state_cell = Some(cell);
                 cell
             }
@@ -11806,6 +11959,7 @@ impl<M: Machine> Emitter<M> {
         let saved_captures = std::mem::take(&mut self.capture_slots);
         self.asm.bind(label);
         self.asm.push_frame_record();
+        self.asm.check_stack();
         let frame_patch = self.asm.sub_sp_placeholder();
         self.asm.mov_fp_sp();
 
@@ -12073,11 +12227,14 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
-        if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
+        let outer = std::mem::replace(&mut self.error_site, ErrorSite::at(expr.span()));
+        let result = if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
             self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
         } else {
             self.statement_inner(expr)
-        }
+        };
+        self.error_site = outer;
+        result
     }
 
     fn with_deferred_cells<T>(
@@ -12722,7 +12879,7 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
 impl<M: Machine> Emitter<M> {
     /// Create the legacy collector around the labels the call sites use.
     /// Emits no code.
-    fn prepare_legacy_gc(&mut self) -> LegacyGc<Label, PortDataAddr> {
+    fn prepare_legacy_gc(&mut self) -> LegacyGc<Label, Address<M>> {
         let entries = MutatorEntries {
             alloc: self.gc_alloc_entry_label(),
             store_pointer: self.gc_store_pointer_entry(),
@@ -12732,7 +12889,7 @@ impl<M: Machine> Emitter<M> {
             shadow_pop: self.shadow_pop_routine_label(),
         };
         LegacyGc::new(entries, self.gc_options, |words| {
-            PortDataAddr::Bss(self.asm.reserve_data_cells(words))
+            self.asm.reserve_cells(words)
         })
     }
 }
@@ -12741,13 +12898,15 @@ impl<M: Machine> Emitter<M> {
 /// `lowered_enums` names the enums `desugar_enums` already lowered to
 /// `__gc_record` shape.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_macho_program(
+pub(crate) fn emit_program<M: Machine + Default>(
     expr: &Expr,
     lowered_enums: std::collections::HashSet<String>,
     lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
+    source: crate::ProgramSource,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let mut emitter = Emitter::<Assembler> {
+    let mut emitter = Emitter::<M> {
+        source,
         lowered_enums,
         lowered_enum_table,
         gc_options: GcOptions::from_config(&config)
@@ -12817,6 +12976,7 @@ pub(crate) fn emit_macho_program(
             emitter.next_local_offset = thread.frame_bytes;
             emitter.max_local_offset = thread.frame_bytes;
             emitter.asm.bind(thread.entry);
+            emitter.asm.begin_thread(thread.frame_bytes);
             emitter.asm.push_frame_record();
             // A thread frame mirrors the frame its lambda was written in.
             let saved_frame = std::mem::replace(
@@ -12868,9 +13028,10 @@ pub(crate) fn emit_macho_program(
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
     }
-    if let Some(label) = emitter.integer_overflow_label {
+    for (span, label) in std::mem::take(&mut emitter.overflow_sites) {
         emitter.asm.bind(label);
-        emitter.emit_fatal_output(b"klassic: integer overflow\n");
+        emitter.error_site.span = span;
+        emitter.emit_runtime_error("integer overflow");
     }
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
@@ -13123,11 +13284,12 @@ mod tests {
             ] {
                 let span = Span::new(0, 0);
                 let expr = crate::en_call(name, vec![crate::en_int(count, span)], span);
-                let image = emit_macho_program(
+                let image = emit_program::<Assembler>(
                     &expr,
                     Default::default(),
                     Default::default(),
                     crate::NativeCompilerConfig::default(),
+                    Default::default(),
                 )
                 .unwrap();
                 let filename = format!("{name}_{count}.macho");

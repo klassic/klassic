@@ -6,8 +6,8 @@
 //! Generational mutator code keeps its runtime record in the callee-saved x28
 //! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
-use super::Assembler;
-use crate::gc_codegen::production::{self, Data, Labels, WorkerHooks};
+use super::{Assembler, PortDataAddr};
+use crate::gc_codegen::production::{self, WorkerHooks};
 use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::ImportSymbol;
@@ -17,23 +17,54 @@ use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 mod mutators;
 pub(super) use mutators::Mutators;
 
-/// Find the main mutator's record and keep it in x28.
-pub(super) fn enter_main_mutator(
+/// Create the collector's labels and, for a program that can start threads,
+/// the thread routines'.
+pub(super) fn prepare(
     asm: &mut Assembler,
-    mutators: Option<&Mutators>,
-    runtime: DataLabel,
-) {
-    if let Some(threads) = mutators {
+    entries: CollectorEntries,
+    can_spawn: bool,
+    options: &GcOptions,
+) -> Collector<Assembler> {
+    let mutators = can_spawn.then(|| Mutators::new(asm));
+    let host = production::Host {
+        alloc: entries.alloc,
+        field_store: entries.field_store,
+        deep_equal: entries.deep_equal,
+        mutators: mutators.map(|threads| threads.hooks),
+        separate_parks: false,
+        recommit: true,
+    };
+    let runtime = asm.reserve_cells(1);
+    let (labels, data) = production::prepare(asm, options, host, runtime);
+    asm.mutators = mutators;
+    Collector {
+        labels,
+        data,
+        threads: mutators.map(|threads| threads.routines()),
+    }
+}
+
+/// Start the collector, then find the main mutator's record and keep it in
+/// x28.
+pub(super) fn start(asm: &mut Assembler, collector: &Collector<Assembler>) {
+    asm.call_label(collector.labels.startup);
+    if let Some(threads) = asm.mutators {
         threads.initialize_resume_event(asm);
     }
+    let PortDataAddr::Bss(runtime) = collector.data.runtime else {
+        unreachable!("generational runtime pointer lives in __bss");
+    };
     asm.load_data_address(Reg::X28, runtime);
     asm.ldr_imm(Reg::X28, Reg::X28, 0);
     asm.mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
     asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
 }
 
-/// The mapping leaves and the collector threads.
-pub(super) fn emit_leaves(asm: &mut Assembler, l: &Labels<Label>) {
+/// The mapping leaves, the collector threads, the thread routines and the
+/// collector.
+pub(super) fn emit(asm: &mut Assembler, collector: &Collector<Assembler>, options: &GcOptions) {
+    let l = &collector.labels;
+    let runtime = collector.data.runtime;
     emit_map(asm, l.map);
     if let Some(uncommit) = l.uncommit {
         emit_madvise(asm, uncommit.leaf, MADV_FREE_REUSABLE, false);
@@ -47,26 +78,12 @@ pub(super) fn emit_leaves(asm: &mut Assembler, l: &Labels<Label>) {
         }
         emit_worker_wait(asm, hooks);
     }
-}
-
-pub(super) fn emit_thread_routines(
-    asm: &mut Assembler,
-    threads: Mutators,
-    l: &Labels<Label>,
-    runtime: PortDataAddr,
-) {
-    mutators::emit_protocol(asm, threads, l, runtime);
-    mutators::emit_spawn(asm, threads, l, runtime);
-    mutators::emit_heap_write(asm, threads, l);
-}
-
-pub(super) fn emit_collector(
-    asm: &mut Assembler,
-    l: &Labels<Label>,
-    data: &Data<PortDataAddr>,
-    options: &GcOptions,
-) {
-    production::emit(&mut FlagAsm(asm), l, data, options);
+    if let Some(threads) = asm.mutators {
+        mutators::emit_protocol(asm, threads, l, runtime);
+        mutators::emit_spawn(asm, threads, l, runtime);
+        mutators::emit_heap_write(asm, threads, l);
+    }
+    production::emit(&mut FlagAsm(asm), l, &collector.data, options);
 }
 
 fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, minimum_cpus: u32) {
@@ -495,9 +512,9 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     emitter.prepare_generational();
     emitter.emit_generational_startup();
     let runtime = emitter.gc_gen.as_ref().unwrap();
-    let threads = runtime.mutators.unwrap();
-    let labels = harness_labels(&runtime.labels);
-    let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+    let threads = emitter.asm.mutators.unwrap();
+    let labels = harness_labels(&runtime.collector.labels);
+    let PortDataAddr::Bss(runtime) = runtime.collector.data.runtime else {
         unreachable!()
     };
     let a = &mut emitter.asm;

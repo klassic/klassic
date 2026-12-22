@@ -405,7 +405,8 @@ pub(super) fn emit_startup_prepare(a: &mut Assembler) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{DataLabel, Machine, OsCall};
+    use crate::aarch64::DataLabel;
+    use crate::machine::{Machine, OsCall};
     use crate::portable_asm::{PortableAsm, Reg as P};
 
     fn checked_call(a: &mut Assembler, function: Label, failed: Label) {

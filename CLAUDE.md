@@ -104,6 +104,9 @@ monolith:
   the generator's side of the generational collector.
   Its codegen is separate, but it uses the shared moving GC emitter.
   `os_darwin.rs` holds every Darwin system-call detail the generator needs.
+- `x64_machine.rs` — the same generator writing x86-64 Linux code, behind
+  `--shared-generator` until it covers what `lib.rs` does. New language
+  coverage belongs in `aarch64.rs`, which every target will use.
 
 ### The garbage collectors
 

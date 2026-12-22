@@ -12,8 +12,7 @@ mod native_frames;
 
 pub(super) fn generator() -> NativeCodeGenerator {
     let mut generator = NativeCodeGenerator::new(
-        SourceFile::new("<gc-atomics>", ""),
-        None,
+        SourceFile::new("<gc-atomics>", "").into(),
         TargetPlatform::for_target(crate::NativeTarget::LinuxX86_64),
     );
     // No startup/runtime code is needed for these leaf functions.

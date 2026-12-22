@@ -3,7 +3,7 @@
 //! `PortableAsm` implementation the shared collector routines use.
 
 use super::{gc_generational, os};
-use crate::gc_codegen::production::{Data, Labels, thread_offsets};
+use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
@@ -23,7 +23,7 @@ pub(super) struct BranchFixup {
 }
 
 #[derive(Default)]
-pub(super) struct Assembler {
+pub(crate) struct Assembler {
     pub(super) code: Vec<u8>,
     pub(super) rodata: Vec<u8>,
     pub(super) fixups: Vec<DataFixup>,
@@ -39,6 +39,9 @@ pub(super) struct Assembler {
     /// the AArch64 zero-based one. The GC always emits the branch
     /// immediately after the bit test.
     pub(super) bt_pending: bool,
+    /// The labels behind the thread routines of a program that can start
+    /// threads.
+    pub(super) mutators: Option<gc_generational::Mutators>,
 }
 
 /// The registers a barrier's slow path has to leave as it found them here.
@@ -1021,6 +1024,24 @@ impl Assembler {
     }
 }
 
+/// Handle to a zero-initialized cell in the writable `__DATA,__bss`
+/// section; the value is the byte offset from the segment base. The
+/// AArch64 analog of the x86-64 backend's data label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DataLabel(pub(super) usize);
+
+/// Address of a datum the portable GC codegen references through
+/// `mov_data_addr`: a byte in read-only `__TEXT,__const` (constants,
+/// diagnostic strings) or a cell in writable `__DATA,__bss` (the
+/// collector's mutable globals). The AArch64 `PortableAsm::DataLabel`.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) enum PortDataAddr {
+    Rodata(usize),
+    Bss(DataLabel),
+    Mutator(u32),
+}
+
 /// Scratch register for immediate materialization and large-displacement
 /// forms. It sits outside the `V0..V11` mapping, so the portable
 /// collector never holds a live value in it.
@@ -1539,7 +1560,6 @@ macro_rules! forward {
 
 impl Machine for Assembler {
     type Shared = Self;
-    type Mutators = gc_generational::Mutators;
 
     forward! {
         fn new_label() -> Label;
@@ -1616,8 +1636,6 @@ impl Machine for Assembler {
         fn load_local(reg: Reg, offset: u32);
         fn store_local(reg: Reg, offset: u32);
         fn load_rodata_address(reg: Reg, data_offset: usize);
-        fn reserve_data_cells(count: usize) -> DataLabel;
-        fn load_data_address(reg: Reg, label: DataLabel);
         fn os_select(call: OsCall);
         fn os_trap();
         fn os_branch_if_ok(ok: Label);
@@ -1633,9 +1651,6 @@ impl Machine for Assembler {
 
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
-    const SEPARATE_PARKS: bool = false;
-    const RECOMMIT: bool = true;
-
     fn shared(&mut self) -> &mut Self {
         self
     }
@@ -1688,6 +1703,13 @@ impl Machine for Assembler {
         Reg::X23
     }
 
+    fn rodata_address(&mut self, data_offset: usize) -> PortDataAddr {
+        PortDataAddr::Rodata(data_offset)
+    }
+    fn reserve_cells(&mut self, count: usize) -> PortDataAddr {
+        PortDataAddr::Bss(self.reserve_data_cells(count))
+    }
+
     fn rodata(&mut self) -> &mut Vec<u8> {
         &mut self.rodata
     }
@@ -1707,15 +1729,39 @@ impl Machine for Assembler {
         )
     }
 
-    fn create_mutators(&mut self) -> Self::Mutators {
-        gc_generational::Mutators::new(self)
+    fn prepare_collector(
+        &mut self,
+        host: CollectorEntries,
+        can_spawn: bool,
+        options: &GcOptions,
+    ) -> Collector<Self> {
+        gc_generational::prepare(self, host, can_spawn, options)
     }
-    fn thread_routines(mutators: &Self::Mutators) -> ThreadRoutines {
-        mutators.routines()
+    fn start_collector(&mut self, collector: &Collector<Self>) {
+        gc_generational::start(self, collector);
     }
-    fn enter_main_mutator(&mut self, mutators: Option<&Self::Mutators>, runtime: DataLabel) {
-        gc_generational::enter_main_mutator(self, mutators, runtime);
+    fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]) {
+        self.mov_reg(Reg::X0, Reg::X29);
+        Assembler::mov_imm64(self, Reg::X1, u64::from(frame_bytes));
+        self.branch(entry, BranchKind::FarAddress(Reg::X2));
+        if cells.is_empty() {
+            Assembler::mov_imm64(self, Reg::X3, 0);
+        } else {
+            let rodata = &mut self.rodata;
+            rodata.resize(rodata.len().next_multiple_of(8), 0);
+            let offsets = rodata.len();
+            for &offset in cells {
+                rodata.extend_from_slice(&u64::from(offset).to_le_bytes());
+            }
+            rodata.extend_from_slice(&u64::MAX.to_le_bytes());
+            self.load_rodata_address(Reg::X3, offsets);
+        }
+        self.save_link();
+        self.branch(spawn, BranchKind::Link);
+        self.restore_link();
     }
+    /// `spawn` enters the body with x29 on the copy already.
+    fn begin_thread(&mut self, _frame_bytes: u32) {}
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
         self.add_reg_imm(dst, Reg::X28, offset);
     }
@@ -1735,23 +1781,7 @@ impl Machine for Assembler {
             check,
         );
     }
-    fn emit_collector_leaves(&mut self, labels: &Labels<Label>) {
-        gc_generational::emit_leaves(self, labels);
-    }
-    fn emit_thread_routines(
-        &mut self,
-        mutators: Self::Mutators,
-        labels: &Labels<Label>,
-        runtime: PortDataAddr,
-    ) {
-        gc_generational::emit_thread_routines(self, mutators, labels, runtime);
-    }
-    fn emit_collector(
-        &mut self,
-        labels: &Labels<Label>,
-        data: &Data<PortDataAddr>,
-        options: &GcOptions,
-    ) {
-        gc_generational::emit_collector(self, labels, data, options);
+    fn emit_collector(&mut self, collector: &Collector<Self>, options: &GcOptions) {
+        gc_generational::emit(self, collector, options);
     }
 }
