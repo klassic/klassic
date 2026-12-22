@@ -4840,46 +4840,77 @@ println(twice(record { n: n }))
     let _ = fs::remove_file(&output_path);
 }
 
-/// The programs in `tests/shared-generator` through the shared generator,
-/// which AArch64 always uses: functions kept in variables, lists, maps and
-/// records, and values of types put together at run time.
+/// Build `source` with the shared generator, which AArch64 always uses, and
+/// run it with a file on standard input, inside a directory of its own.
 #[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn run_through_shared_generator(
+    source_path: &std::path::Path,
+    flags: &[&str],
+    arguments: &[&str],
+    input: &str,
+) -> std::process::Output {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("klassic-shared-{unique}"));
+    fs::create_dir(&directory).expect("directory should be new");
+    let output_path = directory.join("program.exe");
+    let mut build = Command::new(klassic_bin());
+    if cfg!(target_arch = "x86_64") {
+        build.arg("--shared-generator");
+    }
+    let build = build
+        .args(flags)
+        .arg("build")
+        .arg(source_path)
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "{} {flags:?}\n{}",
+        source_path.display(),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let input_path = directory.join("input");
+    fs::write(&input_path, input).expect("input should be writable");
+    let run = Command::new(&output_path)
+        .args(arguments)
+        .current_dir(&directory)
+        .stdin(fs::File::open(&input_path).expect("input should open"))
+        .output()
+        .expect("program should run");
+    let _ = fs::remove_dir_all(&directory);
+    run
+}
+
+/// The programs in `tests/shared-generator`: functions kept in variables,
+/// lists, maps and records, values of types put together at run time, and
+/// calls to the operating system.
+#[cfg(any(
+    target_arch = "x86_64",
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
 fn shared_generator_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let output_path = std::env::temp_dir().join(format!("klassic-shared-programs-{unique}"));
-    for name in ["function_values", "types"] {
+    for name in ["function_values", "types", "system"] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
-            .expect("fixture should have an expected output");
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
         for flags in [&[][..], &["--gc-stress"], &["--gc-verify"]] {
-            let mut build = Command::new(klassic_bin());
-            if cfg!(target_arch = "x86_64") {
-                build.arg("--shared-generator");
-            }
-            let build = build
-                .args(flags)
-                .arg("build")
-                .arg(&source_path)
-                .arg("-o")
-                .arg(&output_path)
-                .output()
-                .expect("klassic build should run");
-            assert!(
-                build.status.success(),
-                "{name} {flags:?}\n{}",
-                String::from_utf8_lossy(&build.stderr)
+            let run = run_through_shared_generator(
+                &source_path,
+                flags,
+                &["first", "second one"],
+                "typed",
             );
-            let run = Command::new(&output_path)
-                .output()
-                .expect("program should run");
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout),
                 expected,
@@ -4889,7 +4920,34 @@ fn shared_generator_programs_give_the_expected_output() {
             assert!(run.status.success(), "{name} {flags:?}");
         }
     }
-    let _ = fs::remove_file(&output_path);
+}
+
+/// Recursion without an end stops with a message, on the main thread and on
+/// one the program started.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn shared_generator_reports_stack_overflow() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-shared-overflow-{unique}.kl"));
+    let down = "def down(n: Int): Int = if (n == 0) 0 else 1 + down(n - 1)\n";
+    for call in [
+        "println(down(100000000))",
+        "thread(() => println(down(100000000)))",
+    ] {
+        fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
+        let run = run_through_shared_generator(&source_path, &[], &[], "");
+        assert_eq!(run.status.code(), Some(1), "{call}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            "klassic: stack overflow\n",
+            "{call}"
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{call}");
+    }
+    let _ = fs::remove_file(&source_path);
 }
 
 /// A nominal record type annotation (`p: Point`) accepts the corresponding

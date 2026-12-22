@@ -174,10 +174,6 @@ enum ListElem {
     /// An element that is a record, which is a pointer too. A list of them is
     /// what `toPairs()` hands back.
     Record(u32),
-    /// An element that is a *lowered* enum -- one the shared pass erased into
-    /// `__gc_record` calls -- carrying its entry in the lowered-enum table so
-    /// a list of them can be printed. A pointer, like the two above.
-    LoweredEnum(u32),
     /// An element that is a map: a cons chain of two-slot entries, which is
     /// the same pointer a set or a list element already is. A list of them is
     /// what grouping produces.
@@ -228,7 +224,6 @@ impl ListElem {
             ListElem::Str => Some(ScalarElem::Str),
             ListElem::Enum(_)
             | ListElem::Record(_)
-            | ListElem::LoweredEnum(_)
             | ListElem::Map(..)
             | ListElem::Other(_)
             | ListElem::Nested { .. } => None,
@@ -283,15 +278,8 @@ enum ValueType {
     /// A record value: index into the emitter's record table (nominal
     /// declarations and interned structural shapes).
     Record(u32),
-    /// An untyped heap pointer: the box cells the enum desugaring builds
-    /// around scalars, and any lowered enum value whose enum could not be
-    /// named at the point it was built.
+    /// An untyped heap pointer, which the `__gc_*` primitives work on.
     Ptr,
-    /// A *lowered* monomorphic enum value: an index into
-    /// `lowered_enum_table`. The shared lowering erased the declaration and
-    /// left `__gc_record` calls, so the value is a pointer -- this says which
-    /// enum's pointer it is, which is what printing one needs.
-    LoweredEnum(u32),
     Unit,
     /// A generic enum's value: an index into the emitter's shape table, which
     /// records what each variant carries. The shared lowering only erases
@@ -339,15 +327,6 @@ fn merge_branch_types(then_ty: ValueType, else_ty: ValueType) -> Option<ValueTyp
         | (other @ ValueType::Set(_), ValueType::EmptySet) => Some(other),
         (ValueType::EmptyMap, other @ ValueType::Map(..))
         | (other @ ValueType::Map(..), ValueType::EmptyMap) => Some(other),
-        // Two lowered enums of different enums, or one against a bare
-        // pointer, join as the pointer they both are: the join carries no
-        // single variant table, so it can no longer be printed, which is
-        // exactly what was true before any of them carried one.
-        (ValueType::LoweredEnum(left), ValueType::LoweredEnum(right)) if left != right => {
-            Some(ValueType::Ptr)
-        }
-        (ValueType::LoweredEnum(_), ValueType::Ptr)
-        | (ValueType::Ptr, ValueType::LoweredEnum(_)) => Some(ValueType::Ptr),
         (ValueType::Closure(left), ValueType::Closure(right)) => {
             Some(ValueType::Closure(merge_closure_sets(left, right)))
         }
@@ -366,14 +345,6 @@ fn assignable(actual: ValueType, expected: ValueType) -> bool {
             (ValueType::Closure(actual), ValueType::Closure(expected))
                 if actual.iter().all(|id| expected.contains(id))
         )
-        // A lowered enum *is* a heap pointer -- naming which enum it is only
-        // adds what printing needs, and must not narrow where the value can
-        // go. Both directions, because the lowering's own helpers are typed
-        // in terms of the bare pointer.
-        || matches!(
-            (actual, expected),
-            (ValueType::LoweredEnum(_), ValueType::Ptr) | (ValueType::Ptr, ValueType::LoweredEnum(_))
-        )
         // `null` into any reference slot, including one that may hold nothing.
         || (actual == ValueType::Null && is_heap_pointer(expected))
         // A value that is *sometimes* null fits a slot of what it otherwise
@@ -386,156 +357,6 @@ fn assignable(actual: ValueType, expected: ValueType) -> bool {
             && matches!(expected, ValueType::Set(_) | ValueType::EmptySet))
         || (actual == ValueType::EmptyMap
             && matches!(expected, ValueType::Map(..) | ValueType::EmptyMap))
-}
-
-/// What a lowered monomorphic enum looks like, carried over from the shared
-/// `desugar_enums` pass so this backend can render one.
-///
-/// The lowering erases the declaration and leaves `__gc_record` calls behind,
-/// which is why a value of such an enum arrives here as a bare pointer. The
-/// pass does wrap every construction in `__enum_shape_named(value, "Variant")`
-/// for the x86-64 display path; this backend reads the same marker, which is
-/// what lets it name the enum a pointer belongs to and print it.
-#[derive(Clone, Default)]
-pub(crate) struct LoweredEnumTable {
-    /// One entry per lowered enum: its name and its variants in tag order.
-    enums: Vec<LoweredEnumInfo>,
-    /// Variant name -> the enum it belongs to.
-    owner: HashMap<String, usize>,
-}
-
-#[derive(Clone)]
-pub(crate) struct LoweredEnumInfo {
-    /// The enum's own name, so an annotation naming it resolves here.
-    name: String,
-    variants: Vec<LoweredVariant>,
-}
-
-#[derive(Clone)]
-pub(crate) struct LoweredVariant {
-    name: String,
-    /// One entry per payload, in declaration order: how to render it.
-    fields: Vec<LoweredFieldRepr>,
-}
-
-/// How to render one payload of a lowered enum. Deliberately narrower than
-/// the shared `EnumFieldRepr`: everything this backend needs to know is which
-/// of the four printable shapes the eight bytes are.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum LoweredFieldRepr {
-    Int,
-    Bool,
-    Str,
-    /// Another lowered enum, named by the annotation it was declared with so
-    /// the renderer can descend into it. The name is resolved to a table
-    /// index lazily, because a payload can name an enum whose own entry is
-    /// still being built.
-    Enum(String),
-    /// An IEEE double, boxed like any other scalar.
-    Double,
-}
-
-impl LoweredFieldRepr {
-    fn from_repr(repr: crate::EnumFieldRepr, annotation: String) -> Self {
-        match repr {
-            crate::EnumFieldRepr::Scalar => Self::Int,
-            crate::EnumFieldRepr::BoolField => Self::Bool,
-            crate::EnumFieldRepr::StringField => Self::Str,
-            crate::EnumFieldRepr::EnumField => Self::Enum(annotation),
-            crate::EnumFieldRepr::DoubleField => Self::Double,
-            crate::EnumFieldRepr::HeapField(_) | crate::EnumFieldRepr::DeclaredField(_) => {
-                unreachable!("the enum lowering makes these for the x86-64 backend only")
-            }
-        }
-    }
-}
-
-impl LoweredEnumTable {
-    /// Build from the shared lowering's own tables: `variants` gives every
-    /// variant its tag index and its payload reprs, and `variant_owner` says
-    /// which enum each belongs to. Those two are complete and authoritative,
-    /// so the table is exactly what the lowering erased.
-    pub(crate) fn from_shapes(
-        variants: &HashMap<String, crate::EnumVariantInfo>,
-        field_annotations: &HashMap<String, Vec<String>>,
-        variant_owner: &HashMap<String, String>,
-    ) -> Self {
-        let mut table = Self::default();
-        let mut by_name: HashMap<String, usize> = HashMap::new();
-        // Sorted so the table is built the same way on every run; the tag
-        // index below is what actually orders the variants.
-        let mut names: Vec<&String> = variants.keys().collect();
-        names.sort();
-        for variant in names {
-            let Some(owner) = variant_owner.get(variant) else {
-                continue;
-            };
-            let info = &variants[variant];
-            let index = *by_name.entry(owner.clone()).or_insert_with(|| {
-                table.enums.push(LoweredEnumInfo {
-                    name: owner.clone(),
-                    variants: Vec::new(),
-                });
-                table.enums.len() - 1
-            });
-            let entry = &mut table.enums[index];
-            let tag = info.index as usize;
-            if entry.variants.len() <= tag {
-                entry.variants.resize(
-                    tag + 1,
-                    LoweredVariant {
-                        name: String::new(),
-                        fields: Vec::new(),
-                    },
-                );
-            }
-            let annotations = field_annotations.get(variant);
-            entry.variants[tag] = LoweredVariant {
-                name: variant.clone(),
-                fields: info
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(position, repr)| {
-                        let annotation = annotations
-                            .and_then(|texts| texts.get(position))
-                            .cloned()
-                            .unwrap_or_default();
-                        LoweredFieldRepr::from_repr(*repr, annotation)
-                    })
-                    .collect(),
-            };
-            table.owner.insert(variant.clone(), index);
-        }
-        // An enum with a gap in its tags never existed -- the lowering numbers
-        // variants consecutively -- but a defensive drop keeps a nameless
-        // entry from being printed as one.
-        table
-            .enums
-            .retain(|info| info.variants.iter().all(|variant| !variant.name.is_empty()));
-        table.owner.clear();
-        for (index, info) in table.enums.iter().enumerate() {
-            for variant in &info.variants {
-                table.owner.insert(variant.name.clone(), index);
-            }
-        }
-        table
-    }
-
-    fn info(&self, index: u32) -> &LoweredEnumInfo {
-        &self.enums[index as usize]
-    }
-
-    fn owner_of(&self, variant: &str) -> Option<u32> {
-        self.owner.get(variant).map(|index| *index as u32)
-    }
-
-    fn index_by_name(&self, name: &str) -> Option<u32> {
-        self.enums
-            .iter()
-            .position(|info| info.name == name)
-            .map(|index| index as u32)
-    }
 }
 
 /// One nominal record declaration or interned structural shape:
@@ -572,19 +393,6 @@ fn is_boxed_scalar(ty: ValueType) -> bool {
 /// collector must trace? `EmptyList`/`EmptySet` are the nil pointer (0),
 /// which the root scan and the barriers both pass through untouched, so
 /// rooting them is harmless and keeps the classification purely by type.
-/// Whether the enum lowering's `__gc_read`/`__gc_write` primitives accept a
-/// value of this type: a bare heap pointer, or one that also remembers which
-/// lowered enum it is.
-/// A lowered enum seen as the pointer it is. Used where a type is *stored*
-/// (an enum shape's payload, a record's field) rather than used, so that the
-/// added precision never splits one type into two.
-fn as_pointer_repr(ty: ValueType) -> ValueType {
-    match ty {
-        ValueType::LoweredEnum(_) => ValueType::Ptr,
-        other => other,
-    }
-}
-
 /// The element type a value can be stored in a map as. Wider than
 /// `list_elem_of` by the nullable case: `Map#get` answers a value or nothing,
 /// and every fold that rebuilds a map feeds that straight back into
@@ -605,7 +413,7 @@ fn map_value_elem(ty: ValueType) -> Option<ListElem> {
 }
 
 fn is_lowering_pointer(ty: ValueType) -> bool {
-    matches!(ty, ValueType::Ptr | ValueType::LoweredEnum(_))
+    ty == ValueType::Ptr
 }
 
 fn is_heap_pointer(ty: ValueType) -> bool {
@@ -623,7 +431,6 @@ fn is_heap_pointer(ty: ValueType) -> bool {
             | ValueType::Null
             | ValueType::Nullable(_)
             | ValueType::Enum(_)
-            | ValueType::LoweredEnum(_)
             | ValueType::Closure(_)
     )
 }
@@ -644,7 +451,7 @@ fn type_display_name(ty: ValueType) -> String {
         ValueType::Ptr => "a heap value".to_string(),
         ValueType::Closure(_) => "a function".to_string(),
         ValueType::Record(_) => "a record".to_string(),
-        ValueType::Enum(_) | ValueType::LoweredEnum(_) => "an enum".to_string(),
+        ValueType::Enum(_) => "an enum".to_string(),
         ValueType::EmptyList => "List".to_string(),
         ValueType::EmptySet => "Set".to_string(),
         ValueType::EmptyMap => "Map".to_string(),
@@ -678,7 +485,6 @@ fn elem_value_type(elem: ListElem) -> ValueType {
         ListElem::Str => ValueType::Str,
         ListElem::Enum(shape) => ValueType::Enum(shape),
         ListElem::Record(index) => ValueType::Record(index),
-        ListElem::LoweredEnum(index) => ValueType::LoweredEnum(index),
         ListElem::Map(key, value) => ValueType::Map(key.as_elem(), value.as_elem()),
         ListElem::Other(ty) => *ty,
         ListElem::Nested { .. } => ValueType::List(
@@ -909,6 +715,25 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
     }
 }
 
+/// Whether values of the two types are certain to differ: plain ones of
+/// different kinds, where one is not a number the other could equal.
+fn never_equal(left: ValueType, right: ValueType) -> bool {
+    let kind = |ty| match ty {
+        ValueType::Int | ValueType::Double => Some(0),
+        ValueType::Bool => Some(1),
+        ValueType::Str => Some(2),
+        ValueType::Unit => Some(3),
+        ValueType::List(_) | ValueType::EmptyList => Some(4),
+        ValueType::Map(..) | ValueType::EmptyMap => Some(5),
+        ValueType::Set(_) | ValueType::EmptySet => Some(6),
+        ValueType::Record(_) => Some(7),
+        ValueType::Enum(_) => Some(8),
+        ValueType::Closure(_) => Some(9),
+        _ => None,
+    };
+    matches!((kind(left), kind(right)), (Some(left), Some(right)) if left != right)
+}
+
 /// A lambda written as the only thing in a block is that lambda.
 fn peel_block(expr: &Expr) -> &Expr {
     match expr {
@@ -988,7 +813,6 @@ fn list_elem_of(ty: ValueType) -> Option<ListElem> {
         ValueType::Str => Some(ListElem::Str),
         ValueType::Enum(shape) => Some(ListElem::Enum(shape)),
         ValueType::Record(index) => Some(ListElem::Record(index)),
-        ValueType::LoweredEnum(index) => Some(ListElem::LoweredEnum(index)),
         ValueType::Map(key, value) => Some(match (key.as_scalar(), value.as_scalar()) {
             (Some(key), Some(value)) => ListElem::Map(key, value),
             _ => other_elem(ty),
@@ -1207,6 +1031,11 @@ struct Emitter<M: Machine> {
     /// Labels of the two tiny shadow-stack helpers, emitted on demand.
     shadow_push_label: Option<Label>,
     shadow_pop_label: Option<Label>,
+    /// The collector under `--gc=legacy`.
+    legacy_gc: Option<LegacyGc<Label, Address<M>>>,
+    /// (label call sites use, routine) pairs that need the colour registers
+    /// loaded in between, where they are not set aside for it.
+    legacy_color_entries: Vec<(Label, Label)>,
     /// Label of `gc_alloc`, shared between the mutator's allocation sites
     /// and the GC runtime that defines it.
     gc_alloc_label: Option<Label>,
@@ -1223,14 +1052,6 @@ struct Emitter<M: Machine> {
     /// Number of shadow-stack roots pushed in each open scope, so leaving
     /// a scope pops exactly its own.
     scope_root_counts: Vec<usize>,
-    /// Names of enums `desugar_enums` lowered to `__gc_record` shape.
-    lowered_enums: std::collections::HashSet<String>,
-    /// What each of those enums looks like, so a value of one can be printed
-    /// rather than refused as an untyped pointer.
-    lowered_enum_table: LoweredEnumTable,
-    /// Lowered enums currently being rendered, so one that holds itself is
-    /// refused rather than expanded forever.
-    printing_lowered_enums: Vec<u32>,
     scopes: Vec<HashMap<String, (u32, ValueType)>>,
     /// Frame offsets that hold a RootCell pointer, in adoption order.
     cell_slots: Vec<u32>,
@@ -1403,15 +1224,6 @@ impl<M: Machine> Emitter<M> {
     fn annotation_type(&mut self, text: &str, span: Span) -> Result<ValueType, Diagnostic> {
         let trimmed = text.trim();
         let bare = trimmed.trim_start_matches('#');
-        // A lowered monomorphic enum: a heap pointer that remembers which
-        // enum it is, so a parameter or return annotated with one can be
-        // printed rather than refused.
-        if self.lowered_enums.contains(bare) {
-            if let Some(index) = self.lowered_enum_table.index_by_name(bare) {
-                return Ok(ValueType::LoweredEnum(index));
-            }
-            return Ok(ValueType::Ptr);
-        }
         if let Some(index) = self
             .records
             .iter()
@@ -1643,7 +1455,7 @@ impl<M: Machine> Emitter<M> {
                     // shape would make `Ok(step)` built from an argument and
                     // `Ok(step)` built from an annotation two different
                     // shapes of the same instantiation.
-                    Ok(ty) => typed.push(as_pointer_repr(ty)),
+                    Ok(ty) => typed.push(ty),
                     Err(_) => {
                         self.applied_enum_shapes
                             .remove(&(enum_index, arguments.to_vec()));
@@ -2110,14 +1922,21 @@ impl<M: Machine> Emitter<M> {
         pattern: &Pattern,
         locals: &mut Vec<(String, ValueType)>,
     ) -> bool {
+        let present = match ty {
+            ValueType::Nullable(elem) => elem_value_type(elem),
+            ty => ty,
+        };
         match pattern {
             Pattern::Wildcard { .. } => true,
             Pattern::Variable { name, .. } => {
                 locals.push((name.clone(), ty));
                 true
             }
+            Pattern::LiteralInt { .. } => present == ValueType::Int,
+            Pattern::LiteralBool { .. } => present == ValueType::Bool,
+            Pattern::LiteralString { .. } => present == ValueType::Str,
             Pattern::Constructor { name, args, .. } => {
-                let ValueType::Enum(shape) = ty else {
+                let ValueType::Enum(shape) = present else {
                     return false;
                 };
                 let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
@@ -2137,7 +1956,6 @@ impl<M: Machine> Emitter<M> {
                 }
                 true
             }
-            _ => false,
         }
     }
 
@@ -2159,9 +1977,49 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<bool, Diagnostic> {
         match pattern {
-            Pattern::Wildcard { .. } => Ok(true),
+            Pattern::Wildcard { .. } => return Ok(true),
             Pattern::Variable { name, .. } => {
                 bound.push((name.clone(), slot, ty));
+                return Ok(true);
+            }
+            _ => {}
+        }
+        // Null matches none of the patterns that look at a value.
+        let nullable = matches!(ty, ValueType::Nullable(_));
+        let ty = match ty {
+            ValueType::Nullable(elem) => elem_value_type(elem),
+            ty => ty,
+        };
+        if nullable || (self.mentions_null && is_heap_pointer(ty)) {
+            self.load_slot(Reg::X0, slot);
+            self.asm.branch(next, BranchKind::CompareZero(Reg::X0));
+        }
+        let value = |emitter: &mut Self| {
+            emitter.load_slot(Reg::X0, slot);
+            if nullable && is_boxed_scalar(ty) {
+                emitter.emit_unbox_scalar();
+            }
+        };
+        match pattern {
+            Pattern::LiteralInt { value: number, .. } if ty == ValueType::Int => {
+                value(self);
+                self.asm.mov_imm64(Reg::X1, *number as u64);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
+                Ok(true)
+            }
+            Pattern::LiteralBool { value: wanted, .. } if ty == ValueType::Bool => {
+                value(self);
+                self.asm.cmp_imm(Reg::X0, u32::from(*wanted));
+                self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
+                Ok(true)
+            }
+            Pattern::LiteralString { value: text, .. } if ty == ValueType::Str => {
+                value(self);
+                let text = self.asm.intern_string_object(text);
+                self.asm.load_rodata_address(Reg::X1, text);
+                self.emit_str_eq();
+                self.asm.branch(next, BranchKind::CompareZero(Reg::X0));
                 Ok(true)
             }
             Pattern::Constructor { name, args, .. } => {
@@ -2175,29 +2033,6 @@ impl<M: Machine> Emitter<M> {
                             return Err(unsupported(span, "a pattern from another enum"));
                         }
                         (tag, payloads[tag].clone())
-                    }
-                    // An enum without type parameters inside one that has them.
-                    ValueType::LoweredEnum(index) => {
-                        let variants = &self.lowered_enum_table.info(index).variants;
-                        let Some(tag) = variants.iter().position(|known| {
-                            known.name == *name && known.fields.len() == args.len()
-                        }) else {
-                            return Err(unsupported(span, "a pattern from another enum"));
-                        };
-                        let fields = variants[tag].fields.iter().map(|field| match field {
-                            LoweredFieldRepr::Int => Some(ValueType::Int),
-                            LoweredFieldRepr::Bool => Some(ValueType::Bool),
-                            LoweredFieldRepr::Str => Some(ValueType::Str),
-                            LoweredFieldRepr::Double => Some(ValueType::Double),
-                            LoweredFieldRepr::Enum(name) => self
-                                .lowered_enum_table
-                                .index_by_name(name)
-                                .map(ValueType::LoweredEnum),
-                        });
-                        let Some(fields) = fields.collect::<Option<Vec<_>>>() else {
-                            return Err(unsupported(span, "a payload of this type in a pattern"));
-                        };
-                        (tag, fields)
                     }
                     other => {
                         return Err(unsupported(
@@ -2233,7 +2068,10 @@ impl<M: Machine> Emitter<M> {
                 }
                 Ok(true)
             }
-            _ => Err(unsupported(span, "a pattern of this kind")),
+            _ => Err(unsupported(
+                span,
+                &format!("this pattern on {}", type_display_name(ty)),
+            )),
         }
     }
 
@@ -2303,13 +2141,12 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// `o match { case Some(v) => ...; case None => ... }` on an enum this
-    /// backend compiles itself.
+    /// `o match { case Some(v) => ...; case None => ... }`.
     ///
-    /// The value carries its tag in its first slot, so an arm is a comparison
-    /// against that and, when it matches, its fields bound to locals. The
-    /// scrutinee lives in a rooted slot because the arms allocate.
-    fn emit_enum_match(
+    /// An enum value carries its tag in its first slot, so an arm is a
+    /// comparison against that and, when it matches, its fields bound to
+    /// locals. The scrutinee lives in a rooted slot because the arms allocate.
+    fn emit_match(
         &mut self,
         scrutinee: &Expr,
         arms: &[MatchArm],
@@ -2322,24 +2159,26 @@ impl<M: Machine> Emitter<M> {
             self.matched_enum_slots.insert(offset);
         }
         let scrutinee_ty = self.expression(scrutinee)?;
-        if !matches!(scrutinee_ty, ValueType::Enum(_)) {
-            return Err(unsupported(scrutinee.span(), "matching on this value"));
+        if scrutinee_ty == ValueType::Never {
+            self.close_temp_roots(mark);
+            return Ok(ValueType::Never);
         }
         let value = self.reserve_locals(8);
         self.store_slot(Reg::X0, value);
-        self.emit_root_frame_slot(value);
+        if is_heap_pointer(scrutinee_ty) {
+            self.emit_root_frame_slot(value);
+        }
 
         let end = self.asm.new_label();
         let mut result: Option<ValueType> = None;
         let mut exhaustive = false;
         for arm in arms {
-            if arm.guard.is_some() {
-                return Err(unsupported(arm.span, "a match arm with a guard"));
-            }
-            if matches!(
-                arm.pattern,
-                Pattern::Wildcard { .. } | Pattern::Variable { .. }
-            ) {
+            if arm.guard.is_none()
+                && matches!(
+                    arm.pattern,
+                    Pattern::Wildcard { .. } | Pattern::Variable { .. }
+                )
+            {
                 exhaustive = true;
             }
             let next = self.asm.new_label();
@@ -2365,9 +2204,21 @@ impl<M: Machine> Emitter<M> {
                     .last_mut()
                     .expect("emitter scope")
                     .insert(name.clone(), (*slot, *ty));
-                if is_heap_pointer(*ty) {
+                // The scrutinee's own slot is a root already.
+                if is_heap_pointer(*ty) && *slot != value {
                     self.emit_root_frame_slot(*slot);
                 }
+            }
+            if let Some(guard) = &arm.guard {
+                if self.present_expression(guard)? != ValueType::Bool {
+                    return Err(unsupported(guard.span(), "a guard of this type"));
+                }
+                let holds = self.asm.new_label();
+                self.asm.branch(holds, BranchKind::CompareNonZero(Reg::X0));
+                let roots = *self.scope_root_counts.last().expect("emitter root scope");
+                self.emit_shadow_pop(roots);
+                self.asm.branch(next, BranchKind::Unconditional);
+                self.asm.bind(holds);
             }
             let arm_ty = self.expression(&arm.body)?;
             self.pop_binding_scopes();
@@ -2793,7 +2644,7 @@ impl<M: Machine> Emitter<M> {
                 scrutinee,
                 arms,
                 span,
-            } => self.emit_enum_match(scrutinee, arms, *span),
+            } => self.emit_match(scrutinee, arms, *span),
             Expr::MapLiteral { entries, span } => self.map_literal(entries, *span),
             // Nominal construction `#Point(3, 4)`.
             Expr::RecordConstructor {
@@ -3266,30 +3117,6 @@ impl<M: Machine> Emitter<M> {
                         span: *span,
                     });
                 }
-                // `__enum_shape_named(value, "Variant")` and
-                // `__enum_shape_hint(value, id)` are shape aids the shared
-                // enum-lowering pass wraps around every construction of a
-                // lowered enum. The value itself is a bare `__gc_record`
-                // pointer; the marker is the only place its enum is named, so
-                // this is where the pointer picks up a type that can be
-                // printed. `__enum_shape_hint` carries an id rather than a
-                // name and stays transparent.
-                if name == "__enum_shape_named"
-                    && let [value, Expr::String { value: variant, .. }] = arguments.as_slice()
-                {
-                    let compiled = self.expression(value)?;
-                    if compiled == ValueType::Ptr
-                        && let Some(index) = self.lowered_enum_table.owner_of(variant)
-                    {
-                        return Ok(ValueType::LoweredEnum(index));
-                    }
-                    return Ok(compiled);
-                }
-                if (name == "__enum_shape_named" || name == "__enum_shape_hint")
-                    && let Some(value) = arguments.first()
-                {
-                    return self.expression(value);
-                }
                 // Three map builtins have no free-standing form in the
                 // language: the evaluator rejects `get(m, k)` as an undefined
                 // variable, and only `Map#get(m, k)` and `m.get(k)` exist.
@@ -3683,6 +3510,11 @@ impl<M: Machine> Emitter<M> {
             .branch(check_equals, BranchKind::CompareZero(Reg::X10));
         self.asm.ldrb_post_increment(Reg::X11, Reg::X8);
         self.asm.ldrb_post_increment(Reg::X12, Reg::X9);
+        if M::ENVIRONMENT_IGNORES_CASE {
+            for byte in [Reg::X11, Reg::X12] {
+                self.emit_ascii_lowercase(byte);
+            }
+        }
         self.asm.cmp_reg(Reg::X11, Reg::X12);
         self.asm
             .branch(advance_entry, BranchKind::Conditional(Cond::Ne));
@@ -3704,6 +3536,17 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(not_found);
         self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(done);
+    }
+
+    /// Turn the byte in `byte` into lower case if it is an ASCII capital.
+    fn emit_ascii_lowercase(&mut self, byte: Reg) {
+        let done = self.asm.new_label();
+        self.asm.cmp_imm(byte, u32::from(b'A'));
+        self.asm.branch(done, BranchKind::Conditional(Cond::Cc));
+        self.asm.cmp_imm(byte, u32::from(b'Z'));
+        self.asm.branch(done, BranchKind::Conditional(Cond::Hi));
+        self.asm.add_reg_imm(byte, byte, u32::from(b'a' - b'A'));
         self.asm.bind(done);
     }
 
@@ -3763,14 +3606,28 @@ impl<M: Machine> Emitter<M> {
             return Ok(ValueType::Bool);
         }
 
-        let mut lhs_ty = self.expression(lhs)?;
+        // A literal, or an integer that nothing assigns, is as good read after
+        // the right operand, and then needs no stack slot meanwhile.
+        let simple_lhs = match lhs {
+            Expr::Int { .. } => true,
+            Expr::Identifier { name, .. } => {
+                !self.mutable_names.contains(name)
+                    && matches!(self.lookup(name), Some((_, ValueType::Int)))
+            }
+            _ => false,
+        };
+        let mut lhs_ty = if simple_lhs {
+            ValueType::Int
+        } else {
+            self.expression(lhs)?
+        };
         // A heap-reference left operand (a string being concatenated, a
         // collection being compared) waits while the right operand is
         // evaluated, which can allocate -- root its slot for that window.
         let root_lhs = is_heap_pointer(lhs_ty);
         if root_lhs {
             self.push_rooted(Reg::X0);
-        } else {
+        } else if !simple_lhs {
             self.asm.push(Reg::X0);
         }
         let mut rhs_ty = self.expression(rhs)?;
@@ -3789,10 +3646,16 @@ impl<M: Machine> Emitter<M> {
             self.emit_null_string_as_text();
         }
         self.asm.mov_reg(Reg::X1, Reg::X0);
-        if root_lhs {
-            self.pop_rooted(Reg::X0);
-        } else {
-            self.asm.pop(Reg::X0);
+        match lhs {
+            Expr::Int { value, .. } if simple_lhs => {
+                self.asm.mov_imm64(Reg::X0, *value as u64);
+            }
+            Expr::Identifier { name, .. } if simple_lhs => {
+                let (slot, _) = self.lookup(name).expect("found above");
+                self.load_slot(Reg::X0, slot);
+            }
+            _ if root_lhs => self.pop_rooted(Reg::X0),
+            _ => self.asm.pop(Reg::X0),
         }
         // `42 + "px"` converts the left operand the same way.
         if rhs_ty == ValueType::Str && op == BinaryOp::Add && lhs_ty != ValueType::Str {
@@ -4125,11 +3988,7 @@ impl<M: Machine> Emitter<M> {
                 // for one.
                 if matches!(
                     ty,
-                    ValueType::LoweredEnum(_)
-                        | ValueType::Enum(_)
-                        | ValueType::Record(_)
-                        | ValueType::Map(..)
-                        | ValueType::Ptr
+                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Map(..) | ValueType::Ptr
                 ) {
                     let deep_equal = self.gc_deep_equal_label();
                     self.asm.mov_reg(Reg::X5, Reg::X0);
@@ -4782,6 +4641,11 @@ impl<M: Machine> Emitter<M> {
     /// `Dir#current()`: libSystem getcwd returns the supplied native
     /// buffer on success or a null pointer on failure.
     fn emit_dir_current(&mut self) {
+        self.emit_directory_name(NativeCall::CurrentDirectory, "Dir#current failed");
+    }
+
+    /// x0 = the path `call` writes into the buffer it is given.
+    fn emit_directory_name(&mut self, call: NativeCall, failure: &str) {
         const PATH_BUF_SIZE: u32 = 4096;
         // Allocate the buffer with the immediate form of sub, whose operand
         // is limited to 12 bits.
@@ -4789,10 +4653,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
-        self.emit_native_call(NativeCall::CurrentDirectory);
+        self.emit_native_call(call);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
-        self.emit_runtime_error("Dir#current failed");
+        self.emit_runtime_error(failure);
         self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
@@ -5126,7 +4990,12 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.ldr_imm(Reg::X0, Reg::X8, 0);
         let slow = self.barrier_trampoline_label();
-        crate::portable_asm::emit_gc_load_barrier(self.asm.shared(), slow);
+        match &self.legacy_gc {
+            Some(gc) if !M::HAS_COLOR_REGISTERS => {
+                gc.emit_load_barrier(self.asm.shared(), slow, portable_asm::Reg::OwnerContext);
+            }
+            _ => crate::portable_asm::emit_gc_load_barrier(self.asm.shared(), slow),
+        }
     }
 
     /// Allocate a GC heap string whose payload is `[len][bytes...]`, with
@@ -6256,7 +6125,6 @@ impl<M: Machine> Emitter<M> {
             ValueType::EmptySet => self.emit_interned_string("%()"),
             ValueType::EmptyMap => self.emit_interned_string("%[]"),
             ValueType::Enum(shape) => self.emit_enum_to_str(shape, span)?,
-            ValueType::LoweredEnum(index) => self.emit_lowered_enum_to_str(index, span)?,
             ValueType::Unit => self.emit_interned_string("()"),
             ValueType::Null => self.emit_interned_string("null"),
             ValueType::Closure(set) => self.emit_closure_to_str(set),
@@ -6494,8 +6362,7 @@ impl<M: Machine> Emitter<M> {
         }
         if matches!(
             elem_ty,
-            ValueType::LoweredEnum(_)
-                | ValueType::Enum(_)
+            ValueType::Enum(_)
                 | ValueType::Record(_)
                 | ValueType::List(_)
                 | ValueType::Set(_)
@@ -6518,8 +6385,7 @@ impl<M: Machine> Emitter<M> {
     fn member_label(&mut self, elem: ListElem) -> Label {
         let slot = match elem {
             ListElem::Str => &mut self.member_string_label,
-            ListElem::LoweredEnum(_)
-            | ListElem::Enum(_)
+            ListElem::Enum(_)
             | ListElem::Record(_)
             | ListElem::Map(..)
             | ListElem::Other(_)
@@ -6730,6 +6596,30 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, acc);
     }
 
+    /// x0 = the entry for `key` in the map pushed as a root, or 0. Keys of
+    /// another type than the map's equal none of them.
+    fn emit_map_entry(&mut self, key: &Expr, key_elem: ListElem) -> Result<(), Diagnostic> {
+        let key_ty = self.expression(key)?;
+        if list_elem_of(key_ty) != Some(key_elem) {
+            if !never_equal(key_ty, elem_value_type(key_elem)) {
+                return Err(unsupported(
+                    key.span(),
+                    "a key of a different type than the map's keys",
+                ));
+            }
+            self.pop_rooted(Reg::X0);
+            self.asm.mov_imm64(Reg::X0, 0);
+            return Ok(());
+        }
+        if is_boxed_scalar(key_ty) {
+            self.emit_box_scalar();
+        }
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.pop_rooted(Reg::X0);
+        self.emit_map_lookup(key_elem);
+        Ok(())
+    }
+
     /// The entry whose key equals the one in x1, or 0 when there is none:
     /// x0 = map chain, x1 = key (a boxed scalar or a string pointer)
     /// -> x0 = entry pointer or 0.
@@ -6758,16 +6648,7 @@ impl<M: Machine> Emitter<M> {
         // pushed slot is 16 bytes wide here.
         self.asm.add_reg_sp_imm(Reg::X1, 32);
         self.load_rooted_field(Reg::X1, Reg::X1, 0);
-        match key {
-            ListElem::Str => self.emit_str_eq(),
-            _ => {
-                if is_boxed_scalar(elem_value_type(key)) {
-                    self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // unbox the wanted key
-                }
-                self.asm.cmp_reg(Reg::X0, Reg::X1);
-                self.asm.cset(Reg::X0, Cond::Eq);
-            }
-        }
+        self.emit_elem_eq_boxed_rhs(key);
         self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
         self.pop_rooted(Reg::X2); // discard this entry
         self.pop_rooted(Reg::X2); // the cursor
@@ -7038,9 +6919,6 @@ impl<M: Machine> Emitter<M> {
             ListElem::Enum(shape) => {
                 self.emit_print_enum_inline(shape, span)?;
             }
-            ListElem::LoweredEnum(index) => {
-                self.emit_print_lowered_enum(index, span)?;
-            }
             ListElem::Map(key, value) => {
                 self.emit_print_map(key.as_elem(), value.as_elem(), span)?;
             }
@@ -7211,11 +7089,6 @@ impl<M: Machine> Emitter<M> {
                     }
                     match field_ty {
                         ValueType::Enum(inner) => self.emit_print_enum_inline(inner, span)?,
-                        // A payload that is an enum the shared pass lowered:
-                        // `Ok(Red)` where `Red` is the program's own enum.
-                        ValueType::LoweredEnum(inner) => {
-                            self.emit_print_lowered_enum(inner, span)?
-                        }
                         ValueType::Record(inner) => self.emit_print_record_inline(inner, span)?,
                         other => {
                             let Some(elem) = list_elem_of(other) else {
@@ -7225,97 +7098,6 @@ impl<M: Machine> Emitter<M> {
                                 ));
                             };
                             self.emit_print_elem(elem, span)?;
-                        }
-                    }
-                }
-                self.emit_native_output(STDOUT_FD, b")");
-            }
-            self.asm.branch(end, BranchKind::Unconditional);
-            self.asm.bind(next);
-        }
-        self.asm.bind(end);
-        self.pop_rooted(Reg::X0); // discard the saved value
-        Ok(())
-    }
-
-    /// Write the *lowered* enum value in x0 as `Variant(field, ...)`, no
-    /// trailing newline. The shared lowering laid it out as a `__gc_record`
-    /// whose slot 0 boxes the variant tag and whose remaining slots box the
-    /// payloads in declaration order, so this is a switch on that tag.
-    ///
-    /// A payload that is itself a pointer -- another enum, a Double -- prints
-    /// as `<value>`: this backend has no shortest-round-trip Double
-    /// formatter, and rendering a nested enum would need the nested enum's
-    /// identity, which the tag alone does not carry.
-    fn emit_print_lowered_enum(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
-        if self.printing_lowered_enums.contains(&index) {
-            self.emit_text_by_call(ValueType::LoweredEnum(index), span)?;
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        self.printing_lowered_enums.push(index);
-        let result = self.emit_print_lowered_enum_variants(index, span);
-        self.printing_lowered_enums.pop();
-        result
-    }
-
-    fn emit_print_lowered_enum_variants(
-        &mut self,
-        index: u32,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        let variants: Vec<(String, Vec<LoweredFieldRepr>)> = self
-            .lowered_enum_table
-            .info(index)
-            .variants
-            .iter()
-            .map(|variant| (variant.name.clone(), variant.fields.clone()))
-            .collect();
-        if variants.is_empty() {
-            return Err(unsupported(span, "printing an enum with no variants"));
-        }
-        let end = self.asm.new_label();
-        self.push_rooted(Reg::X0); // the value survives the writes below
-        for (tag, (name, fields)) in variants.iter().enumerate() {
-            let next = self.asm.new_label();
-            self.pop_rooted(Reg::X0);
-            self.push_rooted(Reg::X0);
-            self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-            self.emit_unbox_scalar();
-            self.asm.cmp_imm(Reg::X0, tag as u32);
-            self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_native_output(STDOUT_FD, name.as_bytes());
-            if !fields.is_empty() {
-                self.emit_native_output(STDOUT_FD, b"(");
-                for (position, repr) in fields.iter().enumerate() {
-                    if position > 0 {
-                        self.emit_native_output(STDOUT_FD, b", ");
-                    }
-                    self.pop_rooted(Reg::X0);
-                    self.push_rooted(Reg::X0);
-                    self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
-                    match repr {
-                        LoweredFieldRepr::Int => {
-                            self.emit_unbox_scalar();
-                            self.emit_print_elem(ListElem::Int, span)?;
-                        }
-                        LoweredFieldRepr::Bool => {
-                            self.emit_unbox_scalar();
-                            self.emit_print_elem(ListElem::Bool, span)?;
-                        }
-                        LoweredFieldRepr::Str => self.emit_print_elem(ListElem::Str, span)?,
-                        LoweredFieldRepr::Enum(name) => {
-                            let Some(inner) = self.lowered_enum_table.index_by_name(name) else {
-                                return Err(unsupported(
-                                    span,
-                                    "printing an enum payload of this type",
-                                ));
-                            };
-                            self.emit_print_lowered_enum(inner, span)?;
-                        }
-                        LoweredFieldRepr::Double => {
-                            self.emit_unbox_scalar();
-                            self.emit_print_elem(ListElem::Double, span)?;
                         }
                     }
                 }
@@ -8598,19 +8380,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 emitter.push_rooted(Reg::X0);
-                let key_ty = emitter.expression(&arguments[1])?;
-                if list_elem_of(key_ty) != Some(key_elem) {
-                    return Err(unsupported(
-                        arguments[1].span(),
-                        "a key of a different type than the map's keys",
-                    ));
-                }
-                if is_boxed_scalar(key_ty) {
-                    emitter.emit_box_scalar();
-                }
-                emitter.asm.mov_reg(Reg::X1, Reg::X0);
-                emitter.pop_rooted(Reg::X0);
-                emitter.emit_map_lookup(key_elem);
+                emitter.emit_map_entry(&arguments[1], key_elem)?;
                 let absent = emitter.asm.new_label();
                 let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
@@ -8995,19 +8765,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 self.push_rooted(Reg::X0); // the map survives the key
-                let key_ty = self.expression(&arguments[1])?;
-                if list_elem_of(key_ty) != Some(key_elem) {
-                    return Err(unsupported(
-                        arguments[1].span(),
-                        "a key of a different type than the map's keys",
-                    ));
-                }
-                if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
-                }
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
-                self.emit_map_lookup(key_elem);
+                self.emit_map_entry(&arguments[1], key_elem)?;
                 if name.ends_with("containsKey") {
                     self.asm.cmp_imm(Reg::X0, 0);
                     self.asm.cset(Reg::X0, Cond::Ne);
@@ -9055,6 +8813,9 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
                 self.pop_rooted(Reg::X0); // set head
                 match elem {
+                    Some(elem) if never_equal(candidate_ty, elem_value_type(elem)) => {
+                        self.asm.mov_imm64(Reg::X0, 0);
+                    }
                     Some(elem) => {
                         let mismatched = || unsupported(span, "contains with a mismatched element");
                         let candidate = map_value_elem(candidate_ty).ok_or_else(mismatched)?;
@@ -9719,23 +9480,26 @@ impl<M: Machine> Emitter<M> {
                 self.emit_dir_current();
                 Ok(Some(ValueType::Str))
             }
-            // `HOME` and `TMPDIR` are where the evaluator reads these from,
-            // and `Dir#temp` falls back to `/tmp` the way it does there.
             ("Dir#home", 0) => {
-                self.emit_environment_static_key(b"HOME");
+                self.emit_environment_static_key(M::HOME_VARIABLE.as_bytes());
                 self.emit_environment_lookup();
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error(
-                    "failed to get home dir: environment variable HOME is not set",
-                );
+                self.emit_runtime_error(&format!(
+                    "failed to get home dir: environment variable {} is not set",
+                    M::HOME_VARIABLE
+                ));
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
                 Ok(Some(ValueType::Str))
             }
             ("Dir#temp", 0) => {
-                self.emit_environment_static_key(b"TMPDIR");
+                let Some(variable) = M::TEMPORARY_VARIABLE else {
+                    self.emit_directory_name(NativeCall::TemporaryDirectory, "Dir#temp failed");
+                    return Ok(Some(ValueType::Str));
+                };
+                self.emit_environment_static_key(variable.as_bytes());
                 self.emit_environment_lookup();
                 let present = self.asm.new_label();
                 let done = self.asm.new_label();
@@ -9891,7 +9655,6 @@ impl<M: Machine> Emitter<M> {
             ListElem::Bool => self.emit_bool_to_str(),
             ListElem::Str => {}
             ListElem::Enum(shape) => self.emit_enum_to_str(shape, span)?,
-            ListElem::LoweredEnum(index) => self.emit_lowered_enum_to_str(index, span)?,
             ListElem::Map(..) | ListElem::Record(_) | ListElem::Other(_) => {
                 self.emit_value_to_str(elem_ty, "rendering", span)?;
             }
@@ -9995,9 +9758,6 @@ impl<M: Machine> Emitter<M> {
                         ValueType::Bool => self.emit_bool_to_str(),
                         ValueType::Str => {}
                         ValueType::Enum(inner) => self.emit_enum_to_str(inner, span)?,
-                        ValueType::LoweredEnum(inner) => {
-                            self.emit_lowered_enum_to_str(inner, span)?
-                        }
                         ValueType::List(elem) => self.emit_list_to_str(elem, "[", "]", span)?,
                         ValueType::Set(elem) => self.emit_list_to_str(elem, "%(", ")", span)?,
                         other => {
@@ -10008,102 +9768,6 @@ impl<M: Machine> Emitter<M> {
                                     type_display_name(other)
                                 ),
                             ));
-                        }
-                    }
-                    self.asm.mov_reg(Reg::X1, Reg::X0);
-                    self.load_slot(Reg::X0, acc);
-                    self.emit_str_concat();
-                    self.store_slot(Reg::X0, acc);
-                }
-                self.emit_append_literal(acc, ")");
-            }
-            self.asm.branch(end, BranchKind::Unconditional);
-            self.asm.bind(next);
-        }
-        self.asm.bind(end);
-        self.load_slot(Reg::X0, acc);
-        self.close_temp_roots(mark);
-        Ok(())
-    }
-
-    /// The lowered enum value in x0 as a heap string, `Variant(field, ...)`.
-    /// The same switch `emit_print_lowered_enum` writes, building into a
-    /// rooted accumulator instead of writing to stdout, so it can go in a
-    /// string interpolation hole.
-    fn emit_lowered_enum_to_str(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
-        if self.printing_lowered_enums.contains(&index) {
-            return self.emit_text_by_call(ValueType::LoweredEnum(index), span);
-        }
-        self.printing_lowered_enums.push(index);
-        let result = self.emit_lowered_enum_to_str_variants(index, span);
-        self.printing_lowered_enums.pop();
-        result
-    }
-
-    fn emit_lowered_enum_to_str_variants(
-        &mut self,
-        index: u32,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        let variants: Vec<(String, Vec<LoweredFieldRepr>)> = self
-            .lowered_enum_table
-            .info(index)
-            .variants
-            .iter()
-            .map(|variant| (variant.name.clone(), variant.fields.clone()))
-            .collect();
-        if variants.is_empty() {
-            return Err(unsupported(span, "rendering an enum with no variants"));
-        }
-        let mark = self.open_temp_roots();
-        let value = self.reserve_locals(16);
-        let acc = value + 8;
-        self.store_slot(Reg::X0, value);
-        self.emit_root_frame_slot(value);
-        let empty = self.asm.intern_string_object("");
-        self.asm.load_rodata_address(Reg::X0, empty);
-        self.emit_heap_string_copy();
-        self.store_slot(Reg::X0, acc);
-        self.emit_root_frame_slot(acc);
-        let end = self.asm.new_label();
-        for (tag, (name, fields)) in variants.iter().enumerate() {
-            let next = self.asm.new_label();
-            self.load_slot(Reg::X0, value);
-            self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-            self.emit_unbox_scalar();
-            self.asm.cmp_imm(Reg::X0, tag as u32);
-            self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_append_literal(acc, name);
-            if !fields.is_empty() {
-                self.emit_append_literal(acc, "(");
-                for (position, repr) in fields.iter().enumerate() {
-                    if position > 0 {
-                        self.emit_append_literal(acc, ", ");
-                    }
-                    self.load_slot(Reg::X0, value);
-                    self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
-                    match repr {
-                        LoweredFieldRepr::Int => {
-                            self.emit_unbox_scalar();
-                            self.emit_int_to_str();
-                        }
-                        LoweredFieldRepr::Bool => {
-                            self.emit_unbox_scalar();
-                            self.emit_bool_to_str();
-                        }
-                        LoweredFieldRepr::Str => {}
-                        LoweredFieldRepr::Enum(name) => {
-                            let Some(inner) = self.lowered_enum_table.index_by_name(name) else {
-                                return Err(unsupported(
-                                    span,
-                                    "rendering an enum payload of this type",
-                                ));
-                            };
-                            self.emit_lowered_enum_to_str(inner, span)?;
-                        }
-                        LoweredFieldRepr::Double => {
-                            self.emit_unbox_scalar();
-                            self.emit_double_to_str();
                         }
                     }
                     self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -10463,8 +10127,7 @@ impl<M: Machine> Emitter<M> {
             self.emit_list_eq(inner)?;
         } else if matches!(
             elem_ty,
-            ValueType::LoweredEnum(_)
-                | ValueType::Enum(_)
+            ValueType::Enum(_)
                 | ValueType::Record(_)
                 | ValueType::List(_)
                 | ValueType::Set(_)
@@ -10762,21 +10425,14 @@ impl<M: Machine> Emitter<M> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                let ValueType::Enum(shape) =
-                    self.static_type_under(scrutinee, locals, depth + 1)?
-                else {
-                    return None;
-                };
+                let scrutinee_ty = self.static_type_under(scrutinee, locals, depth + 1)?;
                 let mut result: Option<ValueType> = None;
                 for arm in arms {
-                    if arm.guard.is_some() {
-                        return None;
-                    }
                     let mark = locals.len();
                     // Patterns nest, so the bindings are collected the way the
                     // emitter collects them; an arm the shape says cannot be
                     // taken contributes nothing, exactly as there.
-                    if !self.bind_pattern_types(ValueType::Enum(shape), &arm.pattern, locals) {
+                    if !self.bind_pattern_types(scrutinee_ty, &arm.pattern, locals) {
                         locals.truncate(mark);
                         continue;
                     }
@@ -12798,7 +12454,6 @@ impl<M: Machine> Emitter<M> {
                 let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
                 self.generic_enums.get(*enum_index)?.0.clone()
             }
-            ValueType::LoweredEnum(index) => self.lowered_enum_table.info(index).name.clone(),
             ValueType::Record(index) => self.records.get(index as usize)?.name.clone(),
             _ => return None,
         })
@@ -13159,7 +12814,6 @@ impl<M: Machine> Emitter<M> {
                     | ListElem::Map(..)
                     | ListElem::Enum(_)
                     | ListElem::Record(_)
-                    | ListElem::LoweredEnum(_)
                     | ListElem::Other(_)
                     | ListElem::Nested { .. } => {
                         self.emit_print_elem(elem, argument.span())?;
@@ -13175,11 +12829,6 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(null_label);
                 self.emit_native_output(STDOUT_FD, b"null\n");
                 self.asm.bind(end_label);
-                Ok(())
-            }
-            ValueType::LoweredEnum(index) => {
-                self.emit_print_lowered_enum(index, argument.span())?;
-                self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
             ValueType::Enum(shape) => {
@@ -13846,7 +13495,7 @@ impl<M: Machine> Emitter<M> {
     /// Create the legacy collector around the labels the call sites use.
     /// Emits no code.
     fn prepare_legacy_gc(&mut self) -> LegacyGc<Label, Address<M>> {
-        let entries = MutatorEntries {
+        let mut entries = MutatorEntries {
             alloc: self.gc_alloc_entry_label(),
             store_pointer: self.gc_store_pointer_entry(),
             deep_equal: self.gc_deep_equal_label(),
@@ -13854,19 +13503,27 @@ impl<M: Machine> Emitter<M> {
             shadow_push: self.shadow_push_routine_label(),
             shadow_pop: self.shadow_pop_routine_label(),
         };
+        if !M::HAS_COLOR_REGISTERS {
+            for entry in [
+                &mut entries.alloc,
+                &mut entries.store_pointer,
+                &mut entries.deep_equal,
+                &mut entries.load_barrier_slow,
+            ] {
+                let routine = self.asm.new_label();
+                self.legacy_color_entries.push((*entry, routine));
+                *entry = routine;
+            }
+        }
         LegacyGc::new(entries, self.gc_options, |words| {
             self.asm.reserve_cells(words)
         })
     }
 }
 
-/// Compile the whole program to a signed Mach-O arm64 executable.
-/// `lowered_enums` names the enums `desugar_enums` already lowered to
-/// `__gc_record` shape.
+/// Compile the whole program to an executable for the machine.
 pub(crate) fn emit_program<M: Machine + Default>(
     expr: &Expr,
-    lowered_enums: std::collections::HashSet<String>,
-    lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
 ) -> Result<Vec<u8>, Diagnostic> {
@@ -13876,8 +13533,6 @@ pub(crate) fn emit_program<M: Machine + Default>(
         let mut wants_box = HashSet::new();
         let image = emit_program_boxing::<M>(
             expr,
-            lowered_enums.clone(),
-            lowered_enum_table.clone(),
             config,
             source.clone(),
             must_box.clone(),
@@ -13931,8 +13586,6 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
 /// and put in `wants_box` those that a function value turned out to capture.
 fn emit_program_boxing<M: Machine + Default>(
     expr: &Expr,
-    lowered_enums: std::collections::HashSet<String>,
-    lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
     must_box: HashSet<String>,
@@ -13940,8 +13593,6 @@ fn emit_program_boxing<M: Machine + Default>(
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter::<M> {
         source,
-        lowered_enums,
-        lowered_enum_table,
         gc_options: GcOptions::from_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         box_mutable_captures: config.gc_generational
@@ -13968,7 +13619,9 @@ fn emit_program_boxing<M: Machine + Default>(
 
     // Bring the collector online before the program's own frame exists.
     let legacy_gc = (!config.gc_generational).then(|| emitter.prepare_legacy_gc());
+    emitter.legacy_gc = legacy_gc;
     if let Some(gc) = &legacy_gc {
+        emitter.asm.start_legacy();
         gc.emit_startup(emitter.asm.shared());
     } else {
         emitter.prepare_generational();
@@ -14095,6 +13748,9 @@ fn emit_program_boxing<M: Machine + Default>(
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
     if let Some(gc) = &legacy_gc {
         gc.emit_routines(emitter.asm.shared());
+        for (entry, routine) in std::mem::take(&mut emitter.legacy_color_entries) {
+            gc.emit_with_colors(emitter.asm.shared(), entry, routine);
+        }
     } else {
         emitter.emit_generational_runtime();
     }

@@ -923,17 +923,18 @@ fn compile_internal(
         }
     }
     let expr = builtin_helpers::lower_builtin_helpers(expr);
-    let (
-        expr,
-        lowered_enum_names,
-        mono_enum_shapes,
-        mono_enum_variants,
-        mono_enum_field_annotations,
-        declared_payloads,
-    ) = desugar_enums(
-        expr,
-        config.target.backend() == NativeBackend::DirectX86_64 && !config.shared_generator,
-    );
+    let (expr, lowered_enum_names, mono_enum_shapes, mono_enum_variants, declared_payloads) =
+        if config.target.backend() == NativeBackend::DirectX86_64 && !config.shared_generator {
+            desugar_enums(expr)
+        } else {
+            (
+                expr,
+                HashSet::new(),
+                HashMap::new(),
+                HashMap::new(),
+                Vec::new(),
+            )
+        };
     // Capture the extension-method registry before the desugar erases the
     // `ExtensionDeclaration`s, so codegen can resolve method names that the
     // desugar left ambiguous (declared on more than one type) by the
@@ -956,26 +957,13 @@ fn compile_internal(
         source: source.clone(),
         user_view: user_view.clone(),
     };
-    if config.shared_generator && config.target == NativeTarget::LinuxX86_64 {
-        if !config.gc_generational {
-            return Err(NativeCompileError::with_view(
-                source,
-                user_view,
-                unsupported(Span::new(0, 0), "--shared-generator with --gc=legacy"),
-            ));
-        }
-        let bytes = aarch64::emit_program::<x64_machine::X64Linux>(
-            &expr,
-            lowered_enum_names,
-            aarch64::LoweredEnumTable::from_shapes(
-                &mono_enum_variants,
-                &mono_enum_field_annotations,
-                &variant_owner_enum,
-            ),
-            config,
-            program,
-        )
-        .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
+    if config.shared_generator && config.target.backend() == NativeBackend::DirectX86_64 {
+        let emit = match config.target {
+            NativeTarget::WindowsX86_64 => aarch64::emit_program::<x64_machine::X64Windows>,
+            _ => aarch64::emit_program::<x64_machine::X64Linux>,
+        };
+        let bytes = emit(&expr, config, program)
+            .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
         return Ok((bytes, final_type));
     }
     let bytes = match config.target.backend() {
@@ -998,15 +986,7 @@ fn compile_internal(
             write_executable_for_target(target, object)
         }
         NativeBackend::DirectAarch64 => aarch64::emit_program::<aarch64::Darwin>(
-            &expr,
-            lowered_enum_names,
-            aarch64::LoweredEnumTable::from_shapes(
-                &mono_enum_variants,
-                &mono_enum_field_annotations,
-                &variant_owner_enum,
-            ),
-            config,
-            program,
+            &expr, config, program,
         )
         .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?,
     };
@@ -1977,8 +1957,6 @@ struct EnumFieldClassifier {
     records: HashSet<String>,
     /// Generic enum declarations.
     generic_enums: HashSet<String>,
-    /// Whether the backend stores lists and records in an enum.
-    heap_fields: bool,
     declared: Vec<String>,
 }
 
@@ -1988,7 +1966,7 @@ impl EnumFieldClassifier {
         if let Some(repr) = classify_enum_field(text, &self.supported) {
             return Some(repr);
         }
-        if !self.heap_fields || !self.has_heap_form(text) {
+        if !self.has_heap_form(text) {
             return None;
         }
         let index = match self.declared.iter().position(|known| known == text) {
@@ -2296,19 +2274,17 @@ fn written_builtin_name(name: &str) -> &str {
 }
 
 /// What `desugar_enums` hands back: the rewritten program, the names of the
-/// enums it lowered, a shape per variant name, a variant table, and each
-/// variant's field annotations as written (which is the only place a payload
-/// that is itself an enum still says *which* enum).
+/// enums it lowered, a shape per variant name, a variant table, and the
+/// payload types declared as written.
 type DesugaredEnums = (
     Expr,
     HashSet<String>,
     HashMap<String, ConcreteEnumShape>,
     HashMap<String, EnumVariantInfo>,
-    HashMap<String, Vec<String>>,
     Vec<String>,
 );
 
-fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
+fn desugar_enums(expr: Expr) -> DesugaredEnums {
     let mut decls = Vec::new();
     collect_enum_decls(&expr, &mut decls);
 
@@ -2329,7 +2305,6 @@ fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
             .filter(|(_, type_params, _)| !type_params.is_empty())
             .map(|(name, _, _)| name.clone())
             .collect(),
-        heap_fields,
         declared: Vec::new(),
     };
 
@@ -2382,7 +2357,6 @@ fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
     // / wildcard `match` expressions carry no enum dependency and are
     // lowered the same way, which is a net new native capability.
     let mut variants = HashMap::new();
-    let mut variant_field_annotations: HashMap<String, Vec<String>> = HashMap::new();
     for name in &supported {
         for (index, variant) in mono[name].iter().enumerate() {
             let variant_fields = variant
@@ -2394,17 +2368,6 @@ fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
                         .expect("supported enum field classified")
                 })
                 .collect();
-            // The annotation text alongside the repr: a payload that is
-            // another enum is `EnumField` either way, and rendering one needs
-            // to know *which* enum, which only the text still says.
-            variant_field_annotations.insert(
-                variant.name.clone(),
-                variant
-                    .params
-                    .iter()
-                    .map(|(_, annotation)| annotation.text.trim().to_string())
-                    .collect(),
-            );
             variants.insert(
                 variant.name.clone(),
                 EnumVariantInfo {
@@ -2501,7 +2464,6 @@ fn desugar_enums(expr: Expr, heap_fields: bool) -> DesugaredEnums {
         lowering.lowered_enums,
         mono_enum_shapes,
         variants,
-        variant_field_annotations,
         fields.declared,
     )
 }
@@ -4688,8 +4650,8 @@ struct WindowsRuntime {
     /// caches the two handles; called before any code that could
     /// print or allocate.
     win_init: TextLabel,
-    /// `write(fd, buf, len)`-shaped shim: rdi=fd (1 or 2), rsi=buf,
-    /// rdx=len in, rax=bytes written out. Wraps `WriteFile`.
+    /// `write(fd, buf, len)`-shaped shim: rdi=fd (1, 2 or a file's
+    /// HANDLE), rsi=buf, rdx=len in, rax=bytes written out. Wraps `WriteFile`.
     win_write: TextLabel,
     win_output_file_type: TextLabel,
     /// `mmap`-shaped shim: rsi=len in (other Linux mmap staging
@@ -4698,6 +4660,8 @@ struct WindowsRuntime {
     /// existing `cmp rax,0; jge ok`-style call sites keep working
     /// unmodified.
     win_mmap: TextLabel,
+    /// `munmap`-shaped shim wrapping `VirtualFree`.
+    win_unmap: TextLabel,
     /// `exit(code)`-shaped shim: rdi=code in, never returns. Wraps
     /// `ExitProcess`.
     win_exit: TextLabel,
@@ -4772,10 +4736,6 @@ struct WindowsRuntime {
     /// Cached `GetStdHandle(STD_INPUT_HANDLE)` result, populated by
     /// `win_init`. Slice 3 addition.
     stdin_handle: DataLabel,
-    /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, restricted
-    /// to the cached stdin handle (see `emit_win_read_stdin_runtime`).
-    /// Slice 3 addition.
-    win_read_stdin: TextLabel,
     /// `FindFirstFileA(lpFileName, lpFindFileData)`-shaped shim: rdi=
     /// pattern pointer, rsi=`WIN32_FIND_DATAA*` in, rax=handle or a
     /// normalized negative error out. Slice 3 addition.
@@ -4809,15 +4769,9 @@ struct WindowsRuntime {
     /// site keeps working unmodified.
     win_create_file: TextLabel,
     /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, the twin
-    /// of `win_write`: rdi=HANDLE, rsi=buf, rdx=cap in, rax=bytes read
-    /// out.
+    /// of `win_write`: rdi=HANDLE, or 0 for standard input, rsi=buf,
+    /// rdx=cap in, rax=bytes read out.
     win_read: TextLabel,
-    /// `write(fd, buf, len)`-shaped shim wrapping `WriteFile`, like
-    /// `win_write` but taking a raw file `HANDLE` (from
-    /// `win_create_file`) directly in rdi instead of `win_write`'s 1-or
-    /// -2 cached-stdout/stderr selector: rdi=HANDLE, rsi=buf, rdx=len
-    /// in, rax=bytes written out.
-    win_write_handle: TextLabel,
     /// `close(fd)`-shaped shim wrapping `CloseHandle`: rdi=HANDLE in,
     /// rax=0 on success or -1 on failure out (normalized from
     /// `CloseHandle`'s BOOL 0/nonzero return).
@@ -5245,6 +5199,7 @@ impl NativeCodeGenerator {
                 win_write: asm.create_text_label(),
                 win_output_file_type: asm.create_text_label(),
                 win_mmap: asm.create_text_label(),
+                win_unmap: asm.create_text_label(),
                 win_exit: asm.create_text_label(),
                 win_sleep: asm.create_text_label(),
                 win_time_now_millis: asm.create_text_label(),
@@ -5261,7 +5216,6 @@ impl NativeCodeGenerator {
                 win_get_temp_path: asm.create_text_label(),
                 win_get_file_attributes: asm.create_text_label(),
                 stdin_handle: asm.data_label_with_i64s(&[0]),
-                win_read_stdin: asm.create_text_label(),
                 win_find_first_file: asm.create_text_label(),
                 win_find_next_file: asm.create_text_label(),
                 win_find_close: asm.create_text_label(),
@@ -5269,7 +5223,6 @@ impl NativeCodeGenerator {
                 win_get_environment_strings: asm.create_text_label(),
                 win_create_file: asm.create_text_label(),
                 win_read: asm.create_text_label(),
-                win_write_handle: asm.create_text_label(),
                 win_close_handle: asm.create_text_label(),
                 win_delete_file: asm.create_text_label(),
                 // 8192 entries + 1 NULL terminator slot.
@@ -6234,39 +6187,43 @@ impl NativeCodeGenerator {
             gc.emit_routines(&mut self);
         }
         self.emit_generational_runtime();
-        if self.is_windows {
-            self.emit_win_init_runtime();
-            self.emit_win_write_runtime();
-            self.emit_win_mmap_runtime();
-            self.emit_win_exit_runtime();
-            self.emit_win_sleep_runtime();
-            self.emit_win_time_now_millis_runtime();
-            self.emit_win_qpc_runtime();
-            self.emit_win_qpf_runtime();
-            self.emit_win_monotonic_ns_runtime();
-            self.emit_win_mkdir_runtime();
-            self.emit_win_rmdir_runtime();
-            self.emit_win_move_runtime();
-            self.emit_win_copy_file_runtime();
-            self.emit_win_getcwd_runtime();
-            self.emit_win_get_temp_path_runtime();
-            self.emit_win_get_file_attributes_runtime();
-            // Slice 3 additions (directory listing / stdin).
-            self.emit_win_read_stdin_runtime();
-            self.emit_win_find_first_file_runtime();
-            self.emit_win_find_next_file_runtime();
-            self.emit_win_find_close_runtime();
-            self.emit_win_get_command_line_runtime();
-            self.emit_win_get_environment_strings_runtime();
-            self.emit_win_create_file_runtime();
-            self.emit_win_read_runtime();
-            self.emit_win_write_handle_runtime();
-            self.emit_win_close_handle_runtime();
-            self.emit_win_delete_file_runtime();
-            self.emit_win_get_env_var_runtime();
-        }
+        self.emit_windows_runtime();
         self.asm.resolve_thread_data(&self.thread_shared_data);
         Ok(self.asm.finish())
+    }
+
+    /// The shims over the Windows API that generated code calls.
+    fn emit_windows_runtime(&mut self) {
+        if !self.is_windows {
+            return;
+        }
+        self.emit_win_init_runtime();
+        self.emit_win_write_runtime();
+        self.emit_win_mmap_runtime();
+        self.emit_win_unmap_runtime();
+        self.emit_win_exit_runtime();
+        self.emit_win_sleep_runtime();
+        self.emit_win_time_now_millis_runtime();
+        self.emit_win_qpc_runtime();
+        self.emit_win_qpf_runtime();
+        self.emit_win_monotonic_ns_runtime();
+        self.emit_win_mkdir_runtime();
+        self.emit_win_rmdir_runtime();
+        self.emit_win_move_runtime();
+        self.emit_win_copy_file_runtime();
+        self.emit_win_getcwd_runtime();
+        self.emit_win_get_temp_path_runtime();
+        self.emit_win_get_file_attributes_runtime();
+        self.emit_win_find_first_file_runtime();
+        self.emit_win_find_next_file_runtime();
+        self.emit_win_find_close_runtime();
+        self.emit_win_get_command_line_runtime();
+        self.emit_win_get_environment_strings_runtime();
+        self.emit_win_create_file_runtime();
+        self.emit_win_read_runtime();
+        self.emit_win_close_handle_runtime();
+        self.emit_win_delete_file_runtime();
+        self.emit_win_get_env_var_runtime();
     }
 
     /// Start the generational collector, if the program has it, and make the
@@ -23209,7 +23166,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, data);
         self.asm.mov_imm64(Reg::Rdx, RUNTIME_STRING_CAP as u64);
         if self.is_windows {
-            self.emit_blocking_win_call(self.windows_runtime().win_read_stdin);
+            self.emit_blocking_win_call(self.windows_runtime().win_read);
         } else {
             self.emit_blocking_syscall();
         }
@@ -23227,7 +23184,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, overflow);
         self.asm.mov_imm64(Reg::Rdx, 1);
         if self.is_windows {
-            self.emit_blocking_win_call(self.windows_runtime().win_read_stdin);
+            self.emit_blocking_win_call(self.windows_runtime().win_read);
         } else {
             self.emit_blocking_syscall();
         }
@@ -24627,7 +24584,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, content_label);
         self.asm.mov_imm64(Reg::Rdx, bytes.len() as u64);
         if self.is_windows {
-            self.emit_blocking_win_call(self.windows_runtime().win_write_handle);
+            self.emit_blocking_win_call(self.windows_runtime().win_write);
         } else {
             self.emit_blocking_syscall();
         }
@@ -24685,7 +24642,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::Rsi, content.data);
         self.emit_load_native_string_len(Reg::Rdx, content.len);
         if self.is_windows {
-            self.emit_blocking_win_call(self.windows_runtime().win_write_handle);
+            self.emit_blocking_win_call(self.windows_runtime().win_write);
         } else {
             self.emit_blocking_syscall();
         }
@@ -40811,7 +40768,7 @@ impl NativeCodeGenerator {
         self.asm.mov_data_addr(Reg::R10, windows.stderr_handle);
         self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
 
-        // Slice 3 addition: cache stdin too, so `win_read_stdin` never
+        // Slice 3 addition: cache stdin too, so `win_read` never
         // has to call `GetStdHandle` itself.
         self.asm.mov_imm64(Reg::Rcx, STD_INPUT_HANDLE);
         self.asm.call_import(ImportSymbol::GetStdHandle);
@@ -40853,19 +40810,24 @@ impl NativeCodeGenerator {
         self.emit_win_shim_epilogue();
     }
 
-    /// Select the cached standard output handle in rcx from the fd in rdi.
+    /// rcx = the handle to write to for the descriptor in rdi: 1 and 2 stand
+    /// for the cached standard handles, anything else is a handle already
+    /// (the system's are multiples of four).
     fn emit_win_output_handle(&mut self) {
         let windows = self.windows_runtime();
         let use_stderr = self.asm.create_text_label();
         let handle_loaded = self.asm.create_text_label();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi);
         self.asm.cmp_reg_imm8(Reg::Rdi, 2);
         self.asm.jcc_label(Condition::Equal, use_stderr);
+        self.asm.jcc_label(Condition::Above, handle_loaded);
         self.asm.mov_data_addr(Reg::R10, windows.stdout_handle);
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
         self.asm.jmp_label(handle_loaded);
         self.asm.bind_text_label(use_stderr);
         self.asm.mov_data_addr(Reg::R10, windows.stderr_handle);
-        self.asm.bind_text_label(handle_loaded);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
+        self.asm.bind_text_label(handle_loaded);
     }
 
     /// Synchronous ReadFile/WriteFile: reserve the fifth argument and the
@@ -40922,6 +40884,24 @@ impl NativeCodeGenerator {
         self.emit_win_shim_epilogue();
     }
 
+    /// `munmap(address)`-shaped shim wrapping `VirtualFree`, for a mapping
+    /// `VirtualAlloc` made. Input: rdi=address. Output: rax=0 or -1.
+    fn emit_win_unmap_runtime(&mut self) {
+        const MEM_RELEASE: u64 = 0x8000;
+        let windows = self.windows_runtime();
+        self.asm.bind_text_label(windows.win_unmap);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        self.emit_win_shim_align_stack(0x20);
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi);
+        self.asm.mov_imm64(Reg::Rdx, 0);
+        self.asm.mov_imm64(Reg::R8, MEM_RELEASE);
+        self.asm.call_import(ImportSymbol::VirtualFree);
+        self.emit_win_normalize_bool_result();
+        self.emit_win_shim_epilogue();
+    }
+
     /// `exit(code)`-shaped shim wrapping `ExitProcess`. Input: rdi=code.
     /// Never returns, so unlike the other shims there is nothing to
     /// restore; a trailing `ud2` is a defensive trap that should never
@@ -40966,39 +40946,6 @@ impl NativeCodeGenerator {
     }
 
     // ---- Slice 3 additions (directory listing / stdin) below ----
-
-    /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, restricted
-    /// to stdin: the only Windows-safe raw-file-read caller in this
-    /// slice is `StandardInput#all`/`#lines` (regular file reads
-    /// belong to a different slice's `CreateFileA`-backed shim).
-    /// Input: rsi=buf, rdx=cap (rdi is ignored -- every call site here
-    /// passes `self.platform.stdin_fd()`, but this shim always reads
-    /// from the handle `win_init` cached via
-    /// `GetStdHandle(STD_INPUT_HANDLE)`). Output: rax=bytes read, 0 on
-    /// EOF -- `ReadFile` returns a nonzero BOOL with
-    /// `lpNumberOfBytesRead == 0` at EOF on a pipe/console, which this
-    /// shim surfaces as plain `rax == 0`, exactly mirroring Linux
-    /// `read()`'s 0-on-EOF convention so
-    /// `emit_standard_input_to_runtime_string`'s existing
-    /// `cmp rax, 0`-based overflow-loop-continuation logic needs zero
-    /// changes -- or -1 when `ReadFile` itself reports failure (BOOL
-    /// return 0).
-    fn emit_win_read_stdin_runtime(&mut self) {
-        let windows = self.windows_runtime();
-        self.asm.bind_text_label(windows.win_read_stdin);
-        self.asm.push_reg(Reg::Rbp);
-        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
-        self.emit_win_shim_save_registers();
-
-        self.asm.mov_data_addr(Reg::R10, windows.stdin_handle);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
-        // r8 = cap (original rdx) captured before rdx is overwritten
-        // with the buffer pointer below, mirroring `emit_win_write_runtime`.
-        self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
-        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
-        self.emit_win_io_count(ImportSymbol::ReadFile);
-        self.emit_win_shim_epilogue();
-    }
 
     /// Wall-clock shim wrapping `GetSystemTimeAsFileTime`, converting
     /// its FILETIME (100ns ticks since 1601-01-01 UTC) output to the
@@ -41620,8 +41567,8 @@ impl NativeCodeGenerator {
     }
 
     /// `read(fd, buf, cap)`-shaped shim wrapping `ReadFile`, the twin
-    /// of `win_write`. Input: rdi=HANDLE, rsi=buf, rdx=cap. Output:
-    /// rax=bytes read.
+    /// of `win_write`. Input: rdi=HANDLE, or 0 for standard input, rsi=buf,
+    /// rdx=cap. Output: rax=bytes read, 0 at the end, -1 on failure.
     fn emit_win_read_runtime(&mut self) {
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_read);
@@ -41629,31 +41576,30 @@ impl NativeCodeGenerator {
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.emit_win_shim_save_registers();
 
-        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi); // hFile
+        let file = self.asm.create_text_label();
+        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi);
+        self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);
+        self.asm.jcc_label(Condition::NotEqual, file);
+        self.asm.mov_data_addr(Reg::Rcx, windows.stdin_handle);
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.bind_text_label(file);
         // r8 = cap (original rdx), captured before rdx is overwritten
         // with the buffer pointer below.
         self.asm.mov_reg_reg(Reg::R8, Reg::Rdx);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi); // lpBuffer
         self.emit_win_io_count(ImportSymbol::ReadFile);
-        self.emit_win_shim_epilogue();
-    }
-
-    /// `write(fd, buf, len)`-shaped shim wrapping `WriteFile`, like
-    /// `win_write` but taking a raw file `HANDLE` (from
-    /// `win_create_file`) directly in rdi instead of `win_write`'s 1-or
-    /// -2 cached-stdout/stderr selector. Input: rdi=HANDLE, rsi=buf,
-    /// rdx=len. Output: rax=bytes written.
-    fn emit_win_write_handle_runtime(&mut self) {
-        let windows = self.windows_runtime();
-        self.asm.bind_text_label(windows.win_write_handle);
-        self.asm.push_reg(Reg::Rbp);
-        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
-        self.emit_win_shim_save_registers();
-
-        self.asm.mov_reg_reg(Reg::Rcx, Reg::Rdi); // hFile
-        self.asm.mov_reg_reg(Reg::R8, Reg::Rdx); // nNumberOfBytesToWrite
-        self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi); // lpBuffer
-        self.emit_win_io_count(ImportSymbol::WriteFile);
+        // A pipe whose writers are gone is at its end, not broken.
+        const ERROR_BROKEN_PIPE: i32 = 109;
+        let done = self.asm.create_text_label();
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::GreaterEqual, done);
+        self.asm.call_import(ImportSymbol::GetLastError);
+        self.asm.mov_u32_reg_reg(Reg::Rcx, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.cmp_reg_imm32(Reg::Rcx, ERROR_BROKEN_PIPE);
+        self.asm.jcc_label(Condition::Equal, done);
+        self.asm.mov_imm64(Reg::Rax, u64::MAX);
+        self.asm.bind_text_label(done);
         self.emit_win_shim_epilogue();
     }
 
@@ -47000,6 +46946,8 @@ struct StoreFast {
 
 /// `TEB.TlsSlots` on x86-64 Windows.
 const WINDOWS_TEB_TLS_SLOTS: i32 = 0x1480;
+/// `DeallocationStack` in the TEB: the lowest address of this thread's stack.
+const WINDOWS_TEB_DEALLOCATION_STACK: i32 = 0x1478;
 /// `TlsSlots` entries; a higher index lives in the expansion slots.
 const WINDOWS_TEB_TLS_SLOT_COUNT: u64 = 64;
 
@@ -47410,6 +47358,15 @@ impl Assembler {
             self.byte(0x24);
         }
         self.imm32(disp);
+    }
+
+    /// `reg` = the lowest address the running thread's stack can reach.
+    fn load_windows_stack_bottom(&mut self, reg: Reg) {
+        let (low, high) = ((reg as u8) & 7, (reg as u8) >> 3);
+        self.byte(0x65); // GS segment: the TEB
+        self.byte(0x48 | (high << 2));
+        self.bytes(&[0x8b, (low << 3) | 4, 0x25]); // absolute disp32
+        self.imm32(WINDOWS_TEB_DEALLOCATION_STACK);
     }
 
     /// `mov reg, gs:[reg * 8 + TlsSlots]`: `reg` holds a TLS index below

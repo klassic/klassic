@@ -1,0 +1,44 @@
+// What a program asks the operating system for. Every line is the same on
+// Linux, macOS and Windows.
+println(CommandLine#args())
+println(Environment#exists("PATH"))
+println(Environment#exists("KLASSIC_NO_SUCH_VARIABLE"))
+println(Dir#current().length() > 0)
+println(Dir#temp().length() > 0)
+println(Time#nowMillis() > 1700000000000L)
+
+val file = "written.txt"
+FileOutput#write(file, "one\n")
+FileOutput#append(file, "two")
+println(FileInput#all(file))
+println(FileInput#lines(file))
+println(FileOutput#exists(file))
+FileOutput#delete(file)
+FileOutput#delete(file)
+println(FileOutput#exists(file))
+
+Dir#mkdir("made")
+println([Dir#exists("made"), Dir#isDirectory("made"), Dir#isFile("made")])
+Dir#move("made", "moved")
+println([Dir#exists("made"), Dir#exists("moved")])
+Dir#delete("moved")
+println(Dir#isDirectory("moved"))
+
+val names = ["a" "b" "c"]
+thread(() => {
+  mutable i = 0
+  mutable last = [0]
+  while (i < 20000) {
+    last = [i, i + 1]
+    i += 1
+  }
+  FileOutput#write("thread.txt", "#{names} #{last}")
+  FileOutput#write("ready.txt", "")
+})
+while (!FileOutput#exists("ready.txt")) {
+  sleep(1)
+}
+println(FileInput#all("thread.txt"))
+FileOutput#delete("thread.txt")
+FileOutput#delete("ready.txt")
+println("read: " + StandardInput#all())

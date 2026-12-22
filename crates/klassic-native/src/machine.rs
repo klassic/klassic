@@ -217,6 +217,9 @@ pub(crate) enum FileKind {
 pub(crate) enum NativeCall {
     /// (buffer, length) -> the buffer, or null
     CurrentDirectory,
+    /// (buffer, length) -> the buffer, or null; only where
+    /// `TEMPORARY_VARIABLE` is missing
+    TemporaryDirectory,
     /// (microseconds)
     Sleep,
 }
@@ -260,10 +263,20 @@ pub(crate) trait Machine: Sized {
     /// written for.
     type Shared: PortableAsm<TextLabel = Label>;
 
+    /// Whether three registers are set aside for the legacy collector's
+    /// colours. Otherwise `PortableAsm`'s owner register is free as a scratch.
+    const HAS_COLOR_REGISTERS: bool;
     /// Bytes `OsCall::Stat` fills in.
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
+    /// Whether `Path` and `PATH` name the same environment variable.
+    const ENVIRONMENT_IGNORES_CASE: bool = false;
+    /// The environment variable that names the user's directory.
+    const HOME_VARIABLE: &'static str = "HOME";
+    /// The one that names the directory for temporary files, `/tmp` if unset.
+    /// `None` when the system has a call for it.
+    const TEMPORARY_VARIABLE: Option<&'static str> = Some("TMPDIR");
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -443,7 +456,10 @@ pub(crate) trait Machine: Sized {
     /// Resolve every branch and wrap the program in an executable file.
     fn into_executable(self) -> Vec<u8>;
 
-    // ---- the generational collector
+    // ---- the collectors
+
+    /// Under `--gc=legacy`: what the machine sets up besides the collector.
+    fn start_legacy(&mut self) {}
 
     /// Create the collector's labels and diagnostics around the entry points
     /// in `host`, and the thread routines when `can_spawn`.
