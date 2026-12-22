@@ -216,9 +216,9 @@ struct TypeChecker {
     /// The same for every extension method selected from a receiver; the
     /// receiver is the first parameter of the recorded type.
     method_uses: Vec<RecordedUse>,
-    /// When set, every unannotated `mutable` declaration records its type
-    /// here, for `typecheck_program_mutable_types`.
-    mutable_types: Option<Vec<RecordedUse>>,
+    /// When set, every unannotated `val` and `mutable` records its type
+    /// here, for `typecheck_program_variable_types`.
+    variable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
     /// What can be left with `break`, `continue` or `return` around the
@@ -462,38 +462,41 @@ fn program_uses(expr: &Expr, defaults: bool) -> Result<ProgramUses, Diagnostic> 
     })
 }
 
-/// The type of one `mutable` binding declared without an annotation.
+/// The type of one `val` or `mutable` declared without an annotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MutableType {
+pub struct VariableType {
     /// The top-level `def` whose body contains the declaration, if any.
     pub enclosing_def: Option<String>,
     pub name: String,
     pub span: Span,
+    pub mutable: bool,
     /// Spelled as a type annotation.
     pub annotation: String,
 }
 
 /// Check a standalone program like `typecheck_program_isolated` and report
-/// the types of its unannotated `mutable` bindings, where fully concrete.
+/// the types of its unannotated variables, where fully concrete.
 /// What `mutable xs = []` holds is only settled by the assignments to it,
 /// which the native compiler reads after the declaration.
-pub fn typecheck_program_mutable_types(expr: &Expr) -> Result<Vec<MutableType>, Diagnostic> {
+pub fn typecheck_program_variable_types(expr: &Expr) -> Result<Vec<VariableType>, Diagnostic> {
     let _scope = isolated::UserTypesGuard::enter();
     let mut checker = TypeChecker {
-        mutable_types: Some(Vec::new()),
+        variable_types: Some(Vec::new()),
         ..TypeChecker::default()
     };
     checker.push_scope();
     checker.install_builtins();
     checker.infer_program(expr)?;
-    let declarations = checker.mutable_types.take().unwrap_or_default();
+    let declarations = checker.variable_types.take().unwrap_or_default();
     Ok(declarations
         .into_iter()
         .filter_map(|declared| {
-            Some(MutableType {
+            Some(VariableType {
                 enclosing_def: declared.enclosing_def,
                 name: declared.name,
                 span: declared.span,
+                // `generic` has no other meaning for a variable.
+                mutable: !declared.generic,
                 annotation: concrete_annotation(&checker.resolve(&declared.ty))?,
             })
         })
@@ -2415,15 +2418,14 @@ impl TypeChecker {
                     locals.push((name.clone(), *span, final_type.clone()));
                 }
                 if annotation.is_none()
-                    && *mutable
-                    && let Some(types) = &mut self.mutable_types
+                    && let Some(types) = &mut self.variable_types
                 {
                     types.push(RecordedUse {
                         enclosing_def: self.current_top_level_def.clone(),
                         name: name.clone(),
                         span: *span,
                         ty: final_type.clone(),
-                        generic: false,
+                        generic: !*mutable,
                         constrained: false,
                     });
                 }
@@ -3472,16 +3474,13 @@ impl TypeChecker {
                 fields: vec![("x".to_string(), Type::Int), ("y".to_string(), Type::Int)],
             },
         );
-        self.declare_poly(
-            "println".to_string(),
-            false,
-            Type::Function(vec![any.clone()], Box::new(Type::Unit)),
-        );
-        self.declare_poly(
-            "printlnError".to_string(),
-            false,
-            Type::Function(vec![any.clone()], Box::new(Type::Unit)),
-        );
+        for name in ["println", "print", "printlnError", "printError"] {
+            self.declare_poly(
+                name.to_string(),
+                false,
+                Type::Function(vec![any.clone()], Box::new(Type::Unit)),
+            );
+        }
         self.declare_poly(
             "ToDo".to_string(),
             false,

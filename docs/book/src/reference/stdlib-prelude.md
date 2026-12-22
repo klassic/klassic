@@ -41,7 +41,7 @@ A program may declare its own enum that reuses the names `Some` and
 ## Builtins
 
 Besides the prelude, a set of builtin functions is always available:
-`println`, `toString`, `size`, `head`, `tail`, `cons`, `map`,
+`println`, `print`, `toString`, `size`, `head`, `tail`, `cons`, `map`,
 `foldLeft`, the string functions (`length`, `substring`, `split`,
 `join`, `trim`, `replace`, `padStart`, `padEnd`, `format`, ...), and
 the `Map#` / `Set#` / `FileInput#` / `Dir#` / `Environment#` /

@@ -25,6 +25,10 @@ println("normal output")        // → stdout
 printlnError("warning")         // → stderr
 ```
 
+`print` and `printError` do the same without ending the line. All four take
+a value of any type. Bytes that are not text are read and written with
+[`std.bytes`](../reference/stdlib-modules.md#stdbytes).
+
 ## Command-line arguments
 
 ```kl

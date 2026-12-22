@@ -1,0 +1,60 @@
+import std.bytes
+import std.encoding
+import std.hash
+import std.result
+
+// Every byte there is, to a file and back.
+val all: Array<Byte> = Array#empty()
+mutable i = 0
+while(i < 256) { all.push(uint8(i)); i += 1 }
+writeBytes("bytes.bin", all)
+val back = readBytes("bytes.bin")
+println(back.size())
+println(back == all)
+println(sha256Hex(back))
+appendBytes("bytes.bin", all.slice(250))
+println(readBytes("bytes.bin").slice(254))
+FileOutput#delete("bytes.bin")
+writeBytes("bytes.bin", Array#empty())
+println(readBytes("bytes.bin"))
+FileOutput#delete("bytes.bin")
+
+// Text.
+val bytes = "aあ😀".toBytes()
+println(bytes)
+println(bytes.toText())
+println([bytes.isText(), all.isText(), bytes.slice(0, 3).isText()])
+println(attempt(() => all.toText()))
+def isTextFrom(text: String): Boolean = fromHex(text).isText()
+// The ends of each length, and what is just outside.
+println(["7f" "c280" "dfbf" "e0a080" "ed9fbf" "ee8080" "efbfbf" "f0908080" "f48fbfbf"].map(isTextFrom))
+println(["80" "c1bf" "c2" "e09fbf" "eda080" "e28080c0" "f08fbfbf" "f4908080" "f5808080"].map(isTextFrom))
+val more = Array#fromList([1BY 2BY])
+more.addAll(more)
+println(more)
+
+// Hexadecimal and Base64, with the examples of RFC 4648.
+println(toHex("Klassic".toBytes()))
+println(fromHex("00fFa0"))
+["" "f" "fo" "foo" "foob" "fooba" "foobar"].map((text) => {
+  val coded = toBase64(text.toBytes())
+  println("#{coded} #{fromBase64(coded).toText()} #{toBase64Url(text.toBytes())}")
+})
+println(toBase64(fromHex("fbff")) + " " + toBase64Url(fromHex("fbff")))
+println(fromBase64("-_8") == fromBase64("+/8="))
+["f" "0g"].map((text) => println(attempt(() => fromHex(text))))
+["Zg=" "Z" "Zh==" "Z*=="].map((text) => println(attempt(() => fromBase64(text))))
+
+// Digests, with the messages that fill and overflow a block.
+println(crc32("123456789".toBytes()))
+println(crc32(Array#empty()))
+[0 3 55 56 64 1000].map((n) => println(sha256Hex(Array#new(n, 97BY))))
+
+// Without a line end.
+print("no end ")
+print(1.5)
+print([1 2])
+println("")
+printBytes("bytes\n".toBytes())
+printError("to standard ")
+printlnError(["error"])

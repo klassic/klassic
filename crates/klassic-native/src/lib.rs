@@ -2618,7 +2618,9 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Set#empty"
         | "Array#empty" => Some(0),
         "println"
+        | "print"
         | "printlnError"
+        | "printError"
         | "sleep"
         | "thread"
         | "stopwatch"

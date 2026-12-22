@@ -1,0 +1,39 @@
+256
+true
+40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880
+[254, 255, 250, 251, 252, 253, 254, 255]
+[]
+[97, 227, 129, 130, 240, 159, 152, 128]
+aあ😀
+[true, false, false]
+Err(the byte at position 128 is not UTF-8 text)
+[true, true, true, true, true, true, true, true, true]
+[false, false, false, false, false, false, false, false, false]
+[1, 2, 1, 2]
+4b6c6173736963
+[0, 255, 160]
+  
+Zg== f Zg
+Zm8= fo Zm8
+Zm9v foo Zm9v
+Zm9vYg== foob Zm9vYg
+Zm9vYmE= fooba Zm9vYmE
+Zm9vYmFy foobar Zm9vYmFy
++/8= -_8
+true
+Err(got an odd number of hexadecimal digits)
+Err(position 1 is not a hexadecimal digit)
+Err(got Base64 text of a wrong length)
+Err(got Base64 text of a wrong length)
+Err(got Base64 text with bits left over)
+Err(position 1 is not a Base64 digit)
+3421780262
+0
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+9834876dcfb05cb167a5c24953eba58c4ac89b1adf57f28f2f9d09af107ee8f0
+9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318
+b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a
+ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb
+41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3
+no end 1.5[1, 2]
+bytes

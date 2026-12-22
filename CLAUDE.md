@@ -248,7 +248,7 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.test`.
+  `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`.
 - Type classes with constraints, including higher-kinded examples.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is

@@ -556,6 +556,63 @@ if(exists("config.txt")) {
 writeLines("out.txt", ["hello", "world"])
 ```
 
+## std.bytes
+
+Files, streams and network formats that are not text. Bytes are an
+`Array<Byte>`, so everything [arrays](../tour/collections.md#arrays) can do
+works on them.
+
+| Member | Behaviour |
+| --- | --- |
+| `readBytes(path)`, `writeBytes(path, bytes)`, `appendBytes(path, bytes)` | Whole files |
+| `stdinBytes()`, `printBytes(bytes)` | All of standard input; to standard output, with no line end |
+| `text.toBytes()` | The UTF-8 encoding of a string |
+| `bytes.toText()` | The string that UTF-8 bytes encode; a run-time error if they are not UTF-8 |
+| `bytes.isText()` | Whether `toText` would succeed |
+| `bytes.slice(start, end)` | A new array; `end` may be left out |
+| `bytes.addAll(more)` | Append in place |
+
+```kl
+import std.bytes
+
+writeBytes("pixel.bin", Array#fromList([255BY 0BY 127BY]))
+val bytes = readBytes("pixel.bin")
+println(bytes[0])               // 255
+println("あ".toBytes())         // [227, 129, 130]
+println(bytes.isText())         // false
+FileOutput#delete("pixel.bin")
+```
+
+## std.encoding
+
+Bytes written as text: `toHex` / `fromHex`, `toBase64` / `fromBase64`, and
+`toBase64Url`, which uses `-` and `_` and no padding. `fromBase64` reads both
+kinds of Base64. Text that is not in the format is a run-time error, which
+[`attempt`](#recovering-from-errors) receives.
+
+```kl
+import std.bytes
+import std.encoding
+
+println(toHex("Hi".toBytes()))              // 4869
+println(toBase64("Hello".toBytes()))        // SGVsbG8=
+println(fromBase64("SGVsbG8=").toText())    // Hello
+```
+
+## std.hash
+
+Digests of bytes. `sha256` gives the 32 bytes and `sha256Hex` the same in
+hexadecimal; `crc32` is the checksum of zip and PNG files, as a `Long`.
+
+```kl
+import std.bytes
+import std.hash
+
+println(sha256Hex("abc".toBytes()))
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+println(crc32("123456789".toBytes()))       // 3421780262
+```
+
 ## std.cli
 
 Tiny CLI-argument helpers for scripts that read

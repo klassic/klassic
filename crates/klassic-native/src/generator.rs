@@ -7866,21 +7866,25 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Unit))
             }
-            // The same line on standard error.
-            ("printlnError", 1) => {
+            // The same on standard error, or without the end of the line.
+            ("print" | "printError" | "printlnError", 1) => {
+                let fd = if name == "print" {
+                    STDOUT_FD
+                } else {
+                    STDERR_FD
+                };
+                let end = if name == "printlnError" { "\n" } else { "" };
                 if let Some(line) = Self::literal_line(&arguments[0])? {
-                    self.emit_native_output(STDERR_FD, line.as_bytes());
-                    self.asm.mov_imm64(Reg::X0, 0);
-                    return Ok(Some(ValueType::Unit));
+                    let text = line.strip_suffix('\n').unwrap_or(&line);
+                    self.emit_native_output(fd, format!("{text}{end}").as_bytes());
+                } else {
+                    let ty = self.expression(&arguments[0])?;
+                    self.emit_value_to_str(ty, "printing", arguments[0].span())?;
+                    self.emit_print_str_to(fd);
+                    if !end.is_empty() {
+                        self.emit_native_output(fd, end.as_bytes());
+                    }
                 }
-                if self.present_expression(&arguments[0])? != ValueType::Str {
-                    return Err(unsupported(
-                        arguments[0].span(),
-                        "printing this to standard error",
-                    ));
-                }
-                self.emit_print_str_to(STDERR_FD);
-                self.emit_native_output(STDERR_FD, b"\n");
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::Unit))
             }
@@ -10601,6 +10605,7 @@ impl<M: Machine> Emitter<M> {
                     | "print"
                     | "assert"
                     | "printlnError"
+                    | "printError"
                     | "sleep"
                     | "thread"
                     | "Random#seed"

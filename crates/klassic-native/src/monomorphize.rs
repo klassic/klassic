@@ -26,7 +26,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
     FunctionUse, ProgramUses, numeric, typecheck_program_function_uses,
-    typecheck_program_mutable_types, typecheck_program_uses_with_defaults,
+    typecheck_program_uses_with_defaults, typecheck_program_variable_types,
 };
 
 /// A round reaches one call deeper into generic functions that call generic
@@ -201,11 +201,12 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// functions copied where they have to be, and every numeric type expressed
 /// through `Int` and `Double` (see `klassic_types::numeric`).
 pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnostic> {
+    let expr = annotate_variables(expr, Annotate::AroundLocalFunctions);
     let expr = crate::local_functions::lift_local_functions(expr);
     let expr = crate::function_values::expand_function_makers(expr);
     let expr = uncurry_recursive_functions(expr);
     let expr = specialize_generic_functions(expr);
-    let mut expr = annotate_mutables(expr);
+    let mut expr = annotate_variables(expr, Annotate::MutableCollections);
     let uses = typecheck_program_function_uses(&expr)?;
     let mut declared = HashSet::new();
     collect_declared(&mut expr, &mut declared);
@@ -338,31 +339,58 @@ fn specialize_with(
     current
 }
 
-/// Write the type of each `mutable` collection or generic enum the program
-/// declares without one into the declaration. `mutable xs = []` does not say
-/// what the list holds, and a loop can read it above the assignment that does.
-fn annotate_mutables(mut expr: Expr) -> Expr {
-    let mut unannotated = false;
-    walk(&mut expr, &HashSet::new(), &mut |site, _locals| {
-        unannotated |= matches!(
-            site,
-            Site::Declaration {
-                mutable: true,
-                annotation: None,
-                ..
+/// Which variables get their type written into the declaration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Annotate {
+    /// Each `mutable` collection or generic enum. `mutable xs = []` does not
+    /// say what the list holds, and a loop can read it above the assignment
+    /// that does.
+    MutableCollections,
+    /// All in a declaration with local functions, which are passed what they
+    /// read. Without a type for the parameter, `x >> 1` would take an `Int`.
+    AroundLocalFunctions,
+}
+
+impl Annotate {
+    fn wants(self, mutable: bool, annotation: &str) -> bool {
+        !annotation.contains("=>")
+            && match self {
+                Self::MutableCollections => mutable && annotation.contains('<'),
+                Self::AroundLocalFunctions => true,
             }
-        );
-    });
+    }
+
+    fn is_for(self, declaration: &mut Expr) -> bool {
+        self == Self::MutableCollections || crate::local_functions::has_local_functions(declaration)
+    }
+}
+
+fn annotate_variables(mut expr: Expr, which: Annotate) -> Expr {
+    let Expr::Block { expressions, .. } = &mut expr else {
+        return expr;
+    };
+    let mut unannotated = false;
+    for expression in expressions {
+        if which.is_for(expression) {
+            walk(expression, &HashSet::new(), &mut |site, _locals| {
+                unannotated |= matches!(
+                    site,
+                    Site::Declaration { mutable, annotation: None, .. }
+                        if mutable || which == Annotate::AroundLocalFunctions
+                );
+            });
+        }
+    }
     if !unannotated {
         return expr;
     }
-    let Ok(types) = typecheck_program_mutable_types(&expr) else {
+    let Ok(types) = typecheck_program_variable_types(&expr) else {
         return expr;
     };
     // A declaration checked at several types has none to write down.
     let mut settled: HashMap<DeclarationSite, Option<String>> = HashMap::new();
     for declared in types {
-        if !declared.annotation.contains('<') || declared.annotation.contains("=>") {
+        if !which.wants(declared.mutable, &declared.annotation) {
             continue;
         }
         let site = (
@@ -383,6 +411,9 @@ fn annotate_mutables(mut expr: Expr) -> Expr {
         return expr;
     };
     for expression in expressions {
+        if !which.is_for(expression) {
+            continue;
+        }
         let enclosing = match expression {
             Expr::DefDecl { name, .. } => Some(name.clone()),
             _ => None,
@@ -391,8 +422,8 @@ fn annotate_mutables(mut expr: Expr) -> Expr {
             if let Site::Declaration {
                 name,
                 span,
-                mutable: true,
                 annotation: annotation @ None,
+                ..
             } = site
                 && let Some(Some(text)) =
                     settled.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
