@@ -31,6 +31,8 @@ mod asm;
 mod gc_generational;
 #[path = "gc_codegen/macos.rs"]
 mod gc_macos;
+#[path = "generator_calls.rs"]
+mod generator_calls;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "os_darwin.rs"]
@@ -38,6 +40,7 @@ mod os;
 
 pub(crate) use asm::Assembler as Darwin;
 use asm::*;
+use generator_calls::{GlobalUses, Hidden};
 use generator_gc::GenRuntime;
 
 /// The one `replaceAll` pattern that is not literal text.
@@ -66,6 +69,56 @@ impl ErrorSite {
 impl Default for ErrorSite {
     fn default() -> Self {
         Self::at(Span::new(0, 0))
+    }
+}
+
+/// `f(arguments)` where `f` is a block or an `if` whose value is a function,
+/// possibly under further applications (`({ effects; f })(a)(b)`): the call
+/// moved to where the function is named. `None` when a block declares a name
+/// the arguments use, which would then mean something else.
+fn apply_inside(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
+    let apply = |f: &Expr| Expr::Call {
+        callee: Box::new(f.clone()),
+        arguments: arguments.to_vec(),
+        span,
+    };
+    match callee {
+        Expr::Block { expressions, span } => {
+            let (function, effects) = expressions.split_last()?;
+            let declared: HashSet<String> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Expr::VarDecl { name, .. } | Expr::DefDecl { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if arguments
+                .iter()
+                .any(|argument| crate::expr_references_any_name(argument, &declared))
+            {
+                return None;
+            }
+            let mut expressions = effects.to_vec();
+            expressions.push(apply(function));
+            Some(crate::en_block(expressions, *span))
+        }
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch: Some(else_branch),
+            span,
+        } => Some(crate::en_if(
+            condition.as_ref().clone(),
+            apply(then_branch),
+            apply(else_branch),
+            *span,
+        )),
+        Expr::Call {
+            callee,
+            arguments: inner,
+            span,
+        } => apply_inside(callee, inner, *span).map(|callee| apply(&callee)),
+        _ => None,
     }
 }
 
@@ -861,7 +914,10 @@ struct FunctionInfo {
     dict_params: Vec<(String, Vec<(String, usize)>)>,
     /// Values a lambda parameter closed over in its caller's frame, passed
     /// as hidden trailing arguments: (lambda, captured name, type).
-    capture_params: Vec<(usize, String, ValueType)>,
+    capture_params: Vec<(usize, Hidden)>,
+    /// The program's bindings the body reads, passed after those; settled by
+    /// the first call.
+    global_params: Option<Vec<Hidden>>,
     ret: ValueType,
     body: Expr,
 }
@@ -1128,6 +1184,9 @@ struct Emitter<M: Machine> {
     max_local_offset: u32,
     box_mutable_captures: bool,
     boxed_mutable_slots: HashSet<u32>,
+    global_uses: GlobalUses,
+    /// Program bindings that some function reads or assigns.
+    shared_globals: HashSet<String>,
 }
 
 struct SpawnedThread {
@@ -2849,6 +2908,9 @@ impl<M: Machine> Emitter<M> {
                     return self.emit_inline_lambda_call(index, arguments, *span);
                 }
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
+                    if let Some(applied) = apply_inside(callee, arguments, *span) {
+                        return self.expression(&applied);
+                    }
                     return Err(unsupported(*span, "calling a non-identifier"));
                 };
                 // A name bound to a lambda shadows the function table, the
@@ -3497,7 +3559,7 @@ impl<M: Machine> Emitter<M> {
         if lhs_ty == ValueType::Str {
             return match op {
                 BinaryOp::Add => {
-                    self.emit_null_operands_as_text();
+                    self.emit_null_left_operand_as_text();
                     self.emit_str_concat();
                     Ok(ValueType::Str)
                 }
@@ -6749,26 +6811,19 @@ impl<M: Machine> Emitter<M> {
         self.emit_print_str_to(STDOUT_FD);
     }
 
-    /// The same for the two operands of a concatenation, in x0 and x1.
-    fn emit_null_operands_as_text(&mut self) {
+    /// The same for the left operand of a concatenation, in x0, keeping the
+    /// right one in x1.
+    fn emit_null_left_operand_as_text(&mut self) {
         if !self.mentions_null {
             return;
         }
-        let rhs_present = self.asm.new_label();
+        let present = self.asm.new_label();
         self.asm
-            .branch(rhs_present, BranchKind::CompareNonZero(Reg::X1));
-        self.push_rooted(Reg::X0);
-        self.emit_interned_string("null");
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.pop_rooted(Reg::X0);
-        self.asm.bind(rhs_present);
-        let lhs_present = self.asm.new_label();
-        self.asm
-            .branch(lhs_present, BranchKind::CompareNonZero(Reg::X0));
+            .branch(present, BranchKind::CompareNonZero(Reg::X0));
         self.push_rooted(Reg::X1);
         self.emit_interned_string("null");
         self.pop_rooted(Reg::X1);
-        self.asm.bind(lhs_present);
+        self.asm.bind(present);
     }
 
     fn emit_print_str_to(&mut self, fd: u64) {
@@ -10649,9 +10704,6 @@ impl<M: Machine> Emitter<M> {
                 ),
             ));
         }
-        if arguments.len() > ARG_REGS.len() {
-            return Err(unsupported(span, "calls with more than 8 arguments"));
-        }
         // Arguments first: their types are what selects the specialisation,
         // and a heap-reference one is rooted while the rest are evaluated.
         let mut argument_types = Vec::with_capacity(arguments.len());
@@ -10705,13 +10757,7 @@ impl<M: Machine> Emitter<M> {
             if ty == ValueType::Unit {
                 return Err(unsupported(argument.span(), "a unit-typed argument"));
             }
-            if is_heap_pointer(ty) {
-                self.push_rooted(Reg::X0);
-                rooted.push(true);
-            } else {
-                self.asm.push(Reg::X0);
-                rooted.push(false);
-            }
+            self.push_argument(is_heap_pointer(ty), &mut rooted);
             argument_types.push(ty);
             value_params.push((param.clone(), ty));
             value_annotations.push(param_annotations.get(position).cloned().flatten());
@@ -10719,7 +10765,7 @@ impl<M: Machine> Emitter<M> {
         // A lambda argument is compiled inside the callee's frame, so what it
         // closed over here travels as hidden trailing arguments; the callee
         // binds them to its own slots (`capture_slots`).
-        let mut capture_params: Vec<(usize, String, ValueType)> = Vec::new();
+        let mut capture_params: Vec<(usize, Hidden)> = Vec::new();
         for (_, index) in &lambda_params {
             let frame = self.lambda_envs[*index].frame;
             for (name, _) in self.lambda_captures_used(*index) {
@@ -10729,29 +10775,28 @@ impl<M: Machine> Emitter<M> {
                         &format!("a lambda argument reading `{name}` from another frame"),
                     ));
                 };
-                if capture_params
+                if !capture_params
                     .iter()
-                    .any(|(known, captured, _)| known == index && *captured == name)
+                    .any(|(known, captured)| known == index && captured.name == name)
                 {
-                    continue;
+                    let hidden = self.push_hidden(&name, (slot, ty), &mut rooted);
+                    capture_params.push((*index, hidden));
                 }
-                if argument_types.len() + capture_params.len() >= ARG_REGS.len() {
-                    return Err(unsupported(
-                        span,
-                        "calls with more than 8 arguments, counting a lambda's captured values",
-                    ));
-                }
-                self.load_slot(Reg::X0, slot);
-                if is_heap_pointer(ty) {
-                    self.push_rooted(Reg::X0);
-                    rooted.push(true);
-                } else {
-                    self.asm.push(Reg::X0);
-                    rooted.push(false);
-                }
-                capture_params.push((*index, name, ty));
             }
         }
+        // The program's bindings that the body reads, or a lambda it calls.
+        let reached: Vec<Expr> = lambda_params
+            .iter()
+            .map(|(_, index)| *index)
+            .chain(
+                dict_params
+                    .iter()
+                    .flat_map(|(_, fields)| fields.iter().map(|(_, index)| *index)),
+            )
+            .map(|index| self.lambdas[index].1.clone())
+            .chain([body.clone()])
+            .collect();
+        let global_params = self.push_globals(&reached, &mut rooted);
         // Solve the definition's type variables from *all* the arguments, and
         // give an enum-typed parameter whose own argument left them open the
         // shape those solutions imply. `put(KMNil, "a", 1)` says nothing
@@ -10918,6 +10963,7 @@ impl<M: Machine> Emitter<M> {
                         lambda_params: lambda_params.clone(),
                         dict_params: dict_params.clone(),
                         capture_params: capture_params.clone(),
+                        global_params: Some(global_params.clone()),
                         ret,
                         body,
                     },
@@ -10981,15 +11027,8 @@ impl<M: Machine> Emitter<M> {
                 &format!("a call to `{name}`, whose result type cannot be determined"),
             ));
         }
-        let passed = argument_types.len() + capture_params.len();
-        for (position, register) in ARG_REGS.iter().take(passed).enumerate().rev() {
-            if rooted[position] {
-                self.pop_rooted(*register);
-            } else {
-                self.asm.pop(*register);
-            }
-        }
-        self.asm.branch(label, BranchKind::Link);
+        self.settle_globals(index, global_params, span)?;
+        self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
     }
@@ -11206,6 +11245,34 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// A name aliasing another name, innermost scope first.
+    /// Bind `name` to another name. One bound by the program itself is also
+    /// what the functions compiled after it see.
+    fn bind_alias(&mut self, name: &str, target: String) {
+        if self.at_top_level() {
+            self.alias_bindings[0].insert(name.to_owned(), target.clone());
+        }
+        self.alias_bindings
+            .last_mut()
+            .expect("emitter alias scope")
+            .insert(name.to_owned(), target);
+    }
+
+    /// The same for a name bound to a lambda.
+    fn bind_lambda(&mut self, name: &str, index: usize) {
+        if self.at_top_level() {
+            self.lambda_bindings[0].insert(name.to_owned(), index);
+        }
+        self.lambda_bindings
+            .last_mut()
+            .expect("emitter lambda scope")
+            .insert(name.to_owned(), index);
+    }
+
+    /// Whether the code being compiled is the program's own block.
+    fn at_top_level(&self) -> bool {
+        self.frame_id == 0 && self.scopes.len() <= 2
+    }
+
     fn lookup_alias(&self, name: &str) -> Option<String> {
         self.alias_bindings
             .iter()
@@ -11481,7 +11548,10 @@ impl<M: Machine> Emitter<M> {
                 .find(|(captured, _, _)| captured == name)
                 .map(|(_, slot, ty)| (*slot, *ty));
         }
-        self.capture_slots.get(&(index, name.to_string())).copied()
+        self.capture_slots
+            .get(&(index, name.to_string()))
+            .copied()
+            .or_else(|| self.captured_global(index, name))
     }
 
     /// The captured values lambda `index`'s body actually reads, innermost
@@ -11545,6 +11615,12 @@ impl<M: Machine> Emitter<M> {
                     let (params, body) = &self.lambdas[index];
                     return Some((params.clone(), body.clone()));
                 }
+                if self.lookup(name).is_some() {
+                    return None;
+                }
+                if let Some(target) = self.lookup_alias(name) {
+                    return self.lambda_argument(&crate::en_ident(&target, *span));
+                }
                 // A *definition* passed where a function is expected --
                 // `foldLeft(xs)([])(insertSorted)`, which is how `std.list`'s
                 // sort is written. Wrapping it in a lambda that forwards its
@@ -11561,6 +11637,9 @@ impl<M: Machine> Emitter<M> {
                             .rev()
                             .find(|generic| generic.name == *name)
                             .map(|generic| generic.params.len())
+                    })
+                    .or_else(|| {
+                        crate::builtin_callable_arity(Self::canonical_builtin_name(name))
                     })?;
                 let params: Vec<String> = (0..arity).map(|i| format!("__arg{i}")).collect();
                 let arguments = params
@@ -11904,9 +11983,6 @@ impl<M: Machine> Emitter<M> {
                 ),
             ));
         }
-        if arguments.len() > ARG_REGS.len() {
-            return Err(unsupported(span, "calls with more than 8 arguments"));
-        }
         // Each evaluated argument waits on the machine stack while the
         // remaining ones are evaluated, and those can allocate -- so a
         // heap-reference argument is parked as a root for that window, the
@@ -11918,22 +11994,12 @@ impl<M: Machine> Emitter<M> {
             if !assignable(ty, *expected) {
                 return Err(unsupported(argument.span(), "an argument of this type"));
             }
-            if is_heap_pointer(ty) {
-                self.push_rooted(Reg::X0);
-                rooted.push(true);
-            } else {
-                self.asm.push(Reg::X0);
-                rooted.push(false);
-            }
+            self.push_argument(is_heap_pointer(ty), &mut rooted);
         }
-        for (position, register) in ARG_REGS.iter().take(arguments.len()).enumerate().rev() {
-            if rooted[position] {
-                self.pop_rooted(*register);
-            } else {
-                self.asm.pop(*register);
-            }
-        }
-        self.asm.branch(label, BranchKind::Link);
+        let body = self.functions[index].1.body.clone();
+        let globals = self.push_globals([&body], &mut rooted);
+        self.settle_globals(index, globals, span)?;
+        self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
     }
@@ -11942,7 +12008,7 @@ impl<M: Machine> Emitter<M> {
     /// and binds parameters to frame-pointer slots, the body is a
     /// single expression whose value stays in x0.
     fn emit_function(&mut self, index: usize) -> Result<(), Diagnostic> {
-        let (label, params, lambda_params, dict_params, capture_params, ret, body) = {
+        let (label, params, lambda_params, dict_params, capture_params, globals, ret, body) = {
             let info = &self.functions[index].1;
             (
                 info.label,
@@ -11950,6 +12016,7 @@ impl<M: Machine> Emitter<M> {
                 info.lambda_params.clone(),
                 info.dict_params.clone(),
                 info.capture_params.clone(),
+                info.global_params.clone().unwrap_or_default(),
                 info.ret,
                 info.body.clone(),
             )
@@ -11989,31 +12056,7 @@ impl<M: Machine> Emitter<M> {
         let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
-        let mut param_slots = Vec::new();
-        for (position, (param, ty)) in params.iter().enumerate() {
-            let offset = self.declare_local(param, *ty);
-            self.store_slot(ARG_REGS[position], offset);
-            if is_heap_pointer(*ty) {
-                param_slots.push(offset);
-            }
-        }
-        // The hidden arguments after them: values the lambda parameters
-        // closed over in the caller. The names cannot clash with a binding
-        // (`$` is not an identifier character).
-        for (position, (lambda, name, ty)) in capture_params.iter().enumerate() {
-            let offset = self.declare_local(&format!("$capture{lambda}${name}"), *ty);
-            self.store_slot(ARG_REGS[params.len() + position], offset);
-            if is_heap_pointer(*ty) {
-                param_slots.push(offset);
-            }
-            self.capture_slots
-                .insert((*lambda, name.clone()), (offset, *ty));
-        }
-        // Root the heap-reference parameters only after every argument
-        // register has been spilled -- the root push itself uses x0.
-        for offset in param_slots {
-            self.adopt_binding_root(offset);
-        }
+        self.emit_receive_arguments(&params, &capture_params, &globals);
         self.emit_gen_mutator_poll();
         let body_ty = self.expression(&body)?;
         self.pop_binding_scopes();
@@ -12363,10 +12406,7 @@ impl<M: Machine> Emitter<M> {
                 // are known from the arguments.
                 if let Expr::Lambda { params, body, .. } = value.as_ref() {
                     let index = self.intern_lambda(params.clone(), body.as_ref().clone());
-                    self.lambda_bindings
-                        .last_mut()
-                        .expect("emitter lambda scope")
-                        .insert(name.clone(), index);
+                    self.bind_lambda(name, index);
                     return Ok(());
                 }
                 // `val add3 = adder(3)` where `adder` returns a lambda. The
@@ -12377,10 +12417,7 @@ impl<M: Machine> Emitter<M> {
                 // without this a returned lambda could only be called on the
                 // spot.
                 if let Some(index) = self.returned_lambda_binding(value)? {
-                    self.lambda_bindings
-                        .last_mut()
-                        .expect("emitter lambda scope")
-                        .insert(name.clone(), index);
+                    self.bind_lambda(name, index);
                     return Ok(());
                 }
                 // `val Show_Int_dict = record { show: (x: Int) => ... }`: a
@@ -12399,10 +12436,7 @@ impl<M: Machine> Emitter<M> {
                     && self.enum_variant(target).is_none()
                 {
                     let target = self.lookup_alias(target).unwrap_or_else(|| target.clone());
-                    self.alias_bindings
-                        .last_mut()
-                        .expect("emitter alias scope")
-                        .insert(name.clone(), target);
+                    self.bind_alias(name, target);
                     return Ok(());
                 }
                 if let Expr::RecordLiteral { fields, .. } = value.as_ref()
@@ -12479,7 +12513,9 @@ impl<M: Machine> Emitter<M> {
                 // assignments are already in the tree, so the slot's type is
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
-                let boxed = *mutable && self.box_mutable_captures;
+                let boxed = *mutable
+                    && (self.box_mutable_captures
+                        || (self.at_top_level() && self.shared_globals.contains(name)));
                 if boxed {
                     if is_heap_pointer(ty) {
                         self.push_rooted(Reg::X0);
@@ -12494,6 +12530,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let offset = self.store_scoped_value(is_heap_pointer(ty) || boxed);
                 self.bind_local(name, ty, offset);
+                self.bind_global(name, ty, offset);
                 if boxed {
                     self.boxed_mutable_slots.insert(offset);
                 }
@@ -12869,6 +12906,7 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
                 lambda_params: Vec::new(),
                 dict_params: Vec::new(),
                 capture_params: Vec::new(),
+                global_params: None,
                 ret,
                 body: body.as_ref().clone(),
             },
@@ -12925,6 +12963,9 @@ pub(crate) fn emit_program<M: Machine + Default>(
     emitter.scope_root_counts.push(0);
     collect_records(expr, &mut emitter);
     collect_functions(expr, &mut emitter);
+
+    emitter.global_uses = GlobalUses::of_program(expr);
+    emitter.shared_globals = emitter.global_uses.captured_by_functions(expr);
 
     emitter.asm.capture_entry_arguments();
 

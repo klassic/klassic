@@ -1,0 +1,405 @@
+//! How the shared generator passes values a function reads besides its
+//! arguments: the program's own bindings, and what a lambda argument closed
+//! over. Both travel as hidden trailing arguments, so a function's frame holds
+//! everything it reads and a thread's copy of a frame is complete.
+
+use std::collections::{HashMap, HashSet};
+
+use klassic_span::Span;
+use klassic_syntax::Expr;
+
+use super::{ARG_REGS, Emitter, ValueType, is_heap_pointer, unsupported};
+use crate::machine::{BranchKind, Label, Machine, Reg};
+use klassic_span::Diagnostic;
+
+/// A value passed besides the declared arguments.
+#[derive(Clone, Debug)]
+pub(super) struct Hidden {
+    /// What the callee binds it to.
+    pub(super) name: String,
+    pub(super) ty: ValueType,
+    /// The slot holds a box shared with whoever else sees the variable.
+    boxed: bool,
+}
+
+/// Which of the program's own bindings each function needs, itself or through
+/// what it calls.
+#[derive(Clone, Debug, Default)]
+pub(super) struct GlobalUses {
+    names: HashSet<String>,
+    uses: HashMap<String, HashSet<String>>,
+}
+
+/// The scope entry that finds a program binding whatever shadows its name.
+fn global_key(name: &str) -> String {
+    format!("$global${name}")
+}
+
+/// The variables and functions `expr` mentions and does not bind itself. A
+/// method call names its function by the field.
+fn mentioned_names(expr: &Expr) -> HashSet<String> {
+    fn methods(expr: &Expr, names: &mut HashSet<String>) {
+        if let Expr::FieldAccess { field, .. } = expr {
+            names.insert(field.clone());
+        }
+        for child in crate::expr_walk::children(expr) {
+            methods(child, names);
+        }
+    }
+    let mut names = crate::expr_walk::free_names(expr);
+    methods(expr, &mut names);
+    names
+}
+
+impl GlobalUses {
+    pub(super) fn of_program(program: &Expr) -> Self {
+        let Expr::Block { expressions, .. } = program else {
+            return Self::default();
+        };
+        let mut globals = HashSet::new();
+        let mut uses: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut add = |name: &str, params: &[String], body: &Expr| {
+            let mut mentioned = mentioned_names(body);
+            for param in params {
+                mentioned.remove(param);
+            }
+            // `__ext_List_total` is called as `xs.total()`.
+            let method = name
+                .strip_prefix("__ext_")
+                .and_then(|rest| rest.split_once('_'))
+                .map(|(_, method)| method);
+            for key in [Some(name), method].into_iter().flatten() {
+                uses.entry(key.to_owned())
+                    .or_default()
+                    .extend(mentioned.iter().cloned());
+            }
+        };
+        for expression in expressions {
+            match expression {
+                Expr::VarDecl { name, value, .. } => {
+                    globals.insert(name.clone());
+                    // A name bound to a function needs what the function does.
+                    add(name, &[], value);
+                }
+                Expr::DefDecl {
+                    name, params, body, ..
+                } => add(name, params, body),
+                Expr::InstanceDeclaration { methods, .. } => {
+                    for method in methods {
+                        if let Expr::DefDecl {
+                            name, params, body, ..
+                        } = method
+                        {
+                            add(name, params, body);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut uses = Self {
+            names: globals,
+            uses,
+        };
+        uses.close();
+        uses
+    }
+
+    /// Follow the calls until nothing new turns up, then keep only globals.
+    fn close(&mut self) {
+        if self.names.is_empty() {
+            self.uses.clear();
+            return;
+        }
+        loop {
+            let mut grew = false;
+            for name in self.uses.keys().cloned().collect::<Vec<_>>() {
+                let known = &self.uses[&name];
+                let more: HashSet<String> = known
+                    .iter()
+                    .filter_map(|callee| self.uses.get(callee))
+                    .flatten()
+                    .filter(|reached| !known.contains(*reached))
+                    .cloned()
+                    .collect();
+                if !more.is_empty() {
+                    grew = true;
+                    self.uses.get_mut(&name).expect("known").extend(more);
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        for used in self.uses.values_mut() {
+            used.retain(|name| self.names.contains(name));
+        }
+        // What a program binding's own initial value mentions was read when
+        // the binding was made; only functions read later.
+        self.uses.retain(|_, used| !used.is_empty());
+    }
+
+    /// The program bindings that some function, or a lambda handed to one,
+    /// reads or assigns.
+    pub(super) fn captured_by_functions(&self, program: &Expr) -> HashSet<String> {
+        let Expr::Block { expressions, .. } = program else {
+            return HashSet::new();
+        };
+        let mut captured = HashSet::new();
+        for expression in expressions {
+            captured.extend(match expression {
+                Expr::VarDecl { value, .. } if !matches!(**value, Expr::Lambda { .. }) => {
+                    let mut lambdas = HashSet::new();
+                    self.in_lambdas(value, &mut lambdas);
+                    lambdas
+                }
+                Expr::VarDecl { .. } | Expr::DefDecl { .. } | Expr::InstanceDeclaration { .. } => {
+                    self.reached_by(expression).into_iter().collect()
+                }
+                other => {
+                    let mut lambdas = HashSet::new();
+                    self.in_lambdas(other, &mut lambdas);
+                    lambdas
+                }
+            });
+        }
+        captured
+    }
+
+    fn in_lambdas(&self, expr: &Expr, captured: &mut HashSet<String>) {
+        if let Expr::Lambda { body, .. } = expr {
+            captured.extend(self.reached_by(body));
+        } else {
+            for child in crate::expr_walk::children(expr) {
+                self.in_lambdas(child, captured);
+            }
+        }
+    }
+
+    /// The globals evaluating `expr` can reach, in a fixed order.
+    fn reached_by(&self, expr: &Expr) -> Vec<String> {
+        if self.names.is_empty() {
+            return Vec::new();
+        }
+        let mentioned = mentioned_names(expr);
+        let mut reached: HashSet<&String> = HashSet::new();
+        for name in &mentioned {
+            reached.extend(self.names.get(name));
+            reached.extend(self.uses.get(name).into_iter().flatten());
+        }
+        let mut reached: Vec<String> = reached.into_iter().cloned().collect();
+        reached.sort();
+        reached
+    }
+}
+
+impl<M: Machine> Emitter<M> {
+    /// Make the program binding just stored at `offset` visible to functions.
+    pub(super) fn bind_global(&mut self, name: &str, ty: ValueType, offset: u32) {
+        if self.at_top_level() {
+            self.bind_local(&global_key(name), ty, offset);
+        }
+    }
+
+    /// The slot and current type of a program binding in this frame. The
+    /// binding's own entry may have been given a wider type since.
+    fn lookup_global(&self, name: &str) -> Option<(u32, ValueType)> {
+        let (offset, ty) = self.lookup(&global_key(name))?;
+        let current = self
+            .scopes
+            .iter()
+            .rev()
+            .filter_map(|scope| scope.get(name))
+            .find(|(slot, _)| *slot == offset);
+        Some((offset, current.map_or(ty, |(_, ty)| *ty)))
+    }
+
+    /// The program binding a lambda of another frame captured under `name`,
+    /// if that is what it captured, in this frame.
+    pub(super) fn captured_global(&self, index: usize, name: &str) -> Option<(u32, ValueType)> {
+        let slot_of = |wanted: &str| {
+            self.lambda_envs[index]
+                .values
+                .iter()
+                .rev()
+                .find(|(captured, _, _)| captured == wanted)
+                .map(|(_, slot, _)| *slot)
+        };
+        let slot = slot_of(name)?;
+        if slot_of(&global_key(name)) != Some(slot) {
+            return None;
+        }
+        self.lookup_global(name)
+    }
+
+    /// Push the value of the binding at `offset`, rooted when it is a heap
+    /// reference.
+    pub(super) fn push_hidden(
+        &mut self,
+        name: &str,
+        (offset, ty): (u32, ValueType),
+        rooted: &mut Vec<bool>,
+    ) -> Hidden {
+        let boxed = self.boxed_mutable_slots.contains(&offset);
+        self.load_binding(offset);
+        self.push_argument(is_heap_pointer(ty) || boxed, rooted);
+        Hidden {
+            name: name.to_owned(),
+            ty,
+            boxed,
+        }
+    }
+
+    /// Push the evaluated argument in x0. The remaining arguments can
+    /// allocate, so a heap reference is a root until the callee has it.
+    pub(super) fn push_argument(&mut self, heap: bool, rooted: &mut Vec<bool>) {
+        if heap {
+            self.push_rooted(Reg::X0);
+        } else {
+            self.asm.push(Reg::X0);
+        }
+        rooted.push(heap);
+    }
+
+    /// Push the program bindings that running any of `bodies` can read.
+    pub(super) fn push_globals<'a>(
+        &mut self,
+        bodies: impl IntoIterator<Item = &'a Expr>,
+        rooted: &mut Vec<bool>,
+    ) -> Vec<Hidden> {
+        let mut names: Vec<String> = bodies
+            .into_iter()
+            .flat_map(|body| self.global_uses.reached_by(body))
+            .collect();
+        names.sort();
+        names.dedup();
+        let mut passed = Vec::new();
+        for name in names {
+            // One without a slot is a function, resolved while compiling, or
+            // has not been given its value yet.
+            if let Some(binding) = self.lookup_global(&name) {
+                passed.push(self.push_hidden(&name, binding, rooted));
+            }
+        }
+        passed
+    }
+
+    /// Record what a function compiled once is passed besides its arguments,
+    /// or check that this call agrees with the first.
+    pub(super) fn settle_globals(
+        &mut self,
+        function: usize,
+        passed: Vec<Hidden>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(first) = self.functions[function].1.global_params.clone() else {
+            self.functions[function].1.global_params = Some(passed);
+            return Ok(());
+        };
+        let agrees = first.len() == passed.len()
+            && first.iter().zip(&passed).all(|(a, b)| {
+                a.name == b.name && a.boxed == b.boxed && self.same_shape(a.ty, b.ty)
+            });
+        if agrees {
+            Ok(())
+        } else {
+            Err(unsupported(
+                span,
+                "calling a function before and after a binding it reads is made",
+            ))
+        }
+    }
+
+    /// Call `label` with the arguments pushed so far, first one deepest, and
+    /// drop them. The result is in x0.
+    ///
+    /// Up to eight travel in registers. More stay on the stack, and x7 points
+    /// at the last.
+    pub(super) fn emit_call_with_pushed(&mut self, label: Label, rooted: &[bool]) {
+        if rooted.len() <= ARG_REGS.len() {
+            for (register, rooted) in ARG_REGS.iter().zip(rooted).rev() {
+                if *rooted {
+                    self.pop_rooted(*register);
+                } else {
+                    self.asm.pop(*register);
+                }
+            }
+            self.asm.branch(label, BranchKind::Link);
+            return;
+        }
+        self.asm.add_reg_sp_imm(Reg::X7, 0);
+        self.asm.branch(label, BranchKind::Link);
+        self.emit_shadow_pop(rooted.iter().filter(|rooted| **rooted).count());
+        self.asm.add_sp_imm(16 * rooted.len() as u32);
+    }
+
+    /// In a function's prologue: store argument `position` of `count` in the
+    /// slot at `offset`. `heap` tells whether it was pushed as a root.
+    fn emit_receive_argument(&mut self, position: usize, count: usize, heap: bool, offset: u32) {
+        if count <= ARG_REGS.len() {
+            self.store_slot(ARG_REGS[position], offset);
+            return;
+        }
+        let from = 16 * (count - 1 - position) as u32;
+        if heap {
+            self.load_rooted_field(Reg::X0, Reg::X7, from);
+        } else {
+            self.asm.ldr_imm(Reg::X0, Reg::X7, from);
+        }
+        self.store_slot(Reg::X0, offset);
+    }
+
+    /// In a function's prologue: bind the arguments, declared ones first, and
+    /// root the heap references among them.
+    pub(super) fn emit_receive_arguments(
+        &mut self,
+        params: &[(String, ValueType)],
+        captures: &[(usize, Hidden)],
+        globals: &[Hidden],
+    ) {
+        let count = params.len() + captures.len() + globals.len();
+        let mut roots = Vec::new();
+        for (position, (param, ty)) in params.iter().enumerate() {
+            let offset = self.declare_local(param, *ty);
+            self.emit_receive_argument(position, count, is_heap_pointer(*ty), offset);
+            if is_heap_pointer(*ty) {
+                roots.push(offset);
+            }
+        }
+        let hidden = captures
+            .iter()
+            .map(|(lambda, hidden)| (Some(*lambda), hidden))
+            .chain(globals.iter().map(|hidden| (None, hidden)));
+        for (position, (lambda, hidden)) in hidden.enumerate() {
+            let Hidden { name, ty, boxed } = hidden;
+            // The names cannot clash with a binding (`$` is not an identifier
+            // character).
+            let offset = match lambda {
+                Some(lambda) => self.declare_local(&format!("$capture{lambda}${name}"), *ty),
+                None => self.declare_local(&global_key(name), *ty),
+            };
+            let heap = is_heap_pointer(*ty) || *boxed;
+            self.emit_receive_argument(params.len() + position, count, heap, offset);
+            if heap {
+                roots.push(offset);
+            }
+            if *boxed {
+                self.boxed_mutable_slots.insert(offset);
+            }
+            match lambda {
+                Some(lambda) => {
+                    self.capture_slots
+                        .insert((lambda, name.clone()), (offset, *ty));
+                }
+                // A parameter of the same name hides the program's binding.
+                None if params.iter().any(|(param, _)| param == name) => {}
+                None => self.bind_local(name, *ty, offset),
+            }
+        }
+        // Only after every argument register has been spilled: rooting a slot
+        // uses x0.
+        for offset in roots {
+            self.adopt_binding_root(offset);
+        }
+    }
+}

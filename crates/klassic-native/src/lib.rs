@@ -7245,9 +7245,9 @@ impl NativeCodeGenerator {
                     return self
                         .builtin_aliases
                         .get(label.0)
-                        .and_then(|name| Self::builtin_callable_arity(name));
+                        .and_then(|name| builtin_callable_arity(name));
                 }
-                Self::builtin_callable_arity(&self.builtin_name_for_identifier(name))
+                builtin_callable_arity(&self.builtin_name_for_identifier(name))
             }
             Expr::Lambda { params, .. } => Some(params.len()),
             Expr::Block { expressions, .. } if expressions.len() == 1 => expressions
@@ -7262,116 +7262,9 @@ impl NativeCodeGenerator {
                 StaticValue::BuiltinFunction { label } => self
                     .builtin_aliases
                     .get(label.0)
-                    .and_then(|name| Self::builtin_callable_arity(name)),
+                    .and_then(|name| builtin_callable_arity(name)),
                 _ => None,
             },
-        }
-    }
-
-    fn builtin_callable_arity(name: &str) -> Option<usize> {
-        match name {
-            "ToDo"
-            | "StandardInput#all"
-            | "StandardInput#lines"
-            | "Environment#vars"
-            | "CommandLine#args"
-            | "Dir#current"
-            | "Dir#home"
-            | "Dir#temp"
-            | "Time#nowMillis"
-            | "Map#empty"
-            | "Set#empty" => Some(0),
-            "println"
-            | "printlnError"
-            | "sleep"
-            | "thread"
-            | "stopwatch"
-            | "assert"
-            | "toString"
-            | "trim"
-            | "trimLeft"
-            | "trimRight"
-            | "toLowerCase"
-            | "toUpperCase"
-            | "isEmptyString"
-            | "length"
-            | "reverse"
-            | "double"
-            | "sqrt"
-            | "int"
-            | "floor"
-            | "ceil"
-            | "abs"
-            | "size"
-            | "Map#size"
-            | "Map#keys"
-            | "Map#values"
-            | "Set#toList"
-            | "Set#fromList"
-            | "Set#size"
-            | "isEmpty"
-            | "Map#isEmpty"
-            | "Set#isEmpty"
-            | "head"
-            | "tail"
-            | "FileOutput#exists"
-            | "FileOutput#delete"
-            | "Environment#get"
-            | "Environment#exists"
-            | "Process#exit"
-            | "FileInput#all"
-            | "FileInput#lines"
-            | "FileInput#readAll"
-            | "FileInput#readLines"
-            | "Dir#exists"
-            | "Dir#mkdir"
-            | "Dir#mkdirs"
-            | "Dir#isDirectory"
-            | "Dir#isFile"
-            | "Dir#list"
-            | "Dir#listFull"
-            | "Dir#delete"
-            | "Math#sqrtInt"
-            | "String#parseInt"
-            | "__parseInt64"
-            | "__isInt64"
-            | "__float32ToString"
-            | "__float64ToInt64"
-            | "__doubleBits"
-            | "__doubleFromBits"
-            | "Random#seed"
-            | "String#isInt"
-            | "String#isDouble"
-            | "String#parseDouble"
-            | "Random#nextInt" => Some(1),
-            "at"
-            | "matches"
-            | "split"
-            | "startsWith"
-            | "endsWith"
-            | "indexOf"
-            | "lastIndexOf"
-            | "repeat"
-            | "join"
-            | "contains"
-            | "Set#contains"
-            | "Set#add"
-            | "Map#containsKey"
-            | "containsKey"
-            | "Map#containsValue"
-            | "containsValue"
-            | "Map#get"
-            | "get"
-            | "FileOutput#write"
-            | "FileOutput#append"
-            | "FileOutput#writeLines"
-            | "FileInput#open"
-            | "Dir#copy"
-            | "Dir#move"
-            | "Math#powInt"
-            | "Math#gcd" => Some(2),
-            "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" => Some(3),
-            _ => None,
         }
     }
 
@@ -46550,6 +46443,114 @@ fn lines_list_content<S: AsRef<str>>(lines: &[S]) -> Option<String> {
         content.push('\n');
     }
     Some(content)
+}
+
+/// How many arguments a builtin takes when it is called as a function value.
+fn builtin_callable_arity(name: &str) -> Option<usize> {
+    match name {
+        "ToDo"
+        | "StandardInput#all"
+        | "StandardInput#lines"
+        | "Environment#vars"
+        | "CommandLine#args"
+        | "Dir#current"
+        | "Dir#home"
+        | "Dir#temp"
+        | "Time#nowMillis"
+        | "Map#empty"
+        | "Set#empty" => Some(0),
+        "println"
+        | "printlnError"
+        | "sleep"
+        | "thread"
+        | "stopwatch"
+        | "assert"
+        | "toString"
+        | "trim"
+        | "trimLeft"
+        | "trimRight"
+        | "toLowerCase"
+        | "toUpperCase"
+        | "isEmptyString"
+        | "length"
+        | "reverse"
+        | "double"
+        | "sqrt"
+        | "int"
+        | "floor"
+        | "ceil"
+        | "abs"
+        | "size"
+        | "Map#size"
+        | "Map#keys"
+        | "Map#values"
+        | "Set#toList"
+        | "Set#fromList"
+        | "Set#size"
+        | "isEmpty"
+        | "Map#isEmpty"
+        | "Set#isEmpty"
+        | "head"
+        | "tail"
+        | "FileOutput#exists"
+        | "FileOutput#delete"
+        | "Environment#get"
+        | "Environment#exists"
+        | "Process#exit"
+        | "FileInput#all"
+        | "FileInput#lines"
+        | "FileInput#readAll"
+        | "FileInput#readLines"
+        | "Dir#exists"
+        | "Dir#mkdir"
+        | "Dir#mkdirs"
+        | "Dir#isDirectory"
+        | "Dir#isFile"
+        | "Dir#list"
+        | "Dir#listFull"
+        | "Dir#delete"
+        | "Math#sqrtInt"
+        | "String#parseInt"
+        | "__parseInt64"
+        | "__isInt64"
+        | "__float32ToString"
+        | "__float64ToInt64"
+        | "__doubleBits"
+        | "__doubleFromBits"
+        | "Random#seed"
+        | "String#isInt"
+        | "String#isDouble"
+        | "String#parseDouble"
+        | "Random#nextInt" => Some(1),
+        "at"
+        | "matches"
+        | "split"
+        | "startsWith"
+        | "endsWith"
+        | "indexOf"
+        | "lastIndexOf"
+        | "repeat"
+        | "join"
+        | "contains"
+        | "Set#contains"
+        | "Set#add"
+        | "Map#containsKey"
+        | "containsKey"
+        | "Map#containsValue"
+        | "containsValue"
+        | "Map#get"
+        | "get"
+        | "FileOutput#write"
+        | "FileOutput#append"
+        | "FileOutput#writeLines"
+        | "FileInput#open"
+        | "Dir#copy"
+        | "Dir#move"
+        | "Math#powInt"
+        | "Math#gcd" => Some(2),
+        "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" => Some(3),
+        _ => None,
+    }
 }
 
 fn unsupported(span: Span, feature: &str) -> Diagnostic {
