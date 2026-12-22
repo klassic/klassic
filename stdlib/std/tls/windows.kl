@@ -1,4 +1,3 @@
-
 // ---------- Windows ----------------------------------------------------------------------------
 
 import std.net.{netAllocate, netPokeBytes, netRelease}
@@ -38,6 +37,7 @@ def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Un
     i += 1
   }
   mutable problem = 0L
+  mutable flaws = 0L
   if(good) {
     // CERT_CHAIN_PARA at 64: for a server.
     val purpose = "1.3.6.1.5.5.7.3.1"
@@ -63,14 +63,23 @@ def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Un
       val checked = __net("checkChain", 4L, __peekWord(memory + 8L), memory + 192L, memory + 256L)
       if((checked & 4294967295L) == 0L) { good = false }
       problem = (__peekWord(memory + 256L) >> 32) & 4294967295L
+      // What is wrong with the chain itself, as bits. The policy may overlook
+      // some of it, such as that the chain leads nowhere.
+      flaws = (__peekWord(__peekWord(memory + 8L)) >> 32) & 4294967295L
       __net("freeChain", __peekWord(memory + 8L))
+      ()
     }
     __net("freeCertificate", __peekWord(places))
+    ()
   }
-  if(store != 0L) { __net("closeStore", store, 0L) }
+  if(store != 0L) {
+    __net("closeStore", store, 0L)
+    ()
+  }
   netRelease(memory, room)
   if(!good) tlsFail("Windows cannot read the certificate of the server")
   if(problem == 2148204815L) __fail("the certificate of the server is not for `#{name}`")
-  if(problem == 2148204801L) __fail("the certificate of the server has expired or is not valid yet")
+  if(problem == 2148204801L || flaws == 1L) __fail("the certificate of the server has expired or is not valid yet")
   if(problem != 0L) __fail("this system does not trust the certificate of the server: error #{problem}")
+  if(flaws != 0L) __fail("nobody this system trusts vouches for the certificate of the server")
 }

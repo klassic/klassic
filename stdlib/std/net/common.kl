@@ -443,7 +443,10 @@ extension (this: Connection) {
       if(this.layer.size() > 0) this.layer[2]()
       this.state[2] = 1
       netRelease(this.buffer, netBufferBytes)
-      __net("close", this.handle)
-      ()
+      if(this.layer.size() > 0) this.layer[3]()
+      else {
+        __net("close", this.handle)
+        ()
+      }
     }
 }

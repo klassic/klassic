@@ -15,7 +15,7 @@ import std.path.{basename, join}
 Only `Option` (`Some` / `None`) and the basics of `Array` are in scope without an import; see
 [Standard Prelude](./stdlib-prelude.md).
 
-Two subjects have their own pages: [`std.net` and `std.http`](./network.md), and
+Two subjects have their own pages: [`std.net`, `std.tls` and `std.http`](./network.md), and
 [`std.gui`](./gui.md).
 
 ## std.list
@@ -606,7 +606,8 @@ println(fromBase64("SGVsbG8=").toText())    // Hello
 ## std.hash
 
 Digests of bytes. `sha256` gives the 32 bytes and `sha256Hex` the same in
-hexadecimal; `crc32` is the checksum of zip and PNG files, as a `Long`.
+hexadecimal; `sha384` and `sha512` give longer ones, and `hmacSha256(key,
+message)` one that only the holders of a key can compute. `crc32` is the checksum of zip and PNG files, as a `Long`.
 
 ```kl
 import std.bytes

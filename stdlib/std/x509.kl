@@ -328,7 +328,13 @@ def certificateAllows(issuer: #Certificate, leaf: #Certificate): Boolean = {
       }
     }
     if(limited && !inside) return false
-    foreach(tree in excluded) { if(tree != "address" && tree != "other" && certificateIsUnder(name, tree)) return false }
+    // A name with `*` covers what it may not if the tree starts below it.
+    val wide = if(startsWith(name, "*.")) String#byteSlice(name, 2, String#byteLength(name)) else ""
+    foreach(tree in excluded) {
+      if(tree != "address" && tree != "other") {
+        if(certificateIsUnder(name, tree) || wide != "" && certificateIsUnder(tree, wide)) return false
+      }
+    }
   }
   true
 }
@@ -341,11 +347,11 @@ def certificateIsCurrent(c: #Certificate, now: Long): Boolean = c.notBefore <= n
 // have signed `c` and has.
 def certificateVouches(issuer: #Certificate, c: #Certificate, leaf: #Certificate, below: Int, now: Long): Boolean =
   cryptoEqual(issuer.subject, c.issuer) && issuer.isAuthority && certificateIsCurrent(issuer, now) && issuer.understood &&
-    (issuer.usage < 0 || (issuer.usage & 32) != 0) && (issuer.pathLength < 0 || issuer.pathLength >= below) &&
-    issuer.forServers && certificateAllows(issuer, leaf) && attempt(() => certificateSignedBy(c, issuer)) match {
-      case Ok(signed) => signed
-      case Err(_) => false
-    }
+  (issuer.usage < 0 || (issuer.usage & 32) != 0) && (issuer.pathLength < 0 || issuer.pathLength >= below) &&
+  issuer.forServers && certificateAllows(issuer, leaf) && attempt(() => certificateSignedBy(c, issuer)) match {
+    case Ok(signed) => signed
+    case Err(_) => false
+  }
 
 // Whether signatures lead from `c` over `others` to one of `roots`. `budget`
 // holds how many steps may still be tried.

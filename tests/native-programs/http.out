@@ -4,7 +4,7 @@ hello moved
 404
 500
 12
-Err(`https://example.com/` needs encryption, which std.http does not have)
+Err(`ftp://example.com/` does not start with http:// or https://)
 Err(`http://127.0.0.1/a b` has a character that must be written with `%`; see `encodeUrl`)
 true
 %41 é/

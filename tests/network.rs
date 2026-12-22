@@ -226,3 +226,105 @@ fn http_client_reads_answers_of_other_servers() {
     assert!(requests[1].starts_with("GET /x/b "), "{}", requests[1]);
     assert!(requests[2].starts_with("GET / "), "{}", requests[2]);
 }
+
+/// `openssl s_server` with a certificate of its own, which goes into a file.
+/// It answers every request with a page that names the cipher.
+#[cfg(not(target_os = "macos"))]
+fn start_openssl(name: &str, key: &[&str], ciphers: &str) -> (Running, u16) {
+    let file = |extension: &str| {
+        std::env::temp_dir().join(format!(
+            "klassic-tls-{}-{name}.{extension}",
+            std::process::id()
+        ))
+    };
+    let (config, certificate) = (file("cnf"), file("pem"));
+    fs::write(
+        &config,
+        "[req]\ndistinguished_name=name\nx509_extensions=v3\nprompt=no\n[name]\nCN=test\n\
+         [v3]\nsubjectAltName=DNS:localhost\n",
+    )
+    .expect("the configuration should write");
+    let made = Command::new("openssl")
+        .args(["req", "-x509", "-nodes", "-days", "2", "-config"])
+        .arg(&config)
+        .arg("-newkey")
+        .args(key)
+        .arg("-keyout")
+        .arg(file("key"))
+        .arg("-out")
+        .arg(&certificate)
+        .output()
+        .expect("this test needs openssl");
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let mut program = Command::new("openssl")
+        .args(["s_server", "-www", "-accept", "0", "-ciphersuites", ciphers])
+        .arg("-cert")
+        .arg(&certificate)
+        .arg("-key")
+        .arg(file("key"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server should start");
+    let _ = fs::remove_file(&config);
+    let mut lines = BufReader::new(program.stdout.take().expect("a pipe")).lines();
+    let port = lines
+        .by_ref()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let address = line.strip_prefix("ACCEPT ")?;
+            address.rsplit(':').next()?.trim().parse().ok()
+        })
+        .expect("the server should print its port");
+    // It goes on printing.
+    thread::spawn(move || lines.for_each(drop));
+    let running = Running {
+        program,
+        files: [certificate, file("key")],
+    };
+    (running, port)
+}
+
+/// `https` against another implementation of TLS: both ciphers, the kinds of
+/// keys that servers have, and a server that nobody vouches for.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn https_requests_reach_openssl() {
+    let source = source_file(
+        "import std.http\nimport std.result.{attempt}\n\
+         println(attempt(() => get(head(args())).body))\n",
+    );
+    let chacha = "TLS_CHACHA20_POLY1305_SHA256";
+    let aes = "TLS_AES_128_GCM_SHA256";
+    let p256 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
+    let p384 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"];
+    let mut last = None;
+    for (name, key, ciphers) in [
+        ("rsa", &["rsa:2048"][..], chacha),
+        ("p256", &p256[..], aes),
+        ("p384", &p384[..], chacha),
+    ] {
+        let (server, port) = start_openssl(name, key, ciphers);
+        let request = |roots: &PathBuf| {
+            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+                .arg(&source)
+                .arg("--")
+                .arg(format!("https://localhost:{port}/"))
+                .env("SSL_CERT_FILE", roots)
+                .output()
+                .expect("klassic should run");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let page = request(&server.files[0]);
+        assert!(page.starts_with("Ok(") && page.contains(ciphers), "{page}");
+        if let Some(other) = last.replace(server) {
+            let refused = request(&other.files[0]);
+            assert!(refused.contains("nobody this system trusts"), "{refused}");
+        }
+    }
+    let _ = fs::remove_file(&source);
+}

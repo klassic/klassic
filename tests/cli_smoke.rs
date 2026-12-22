@@ -5163,6 +5163,9 @@ fn native_programs_give_the_expected_output() {
         "strings",
         "net",
         "http",
+        "crypto",
+        "certificates",
+        "tls",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -5178,9 +5181,20 @@ fn native_programs_give_the_expected_output() {
             // is done, and these wait for their threads.
             if matches!(
                 name,
-                "system" | "redefined_names" | "recover_threads" | "net" | "http"
+                "system" | "redefined_names" | "recover_threads" | "net" | "http" | "tls"
             ) && flags.contains(&"--gc=legacy")
             {
+                continue;
+            }
+            // Hundreds of megabytes of small numbers take the legacy collector
+            // minutes; the generational one sees them under stress.
+            if name == "certificates" && flags.contains(&"--gc=legacy") {
+                continue;
+            }
+            // Dozens of handshakes, with a collection before every
+            // allocation: longer than the server waits. `certificates` does
+            // the same arithmetic.
+            if name == "tls" && flags.contains(&"--gc-stress") {
                 continue;
             }
             let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
