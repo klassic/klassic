@@ -151,6 +151,16 @@ pub(crate) enum BranchKind {
     CompareNonZero(Reg),
 }
 
+impl BranchKind {
+    /// Whether arm64 has only 19 bits for how far it goes.
+    pub(crate) fn is_short(&self) -> bool {
+        matches!(
+            self,
+            Self::Conditional(_) | Self::CompareZero(_) | Self::CompareNonZero(_)
+        )
+    }
+}
+
 /// An operating-system call. Arguments go in `x0..` in the order given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OsCall {
