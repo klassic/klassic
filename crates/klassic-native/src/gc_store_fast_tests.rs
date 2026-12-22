@@ -24,6 +24,7 @@ fn check_x86(record: LoadRecord, verify: bool) {
         heap_end: HeapGeometry::default().heap_bytes as i32,
         field_store,
         check: verify.then_some(check),
+        fresh: false,
     };
     let hit = asm.emit_field_store_fast(&fast);
     let decoded = check_x86_hit(
@@ -82,6 +83,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         heap_end: HeapGeometry::default().heap_bytes as i32,
         field_store,
         check: None,
+        fresh: false,
     });
     // Save scratch registers, read the old word, then test its mask.
     let mut expected = vec![0x50, 0x51, 0x52, 0x48, 0x8b, 0x87, 0, 0, 0, 0];

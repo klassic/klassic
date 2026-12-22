@@ -538,8 +538,16 @@ pub(crate) trait Machine: Sized {
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>);
     /// The generational heap-field store: x5 = field address, x4 = payload
     /// address or null. `heap_pages` is the heap size less one page; `slow`
-    /// is the wrapper around `field_store`.
-    fn emit_heap_field_store(&mut self, heap_pages: u32, slow: Label, check: Option<Label>);
+    /// is the wrapper around `field_store`. `fresh` says that the field is an
+    /// empty one of an object no other thread has seen; the object must still
+    /// be complete to a thread that sees a later store of its address.
+    fn emit_heap_field_store(
+        &mut self,
+        heap_pages: u32,
+        slow: Label,
+        check: Option<Label>,
+        fresh: bool,
+    );
     /// The collector, the thread routines and the leaves they stand on.
     fn emit_collector(&mut self, collector: &Collector<Self>, options: &GcOptions);
 
