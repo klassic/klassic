@@ -9,11 +9,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Programs of ordinary size
 
-- `Map` and `Set` are linked lists: putting 20,000 keys takes many seconds. They
-  need logarithmic operations while keeping insertion order and value
-  semantics.
-- The default heap holds about 64 MiB of live data. It should be large enough
-  that a script never needs `--gc-hard-max`.
 - Reading a string character by character costs time proportional to the
   position, so a scanner written in Klassic is quadratic.
 

@@ -41,6 +41,8 @@ mod generator_closures;
 mod generator_gc;
 #[path = "generator_system.rs"]
 mod generator_system;
+#[path = "generator_tables.rs"]
+mod generator_tables;
 #[path = "generator_tail.rs"]
 mod generator_tail;
 #[path = "os_darwin.rs"]
@@ -51,6 +53,7 @@ use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
 use generator_gc::GenRuntime;
+use generator_tables::{ITEMS, KEYS, VALUES};
 use generator_tail::TailCalls;
 
 /// The one `replaceAll` pattern that is not literal text.
@@ -322,14 +325,9 @@ enum ValueType {
     /// The type of `[]` before any element pins it down; assignable
     /// to every list type (it is the null pointer).
     EmptyList,
-    /// An insertion-ordered, de-duplicated set, stored as the same
-    /// cons-cell list as `List` (membership and dedup are linear
-    /// scans).
+    /// An insertion-ordered set (`tables.kl`).
     Set(ListElem),
-    /// An insertion-ordered map, stored as a cons-cell chain of two-slot
-    /// entries `[key][value]` -- the same shape as a cons cell, so the
-    /// collector traces an entry with no new case. Lookup is a linear scan,
-    /// like `Set`'s membership.
+    /// An insertion-ordered map (`tables.kl`).
     Map(ListElem, ListElem),
     /// The type of `%[]` before any entry pins it down.
     EmptyMap,
@@ -838,18 +836,6 @@ fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
     Some((&text[..open], arguments))
 }
 
-/// The compile-time identity of a literal map key, if the expression is one.
-/// Only used to resolve duplicate keys in a map literal, so it just has to
-/// tell two different keys apart.
-fn literal_key(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Int { value, .. } => Some(format!("i{value}")),
-        Expr::String { value, .. } => Some(format!("s{value}")),
-        Expr::Bool { value, .. } => Some(format!("b{value}")),
-        _ => None,
-    }
-}
-
 /// The value a nullable join carries, if this type can be one half of one.
 /// A nullable is already that join; anything a list can hold can become one.
 fn nullable_elem(ty: ValueType) -> Option<ListElem> {
@@ -1085,6 +1071,10 @@ struct Emitter<M: Machine> {
     expansion: Option<ErrorSite>,
     source: crate::ProgramSource,
     member_string_label: Option<Label>,
+    /// Whether the functions of `tables.kl` are among `generic_functions`.
+    table_functions: bool,
+    /// The routine that hashes a string for a map or a set.
+    string_hash_label: Option<Label>,
     /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
@@ -2213,7 +2203,11 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
         let elem = match self.present_expression(iterable)? {
-            ValueType::List(elem) | ValueType::Set(elem) => elem,
+            ValueType::List(elem) => elem,
+            ValueType::Set(elem) => {
+                self.emit_table_list(KEYS, span)?;
+                elem
+            }
             // Nothing to walk, but the iterable still had to be evaluated.
             ValueType::EmptyList | ValueType::EmptySet => {
                 self.close_temp_roots(mark);
@@ -2260,7 +2254,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
         self.close_temp_roots(mark);
-        let _ = span;
         Ok(())
     }
 
@@ -2768,7 +2761,7 @@ impl<M: Machine> Emitter<M> {
                 arms,
                 span,
             } => self.emit_match(scrutinee, arms, *span),
-            Expr::MapLiteral { entries, span } => self.map_literal(entries, *span),
+            Expr::MapLiteral { entries, .. } => self.map_literal(entries),
             // Nominal construction `#Point(3, 4)`.
             Expr::RecordConstructor {
                 name,
@@ -4252,7 +4245,15 @@ impl<M: Machine> Emitter<M> {
                 // is what the evaluator says and what `assertResult([1 2 3])(xs)`
                 // in the sample programs relies on. Comparing the pointers
                 // would call two separately built lists different.
-                if let ValueType::List(elem) | ValueType::Set(elem) = ty {
+                if self.holds_table(ty) {
+                    self.emit_values_same(ty, span)?;
+                    if op == BinaryOp::NotEqual {
+                        self.asm.cmp_imm(Reg::X0, 0);
+                        self.asm.cset(Reg::X0, Cond::Eq);
+                    }
+                    return Ok(ValueType::Bool);
+                }
+                if let ValueType::List(elem) = ty {
                     self.emit_list_eq(elem)?;
                     if op == BinaryOp::NotEqual {
                         self.asm.cmp_imm(Reg::X0, 0);
@@ -4265,13 +4266,9 @@ impl<M: Machine> Emitter<M> {
                 // nothing that *could* differ, so comparing the pointers
                 // called both of them unequal. `gc_deep_equal` is what x86-64
                 // has always used here.
-                // A map is a chain of two-slot entries, and its equality is
-                // insertion-ordered (`%[1: 2 3: 4] == %[3: 4 1: 2]` is false
-                // in the evaluator), so the structural walk is exactly right
-                // for one.
                 if matches!(
                     ty,
-                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Map(..) | ValueType::Ptr
+                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Ptr
                 ) {
                     let deep_equal = self.gc_deep_equal_label();
                     self.asm.mov_reg(Reg::X5, Reg::X0);
@@ -6442,7 +6439,10 @@ impl<M: Machine> Emitter<M> {
             // A collection renders the way `println` renders it, through the
             // same builder.
             ValueType::List(elem) => self.emit_list_to_str(elem, "[", "]", span)?,
-            ValueType::Set(elem) => self.emit_list_to_str(elem, "%(", ")", span)?,
+            ValueType::Set(elem) => {
+                self.emit_table_list(KEYS, span)?;
+                self.emit_list_to_str(elem, "%(", ")", span)?;
+            }
             ValueType::EmptyList => self.emit_interned_string("[]"),
             ValueType::EmptySet => self.emit_interned_string("%()"),
             ValueType::EmptyMap => self.emit_interned_string("%[]"),
@@ -6517,6 +6517,7 @@ impl<M: Machine> Emitter<M> {
         value: ListElem,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        self.emit_table_list(ITEMS, span)?;
         let mark = self.open_temp_roots();
         let (cursor, acc) = self.open_text("%[");
         let entry = self.asm.new_label();
@@ -6666,39 +6667,6 @@ impl<M: Machine> Emitter<M> {
         self.emit_gc_init_field(Reg::X0, 0, Reg::X1); // head
     }
 
-    /// Compare the element in x0 against the one in x1 -> x0 = Bool, where
-    /// the right side is still boxed. Shared by the map builtins' scans, which
-    /// all had the same shape and all compared a heap element by address:
-    /// `Map#containsValue(%[1: Sm(1)], Sm(1))` answered false because the two
-    /// `Sm(1)`s were two allocations.
-    fn emit_elem_eq_boxed_rhs(&mut self, elem: ListElem) {
-        if elem == ListElem::Str {
-            self.emit_str_eq();
-            return;
-        }
-        let elem_ty = elem_value_type(elem);
-        if is_boxed_scalar(elem_ty) {
-            self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
-        }
-        if matches!(
-            elem_ty,
-            ValueType::Enum(_)
-                | ValueType::Record(_)
-                | ValueType::List(_)
-                | ValueType::Set(_)
-                | ValueType::Map(..)
-                | ValueType::Ptr
-        ) {
-            let deep_equal = self.gc_deep_equal_label();
-            self.asm.mov_reg(Reg::X5, Reg::X0);
-            self.asm.mov_reg(Reg::X4, Reg::X1);
-            self.asm.branch(deep_equal, BranchKind::Link);
-            return;
-        }
-        self.asm.cmp_reg(Reg::X0, Reg::X1);
-        self.asm.cset(Reg::X0, Cond::Eq);
-    }
-
     /// Get/create the lazily-emitted membership-scan routine label for
     /// an element type. Both the routines take `x0` = list head and
     /// `x1` = candidate and return a Bool in `x0`.
@@ -6761,13 +6729,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(linked);
     }
 
-    /// Compile a `%(...)` set literal: each element is appended to a chain
-    /// only if a membership scan does not find it there, so duplicates
-    /// collapse to their first occurrence.
+    /// Compile a `%(...)` set literal: a duplicate collapses to its first
+    /// occurrence.
     fn set_literal(&mut self, elements: &[Expr], span: Span) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let chain = self.open_chain();
-
+        let set = self.open_table();
         let mut elem_ty = None;
         for element in elements {
             let ty = self.expression(element)?;
@@ -6777,31 +6743,9 @@ impl<M: Machine> Emitter<M> {
             if *elem_ty.get_or_insert(this) != this {
                 return Err(unsupported(span, "mixed set element types"));
             }
-            // Is the candidate (x0) already in the partial set?
-            self.asm.mov_reg(Reg::X1, Reg::X0);
-            self.push_rooted(Reg::X1); // candidate survives the bl
-            self.load_slot(Reg::X0, chain.first);
-            let member = self.member_label(this);
-            self.asm.branch(member, BranchKind::Link);
-            let skip = self.asm.new_label();
-            self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-            // Absent: append the candidate. Box a
-            // scalar candidate so the cons cell's head slot is a pointer.
-            self.pop_rooted(Reg::X1);
-            self.asm.mov_reg(Reg::X0, Reg::X1);
-            if is_boxed_scalar(elem_value_type(this)) {
-                self.emit_box_scalar();
-            }
-            self.push_rooted(Reg::X0); // head for emit_cons_cell
-            self.emit_chain_append(chain);
-            let after = self.asm.new_label();
-            self.asm.branch(after, BranchKind::Unconditional);
-            self.asm.bind(skip);
-            self.pop_rooted(Reg::X1); // discard the candidate
-            self.asm.bind(after);
+            self.emit_set_add(set, ty, span)?;
         }
-
-        self.load_slot(Reg::X0, chain.first);
+        self.load_slot(Reg::X0, set);
         self.close_temp_roots(mark);
         Ok(match elem_ty {
             Some(elem) => ValueType::Set(elem),
@@ -6809,89 +6753,107 @@ impl<M: Machine> Emitter<M> {
         })
     }
 
-    /// `%["a": 1 "b": 2]`: an insertion-ordered chain of entries, each entry a
-    /// two-slot cell `[key][value]`.
-    ///
-    /// Keys have to be literals. That is a semantic limit rather than a
-    /// representational one: the evaluator lets a later entry overwrite an
-    /// earlier one's value while keeping the earlier one's *position*, and with
-    /// literal keys that resolution happens here at compile time instead of
-    /// needing to mutate an entry. A computed key is reported as unsupported
-    /// rather than quietly dropping the overwrite.
-    fn map_literal(
-        &mut self,
-        entries: &[(Expr, Expr)],
-        span: Span,
-    ) -> Result<ValueType, Diagnostic> {
-        if entries.iter().any(|(key, _)| literal_key(key).is_none()) {
-            let built = entries.iter().fold(
-                crate::en_call("Map#empty", Vec::new(), span),
-                |map, (key, value)| {
-                    crate::en_call("Map#put", vec![map, key.clone(), value.clone()], span)
-                },
-            );
-            return self.expression(&built);
-        }
+    /// `%["a": 1 "b": 2]`: a later entry with the same key gives an earlier
+    /// one its value.
+    fn map_literal(&mut self, entries: &[(Expr, Expr)]) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let mut ordered: Vec<(&Expr, &Expr)> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
+        let map = self.open_table();
+        let mut map_ty = ValueType::EmptyMap;
         for (key, value) in entries {
-            let literal = literal_key(key).expect("every key is a literal");
-            match seen.iter().position(|previous| *previous == literal) {
-                Some(at) => ordered[at].1 = value,
-                None => {
-                    seen.push(literal);
-                    ordered.push((key, value));
-                }
-            }
+            map_ty = self.emit_put(map, map_ty, key, value)?;
         }
-
-        let chain = self.open_chain();
-
-        let mut key_elem = None;
-        let mut value_elem = None;
-        for (key, value) in ordered {
-            let key_ty = self.expression(key)?;
-            let Some(this_key) = list_elem_of(key_ty) else {
-                return Err(unsupported(key.span(), "a map key of this type"));
-            };
-            if *key_elem.get_or_insert(this_key) != this_key {
-                return Err(unsupported(span, "mixed map key types"));
-            }
-            if is_boxed_scalar(key_ty) {
-                self.emit_box_scalar();
-            }
-            // The key waits on the machine stack as a root while the value is
-            // evaluated, then becomes the entry's head.
-            self.push_rooted(Reg::X0);
-            let value_ty = self.expression(value)?;
-            let Some(this_value) = list_elem_of(value_ty) else {
-                return Err(unsupported(value.span(), "a map value of this type"));
-            };
-            value_elem = Some(match value_elem {
-                None => this_value,
-                Some(known) => self
-                    .merge_elements(known, this_value)
-                    .ok_or_else(|| unsupported(span, "mixed map value types"))?,
-            });
-            if is_boxed_scalar(value_ty) {
-                self.emit_box_scalar();
-            }
-            self.emit_cons_cell(); // entry = [key][value]
-            self.push_rooted(Reg::X0);
-            self.emit_chain_append(chain);
-        }
-
-        self.load_slot(Reg::X0, chain.first);
+        self.load_slot(Reg::X0, map);
         self.close_temp_roots(mark);
-        Ok(match (key_elem, value_elem) {
-            (Some(key), Some(value)) => ValueType::Map(key, value),
-            _ => ValueType::EmptyMap,
-        })
+        Ok(map_ty)
     }
 
-    /// The length of the cons-cell chain in x0 -> x0. Lists, sets and maps are
-    /// all the same chain, so they all count the same way.
+    /// A slot that holds the empty table, a root until the open temporaries go.
+    fn open_table(&mut self) -> u32 {
+        let table = self.reserve_locals(8);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, table);
+        self.emit_root_frame_slot(table);
+        table
+    }
+
+    /// Put an entry into the map of type `map_ty` in the rooted slot `map`,
+    /// and answer the type it then has.
+    fn emit_put(
+        &mut self,
+        map: u32,
+        map_ty: ValueType,
+        key: &Expr,
+        value: &Expr,
+    ) -> Result<ValueType, Diagnostic> {
+        let key_ty = self.expression(key)?;
+        let Some(key_elem) = list_elem_of(key_ty) else {
+            return Err(unsupported(key.span(), "a map key of this type"));
+        };
+        if matches!(map_ty, ValueType::Map(existing, _) if existing != key_elem) {
+            return Err(unsupported(key.span(), "mixed map key types"));
+        }
+        // The key waits on the machine stack while the value is evaluated.
+        let rooted = is_heap_pointer(key_ty);
+        self.push_value(rooted);
+        let value_ty = self.expression(value)?;
+        // `Map#get` answers the value *or nothing*, and rebuilding a map is
+        // written as `Map#put(acc, k, Map#get(m, k))` -- so a value that may
+        // be null is a value of its own element type. It is already one boxed
+        // word either way.
+        let Some(mut value_elem) = map_value_elem(value_ty) else {
+            return Err(unsupported(value.span(), "a map value of this type"));
+        };
+        if let ValueType::Map(_, existing) = map_ty {
+            value_elem = self
+                .merge_elements(existing, value_elem)
+                .ok_or_else(|| unsupported(value.span(), "mixed map value types"))?;
+        }
+        if is_boxed_scalar(value_ty) {
+            self.emit_box_scalar();
+        }
+        let slots = self.reserve_locals(16);
+        self.store_slot(Reg::X0, slots + 8);
+        self.pop_value(rooted, Reg::X0);
+        self.store_slot(Reg::X0, slots);
+        self.emit_map_put(map, (slots, key_ty), slots + 8, value.span())?;
+        Ok(ValueType::Map(key_elem, value_elem))
+    }
+
+    /// x0 = whether the list of `elem` in x0 holds the value in x1. Equal
+    /// values of types that never are cannot be asked for here.
+    fn emit_list_contains(
+        &mut self,
+        elem: ListElem,
+        candidate_ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let absent = self.asm.new_label();
+        let done = self.asm.new_label();
+        if matches!(candidate_ty, ValueType::Nullable(_)) {
+            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
+            if is_boxed_scalar(elem_value_type(elem)) {
+                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            }
+        }
+        if self.holds_table(elem_value_type(elem)) {
+            let slots = self.reserve_locals(16);
+            self.store_slot(Reg::X0, slots);
+            self.store_slot(Reg::X1, slots + 8);
+            let list = (slots, ValueType::List(elem));
+            let wanted = (slots + 8, elem_value_type(elem));
+            self.call_table_function("klassicListHas", &[list, wanted], span)?;
+        } else {
+            let member = self.member_label(elem);
+            self.asm.branch(member, BranchKind::Link);
+        }
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(absent);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// The length of the list in x0 -> x0.
     fn emit_chain_length(&mut self) {
         let count_loop = self.asm.new_label();
         let done = self.asm.new_label();
@@ -6907,88 +6869,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(count_loop, BranchKind::Unconditional);
         self.asm.bind(done);
         self.asm.mov_reg(Reg::X0, Reg::X2);
-    }
-
-    /// Append a fresh `[key][value]` entry, taken from those two slots.
-    fn emit_put_entry(&mut self, key_slot: u32, value_slot: u32, chain: ChainSlots) {
-        self.load_slot(Reg::X0, key_slot);
-        self.push_rooted(Reg::X0);
-        self.load_slot(Reg::X0, value_slot);
-        self.emit_cons_cell(); // entry = [key][value]
-        self.push_rooted(Reg::X0);
-        self.emit_chain_append(chain);
-    }
-
-    /// x0 = the entry for `key` in the map pushed as a root, or 0. Keys of
-    /// another type than the map's equal none of them.
-    fn emit_map_entry(&mut self, key: &Expr, key_elem: ListElem) -> Result<(), Diagnostic> {
-        let key_ty = self.expression(key)?;
-        if list_elem_of(key_ty) != Some(key_elem) {
-            if !never_equal(key_ty, elem_value_type(key_elem)) {
-                return Err(unsupported(
-                    key.span(),
-                    "a key of a different type than the map's keys",
-                ));
-            }
-            self.pop_rooted(Reg::X0);
-            self.asm.mov_imm64(Reg::X0, 0);
-            return Ok(());
-        }
-        if is_boxed_scalar(key_ty) {
-            self.emit_box_scalar();
-        }
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.pop_rooted(Reg::X0);
-        self.emit_map_lookup(key_elem);
-        Ok(())
-    }
-
-    /// The entry whose key equals the one in x1, or 0 when there is none:
-    /// x0 = map chain, x1 = key (a boxed scalar or a string pointer)
-    /// -> x0 = entry pointer or 0.
-    ///
-    /// The wanted key, the cursor and the candidate entry all live in a
-    /// machine-stack scratch frame because the string comparison clobbers the
-    /// low registers; they are rooted, since a comparison of string keys can
-    /// be reached across a load barrier that relocates.
-    fn emit_map_lookup(&mut self, key: ListElem) {
-        let loop_start = self.asm.new_label();
-        let found = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.push_rooted(Reg::X1); // wanted key
-        self.push_rooted(Reg::X0); // cursor
-        self.asm.bind(loop_start);
-        self.pop_rooted(Reg::X2);
-        self.push_rooted(Reg::X2); // peek the cursor
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
-        self.emit_gc_load_ptr(Reg::X2, 0); // x0 = entry (barriered)
-        self.push_rooted(Reg::X0); // the entry is the answer if the key matches
-        self.emit_gc_load_ptr(Reg::X0, 0); // x0 = this entry's key
-        if is_boxed_scalar(elem_value_type(key)) {
-            self.emit_unbox_scalar();
-        }
-        // The wanted key sits two rooted slots below the entry, and each
-        // pushed slot is 16 bytes wide here.
-        self.asm.add_reg_sp_imm(Reg::X1, 32);
-        self.load_rooted_field(Reg::X1, Reg::X1, 0);
-        self.emit_elem_eq_boxed_rhs(key);
-        self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-        self.pop_rooted(Reg::X2); // discard this entry
-        self.pop_rooted(Reg::X2); // the cursor
-        self.emit_gc_load_ptr(Reg::X2, 8); // x0 = next (barriered)
-        self.push_rooted(Reg::X0);
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(found);
-        self.pop_rooted(Reg::X0); // the matching entry
-        self.pop_rooted(Reg::X2); // the cursor
-        self.pop_rooted(Reg::X2); // the wanted key
-        let end = self.asm.new_label();
-        self.asm.branch(end, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.pop_rooted(Reg::X2); // the cursor
-        self.pop_rooted(Reg::X2); // the wanted key
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.bind(end);
     }
 
     /// println of the map in x0 in the evaluator's format: `%[k: v, k2: v2]`.
@@ -7013,6 +6893,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
+        self.emit_table_list(ITEMS, span)?;
         self.push_rooted(Reg::X0); // cursor
         self.emit_native_output(STDOUT_FD, b"%[");
         self.pop_rooted(Reg::X3);
@@ -7052,6 +6933,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_println_set(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
+        self.emit_table_list(KEYS, span)?;
         self.push_rooted(Reg::X0);
         self.emit_native_output(STDOUT_FD, b"%(");
         self.pop_rooted(Reg::X3);
@@ -7585,12 +7467,6 @@ impl<M: Machine> Emitter<M> {
             }],
             span,
         };
-        let is_map = |emitter: &mut Self| {
-            arguments
-                .first()
-                .and_then(|receiver| emitter.extension_type_key_of(receiver))
-                .is_some_and(|key| key == "Map")
-        };
         // `Map#fromPairs([[k, v], ...])`: each pair is a two-element list,
         // put into the map in order, so a later duplicate key wins.
         if matches!(name, "Map#fromPairs" | "fromPairs") && arguments.len() == 1 {
@@ -7614,10 +7490,6 @@ impl<M: Machine> Emitter<M> {
             ("Set#union" | "union", 2) => "union",
             ("Set#intersect" | "intersect", 2) => "intersect",
             ("Set#subtract" | "subtract", 2) => "subtract",
-            ("Set#remove", 2) => "set_remove",
-            // `Map#remove` has its own walk in `builtin_call`.
-            ("remove", 2) if is_map(self) => return None,
-            ("remove", 2) => "set_remove",
             _ => return None,
         };
         let filtered = |keep_when_member: bool| {
@@ -7646,18 +7518,6 @@ impl<M: Machine> Emitter<M> {
             ),
             "intersect" => filtered(true),
             "subtract" => filtered(false),
-            "set_remove" => fold(
-                crate::en_call("Set#toList", vec![ident("a")], span),
-                crate::en_call("Set#empty", vec![], span),
-                "acc",
-                "x",
-                crate::en_if(
-                    crate::en_binary(ident("x"), BinaryOp::Equal, ident("b"), span),
-                    ident("acc"),
-                    crate::en_call("Set#add", vec![ident("acc"), ident("x")], span),
-                    span,
-                ),
-            ),
             _ => unreachable!("collection op {op}"),
         };
         Some(crate::en_block(
@@ -7673,6 +7533,9 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
+        if let Some(ty) = self.table_operation(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         self.error_site = self.expansion.clone().unwrap_or_else(|| ErrorSite {
             span,
             call: match name {
@@ -8292,274 +8155,75 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::EmptyMap))
             }
-            // `Map#put(m, key, value)`: a fresh map with that binding. An
-            // existing key keeps its position and takes the new value; a new
-            // one goes on the end, which is the evaluator's own order.
+            // `Map#put(m, key, value)`: the map with that binding. An existing
+            // key keeps its position and takes the new value; a new one goes
+            // on the end.
             ("Map#put", 3) | ("put", 3) => {
                 let mark = self.open_temp_roots();
                 let map_ty = self.present_expression(&arguments[0])?;
-                let existing = match map_ty {
-                    ValueType::Map(key, value) => Some((key, value)),
-                    ValueType::EmptyMap => None,
-                    _ => return Err(unsupported(span, "a map builtin on a non-map")),
-                };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-
-                // The key and value are rooted for the whole walk: every entry
-                // copied along the way allocates.
-                let key_ty = self.expression(&arguments[1])?;
-                let Some(key_elem) = list_elem_of(key_ty) else {
-                    return Err(unsupported(arguments[1].span(), "a map key of this type"));
-                };
-                if let Some((existing_key, _)) = existing
-                    && existing_key != key_elem
-                {
-                    return Err(unsupported(arguments[1].span(), "mixed map key types"));
+                if !matches!(map_ty, ValueType::Map(..) | ValueType::EmptyMap) {
+                    return Err(unsupported(span, "a map builtin on a non-map"));
                 }
-                if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
-                }
-                let key_slot = self.reserve_locals(16);
-                let value_slot = key_slot + 8;
-                self.store_slot(Reg::X0, key_slot);
-                self.emit_root_frame_slot(key_slot);
-                let value_ty = self.expression(&arguments[2])?;
-                // `Map#get` answers the value *or nothing*, and rebuilding a
-                // map is written as `Map#put(acc, k, Map#get(m, k))` -- so a
-                // value that may be null is a value of its own element type.
-                // It is already one boxed word either way.
-                let Some(mut value_elem) = map_value_elem(value_ty) else {
-                    return Err(unsupported(arguments[2].span(), "a map value of this type"));
-                };
-                if let Some((_, existing_value)) = existing {
-                    value_elem = self
-                        .merge_elements(existing_value, value_elem)
-                        .ok_or_else(|| unsupported(arguments[2].span(), "mixed map value types"))?;
-                }
-                if is_boxed_scalar(value_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, value_slot);
-                self.emit_root_frame_slot(value_slot);
-
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                let keep = self.asm.new_label();
-                let finish = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.push_rooted(Reg::X0);
-                self.emit_gc_load_ptr(Reg::X0, 0); // its key
-                if is_boxed_scalar(elem_value_type(key_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, key_slot);
-                self.emit_elem_eq_boxed_rhs(key_elem);
-                self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
-                self.pop_rooted(Reg::X1); // the old entry, replaced
-                self.emit_put_entry(key_slot, value_slot, chain);
-                // The entries after it are the old map's own.
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.emit_chain_link(chain);
-                self.asm.branch(finish, BranchKind::Unconditional);
-                self.asm.bind(keep);
-                self.pop_rooted(Reg::X0); // the entry, kept as it is
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                // A key that was not there goes on the end.
-                self.emit_put_entry(key_slot, value_slot, chain);
-                self.asm.bind(finish);
-                self.load_slot(Reg::X0, chain.first);
+                let map = self.reserve_locals(8);
+                self.store_slot(Reg::X0, map);
+                self.emit_root_frame_slot(map);
+                let map_ty = self.emit_put(map, map_ty, &arguments[1], &arguments[2])?;
+                self.load_slot(Reg::X0, map);
                 self.close_temp_roots(mark);
-                Ok(Some(ValueType::Map(key_elem, value_elem)))
+                Ok(Some(map_ty))
             }
-            // `Map#containsValue(m, value)`: a scan of the second half of every
-            // entry, the mirror of `Map#containsKey`'s scan of the first.
+            // `Map#containsValue(m, value)`: a scan of the values.
             ("Map#containsValue", 2) | ("containsValue", 2) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let value_elem = match map_ty {
+                let value_elem = match self.present_expression(&arguments[0])? {
                     ValueType::Map(_, value) => Some(value),
                     // An empty map holds nothing, so it contains no value.
                     ValueType::EmptyMap => None,
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                let cursor = self.reserve_locals(16);
-                let wanted = cursor + 8;
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
+                if value_elem.is_some() {
+                    self.emit_table_list(VALUES, span)?;
+                }
+                self.push_rooted(Reg::X0);
                 let candidate_ty = self.expression(&arguments[1])?;
                 let Some(candidate) = map_value_elem(candidate_ty) else {
                     return Err(unsupported(arguments[1].span(), "a map value of this type"));
                 };
-                if is_boxed_scalar(candidate_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, wanted);
-                self.emit_root_frame_slot(wanted);
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
                 let Some(value_elem) = value_elem else {
                     self.asm.mov_imm64(Reg::X0, 0);
-                    self.close_temp_roots(mark);
                     return Ok(Some(ValueType::Bool));
                 };
                 let value_elem = self
                     .merge_elements(value_elem, candidate)
                     .ok_or_else(|| unsupported(arguments[1].span(), "mixed map value types"))?;
-                let loop_start = self.asm.new_label();
-                let found = self.asm.new_label();
-                let missing = self.asm.new_label();
-                let done = self.asm.new_label();
-                if matches!(candidate_ty, ValueType::Nullable(_)) {
-                    self.load_slot(Reg::X0, wanted);
-                    self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
-                }
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.emit_gc_load_ptr(Reg::X0, 8); // its value
-                if is_boxed_scalar(elem_value_type(value_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, wanted);
-                self.emit_elem_eq_boxed_rhs(value_elem);
-                self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(found);
-                self.asm.mov_imm64(Reg::X0, 1);
-                self.asm.branch(done, BranchKind::Unconditional);
-                self.asm.bind(missing);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.asm.bind(done);
-                self.close_temp_roots(mark);
+                self.emit_list_contains(value_elem, candidate_ty, span)?;
                 Ok(Some(ValueType::Bool))
             }
-            // `Map#remove(m, key)`: the same walk `Map#put` does, keeping every
-            // entry before the one whose key matches and sharing those after it.
-            ("Map#remove", 2) | ("remove", 2) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let existing = match map_ty {
-                    ValueType::Map(key, value) => Some((key, value)),
-                    ValueType::EmptyMap => None,
-                    _ => return Err(unsupported(span, "a map builtin on a non-map")),
-                };
-                let cursor = self.reserve_locals(16);
-                let source = cursor + 8;
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                self.store_slot(Reg::X0, source);
-                self.emit_root_frame_slot(source);
-                let chain = self.open_chain();
-                let key_ty = self.expression(&arguments[1])?;
-                let Some(key_elem) = list_elem_of(key_ty) else {
-                    return Err(unsupported(arguments[1].span(), "a map key of this type"));
-                };
-                if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
-                }
-                let key_slot = self.reserve_locals(8);
-                self.store_slot(Reg::X0, key_slot);
-                self.emit_root_frame_slot(key_slot);
-                let Some((existing_key, existing_value)) = existing else {
-                    // Removing from the empty map is the empty map.
-                    self.asm.mov_imm64(Reg::X0, 0);
-                    self.close_temp_roots(mark);
-                    return Ok(Some(ValueType::EmptyMap));
-                };
-                if existing_key != key_elem {
-                    return Err(unsupported(arguments[1].span(), "mixed map key types"));
-                }
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                let keep = self.asm.new_label();
-                let finish = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.push_rooted(Reg::X0);
-                self.emit_gc_load_ptr(Reg::X0, 0); // its key
-                if is_boxed_scalar(elem_value_type(key_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, key_slot);
-                self.emit_elem_eq_boxed_rhs(key_elem);
-                self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
-                self.pop_rooted(Reg::X1); // the matching entry, dropped
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.asm.mov_reg(Reg::X1, Reg::X0); // the entries after it stay
-                self.emit_chain_link(chain);
-                self.load_slot(Reg::X0, chain.first);
-                self.asm.branch(finish, BranchKind::Unconditional);
-                self.asm.bind(keep);
-                self.pop_rooted(Reg::X0);
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                // Nothing to remove: the map is its own answer.
-                self.load_slot(Reg::X0, source);
-                self.asm.bind(finish);
-                self.close_temp_roots(mark);
-                Ok(Some(ValueType::Map(existing_key, existing_value)))
-            }
+            ("Map#remove", 2) | ("remove", 2) => Ok(Some(self.emit_table_remove(
+                &arguments[0],
+                &arguments[1],
+                "a map key of this type",
+            )?)),
+            ("Set#remove", 2) => Ok(Some(self.emit_table_remove(
+                &arguments[0],
+                &arguments[1],
+                "a set element of this type",
+            )?)),
             // `Map#keys(m)` / `Map#values(m)`: one half of every entry, in
             // insertion order.
             ("Map#keys", 1) | ("Map#values", 1) | ("keys", 1) | ("values", 1) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let (key_elem, value_elem) = match map_ty {
+                let (key_elem, value_elem) = match self.present_expression(&arguments[0])? {
                     ValueType::Map(key, value) => (key, value),
-                    ValueType::EmptyMap => {
-                        self.close_temp_roots(mark);
-                        self.asm.mov_imm64(Reg::X0, 0);
-                        return Ok(Some(ValueType::EmptyList));
-                    }
+                    ValueType::EmptyMap => return Ok(Some(ValueType::EmptyList)),
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                let wants_keys = name.ends_with("keys");
-                let field = if wants_keys { 0 } else { 8 };
-                let elem = if wants_keys { key_elem } else { value_elem };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // entry
-                self.emit_gc_load_ptr(Reg::X0, field); // its key or value
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                self.load_slot(Reg::X0, chain.first);
-                self.close_temp_roots(mark);
+                let (field, elem) = if name.ends_with("keys") {
+                    (KEYS, key_elem)
+                } else {
+                    (VALUES, value_elem)
+                };
+                self.emit_table_list(field, span)?;
                 Ok(Some(ValueType::List(elem)))
             }
             ("isEmpty", 1) | ("Map#isEmpty", 1) | ("Set#isEmpty", 1) => {
@@ -8622,15 +8286,14 @@ impl<M: Machine> Emitter<M> {
                 ) {
                     return Err(unsupported(span, "size of a non-collection"));
                 }
-                // Lists, sets and maps are all cons-cell chains, so the
-                // length walk is the same one.
-                self.emit_chain_length();
+                match ty {
+                    ValueType::Map(..) | ValueType::Set(_) => self.emit_table_size(span)?,
+                    _ => self.emit_chain_length(),
+                }
                 Ok(Some(ValueType::Int))
             }
             // The `Map#*` builtins the stdlib's `std.map` extension methods
-            // delegate to. A map is a chain of `[key][value]` entries, so
-            // looking one up is a linear scan and its size is the same walk a
-            // list's is.
+            // delegate to.
             // `m.getOrElse(key, fallback)`: the value if the key is there, the
             // fallback otherwise -- so unlike `get` this answers with the
             // value's own type. The fallback is only evaluated when it is
@@ -9051,53 +8714,35 @@ impl<M: Machine> Emitter<M> {
                     self.asm.cset(Reg::X0, Cond::Ge);
                     return Ok(Some(ValueType::Bool));
                 }
-                // A list is the same insertion-ordered chain a set is, so
-                // `xs.contains(x)` walks it with the same membership routine.
                 let elem = match set_ty {
                     ValueType::Set(elem) | ValueType::List(elem) => Some(elem),
                     ValueType::EmptySet | ValueType::EmptyList => None,
                     _ => return Err(unsupported(span, "contains on a non-set")),
                 };
-                self.push_rooted(Reg::X0); // the set survives the candidate eval
+                self.push_rooted(Reg::X0); // survives the candidate's evaluation
                 let candidate_ty = self.expression(&arguments[1])?;
                 self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
-                self.pop_rooted(Reg::X0); // set head
+                self.pop_rooted(Reg::X0);
                 match elem {
-                    Some(elem) if never_equal(candidate_ty, elem_value_type(elem)) => {
-                        self.asm.mov_imm64(Reg::X0, 0);
-                    }
-                    Some(elem) => {
+                    Some(elem) if !never_equal(candidate_ty, elem_value_type(elem)) => {
                         let mismatched = || unsupported(span, "contains with a mismatched element");
                         let candidate = map_value_elem(candidate_ty).ok_or_else(mismatched)?;
-                        let elem = self
+                        let merged = self
                             .merge_elements(elem, candidate)
                             .ok_or_else(mismatched)?;
-                        let member = self.member_label(elem);
-                        let absent = self.asm.new_label();
-                        let done = self.asm.new_label();
-                        if matches!(candidate_ty, ValueType::Nullable(_)) {
-                            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
-                            if is_boxed_scalar(elem_value_type(elem)) {
-                                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
-                            }
+                        if matches!(set_ty, ValueType::List(_)) {
+                            self.emit_list_contains(merged, candidate_ty, span)?;
+                        } else {
+                            self.emit_set_contains(elem, candidate_ty, span)?;
                         }
-                        self.asm.branch(member, BranchKind::Link);
-                        self.asm.branch(done, BranchKind::Unconditional);
-                        self.asm.bind(absent);
-                        self.asm.mov_imm64(Reg::X0, 0);
-                        self.asm.bind(done);
                     }
-                    // Nothing is a member of the empty set.
-                    None => self.asm.mov_imm64(Reg::X0, 0),
+                    // Nothing in it can equal the candidate.
+                    _ => self.asm.mov_imm64(Reg::X0, 0),
                 }
                 Ok(Some(ValueType::Bool))
             }
             // The rest of the `Set#*` family `std.set`'s extension methods
-            // delegate to. A set is an insertion-ordered chain with no
-            // duplicates, which is the same chain a list is -- so reading one
-            // as a list is a type change, and the two builders below are the
-            // set literal's own loop over a chain that is only known while
-            // running.
+            // delegate to.
             ("Set#empty", 0) => {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::EmptySet))
@@ -9105,25 +8750,26 @@ impl<M: Machine> Emitter<M> {
             ("Set#toList", 1) | ("toList", 1) => {
                 let ty = self.present_expression(&arguments[0])?;
                 match ty {
-                    ValueType::Set(elem) => Ok(Some(ValueType::List(elem))),
+                    ValueType::Set(elem) => {
+                        self.emit_table_list(KEYS, span)?;
+                        Ok(Some(ValueType::List(elem)))
+                    }
                     ValueType::EmptySet => Ok(Some(ValueType::EmptyList)),
                     ValueType::List(_) | ValueType::EmptyList => Ok(Some(ty)),
                     _ => Err(unsupported(span, "a set builtin on a non-set")),
                 }
             }
-            // `Set#add(s, x)`: the same set when `x` is already in it, and
-            // otherwise a copy of the chain with `x` appended.
+            // `Set#add(s, x)`: the same set when `x` is already in it.
             ("Set#add", 2) => {
                 let mark = self.open_temp_roots();
-                let set_ty = self.present_expression(&arguments[0])?;
-                let declared = match set_ty {
+                let declared = match self.present_expression(&arguments[0])? {
                     ValueType::Set(elem) => Some(elem),
                     ValueType::EmptySet => None,
                     _ => return Err(unsupported(span, "a set builtin on a non-set")),
                 };
-                let source = self.reserve_locals(8);
-                self.store_slot(Reg::X0, source);
-                self.emit_root_frame_slot(source);
+                let set = self.reserve_locals(8);
+                self.store_slot(Reg::X0, set);
+                self.emit_root_frame_slot(set);
                 let value_ty = self.expression(&arguments[1])?;
                 let Some(elem) = list_elem_of(value_ty) else {
                     return Err(unsupported(
@@ -9134,108 +8780,32 @@ impl<M: Machine> Emitter<M> {
                 if declared.is_some_and(|declared| declared != elem) {
                     return Err(unsupported(span, "adding an element of another type"));
                 }
-                let raw = self.reserve_locals(8);
-                self.store_slot(Reg::X0, raw);
-                if is_heap_pointer(value_ty) {
-                    self.emit_root_frame_slot(raw);
-                }
-                let boxed = self.reserve_locals(8);
-                if is_boxed_scalar(value_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, boxed);
-                self.emit_root_frame_slot(boxed);
-                // Already a member? Then the set is its own answer.
-                let present = self.asm.new_label();
-                let end = self.asm.new_label();
-                // The copy's two slots are rooted before the branch below, not
-                // inside it. The shadow stack is popped by a count worked out
-                // while compiling, so a root pushed on one path only leaves the
-                // other path popping one that was never pushed -- which is what
-                // `Set#add(s, x)` did when `x` was already there.
-                let chain = self.open_chain();
-                let cursor = self.reserve_locals(8);
-                self.load_slot(Reg::X0, source);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                self.load_slot(Reg::X1, raw);
-                self.load_slot(Reg::X0, source);
-                let member = self.member_label(elem);
-                self.asm.branch(member, BranchKind::Link);
-                self.asm
-                    .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                let loop_start = self.asm.new_label();
-                let copied = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // the element, already boxed
-                self.push_rooted(Reg::X0); // head for the cons below
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(copied);
-                self.load_slot(Reg::X0, boxed);
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, chain.first);
-                self.asm.branch(end, BranchKind::Unconditional);
-                self.asm.bind(present);
-                self.load_slot(Reg::X0, source);
-                self.asm.bind(end);
+                self.emit_set_add(set, value_ty, span)?;
+                self.load_slot(Reg::X0, set);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
             }
-            // `Set#fromList(xs)`: the set literal's loop, over a chain that is
-            // only known while running -- keep the first occurrence of each
-            // element, in the order they arrive.
+            // `Set#fromList(xs)`: the first occurrence of each element, in the
+            // order they arrive.
             ("Set#fromList", 1) => {
-                let mark = self.open_temp_roots();
                 let ty = self.present_expression(&arguments[0])?;
-                let elem = match ty {
-                    ValueType::List(elem) | ValueType::Set(elem) => elem,
-                    ValueType::EmptyList | ValueType::EmptySet => {
-                        self.close_temp_roots(mark);
-                        return Ok(Some(ValueType::EmptySet));
+                match ty {
+                    ValueType::List(elem) => {
+                        let slots = self.reserve_locals(16);
+                        self.store_slot(Reg::X0, slots + 8);
+                        self.asm.mov_imm64(Reg::X0, 0);
+                        self.store_slot(Reg::X0, slots);
+                        self.call_table_function(
+                            "klassicSetAddAll",
+                            &[(slots, ValueType::Ptr), (slots + 8, ty)],
+                            span,
+                        )?;
+                        Ok(Some(ValueType::Set(elem)))
                     }
-                    _ => return Err(unsupported(span, "a set builtin on a non-collection")),
-                };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // the element, already boxed
-                self.push_rooted(Reg::X0); // survives the scan, and is the head
-                if is_boxed_scalar(elem_value_type(elem)) {
-                    self.emit_unbox_scalar();
+                    ValueType::EmptyList | ValueType::EmptySet => Ok(Some(ValueType::EmptySet)),
+                    ValueType::Set(_) => Ok(Some(ty)),
+                    _ => Err(unsupported(span, "a set builtin on a non-collection")),
                 }
-                self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
-                self.load_slot(Reg::X0, chain.first);
-                let member = self.member_label(elem);
-                self.asm.branch(member, BranchKind::Link);
-                let skip = self.asm.new_label();
-                let after = self.asm.new_label();
-                self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_chain_append(chain);
-                self.asm.branch(after, BranchKind::Unconditional);
-                self.asm.bind(skip);
-                self.pop_rooted(Reg::X0); // a duplicate: drop the parked head
-                self.asm.bind(after);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                self.load_slot(Reg::X0, chain.first);
-                self.close_temp_roots(mark);
-                Ok(Some(ValueType::Set(elem)))
             }
             // ---- numeric builtins ----
             // Doubles travel as their raw bits in a general register, so each
@@ -9836,24 +9406,7 @@ impl<M: Machine> Emitter<M> {
                     if is_boxed_scalar(field_ty) {
                         self.emit_unbox_scalar();
                     }
-                    match field_ty {
-                        ValueType::Int => self.emit_int_to_str(),
-                        ValueType::Double => self.emit_double_to_str(),
-                        ValueType::Bool => self.emit_bool_to_str(),
-                        ValueType::Str => {}
-                        ValueType::Enum(inner) => self.emit_enum_to_str(inner, span)?,
-                        ValueType::List(elem) => self.emit_list_to_str(elem, "[", "]", span)?,
-                        ValueType::Set(elem) => self.emit_list_to_str(elem, "%(", ")", span)?,
-                        other => {
-                            return Err(unsupported(
-                                span,
-                                &format!(
-                                    "rendering an enum payload of type {}",
-                                    type_display_name(other)
-                                ),
-                            ));
-                        }
-                    }
+                    self.emit_value_to_str(field_ty, "rendering", span)?;
                     self.asm.mov_reg(Reg::X1, Reg::X0);
                     self.load_slot(Reg::X0, acc);
                     self.emit_str_concat();
@@ -10211,12 +9764,7 @@ impl<M: Machine> Emitter<M> {
             self.emit_list_eq(inner)?;
         } else if matches!(
             elem_ty,
-            ValueType::Enum(_)
-                | ValueType::Record(_)
-                | ValueType::List(_)
-                | ValueType::Set(_)
-                | ValueType::Map(..)
-                | ValueType::Ptr
+            ValueType::Enum(_) | ValueType::Record(_) | ValueType::List(_) | ValueType::Ptr
         ) {
             // A heap element compares by contents, for the same reason a
             // nested list does: two separately built `Sm(1)`s are one value.
@@ -14005,6 +13553,9 @@ fn emit_program_boxing<M: Machine + Default>(
     }
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
+    }
+    if let Some(label) = emitter.string_hash_label {
+        emitter.emit_string_hash_routine(label);
     }
     if let Some(label) = emitter.member_deep_label {
         emitter.emit_member_deep_routine(label);

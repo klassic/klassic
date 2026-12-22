@@ -1,0 +1,65 @@
+%[one: 11, two: 2, three: 3]
+%[one: 11, two: 22, three: 3]
+%[one: 11, two: 2, three: 3]
+%[two: 2, three: 3]
+%[two: 2, three: 3, one: 111]
+%[one: 11, two: 2, three: 3]
+3
+null
+true
+true
+false
+[one, two, three]
+[11, 2, 3]
+3
+true
+%[one: 11, two: 2, three: 3] %[]
+301
+44850
+31
+4440
+4440
+44850
+301
+true
+false
+false
+%(3, 1, 2)
+%(3, 1, 2, 9)
+%(3, 1, 2)
+%(3, 2)
+%(3, 1, 2)
+true
+false
+3
+[3, 1, 2]
+%(5, 4, 6)
+%(3, 1, 2, 8)
+%(3, 2)
+%(1)
+1
+2
+true
+false
+true
+b
+%(Dot, Circle(2))
+true
+y
+f
+true
+true
+false
+true
+false
+true
+false
+false
+true
+true
+true
+1
+2
+%[k: %(a, c)]
+[%[1: %(a, c)]]
+Some(#P(1, %(a, c)))

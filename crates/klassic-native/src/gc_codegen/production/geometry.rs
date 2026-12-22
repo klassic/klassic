@@ -4,7 +4,7 @@
 //! the Young and Old semispaces, the page table, the per-page metadata, the
 //! heap-wide bitmaps, the remembered sets and the metadata layout -- is
 //! computed here once, at build time, from `--gc-hard-max`, and carried to
-//! the emitters in `Labels::geo`. The default hard max (192 MiB) keeps
+//! the emitters in `Labels::geo`. A hard max of 192 MiB keeps
 //! the former Young and Old semispace sizes.
 //!
 //! Supported range and rounding (`HeapGeometry::new`):
@@ -31,11 +31,16 @@
 //! relocation set (`reloc_set::budget`). Mutator allocation in Old and the
 //! Young flip's promotion reservation stop at `old_capacity`; only
 //! relocation copies use the reserve. 32 MiB: 384 KiB of a 12 MiB half;
-//! 192 MiB (default): 2 MiB of 64 MiB; 2 GiB: about 28 MiB of 894 MiB.
+//! 192 MiB: 2 MiB of 64 MiB; 2 GiB: about 28 MiB of 894 MiB.
 use super::*;
 
-/// The heap a build uses without `--gc-hard-max`: 64 MiB of Young and two
-/// 64 MiB Old halves.
+/// The heap a build uses without `--gc-hard-max`: two Young semispaces of
+/// 128 MiB and two Old halves of 384 MiB. Linux and macOS back a page only
+/// once it is used, so a small program stays small.
+#[cfg(not(test))]
+pub(crate) const DEFAULT_HARD_MAX: u64 = 1 << 30;
+/// The unit tests count pages and cycles on a heap that fills quickly.
+#[cfg(test)]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 192 << 20;
 pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
 pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
@@ -482,7 +487,7 @@ mod tests {
     const MIB: u64 = 1 << 20;
 
     #[test]
-    fn the_default_is_the_former_fixed_heap() {
+    fn the_heap_of_192_mib_has_its_former_layout() {
         let g = HeapGeometry::default();
         assert_eq!(g, HeapGeometry::new(DEFAULT_HARD_MAX).unwrap());
         assert_eq!((g.pages, g.half), (512, 256));

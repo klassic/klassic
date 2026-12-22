@@ -5039,6 +5039,12 @@ println(size(xs.map((x) => x + 1).filter((x) => x % 2 == 0)))
 println(sort(xs.reverse()).last())
 def count(n: Int, acc: Int): Int = if (n == 0) acc else count(n - 1, acc + 1)
 println(count(2000000, 0))
+def fill(i: Int, m: Map<String, Int>): Map<String, Int> =
+  if (i == 15000) m else fill(i + 1, Map#put(m, "key#{i % 10000}", i))
+val m = fill(0, %["": 0])
+println(Map#size(m))
+println(Map#get(m, "key4999"))
+println(Set#size(Set#fromList(range(0, 10000))))
 "#,
     )
     .expect("source should be writable");
@@ -5048,7 +5054,7 @@ println(count(2000000, 0))
         let run = build_and_run(&source_path, flags, &[], &input);
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
-            "3145728\n196608\n50000\n99999\n2000000\n",
+            "3145728\n196608\n50000\n99999\n2000000\n10001\n14999\n10000\n",
             "{flags:?}\n{}",
             String::from_utf8_lossy(&run.stderr)
         );
@@ -5076,6 +5082,7 @@ fn native_programs_give_the_expected_output() {
         "tail_calls",
         "operators",
         "list_module",
+        "tables",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -29966,6 +29973,7 @@ fn native_enum_collection_element_survives_evacuation() {
     let build = Command::new(klassic_bin())
         .args([
             "--gc-log",
+            "--gc-hard-max=201326592",
             "build",
             source_path.to_str().expect("path should be utf-8"),
             "-o",

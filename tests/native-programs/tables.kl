@@ -1,0 +1,93 @@
+import std.map
+import std.set
+
+// Maps and sets keep insertion order, whatever is added, replaced or removed.
+
+val m = %["one": 1 "two": 2 "three": 3 "one": 11]
+println(m)
+val replaced = Map#put(m, "two", 22)
+println(replaced)
+println(m)
+println(Map#remove(m, "one"))
+println(Map#put(Map#remove(m, "one"), "one", 111))
+println(Map#remove(m, "none"))
+println(Map#get(m, "three"))
+println(Map#get(m, "four"))
+println(Map#containsKey(m, "two"))
+println(Map#containsValue(m, 11))
+println(Map#containsValue(m, 1))
+println(Map#keys(m))
+println(Map#values(m))
+println(Map#size(m))
+println(Map#isEmpty(Map#remove(Map#remove(Map#remove(m, "one"), "two"), "three")))
+println("#{m} #{Map#empty()}")
+
+// Many entries, so that the table grows, and then loses most of them.
+def fill(i: Int, n: Int, acc: Map<Int, Int>): Map<Int, Int> =
+  if(i == n) acc else fill(i + 1, n, Map#put(acc, i * 7 - 1000, i))
+def drain(i: Int, n: Int, acc: Map<Int, Int>): Map<Int, Int> =
+  if(i == n) acc else drain(i + 1, n, if(i % 10 == 3) acc else Map#remove(acc, i * 7 - 1000))
+def total(i: Int, n: Int, t: Map<Int, Int>, acc: Int): Int =
+  if(i == n) acc
+  else total(i + 1, n, t, acc + (if(Map#containsKey(t, i * 7 - 1000)) Map#get(t, i * 7 - 1000) else 0))
+val big = fill(0, 300, %[0: 0])
+println(Map#size(big))
+println(total(0, 300, big, 0))
+val small = drain(0, 300, big)
+println(Map#size(small))
+println(total(0, 300, small, 0))
+println(foldLeft(Map#values(small))(0)((a, b) => a + b))
+println(foldLeft(Map#values(big))(0)((a, b) => a + b))
+println(Map#size(fill(0, 300, small)))
+val again = foldLeft(Map#keys(small))(Map#remove(%[5: 5], 5))((acc, k) => Map#put(acc, k, Map#get(small, k)))
+println(again == small)
+println(again == big)
+println(Map#put(again, 1, 1) == again)
+
+// Sets.
+val s = %(3 1 2 3 1)
+println(s)
+println(Set#add(s, 9))
+println(Set#add(s, 1))
+println(Set#remove(s, 1))
+println(Set#remove(s, 7))
+println(Set#contains(s, 2))
+println(Set#contains(s, 4))
+println(Set#size(s))
+println(Set#toList(s))
+println(Set#fromList([5 4 5 6 4]))
+println(Set#union(s, %(2 8)))
+println(Set#intersect(s, %(2 3)))
+println(Set#subtract(s, %(2 3)))
+foreach(x in Set#remove(s, 3)) { println(x) }
+println(s == %(3 1 2))
+println(s == %(1 2 3))
+println(Set#remove(Set#add(s, 9), 9) == s)
+
+// Keys and elements of every kind.
+enum Shape { case Dot; case Circle(r: Int); case Named(name: String, inside: Shape) }
+record P { x: Int; tags: Set<String> }
+println(Map#get(%[Circle(1): "a" Named("n", Dot): "b"], Named("n", Dot)))
+println(%(Dot Circle(2) Dot Circle(2)))
+println(Set#contains(%([1 2] [3]), [3]))
+println(Map#get(%[1.5: "x" 2.5: "y"], 2.5))
+println(Map#get(%[true: "t" false: "f"], false))
+
+// Equality looks at what a table holds, also inside other values.
+val gap = Set#remove(%("a" "b" "c"), "b")
+println(gap == %("a" "c"))
+println([gap] == [%("a" "c")])
+println([gap] != [%("a" "c")])
+println([gap].contains(%("a" "c")))
+println([gap].contains(%("c" "a")))
+println(#P(1, gap) == #P(1, %("a" "c")))
+println(#P(1, gap) == #P(2, %("a" "c")))
+println(#P(1, gap) == #P(1, %("a")))
+println(Some(gap) == Some(%("a" "c")))
+println(%["k": gap] == %["k": %("a" "c")])
+println(Map#containsValue(%["k": gap], %("a" "c")))
+println(Map#get(%[gap: 1], %("a" "c")))
+println(Set#size(%(gap %("a" "c") %("c" "a"))))
+println(%["k": gap])
+println([%[1: gap]])
+println(Some(#P(1, gap)))

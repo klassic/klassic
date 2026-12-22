@@ -95,9 +95,15 @@ Details worth knowing:
   directly; there is no lowering to records before the generator.
 - An enum value is one object: the tag as a plain number, then the fields as
   references (`BuiltinShape::PointerList`). A record has only the fields.
-- Lists, sets and maps are chains of two-field cells. Builtins that make a new
-  chain append to it (`ChainSlots`), so no cell is written twice. `Map#put` and
-  `Map#remove` copy the entries before the key and share those after it.
+- Lists are chains of two-field cells. Builtins that make a new chain append to
+  it (`ChainSlots`), so no cell is written twice.
+- Maps and sets are persistent hash tables that keep insertion order. They are
+  written in Klassic, in `tables.kl`, on a few operations on raw objects that
+  `generator_tables.rs` provides; the generator compiles those functions for
+  each key type a program uses. Whatever needs all of a table (printing,
+  iteration, equality) lists its items first. After a removal two equal tables
+  may differ in structure, so types that contain one are compared by functions
+  of their own rather than by `gc_deep_equal`.
 - Keys of maps and elements of sets compare by content. A lookup that finds
   nothing gives null, which prints as `null`.
 - Elements of a list, map or set may have any type; elements of different but

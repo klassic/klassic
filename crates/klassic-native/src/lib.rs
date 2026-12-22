@@ -21,7 +21,7 @@ use klassic_rewrite::rewrite_expression;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    BinaryOp, Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
+    Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{typecheck_program, typecheck_program_isolated_typed};
@@ -55,7 +55,7 @@ pub struct NativeCompilerConfig {
     /// epochs just below their wrap points (`production/epoch_wrap.rs`).
     pub gc_epoch_stress: bool,
     /// `--gc-hard-max`: the direct generational heap's size in bytes (0:
-    /// the default 192 MiB). Validated against the supported range
+    /// the default, 1 GiB). Validated against the supported range
     /// (`gc_codegen::production::HeapGeometry`).
     pub gc_hard_max: u64,
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark
@@ -1919,15 +1919,6 @@ fn en_if(condition: Expr, then_branch: Expr, else_branch: Expr, span: Span) -> E
         condition: Box::new(condition),
         then_branch: Box::new(then_branch),
         else_branch: Some(Box::new(else_branch)),
-        span,
-    }
-}
-
-fn en_binary(lhs: Expr, op: BinaryOp, rhs: Expr, span: Span) -> Expr {
-    Expr::Binary {
-        lhs: Box::new(lhs),
-        op,
-        rhs: Box::new(rhs),
         span,
     }
 }

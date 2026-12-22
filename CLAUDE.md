@@ -87,6 +87,7 @@ external toolchain. One generator serves all targets
 - `generator.rs` — the code generator, `Emitter<M: Machine>`. Parts of it: `generator_calls.rs` (what a
   function reads besides its arguments), `generator_closures.rs` (functions as
   run-time values), `generator_system.rs` (directories, processes),
+  `generator_tables.rs` + `tables.kl` (maps and sets),
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.

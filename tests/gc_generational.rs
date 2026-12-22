@@ -30,8 +30,17 @@ fn write_source(tag: &str, source: &str) -> PathBuf {
     path
 }
 
+/// The heap of a test that does not choose one: small enough that the
+/// programs here fill it and collect.
+const TEST_HEAP: &str = "--gc-hard-max=201326592";
+
 fn build(flags: &[&str], source: &Path, output: &Path) -> Output {
     let mut args: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+    if !flags.contains(&"--gc=legacy")
+        && !flags.iter().any(|flag| flag.starts_with("--gc-hard-max"))
+    {
+        args.push(TEST_HEAP.to_string());
+    }
     args.push("build".to_string());
     args.push(source.display().to_string());
     args.push("-o".to_string());
