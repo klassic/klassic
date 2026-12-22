@@ -7,20 +7,15 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
-## 1. Tools around the compiler
+## Reach
 
 - `std.gui`: multi-line text, lists, menus, file and message dialogs, images,
   timers; resizing on macOS; high-density displays on Windows; a Windows
   program without a console window; a macOS application bundle.
-- Foreign functions: callbacks from C, variadic functions, structures by value.
-- An extension for Visual Studio Code, with syntax highlighting.
-- Dependencies between projects.
-
-## 2. Reach
-
-- Dates in local time.
+- Foreign functions: Linux on arm64; callbacks from C, variadic functions,
+  structures by value.
 - Sockets, then HTTP.
-- `aarch64-unknown-linux-gnu`, then the other planned targets in
+- The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 
 ## Rules that hold throughout

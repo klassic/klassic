@@ -1,7 +1,7 @@
 # Native Compiler Coverage
 
-One code generator writes machine code for three targets: ELF64 for Linux
-x86-64 (`linux-x86_64`), PE64 for Windows x86-64 (`windows-x86_64`) and
+One code generator writes machine code for four targets: ELF64 for Linux on
+x86-64 (`linux-x86_64`) and arm64 (`linux-aarch64`), PE64 for Windows x86-64 (`windows-x86_64`) and
 ad-hoc-signed Mach-O for Apple Silicon (`macos-aarch64`). Without `--target`,
 `build` compiles for the host. `klassic targets` lists these and the planned
 ones. A program that builds for one target builds for all of them.

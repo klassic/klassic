@@ -29,6 +29,10 @@ pub(crate) enum ImportSymbol {
     VirtualAlloc,
     VirtualFree,
     GetSystemTimeAsFileTime,
+    FileTimeToSystemTime,
+    SystemTimeToFileTime,
+    GetTimeZoneInformationForYear,
+    SystemTimeToTzSpecificLocalTime,
     Sleep,
     QueryPerformanceCounter,
     QueryPerformanceFrequency,
@@ -73,13 +77,17 @@ pub(crate) enum ImportSymbol {
 }
 
 impl ImportSymbol {
-    pub(crate) const ALL: [ImportSymbol; 47] = [
+    pub(crate) const ALL: [ImportSymbol; 51] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
         ImportSymbol::VirtualAlloc,
         ImportSymbol::VirtualFree,
         ImportSymbol::GetSystemTimeAsFileTime,
+        ImportSymbol::FileTimeToSystemTime,
+        ImportSymbol::SystemTimeToFileTime,
+        ImportSymbol::GetTimeZoneInformationForYear,
+        ImportSymbol::SystemTimeToTzSpecificLocalTime,
         ImportSymbol::Sleep,
         ImportSymbol::QueryPerformanceCounter,
         ImportSymbol::QueryPerformanceFrequency,
@@ -135,6 +143,10 @@ impl ImportSymbol {
             ImportSymbol::VirtualAlloc => "VirtualAlloc",
             ImportSymbol::VirtualFree => "VirtualFree",
             ImportSymbol::GetSystemTimeAsFileTime => "GetSystemTimeAsFileTime",
+            ImportSymbol::FileTimeToSystemTime => "FileTimeToSystemTime",
+            ImportSymbol::SystemTimeToFileTime => "SystemTimeToFileTime",
+            ImportSymbol::GetTimeZoneInformationForYear => "GetTimeZoneInformationForYear",
+            ImportSymbol::SystemTimeToTzSpecificLocalTime => "SystemTimeToTzSpecificLocalTime",
             ImportSymbol::Sleep => "Sleep",
             ImportSymbol::QueryPerformanceCounter => "QueryPerformanceCounter",
             ImportSymbol::QueryPerformanceFrequency => "QueryPerformanceFrequency",

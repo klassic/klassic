@@ -393,7 +393,7 @@ fn native_mutators_write_complete_heap_strings_concurrently() {
 }
 
 #[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "linux",
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
@@ -470,6 +470,7 @@ fn generational_builds_for_every_direct_target() {
     // Every direct backend carries its generational runtime.
     for target in [
         "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
         "aarch64-apple-darwin",
     ] {
@@ -495,13 +496,7 @@ fn generational_builds_for_every_direct_target() {
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn generational_poison_exercises_slow_barriers_under_stress() {
     let input = write_source("gc_poison", GC_JSON_SOURCE);
@@ -585,10 +580,7 @@ fn heap_options_reject_invalid_values_and_legacy_builds() {
     assert!(stderr.contains("require a generational build"), "{stderr}");
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn collection_literal_roots_survive_recursive_relocation() {
     let source = "
@@ -636,13 +628,7 @@ fn collection_literal_roots_survive_recursive_relocation() {
     assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
     let mut command = Command::new(path);
     command.args(args);
@@ -723,13 +709,7 @@ fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn admission_control_reports_live_set_beyond_the_bound() {
     let program = r#"
@@ -792,13 +772,7 @@ println(length(keep) + total)
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn admission_control_reports_direct_old_allocation_without_a_young_flip() {
     // Cross the Old mark watermark while keeping total allocation below one
@@ -851,13 +825,7 @@ println(bytes)
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_old_mark_reuses_and_splits_large_extents() {
     let definitions = r#"
@@ -893,7 +861,7 @@ println(keep == dbl("kept", 20))
 "#
     );
     let mut flags = vec!["--gc-log", "--gc-verify"];
-    if cfg!(target_os = "linux") {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         flags.push("--gc-uncommit-delay-ms=0");
     }
     let run_fixture = |program: &str| {
@@ -919,7 +887,7 @@ println(keep == dbl("kept", 20))
     let (stdout, stats) = run_fixture(&source);
     assert_eq!(stdout, b"150732800\ntrue\n");
     assert_eq!(stats["full_collections"], 0, "{stats:?}");
-    if cfg!(target_os = "linux") {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         let discarded = stats["discarded_dead_old_bytes"];
         let page = klassic_native::gc_abi::HEAP_PAGE_BYTES;
         assert!(
@@ -1020,13 +988,7 @@ assert(length(pad) == 5505024)
     assert_eq!(stats["full_collections"], 0, "{stats:?}");
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     let source = include_str!("gc_generational/sparse_old_page.kl");
@@ -1065,13 +1027,7 @@ fn native_marks_a_sparse_old_page_after_old_tree_becomes_unreachable() {
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_old_pressure_restarts_marks_below_young_trigger() {
     let source = r#"
@@ -1137,10 +1093,7 @@ println(length(strong match { case Text(value) => value }))
     assert!(gc["old_marks_finished_independently"] >= 2, "{gc:?}");
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn sparse_old_holder() -> String {
     use std::fmt::Write;
 
@@ -1159,10 +1112,7 @@ fn sparse_old_holder() -> String {
     holder
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     // The seed, live string, filler and temporary boxes age into an
@@ -1204,13 +1154,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     use std::fmt::Write;
@@ -1287,13 +1231,7 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_allocating_child_reports_oom_for_live_old_data() {
     let source = "
@@ -1369,13 +1307,7 @@ fn native_allocating_child_reports_oom_for_live_old_data() {
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_mutator_acceptance_runs_one_two_and_eight() {
     let source = include_str!("../docs/gc/repro/linux-mutator-acceptance.kl");
@@ -1494,13 +1426,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn allocating_mutator_can_pause_a_busy_mutator_without_sleep() {
     let source = r#"
@@ -1558,13 +1484,7 @@ release = true
     assert!(assert_pause_samples(&stderr) > 0);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_stdin_does_not_hold_up_a_collection() {
     use std::io::{BufRead, BufReader, Write};
@@ -1635,13 +1555,7 @@ println(total)
     assert_eq!(second.unwrap().unwrap(), "3");
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_integer_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output(
@@ -1651,51 +1565,27 @@ fn blocked_integer_output_does_not_hold_up_a_collection() {
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_literal_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "println(\"fill the pipe\")", false);
     assert_collection_completes_with_full_output("", "printlnError(\"fill the pipe\")", true);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_double_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("mutable d = 0.5", "println(d + 1.0)", false);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_boolean_and_unit_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "println(writes > 0)", false);
     assert_collection_completes_with_full_output("", "println(())", false);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_heap_string_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output(
@@ -1705,25 +1595,13 @@ fn blocked_heap_string_output_does_not_hold_up_a_collection() {
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_interpolated_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "println(\"n=#{writes} done\")", false);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_collection_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "println([1, 2, writes])", false);
@@ -1732,13 +1610,7 @@ fn blocked_collection_output_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output("", "println(record { x: writes; y: 2 })", false);
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn blocked_stderr_does_not_hold_up_a_collection() {
     assert_collection_completes_with_full_output(
@@ -1748,13 +1620,7 @@ fn blocked_stderr_does_not_hold_up_a_collection() {
     );
 }
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn assert_collection_completes_with_full_output(setup: &str, write: &str, fills_stderr: bool) {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
@@ -1850,10 +1716,7 @@ SIGNAL
     assert!(json_gc_summary(summary)["collections"] >= 20, "{summary}");
 }
 
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn opening_a_fifo_by_a_managed_path_does_not_hold_up_a_collection() {
     use std::io::{BufRead, BufReader, Write};
@@ -1953,10 +1816,11 @@ printlnError("collected")
     assert_eq!(output.stdout, b"3\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod linux_x86_64 {
+#[cfg(target_os = "linux")]
+mod linux {
     use super::*;
 
+    #[cfg(target_arch = "x86_64")] // the only target with the option
     #[test]
     fn generational_huge_page_policy_reports_actual_backing() {
         const MAPPED_BYTES: u64 = 194 << 20;
@@ -2515,7 +2379,9 @@ mod linux_x86_64 {
                 "{flags:?}: {stats:?}"
             );
             let discarded = stats["discarded_payload_bytes"];
-            if flags.contains(&"--gc-uncommit-delay-ms=0") {
+            // Without a delay x86-64 gives pages back at once. Elsewhere the
+            // same option leaves that to the collector's own thread.
+            if cfg!(target_arch = "x86_64") && flags.contains(&"--gc-uncommit-delay-ms=0") {
                 // Independent Old marks can reclaim the churn without
                 // flipping a semispace. They report discarded pages
                 // separately from relocation's discarded payload.
@@ -2757,82 +2623,46 @@ mod linux_x86_64 {
 #[path = "gc_generational/aarch64_macho.rs"]
 mod aarch64_macho;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/young_copy.rs"]
 mod young_copy;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "gc_generational/remset_log.rs"]
 mod remset_log;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "gc_generational/pauses.rs"]
 mod pauses;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "gc_generational/races.rs"]
 mod races;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "gc_generational/threads.rs"]
 mod threads;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "gc_generational/old_lane.rs"]
 mod old_lane;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/epochs.rs"]
 mod epochs;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/heap_geometry.rs"]
 mod heap_geometry;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/heap_bounds.rs"]
 mod heap_bounds;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/reserve.rs"]
 mod reserve;
 
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/free_runs.rs"]
 mod free_runs;

@@ -69,6 +69,7 @@ const STD_BYTES_SOURCE: &str = include_str!("../../../stdlib/std/bytes.kl");
 const STD_ENCODING_SOURCE: &str = include_str!("../../../stdlib/std/encoding.kl");
 const STD_HASH_SOURCE: &str = include_str!("../../../stdlib/std/hash.kl");
 const STD_REGEX_SOURCE: &str = include_str!("../../../stdlib/std/regex.kl");
+const STD_ZONE_SOURCE: &str = include_str!("../../../stdlib/std/zone.kl");
 const STD_SET_SOURCE: &str = include_str!("../../../stdlib/std/set.kl");
 const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
 const STD_RANDOM_SOURCE: &str = include_str!("../../../stdlib/std/random.kl");
@@ -196,6 +197,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.regex",
         diagnostic_name: "<stdlib std.regex>",
         source: STD_REGEX_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.zone",
+        diagnostic_name: "<stdlib std.zone>",
+        source: STD_ZONE_SOURCE,
     },
 ];
 

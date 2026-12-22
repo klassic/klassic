@@ -4,6 +4,9 @@
 
 use crate::*;
 
+/// 100ns ticks from 1601, where a FILETIME starts, to 1970.
+const FILETIME_UNIX_EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TargetPlatform {
     pub(crate) target: NativeTarget,
@@ -224,6 +227,9 @@ pub(crate) struct WindowsRuntime {
     /// `GetSystemTimeAsFileTime`, converting its FILETIME output to
     /// the same epoch-millis value `Time#nowMillis` returns elsewhere.
     pub(crate) win_time_now_millis: TextLabel,
+    /// Milliseconds since the epoch in rdi -> how far local time is ahead of
+    /// UTC then, in milliseconds.
+    pub(crate) win_zone_offset: TextLabel,
     /// Monotonic tick-count shim: no input, rax=raw performance
     /// counter value out. Wraps `QueryPerformanceCounter`. Paired
     /// with `win_qpf` to turn two snapshots into elapsed milliseconds
@@ -503,6 +509,7 @@ impl X64Runtime {
                 win_exit: asm.create_text_label(),
                 win_sleep: asm.create_text_label(),
                 win_time_now_millis: asm.create_text_label(),
+                win_zone_offset: asm.create_text_label(),
                 win_qpc: asm.create_text_label(),
                 win_qpf: asm.create_text_label(),
                 win_monotonic_ns: asm.create_text_label(),
@@ -581,6 +588,7 @@ impl X64Runtime {
         self.emit_win_exit_runtime();
         self.emit_win_sleep_runtime();
         self.emit_win_time_now_millis_runtime();
+        self.emit_win_zone_offset_runtime();
         self.emit_win_qpc_runtime();
         self.emit_win_qpf_runtime();
         self.emit_win_monotonic_ns_runtime();
@@ -1460,6 +1468,74 @@ impl X64Runtime {
 
     // ---- Slice 3 additions (directory listing / stdin) below ----
 
+    /// Convert the time to local time and take the difference. The zone and
+    /// its daylight saving rules for that year come from the system. A year
+    /// Windows cannot represent counts as UTC.
+    fn emit_win_zone_offset_runtime(&mut self) {
+        const TICKS: i32 = 32;
+        const LOCAL_TICKS: i32 = 40;
+        const SYSTEM_TIME: i32 = 48;
+        const LOCAL_TIME: i32 = 64;
+        const ZONE: i32 = 80; // TIME_ZONE_INFORMATION, 172 bytes
+        let windows = self.windows_runtime();
+        let failed = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        self.asm.bind_text_label(windows.win_zone_offset);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+        self.emit_win_shim_save_registers();
+        self.emit_win_shim_align_stack(0x100);
+
+        self.asm.mov_imm64(Reg::Rax, 10_000); // ms -> 100ns ticks
+        self.asm.imul_reg_reg(Reg::Rdi, Reg::Rax);
+        self.asm.mov_imm64(Reg::Rax, FILETIME_UNIX_EPOCH_DIFF_100NS);
+        self.asm.add_reg_reg(Reg::Rdi, Reg::Rax);
+        self.asm.store_ptr_disp32(Reg::Rsp, TICKS, Reg::Rdi);
+
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, TICKS);
+        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.call_import(ImportSymbol::FileTimeToSystemTime);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+
+        // The rules differ from year to year. The year comes first in a
+        // SYSTEMTIME, in 16 bits.
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.and_reg_imm32(Reg::Rcx, 0xffff);
+        self.asm.xor_reg_reg(Reg::Rdx, Reg::Rdx); // the current zone
+        self.asm.lea_disp32(Reg::R8, Reg::Rsp, ZONE);
+        self.asm
+            .call_import(ImportSymbol::GetTimeZoneInformationForYear);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, ZONE);
+        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.lea_disp32(Reg::R8, Reg::Rsp, LOCAL_TIME);
+        self.asm
+            .call_import(ImportSymbol::SystemTimeToTzSpecificLocalTime);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+
+        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, LOCAL_TIME);
+        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, LOCAL_TICKS);
+        self.asm.call_import(ImportSymbol::SystemTimeToFileTime);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::Equal, failed);
+
+        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, LOCAL_TICKS);
+        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, TICKS);
+        self.asm.sub_reg_reg(Reg::Rax, Reg::Rcx);
+        self.asm.cqo();
+        self.asm.mov_imm64(Reg::Rbx, 10_000);
+        self.asm.idiv_reg(Reg::Rbx);
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(failed);
+        self.asm.xor_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.bind_text_label(done);
+        self.emit_win_shim_epilogue();
+    }
+
     /// Wall-clock shim wrapping `GetSystemTimeAsFileTime`, converting
     /// its FILETIME (100ns ticks since 1601-01-01 UTC) output to the
     /// same "milliseconds since the UNIX epoch" value both the
@@ -1474,7 +1550,6 @@ impl X64Runtime {
     /// as the result, exactly like the Linux path leaves its computed
     /// value in rax.
     fn emit_win_time_now_millis_runtime(&mut self) {
-        const FILETIME_UNIX_EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
         let windows = self.windows_runtime();
         self.asm.bind_text_label(windows.win_time_now_millis);
         self.asm.push_reg(Reg::Rbp);
@@ -2061,8 +2136,10 @@ impl X64Runtime {
         self.asm.bind_text_label(access_selected);
 
         self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax); // lpFileName
-        // dwShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE
-        self.asm.mov_imm64(Reg::R8, 0x1 | 0x2);
+        // dwShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE:
+        // as elsewhere, a file can be deleted or renamed while it is open, say
+        // by a thread that is about to close it.
+        self.asm.mov_imm64(Reg::R8, 0x1 | 0x2 | 0x4);
         self.asm.mov_imm64(Reg::R9, 0); // lpSecurityAttributes = NULL
 
         // Shadow space (0x20) + 3 stack args (dwCreationDisposition,

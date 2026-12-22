@@ -1,4 +1,5 @@
 //! Pthread mutator entry points for the direct generational collector.
+use super::super::asm::{STACK_MARGIN, THREAD_STACK_BYTES};
 use super::super::{Assembler, DataLabel, PortDataAddr, gc_macos};
 use crate::gc_codegen::production::{Labels, MAX_THREADS, MutatorHooks, thread_offsets};
 use crate::machine::*;
@@ -534,6 +535,8 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     let failed = a.new_label();
     let claim = a.new_label();
     let unavailable = a.new_label();
+    let exhausted = a.new_label();
+    let not_started = a.new_label();
     let publish_record = a.new_label();
     let retire_record = a.new_label();
     a.bind(t.spawn);
@@ -544,7 +547,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.push(Reg::X3);
     call(a, t.hooks.enter_gate);
     call(a, claim);
-    a.branch(failed, BranchKind::CompareZero(Reg::X0));
+    a.branch(not_started, BranchKind::CompareZero(Reg::X0));
     mapped(a, o.stack, 4096, l.map, failed);
 
     // The child uses this private mapping for its copied frame. Its
@@ -599,14 +602,22 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
         a.str_imm(reg, Reg::X20, field as u32);
     }
     call(a, publish_record);
-    a.sub_sp_imm(16);
+    // A pthread_attr_t of 64 bytes, then the pthread_t.
+    a.sub_sp_imm(80);
     a.add_reg_sp_imm(Reg::X0, 0);
-    a.mov_imm64(Reg::X1, 0);
+    gc_macos::call_int(a, ImportSymbol::PthreadAttrInit);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, THREAD_STACK_BYTES);
+    gc_macos::call_int(a, ImportSymbol::PthreadAttrSetStackSize);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_reg_sp_imm(Reg::X0, 64);
+    a.add_reg_sp_imm(Reg::X1, 0);
     a.branch(t.child, BranchKind::Address(Reg::X2));
     a.mov_reg(Reg::X3, Reg::X20);
-    a.call_import(ImportSymbol::PthreadCreate);
-    a.word(0x2a00_03e0); // mov w0, w0
+    gc_macos::call_int(a, ImportSymbol::PthreadCreate);
     a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_sp_imm(64);
     a.pop(Reg::X0);
     a.call_import(ImportSymbol::PthreadDetach);
     call(a, t.hooks.leave_gate);
@@ -629,7 +640,8 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.ret();
 
     // The gate is held. Return the initialized record in x20 and x0,
-    // and the runtime in x19. No record is visible until publication.
+    // and the runtime in x19. When x0 is null, x1 says whether that is
+    // because every record is taken. No record is visible until publication.
     a.bind(claim);
     a.push_frame_record();
     runtime(a, Reg::X19, data);
@@ -644,7 +656,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.add_reg_imm(Reg::X8, Reg::X8, 1);
     a.cmp_imm(Reg::X8, MAX_THREADS as u32);
     a.branch(find, BranchKind::Conditional(Cond::Cc));
-    a.branch(unavailable, BranchKind::Unconditional);
+    a.branch(exhausted, BranchKind::Unconditional);
     a.bind(found);
     let known = a.new_label();
     a.add_reg_imm(Reg::X8, Reg::X8, 1);
@@ -681,8 +693,14 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.mov_reg(Reg::X0, Reg::X20);
     a.pop_frame_record();
     a.ret();
+    a.bind(exhausted);
+    a.mov_imm64(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 1);
+    a.pop_frame_record();
+    a.ret();
     a.bind(unavailable);
     a.mov_imm64(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, 0);
     a.pop_frame_record();
     a.ret();
 
@@ -704,6 +722,13 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     call(a, t.hooks.leave_gate);
     ret(a, &SAVED);
 
+    a.bind(not_started);
+    a.branch(failed, BranchKind::CompareZero(Reg::X1));
+    a.emit_write_rodata(
+        super::super::STDERR_FD,
+        crate::x64_runtime::TOO_MANY_THREADS_TEXT,
+    );
+    a.emit_exit(1);
     a.bind(failed);
     a.emit_write_rodata(
         super::super::STDERR_FD,
@@ -714,6 +739,10 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.bind(t.child);
     push(a, &SAVED);
     a.mov_reg(Reg::X28, Reg::X0);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, THREAD_STACK_BYTES - STACK_MARGIN);
+    a.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.str_imm(Reg::X0, Reg::X28, o.floor as u32);
     a.ldr_imm(Reg::X29, Reg::X28, o.stack as u32);
     a.ldr_imm(Reg::X21, Reg::X28, o.arm_argc as u32);
     a.ldr_imm(Reg::X22, Reg::X28, o.arm_argv as u32);

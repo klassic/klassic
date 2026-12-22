@@ -2,7 +2,7 @@
 
 ## Current state (v0.10.0)
 
-Direct native builds (ELF on Linux x86-64, PE on Windows x86-64, Mach-O on
+Direct native builds (ELF on Linux x86-64 and arm64, PE on Windows x86-64, Mach-O on
 macOS ARM64) use the generational collector by default. `--gc=legacy`
 selects the older single-generation ZGC-style collector, and
 `--gc=generational` selects the generational one explicitly.

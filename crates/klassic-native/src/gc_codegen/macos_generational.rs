@@ -32,7 +32,7 @@ pub(super) fn prepare(
         deep_equal: entries.deep_equal,
         mutators: mutators.map(|threads| threads.hooks),
         separate_parks: false,
-        recommit: true,
+        recommit: !asm.linux,
     };
     let runtime = asm.reserve_cells(1);
     let (labels, data) = production::prepare(asm, options, host, runtime);
@@ -67,7 +67,12 @@ pub(super) fn emit(asm: &mut Assembler, collector: &Collector<Assembler>, option
     let runtime = collector.data.runtime;
     emit_map(asm, l.map);
     if let Some(uncommit) = l.uncommit {
-        emit_madvise(asm, uncommit.leaf, MADV_FREE_REUSABLE, false);
+        let release = if asm.linux {
+            MADV_DONTNEED
+        } else {
+            MADV_FREE_REUSABLE
+        };
+        emit_madvise(asm, uncommit.leaf, release, false);
         if let Some(recommit) = uncommit.recommit {
             emit_madvise(asm, recommit, MADV_FREE_REUSE, true);
         }
@@ -208,6 +213,8 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
 /// the process footprint, and account them again before reuse.
 const MADV_FREE_REUSABLE: u64 = 7;
 const MADV_FREE_REUSE: u64 = 8;
+/// Linux drops the pages, and they come back as zeros when touched.
+const MADV_DONTNEED: u64 = 4;
 
 /// Delayed heap uncommit (`production/uncommit.rs`): `(x5 = page-aligned
 /// address, x1 = bytes) -> x0 = 1` when `madvise(advice)` succeeded, else

@@ -1,6 +1,7 @@
-//! The ELF64 file around an x86-64 program.
+//! The ELF64 files around x86-64 and arm64 programs.
 
-use super::{NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
+use super::macho::{DataFixup, FixupSection, patch_data_fixup};
+use super::{NativeArchitecture, NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
 
 const PAGE_SIZE: u64 = 0x1000;
 const ELF_HEADER_SIZE: u64 = 64;
@@ -259,4 +260,88 @@ fn write_u32(bytes: &mut Vec<u8>, value: u32) {
 
 fn write_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+/// The boundary the arm64 segments start on, the largest page of any arm64
+/// kernel. Smaller pages divide it.
+const ARM64_PAGE_SIZE: u64 = 0x1_0000;
+const ARM64_BASE: u64 = 0x40_0000;
+
+/// A static ELF64 executable for arm64: the code, the constants after it, and
+/// `bss_len` writable bytes of zeros. The code starts with the entry point.
+pub(super) fn write_arm64_executable(
+    mut code: Vec<u8>,
+    rodata: Vec<u8>,
+    fixups: &[DataFixup],
+    bss_len: u64,
+) -> Vec<u8> {
+    const LOAD: u32 = 1;
+    const GNU_STACK: u32 = 0x6474_e551;
+    const READ: u32 = 4;
+    const WRITE: u32 = 2;
+    const EXECUTE: u32 = 1;
+    const SEGMENTS: u16 = 4;
+
+    let code_offset = align_to(
+        ELF_HEADER_SIZE + u64::from(SEGMENTS) * PROGRAM_HEADER_SIZE,
+        16,
+    );
+    let code_end = code_offset + code.len() as u64;
+    // In the file the constants directly follow the code. In memory they are a
+    // page further on, so that no page belongs to both.
+    let rodata_offset = align_to(code_end, 16);
+    let rodata_address = ARM64_BASE + ARM64_PAGE_SIZE + rodata_offset;
+    let rodata_end = rodata_offset + rodata.len() as u64;
+    let bss_address = align_to(rodata_address + rodata.len() as u64, ARM64_PAGE_SIZE);
+    for fixup in fixups {
+        let section = match fixup.section {
+            FixupSection::Rodata => rodata_address,
+            FixupSection::Data => bss_address,
+            FixupSection::Imports => unreachable!("a Linux program imports nothing"),
+        };
+        patch_data_fixup(&mut code, ARM64_BASE + code_offset, section, fixup);
+    }
+
+    let mut bytes = Vec::with_capacity(rodata_end as usize);
+    bytes.extend_from_slice(b"\x7fELF");
+    bytes.extend_from_slice(&[2, 1, 1, 0]); // 64-bit, little-endian
+    bytes.extend_from_slice(&[0; 8]);
+    write_u16(&mut bytes, 2); // ET_EXEC
+    write_u16(&mut bytes, NativeArchitecture::Aarch64.elf_machine());
+    write_u32(&mut bytes, 1);
+    write_u64(&mut bytes, ARM64_BASE + code_offset);
+    write_u64(&mut bytes, ELF_HEADER_SIZE);
+    write_u64(&mut bytes, 0);
+    write_u32(&mut bytes, 0);
+    write_u16(&mut bytes, ELF_HEADER_SIZE as u16);
+    write_u16(&mut bytes, PROGRAM_HEADER_SIZE as u16);
+    write_u16(&mut bytes, SEGMENTS);
+    for _ in 0..3 {
+        write_u16(&mut bytes, 0);
+    }
+    for (kind, flags, offset, address, in_file, in_memory) in [
+        (LOAD, READ | EXECUTE, 0, ARM64_BASE, code_end, code_end),
+        (
+            LOAD,
+            READ,
+            rodata_offset,
+            rodata_address,
+            rodata.len() as u64,
+            rodata.len() as u64,
+        ),
+        (LOAD, READ | WRITE, 0, bss_address, 0, bss_len),
+        (GNU_STACK, READ | WRITE, 0, 0, 0, 0),
+    ] {
+        write_u32(&mut bytes, kind);
+        write_u32(&mut bytes, flags);
+        for word in [offset, address, address, in_file, in_memory] {
+            write_u64(&mut bytes, word);
+        }
+        write_u64(&mut bytes, ARM64_PAGE_SIZE);
+    }
+    bytes.resize(code_offset as usize, 0);
+    bytes.extend_from_slice(&code);
+    bytes.resize(rodata_offset as usize, 0);
+    bytes.extend_from_slice(&rodata);
+    bytes
 }

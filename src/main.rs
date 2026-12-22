@@ -1,6 +1,8 @@
 mod cli;
 mod json;
 mod lsp;
+mod modules;
+mod packages;
 mod project;
 
 use std::fs;
@@ -17,7 +19,7 @@ use klassic_native::{
     compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
     if let Err(error) = fs::write(output, bytes) {
@@ -236,6 +238,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             project::test(&paths, native_config(target), &command.script_args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
+        RunAction::FetchPackages { update } => {
+            packages::fetch(Path::new("."), update).map_err(|error| {
+                eprintln!("error: {error}");
+                1
+            })
+        }
         RunAction::ServeEditor => lsp::serve(native_config(direct_target.unwrap_or_default())),
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
@@ -253,91 +261,6 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     }
 }
 
-/// Discover user module files imported (directly or transitively) by
-/// `text`. A dotted import path resolves relative to `base_dir`:
-/// `import util.text` tries `util/text.kl` then `util.text.kl`, and a
-/// selective import (`import mylib.{f}` / `import mylib.f`) retries
-/// with the final segment dropped. Bundled `std.*` modules and paths
-/// with no matching file are skipped (the type checker keeps its
-/// `unknown module` diagnostic for those). Modules are returned in
-/// dependency order; an import cycle is reported as an error.
-fn collect_user_modules(
-    base_dir: &Path,
-    text: &str,
-    loading: &mut Vec<String>,
-    out: &mut Vec<UserModuleSource>,
-) -> Result<(), String> {
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("import ") else {
-            continue;
-        };
-        let token = rest.split_whitespace().next().unwrap_or("");
-        let token = token.split(".{").next().unwrap_or(token);
-        let token = token.strip_suffix("._").unwrap_or(token);
-        let token = token.trim_end_matches(';');
-        if token.is_empty() || token.starts_with("std.") || token == "std" {
-            continue;
-        }
-        let mut candidates = vec![token.to_string()];
-        if let Some((parent, _)) = token.rsplit_once('.') {
-            candidates.push(parent.to_string());
-        }
-        let resolved = candidates.iter().find_map(|module_path| {
-            Some((module_path.clone(), module_file(base_dir, module_path)?))
-        });
-        let Some((module_path, file)) = resolved else {
-            continue;
-        };
-        if out.iter().any(|module| module.path == module_path) {
-            continue;
-        }
-        if loading.contains(&module_path) {
-            return Err(format!(
-                "import cycle detected through module `{module_path}`"
-            ));
-        }
-        let source = match fs::read_to_string(&file) {
-            Ok(source) => strip_shebang(source),
-            Err(error) => return Err(format!("{}: {error}", file.display())),
-        };
-        loading.push(module_path.clone());
-        collect_user_modules(base_dir, &source, loading, out)?;
-        loading.pop();
-        out.push(UserModuleSource {
-            path: module_path,
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// The file of the module `a.b`: `a/b.kl` or `a.b.kl`.
-fn module_file(base_dir: &Path, module_path: &str) -> Option<PathBuf> {
-    [module_path.replace('.', "/"), module_path.to_string()]
-        .map(|name| base_dir.join(format!("{name}.kl")))
-        .into_iter()
-        .find(|file| file.is_file())
-}
-
-/// Where the imports of the program at `path` start from: its directory, or
-/// for a module `a.b` in `a/b.kl` the directory that holds `a`.
-fn import_base<'a>(path: &'a Path, text: &str) -> &'a Path {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let Some(module) = text.trim_start().strip_prefix("module ") else {
-        return directory;
-    };
-    let module = module.split_whitespace().next().unwrap_or("");
-    let file = format!("{}.kl", module.replace('.', "/"));
-    if path.ends_with(&file) {
-        path.ancestors()
-            .nth(module.split('.').count())
-            .unwrap_or(directory)
-    } else {
-        directory
-    }
-}
-
 fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {
     find_user_modules(path, text).map_err(|error| {
         eprintln!("{error}");
@@ -346,9 +269,8 @@ fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8
 }
 
 fn find_user_modules(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, String> {
-    let mut modules = Vec::new();
-    collect_user_modules(import_base(path, text), text, &mut Vec::new(), &mut modules)?;
-    Ok(modules)
+    let found = modules::find_modules(path, text)?;
+    Ok(found.into_iter().map(|found| found.module).collect())
 }
 
 fn read_program(path: &Path) -> Result<String, u8> {

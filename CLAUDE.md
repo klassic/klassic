@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Klassic is a statically typed object-functional programming language implemented
 as a Rust 2024 Cargo workspace (crate version 0.10.0). The `klassic` executable is
 a native compiler that writes executables **byte by
-byte** — ELF64 on Linux x86_64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
+byte** — ELF64 on Linux x86_64 and arm64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
 language has Hindley-Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes (incl. higher-kinded), a standard
@@ -33,6 +33,7 @@ cargo run -- build path/to/program.kl -o program     # native build (host-detect
 cargo run -- check path/to/dir                       # report the errors of files / directories
 cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
+cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -62,12 +63,14 @@ compiler: the C code is test-only.
 3. `klassic-syntax`: lexer, parser, untyped AST
 4. `klassic-rewrite`: placeholder desugaring and syntax normalization
 5. `klassic-types`: HM inference, record typing, typeclass constraints, proof checks
-6. `klassic-native`: native code generation (one generator, three targets — see
+6. `klassic-native`: native code generation (one generator, four targets — see
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
-   and the language server `klassic lsp` (`src/lsp.rs`)
+   the language server `klassic lsp` (`src/lsp.rs`), the search for imported
+   modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
+   (`src/packages.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -100,7 +103,8 @@ external toolchain. One generator serves all targets
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
-- `arm64_asm.rs` + `os_darwin.rs` — `Machine` for Apple Silicon.
+- `arm64_asm.rs` + `os_darwin.rs` — `Machine` for arm64. For Linux on arm64,
+  `os_linux.rs` translates system calls and stands in for the C library.
 - `x64_machine.rs` — `Machine` for x86-64, `X64<WINDOWS>`.
 - `windows_system.rs` — Windows versions of the directory and process
   primitives.
@@ -154,6 +158,13 @@ program.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os
   = "linux", target_arch = "x86_64"))]`, Mach-O path `#[cfg(all(target_os =
   "macos", target_arch = "aarch64"))]`.
+
+### Editors
+
+`editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
+a client that starts `klassic lsp`. A new keyword goes into
+`syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
+standard library and the examples.
 
 ### Docs
 
@@ -234,7 +245,8 @@ When adding syntax or semantics:
   an `Err(message)`.
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
-  (there is no block form); imports may be selective or aliased.
+  (there is no block form); imports may be selective or aliased. It is looked
+  for next to the program, then in the packages of `klassic.toml`.
 - Mutable arrays: `Array#new(n, v)`, `Array#empty()`, `Array#fromList(xs)`,
   `a[i]`, `a[i] = v`, `a.push(v)`, `a.pop()`. The type is the prelude's
   `enum Array<a>`; `generator_arrays.rs` lays the values out. `a[i]` needs the
@@ -254,8 +266,8 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.regex` (the builtin `matches` uses it as well), `std.gui` (one source per
-  operating system under `stdlib/std/gui/`).
+  `std.zone`, `std.regex` (the builtin `matches` uses it as well), `std.gui`
+  (one source per operating system under `stdlib/std/gui/`).
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system (`generator_ffi.rs`).
 - Type classes with constraints, including higher-kinded examples.

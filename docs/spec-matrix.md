@@ -65,8 +65,8 @@ The repository contains a Rust-native language implementation with:
 - expression/file/REPL execution
 - source spans and diagnostics
 - parser, rewrite pass, typechecker, builtins, modules, and macro PEG
-- a native compiler with one code generator for Linux and Windows x86-64 and
-  Apple Silicon macOS; `docs/native-coverage.md` lists what it refuses
+- a native compiler with one code generator for Linux on x86-64 and arm64, Windows
+  x86-64 and Apple Silicon macOS; `docs/native-coverage.md` lists what it refuses
 - sample-program and integration-test coverage for the supported language surface
 
 Required behavior identified in this matrix is implemented and backed by Cargo tests.

@@ -14,6 +14,7 @@
 //!   `push_frame_record`, so the generator can count slots.
 //! - No operation changes a register it was not given, except as documented.
 
+use crate::NativeTarget;
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
@@ -311,8 +312,6 @@ pub(crate) trait Machine: Sized {
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
-    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
-    const DIRECTORY_NAME_OFFSET: u32;
     /// Whether `os_fork` starts processes. Otherwise `os_start_program` does.
     const COPIES_PROCESSES: bool = true;
     /// Whether `\` separates the parts of a path, as `/` does.
@@ -324,6 +323,12 @@ pub(crate) trait Machine: Sized {
     /// The one that names the directory for temporary files, `/tmp` if unset.
     /// `None` when the system has a call for it.
     const TEMPORARY_VARIABLE: Option<&'static str> = Some("TMPDIR");
+    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
+    fn directory_name_offset(&self) -> u32;
+
+    /// The target the program is for, before anything is emitted. Matters to
+    /// a machine that serves more than one.
+    fn prepare_for(&mut self, _target: NativeTarget) {}
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -507,11 +512,20 @@ pub(crate) trait Machine: Sized {
     fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind);
     /// x0 = milliseconds since the epoch; aborts with `message` on failure.
     fn os_wall_clock_millis(&mut self, message: &[u8]);
+    /// x0 = milliseconds since the epoch -> how many milliseconds local time
+    /// is ahead of UTC then, or -1 where the system has no function for it
+    /// and `std.zone` reads the time zone files.
+    fn os_zone_offset(&mut self);
 
     /// Make a library call. Keeps no register but the frame's.
     fn native_call(&mut self, call: NativeCall);
 
     // ---- C libraries
+
+    /// Whether the executable can import a library's functions.
+    fn calls_libraries(&self) -> bool {
+        true
+    }
 
     /// Called first of all for a program with `extern` declarations.
     fn use_foreign_libraries(&mut self) {}

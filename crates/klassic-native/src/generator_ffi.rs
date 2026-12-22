@@ -221,6 +221,9 @@ impl<M: Machine> Emitter<M> {
         parameters: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        if !self.asm.calls_libraries() {
+            return Err(unsupported(span, "`extern` on Linux on arm64"));
+        }
         let (kinds, _) = signature.split_once('>').unwrap_or((signature, ""));
         if kinds.len() != parameters.len() {
             return Err(unsupported(span, "this foreign function"));

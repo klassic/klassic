@@ -63,6 +63,38 @@ import outer.inner.{f}
 println(f())   // 42
 ```
 
+## Packages
+
+Modules from elsewhere come in packages: directories that hold modules, on this
+computer or in a git repository. A file `klassic.toml`, in the directory of the
+program or above it, names them:
+
+```toml
+[dependencies]
+shapes = { path = "../shapes" }
+text-tools = { git = "https://example.com/text-tools.git", rev = "v1.2" }
+```
+
+`klassic fetch` brings packages from git here, and those that they name in a
+`klassic.toml` of their own. Nothing else uses the network: a program that
+needs a package that is not here yet does not build and says so. `rev` is a
+tag, a branch or a commit. `directory = "src"` tells where in the package its
+modules are, if not at the top.
+
+An import then finds the modules of a package like those next to the program,
+under their own names: `import shapes.square` if the package has
+`shapes/square.kl`. The name in `klassic.toml` plays no part in it. A file next
+to the program goes first; two packages with a module of the same name are an
+error.
+
+`klassic fetch` writes the commits it took to `klassic.lock`. Keep that file
+with your sources, and everybody gets the same ones; `klassic fetch --update`
+looks for newer commits of the same tags and branches. The packages themselves
+are in `.klassic/`, which can be deleted at any time.
+
+If two packages want different versions of a third one, name the third in your
+own `klassic.toml`: what the project says holds for all of them.
+
 ## The standard library
 
 The same syntax brings in the bundled standard library — no files

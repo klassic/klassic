@@ -48,9 +48,9 @@ the native compiler yet` for something else, that is worth an issue.
 | --- | --- | --- | --- |
 | `x86_64-unknown-linux-gnu` | ELF64 executable | 0 | supported |
 | `x86_64-pc-windows-msvc` | PE64 executable | 0 | supported |
+| `aarch64-unknown-linux-gnu` | ELF64 executable | 1 | supported |
 | `aarch64-apple-darwin` | ad-hoc-signed Mach-O executable | 1 | supported |
 | `x86_64-unknown-linux-musl` | ELF64 executable | 1 | planned |
-| `aarch64-unknown-linux-gnu` | ELF64 executable | 1 | planned |
 | `x86_64-apple-darwin` | Mach-O executable | 2 | planned |
 | `wasm32-wasi` | WebAssembly module | 2 | planned |
 

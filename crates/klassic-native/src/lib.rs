@@ -96,6 +96,7 @@ pub enum GcLargePages {
 pub enum NativeTarget {
     #[default]
     LinuxX86_64,
+    LinuxAarch64,
     MacosAarch64,
     WindowsX86_64,
 }
@@ -161,6 +162,7 @@ const X86_64_DATA_LAYOUT: NativeDataLayout = NativeDataLayout {
 };
 const AARCH64_DATA_LAYOUT: NativeDataLayout = X86_64_DATA_LAYOUT;
 
+const LINUX_AARCH64_ALIASES: &[&str] = &["linux-aarch64", "aarch64-unknown-linux-gnu"];
 const MACOS_AARCH64_ALIASES: &[&str] = &["macos-aarch64", "aarch64-apple-darwin"];
 const WINDOWS_X86_64_ALIASES: &[&str] = &["windows-x86_64", "x86_64-pc-windows-msvc"];
 
@@ -177,6 +179,19 @@ const NATIVE_TARGET_SPECS: &[NativeTargetSpec] = &[
         abi: NativeAbi::Gnu,
         executable_format: NativeExecutableFormat::Elf64,
         tier: "0",
+    },
+    NativeTargetSpec {
+        target: NativeTarget::LinuxAarch64,
+        canonical_name: "linux-aarch64",
+        standard_triple: "aarch64-unknown-linux-gnu",
+        aliases: LINUX_AARCH64_ALIASES,
+        architecture: NativeArchitecture::Aarch64,
+        backend: NativeBackend::DirectAarch64,
+        data_layout: AARCH64_DATA_LAYOUT,
+        operating_system: NativeOperatingSystem::Linux,
+        abi: NativeAbi::Gnu,
+        executable_format: NativeExecutableFormat::Elf64,
+        tier: "1",
     },
     NativeTargetSpec {
         target: NativeTarget::MacosAarch64,
@@ -235,13 +250,6 @@ const PLANNED_TARGETS: &[PlannedTarget] = &[
         tier: 1,
     },
     PlannedTarget {
-        triple: "aarch64-unknown-linux-gnu",
-        aliases: &["linux-aarch64"],
-        backend: "direct-elf",
-        artifact: "executable",
-        tier: 1,
-    },
-    PlannedTarget {
         triple: "wasm32-wasi",
         aliases: &["wasm-wasi"],
         backend: "wasm",
@@ -271,6 +279,8 @@ impl NativeTarget {
     pub const SUPPORTED_NAMES: &'static [&'static str] = &[
         "linux-x86_64",
         "x86_64-unknown-linux-gnu",
+        "linux-aarch64",
+        "aarch64-unknown-linux-gnu",
         "macos-aarch64",
         "aarch64-apple-darwin",
         "windows-x86_64",
@@ -316,6 +326,8 @@ impl NativeTarget {
     pub fn host() -> Option<Self> {
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             Some(Self::LinuxX86_64)
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            Some(Self::LinuxAarch64)
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             Some(Self::MacosAarch64)
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
@@ -948,7 +960,9 @@ fn compile_internal(
         user_view: Some(user_view.clone()),
     };
     let emit = match config.target {
-        NativeTarget::MacosAarch64 => generator::emit_program::<generator::Darwin>,
+        NativeTarget::LinuxAarch64 | NativeTarget::MacosAarch64 => {
+            generator::emit_program::<generator::Arm64>
+        }
         NativeTarget::WindowsX86_64 => generator::emit_program::<x64_machine::X64Windows>,
         NativeTarget::LinuxX86_64 => generator::emit_program::<x64_machine::X64Linux>,
     };
@@ -1812,7 +1826,9 @@ fn inline_module_imports(
         }
         // `std.gui` is written per system.
         let source = match (path.as_str(), target) {
-            ("std.gui", NativeTarget::LinuxX86_64) => STD_GUI_GTK_SOURCE,
+            ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
+                STD_GUI_GTK_SOURCE
+            }
             ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
             ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
@@ -2713,6 +2729,7 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "__isInt64"
         | "__float32ToString"
         | "__float64ToInt64"
+        | "__zoneOffset"
         | "__doubleBits"
         | "__doubleFromBits"
         | "Random#seed"
@@ -2806,7 +2823,10 @@ mod tests {
             Some(NativeTarget::LinuxX86_64)
         );
         assert_eq!(NativeTarget::parse("native"), NativeTarget::host());
-        assert_eq!(NativeTarget::parse("linux-aarch64"), None);
+        assert_eq!(
+            NativeTarget::parse("linux-aarch64"),
+            Some(NativeTarget::LinuxAarch64)
+        );
         assert_eq!(
             NativeTarget::parse("aarch64-apple-darwin"),
             Some(NativeTarget::MacosAarch64)
@@ -2828,6 +2848,8 @@ mod tests {
             &[
                 "linux-x86_64",
                 "x86_64-unknown-linux-gnu",
+                "linux-aarch64",
+                "aarch64-unknown-linux-gnu",
                 "macos-aarch64",
                 "aarch64-apple-darwin",
                 "windows-x86_64",
@@ -2840,7 +2862,7 @@ mod tests {
     #[test]
     fn native_target_metadata_is_registry_backed() {
         let specs = NativeTarget::supported_specs();
-        assert_eq!(specs.len(), 3);
+        assert_eq!(specs.len(), 4);
         let linux = NativeTarget::LinuxX86_64;
         let spec = linux.spec();
         assert_eq!(spec.target, linux);
@@ -2861,6 +2883,15 @@ mod tests {
         assert_eq!(linux.operating_system(), NativeOperatingSystem::Linux);
         assert_eq!(linux.abi(), NativeAbi::Gnu);
         assert_eq!(linux.executable_format(), NativeExecutableFormat::Elf64);
+
+        let linux_arm = NativeTarget::LinuxAarch64;
+        assert_eq!(linux_arm.spec().target, linux_arm);
+        assert_eq!(linux_arm.name(), "linux-aarch64");
+        assert_eq!(linux_arm.standard_triple(), "aarch64-unknown-linux-gnu");
+        assert_eq!(linux_arm.backend(), NativeBackend::DirectAarch64);
+        assert_eq!(linux_arm.operating_system(), NativeOperatingSystem::Linux);
+        assert_eq!(linux_arm.abi(), NativeAbi::Gnu);
+        assert_eq!(linux_arm.executable_format(), NativeExecutableFormat::Elf64);
 
         let macos = NativeTarget::MacosAarch64;
         let spec = macos.spec();

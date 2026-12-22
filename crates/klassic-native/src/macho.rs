@@ -22,6 +22,8 @@ pub(crate) enum ImportSymbol {
     Usleep,
     SchedYield,
     SysctlByName,
+    PthreadAttrInit,
+    PthreadAttrSetStackSize,
     PthreadCreate,
     PthreadDetach,
     PthreadJoin,
@@ -52,6 +54,8 @@ impl ImportSymbol {
             Self::Usleep => "_usleep",
             Self::SchedYield => "_sched_yield",
             Self::SysctlByName => "_sysctlbyname",
+            Self::PthreadAttrInit => "_pthread_attr_init",
+            Self::PthreadAttrSetStackSize => "_pthread_attr_setstacksize",
             Self::PthreadCreate => "_pthread_create",
             Self::PthreadDetach => "_pthread_detach",
             Self::PthreadJoin => "_pthread_join",
@@ -286,7 +290,7 @@ pub(crate) fn write_executable(
                 data_vmaddr
             }
         };
-        patch_data_fixup(&mut code, code_offset, section_base, fixup);
+        patch_data_fixup(&mut code, TEXT_BASE + code_offset, section_base, fixup);
     }
 
     let identifier_bytes = identifier.as_bytes();
@@ -514,8 +518,15 @@ pub(crate) fn write_executable(
     out.bytes
 }
 
-fn patch_data_fixup(code: &mut [u8], code_offset: u64, section_base: u64, fixup: &DataFixup) {
-    let place = TEXT_BASE + code_offset + fixup.adrp_offset as u64;
+/// Point `fixup` at its place in the section at `section_base`, given the
+/// address of the code.
+pub(crate) fn patch_data_fixup(
+    code: &mut [u8],
+    code_base: u64,
+    section_base: u64,
+    fixup: &DataFixup,
+) {
+    let place = code_base + fixup.adrp_offset as u64;
     let target = section_base + fixup.data_offset as u64;
     let page_delta = ((target >> 12) as i64 - (place >> 12) as i64) as u64;
     let immlo = (page_delta & 0x3) as u32;

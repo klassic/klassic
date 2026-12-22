@@ -479,14 +479,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
-    /// `struct linux_dirent64`'s `d_name`.
-    const DIRECTORY_NAME_OFFSET: u32 = 19;
     const COPIES_PROCESSES: bool = !WINDOWS;
     const BACKSLASH_SEPARATES: bool = WINDOWS;
     const ENVIRONMENT_IGNORES_CASE: bool = WINDOWS;
     const HOME_VARIABLE: &'static str = if WINDOWS { "USERPROFILE" } else { "HOME" };
     const TEMPORARY_VARIABLE: Option<&'static str> = if WINDOWS { None } else { Some("TMPDIR") };
 
+    /// `struct linux_dirent64`'s `d_name`.
+    fn directory_name_offset(&self) -> u32 {
+        19
+    }
     fn shared(&mut self) -> &mut X64Runtime {
         &mut self.generator
     }
@@ -1048,6 +1050,15 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.udiv_reg(Reg::X1, Reg::X1, Reg::X2);
         self.add_reg(Reg::X0, Reg::X0, Reg::X1);
         self.add_sp_imm(16);
+    }
+
+    fn os_zone_offset(&mut self) {
+        if WINDOWS {
+            let zone = self.generator.windows_runtime().win_zone_offset;
+            self.with_system_arguments(1, |machine| machine.asm().call_label(zone));
+        } else {
+            self.mov_imm64(Reg::X0, u64::MAX);
+        }
     }
 
     fn native_call(&mut self, call: NativeCall) {

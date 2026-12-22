@@ -497,8 +497,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.lsl_imm(Reg::X11, Reg::X11, 8);
         self.asm.add_reg(Reg::X9, Reg::X9, Reg::X11);
         self.asm.add_reg(Reg::X9, Reg::X9, Reg::X6); // following record
-        self.asm
-            .add_reg_imm(Reg::X10, Reg::X6, M::DIRECTORY_NAME_OFFSET);
+        let name = self.asm.directory_name_offset();
+        self.asm.add_reg_imm(Reg::X10, Reg::X6, name);
         self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
 
         self.asm.ldrb(Reg::X11, Reg::X10);
