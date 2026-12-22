@@ -345,7 +345,7 @@ fn floating_point_values_convert_to_integers_in_range_only() {
              println(d(18446744073709551615UL))\nprintln(d(9223372036854775809UL))\n"
         )),
         "2147483647\n-2147483648\n-9223372036854775808\n9223372036854774784\n\
-         18446744073709549568\n0\n3\n-3\n0\n3\n-2\n18446744073709551616.0\n9223372036854775808.0\n"
+         18446744073709549568\n0\n3\n-3\n0\n3\n-2\n1.8446744073709552e19\n9.223372036854776e18\n"
     );
     for call in [
         "i(2147483648.0)",
@@ -368,8 +368,14 @@ fn floating_point_values_convert_to_integers_in_range_only() {
 /// rounded to 32 bits, and the shortest digits that read back the same.
 #[test]
 fn floats_compute_and_print_like_f32() {
+    /// Rust's shortest digits, with an exponent where Klassic has one.
     fn display(value: f32) -> String {
-        if value.fract() == 0.0 {
+        let scientific = format!("{value:e}");
+        let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+        let point = if digits.contains('.') { "" } else { ".0" };
+        if value != 0.0 && !(-4..16).contains(&exponent.parse::<i32>().unwrap()) {
+            format!("{digits}{point}e{exponent}")
+        } else if value.fract() == 0.0 {
             format!("{value:.1}")
         } else {
             value.to_string()

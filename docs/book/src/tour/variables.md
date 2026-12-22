@@ -58,6 +58,9 @@ val avo = 6.022e23          // scientific notation -> Double
 val readable = 1_000_000    // `_` digit separators, anywhere between digits
 ```
 
+A `Double` prints with the fewest digits that read back as the same value. From
+`1.0e16` up and below `0.0001` it prints with an exponent.
+
 A literal without a suffix is an `Int` (or a `Double` when it has a
 fraction or an exponent), unless the context asks for another numeric
 type. Then the literal takes that type:

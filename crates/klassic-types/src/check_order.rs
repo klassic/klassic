@@ -1,0 +1,100 @@
+//! The order in which the expressions of a program are checked.
+//!
+//! A function is generic only once its own body has been checked. So that the
+//! place where it is declared does not matter, a function waits until
+//! something needs its type, and the functions it uses are checked before it.
+
+use std::collections::{HashMap, HashSet};
+
+use klassic_syntax::Expr;
+
+use super::proof::collect_referenced_names;
+
+/// The positions of `expressions` in the order to check them in. Everything
+/// that is not a function keeps its place. `is_bound` says whether a name
+/// means something before any of them is declared.
+pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> Vec<usize> {
+    let mut declared: HashMap<&str, usize> = HashMap::new();
+    for expression in expressions {
+        if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expression {
+            *declared.entry(name).or_default() += 1;
+        }
+    }
+    let names: HashSet<String> = declared.keys().map(|name| name.to_string()).collect();
+    let used: Vec<HashSet<String>> = expressions
+        .iter()
+        .map(|expression| {
+            let mut used = HashSet::new();
+            collect_referenced_names(expression, &names, &mut used);
+            used
+        })
+        .collect();
+    let mut order = Order {
+        used: &used,
+        waiting: HashMap::new(),
+        positions: Vec::with_capacity(expressions.len()),
+    };
+    for (position, expression) in expressions.iter().enumerate() {
+        match expression {
+            // One of several things of a name is what the name means until
+            // the next one.
+            Expr::DefDecl { name, .. } if declared[name.as_str()] == 1 && !is_bound(name) => {
+                order.waiting.insert(name, position);
+                continue;
+            }
+            // From here on the name means something else.
+            Expr::VarDecl { name, .. } | Expr::DefDecl { name, .. } => {
+                order.check_waiting(|other| used[other].contains(name));
+            }
+            Expr::Import { .. }
+            | Expr::ModuleHeader { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::InstanceDeclaration { .. } => order.check_waiting(|_| true),
+            _ => {}
+        }
+        order.check_used_by(position);
+        order.positions.push(position);
+    }
+    order.check_waiting(|_| true);
+    order.positions
+}
+
+struct Order<'a> {
+    used: &'a [HashSet<String>],
+    /// The functions passed by and not checked yet.
+    waiting: HashMap<&'a str, usize>,
+    positions: Vec<usize>,
+}
+
+impl Order<'_> {
+    fn check_waiting(&mut self, wanted: impl Fn(usize) -> bool) {
+        let mut found: Vec<usize> = self.waiting.values().copied().collect();
+        found.retain(|position| wanted(*position));
+        found.sort_unstable();
+        for position in found {
+            self.check(position);
+        }
+    }
+
+    fn check(&mut self, position: usize) {
+        let before = self.waiting.len();
+        self.waiting.retain(|_, waiting| *waiting != position);
+        if self.waiting.len() < before {
+            self.check_used_by(position);
+            self.positions.push(position);
+        }
+    }
+
+    fn check_used_by(&mut self, position: usize) {
+        let mut found: Vec<usize> = self.used[position]
+            .iter()
+            .filter_map(|name| self.waiting.get(name.as_str()).copied())
+            .collect();
+        found.sort_unstable();
+        for position in found {
+            self.check(position);
+        }
+    }
+}

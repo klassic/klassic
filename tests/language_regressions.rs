@@ -2111,3 +2111,54 @@ fn functions_of_collections_are_checked() {
         assert_eq!(value_of(source), expected, "{source}");
     }
 }
+
+/// Where a generic function is declared does not matter to those who use it.
+#[test]
+fn generic_functions_are_generic_above_their_declaration() {
+    for (source, expected) in [
+        (
+            "def f() = [\"#{same(1)}\" same(\"a\")]; def same(x) = twice(x); def twice(x) = { val g = (y) => y; g(g(x)) }; f()",
+            "[1, a]",
+        ),
+        (
+            "def f() = \"#{add(1, 2)}\" + add(\"a\", \"b\"); def add(x, y) = x + y; f()",
+            "3ab",
+        ),
+        (
+            "def f() = { def g() = \"#{h(1)}\" + h(\"s\"); def h(x) = x; g() }; f()",
+            "1s",
+        ),
+        (
+            "def even(n: Int): Boolean = if(n == 0) true else odd(n - 1); def odd(n: Int): Boolean = if(n == 0) false else even(n - 1); even(10)",
+            "true",
+        ),
+        // A program's own function of a builtin's name, which its library
+        // functions go on using.
+        (
+            "def f(): Int = size(\"abc\") + put(1); def size(s: String): Int = 40; def put(a: Int, by: Int = 10): Int = a + by; [f() [1 2].size()]",
+            "[51, 2]",
+        ),
+        // A name keeps what it means at each place.
+        (
+            "val x = 1; def f() = x; val a = f(); val x = \"s\"; def g() = x; \"#{a}\" + g()",
+            "1s",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn very_large_and_very_small_doubles_have_an_exponent() {
+    for (source, expected) in [
+        ("1.0e16", "1.0e16"),
+        ("9999999999999998.0", "9999999999999998.0"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1.0e-5"),
+        ("-1.5e300 * 1.0", "-1.5e300"),
+        ("val x = [1.0e20 2.5e-7]; toString(x)", "[1.0e20, 2.5e-7]"),
+        ("1.0e20F", "1.0e20"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}

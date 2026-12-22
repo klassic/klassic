@@ -585,6 +585,7 @@ mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
+mod own_names;
 
 #[allow(clippy::result_large_err)]
 mod generator;
@@ -873,6 +874,7 @@ fn compile_internal(
     let expr = inlined.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
     let expr = arguments::arrange_arguments(expr)
         .and_then(arrange_method_calls)
         .map_err(|diagnostic| {

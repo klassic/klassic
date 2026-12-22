@@ -883,11 +883,19 @@ fn nullable_elem(ty: ValueType) -> Option<ListElem> {
     }
 }
 
-/// A `Double` the way the evaluator displays it: a whole number keeps one
-/// decimal (`3.0`), anything else takes Rust's shortest round-trip form. The
-/// x86-64 backend formats static doubles by the same rule.
+/// The text of a `Double`: its shortest round-trip digits, one of them behind
+/// the point at least, and an exponent when it is very large or very small.
+/// Programs do the same at run time (`double_format.rs`).
 fn format_double(value: f64) -> String {
-    if value.fract() == 0.0 {
+    let scientific = format!("{value:e}");
+    let Some((digits, exponent)) = scientific.split_once('e') else {
+        return scientific; // `NaN`, `inf`
+    };
+    let exponent: i32 = exponent.parse().expect("Rust writes a number there");
+    if value != 0.0 && !(-4..16).contains(&exponent) {
+        let point = if digits.contains('.') { "" } else { ".0" };
+        format!("{digits}{point}e{exponent}")
+    } else if value.fract() == 0.0 {
         format!("{value:.1}")
     } else {
         value.to_string()
@@ -6463,10 +6471,8 @@ impl<M: Machine> Emitter<M> {
 
     /// Render the Double whose raw bits are in x0 into the
     /// `DOUBLE_BUFFER_BYTES` buffer at `buffer`, leaving the first byte's
-    /// address in x1 and the length in x2. The text is Rust's `Display`
-    /// for `f64` -- shortest round-trip digits, fixed notation, `NaN` /
-    /// `inf` -- from the formatter shared with x86-64
-    /// (`double_format.rs`). Clobbers x0-x11; the caller reserves and
+    /// address in x1 and the length in x2. The text is that of
+    /// `format_double`, made by `double_format.rs`. Clobbers x0-x11; the caller reserves and
     /// releases the stack space.
     fn emit_runtime_double_ascii(&mut self, buffer: Reg, precision: Precision) {
         use portable_asm::Reg as P;
@@ -13463,7 +13469,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let expr = &rename_redefined_builtins(resolve_builtin_module_aliases(expr));
+    let expr = &rename_instance_methods(resolve_builtin_module_aliases(expr));
     let mut must_box = HashSet::new();
     loop {
         let mut wants_box = HashSet::new();
@@ -13518,10 +13524,11 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
     }
 }
 
-/// Give the top-level names of a program that are also a builtin's names of
-/// their own. The generator knows a builtin by its name, and writes calls of
-/// builtins itself, so it could not tell the two apart.
-fn rename_redefined_builtins(mut program: Expr) -> Expr {
+/// Give the methods of instances that have the name of a builtin another one.
+/// The generator knows a builtin by its name, and writes calls of builtins
+/// itself, so it could not tell the two apart. `own_names.rs` has done the
+/// same for the functions and variables of the program.
+fn rename_instance_methods(mut program: Expr) -> Expr {
     let Expr::Block { expressions, .. } = &mut program else {
         return program;
     };
@@ -13542,32 +13549,6 @@ fn rename_redefined_builtins(mut program: Expr) -> Expr {
     for from in methods {
         for expression in expressions.iter_mut() {
             let to = format!("{from}{INSTANCE_METHOD_SUFFIX}");
-            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
-        }
-    }
-    for index in 0..expressions.len() {
-        let (from, in_scope_from) = match &expressions[index] {
-            // An extension method kept under its plain name is found by it.
-            Expr::DefDecl { name, params, .. }
-                if params.first().is_none_or(|param| param != "this") =>
-            {
-                (name.clone(), 0)
-            }
-            Expr::VarDecl {
-                name,
-                mutable: false,
-                ..
-            } => (name.clone(), index + 1),
-            _ => continue,
-        };
-        if !builtins.contains(&from) {
-            continue;
-        }
-        let to = format!("{from}$own{index}");
-        if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &mut expressions[index] {
-            name.clone_from(&to);
-        }
-        for expression in &mut expressions[in_scope_from..] {
             crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
         }
     }

@@ -26793,6 +26793,24 @@ fn string_parse_double_or() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
 }
 
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+/// Rust's shortest digits, with an exponent where Klassic has one.
+fn display_double(value: f64) -> String {
+    let scientific = format!("{value:e}");
+    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let point = if digits.contains('.') { "" } else { ".0" };
+    if value != 0.0 && !(-4..16).contains(&exponent.parse::<i32>().unwrap()) {
+        format!("{digits}{point}e{exponent}")
+    } else if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
 /// Text read at run time goes through `double_parse.rs`; Rust's own parser,
 /// which folds a literal's, says what it has to answer.
 #[test]
@@ -26845,8 +26863,7 @@ fn run_time_text_parses_to_the_nearest_double() {
     let expected: String = lines
         .iter()
         .map(|line| match line.trim().parse::<f64>() {
-            Ok(value) if value.is_finite() && value.fract() == 0.0 => format!("{value:.1}\n"),
-            Ok(value) => format!("{value}\n"),
+            Ok(value) => format!("{}\n", display_double(value)),
             Err(_) => "no\n".to_string(),
         })
         .collect();
@@ -31020,14 +31037,7 @@ fn deprecated_module_export_warns_through_imports() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn runtime_doubles_print_like_rust_display() {
-    fn display(value: f64) -> String {
-        if value.is_finite() && value.fract() == 0.0 {
-            format!("{value:.1}")
-        } else {
-            value.to_string()
-        }
-    }
+fn runtime_doubles_print_their_shortest_digits() {
     const COUNT: i64 = 20_000;
     let mut expected = String::new();
     let mut s: i64 = 12345;
@@ -31045,7 +31055,7 @@ fn runtime_doubles_print_like_rust_display() {
             4 => x * 7.0e200,
             _ => a as f64 * 0.001,
         };
-        expected.push_str(&display(value));
+        expected.push_str(&display_double(value));
         expected.push('\n');
     }
     let source = format!(

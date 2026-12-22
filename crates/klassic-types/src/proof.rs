@@ -230,15 +230,16 @@ pub fn proof_dependencies(
     names: &HashSet<String>,
 ) -> HashSet<String> {
     let mut dependencies = HashSet::new();
-    collect_referenced_proof_names(&definition.proposition, names, &mut dependencies);
+    collect_referenced_names(&definition.proposition, names, &mut dependencies);
     if let Some(body) = &definition.body {
-        collect_referenced_proof_names(body, names, &mut dependencies);
+        collect_referenced_names(body, names, &mut dependencies);
     }
     dependencies.remove(&definition.name);
     dependencies
 }
 
-fn collect_referenced_proof_names(
+/// Add those of `names` that `expr` mentions, whatever they mean there.
+pub(super) fn collect_referenced_names(
     expr: &Expr,
     names: &HashSet<String>,
     dependencies: &mut HashSet<String>,
@@ -263,7 +264,7 @@ fn collect_referenced_proof_names(
         Expr::StringInterpolation { parts, .. } => {
             for part in parts {
                 if let StringPart::Interpolation(hole) = part {
-                    collect_referenced_proof_names(hole, names, dependencies);
+                    collect_referenced_names(hole, names, dependencies);
                 }
             }
         }
@@ -274,65 +275,68 @@ fn collect_referenced_proof_names(
             ..
         } => {
             for method in methods {
-                collect_referenced_proof_names(method, names, dependencies);
+                collect_referenced_names(method, names, dependencies);
             }
         }
         Expr::EnumDeclaration { .. } => {}
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_referenced_proof_names(scrutinee, names, dependencies);
+            collect_referenced_names(scrutinee, names, dependencies);
             for arm in arms {
-                collect_referenced_proof_names(&arm.body, names, dependencies);
+                if let Some(guard) = &arm.guard {
+                    collect_referenced_names(guard, names, dependencies);
+                }
+                collect_referenced_names(&arm.body, names, dependencies);
             }
         }
         Expr::TheoremDeclaration {
             proposition, body, ..
         } => {
-            collect_referenced_proof_names(proposition, names, dependencies);
-            collect_referenced_proof_names(body, names, dependencies);
+            collect_referenced_names(proposition, names, dependencies);
+            collect_referenced_names(body, names, dependencies);
         }
         Expr::AxiomDeclaration { proposition, .. } => {
-            collect_referenced_proof_names(proposition, names, dependencies);
+            collect_referenced_names(proposition, names, dependencies);
         }
         Expr::VarDecl { value, .. }
         | Expr::Assign { value, .. }
         | Expr::NamedArgument { value, .. } => {
-            collect_referenced_proof_names(value, names, dependencies);
+            collect_referenced_names(value, names, dependencies);
         }
         Expr::Unary { expr: value, .. } => {
-            collect_referenced_proof_names(value, names, dependencies);
+            collect_referenced_names(value, names, dependencies);
         }
         Expr::DefDecl { body, .. }
         | Expr::Lambda { body, .. }
         | Expr::ExitTarget { body, .. }
         | Expr::Exit { value: body, .. } => {
-            collect_referenced_proof_names(body, names, dependencies);
+            collect_referenced_names(body, names, dependencies);
         }
         Expr::Binary { lhs, rhs, .. } => {
-            collect_referenced_proof_names(lhs, names, dependencies);
-            collect_referenced_proof_names(rhs, names, dependencies);
+            collect_referenced_names(lhs, names, dependencies);
+            collect_referenced_names(rhs, names, dependencies);
         }
         Expr::Call {
             callee, arguments, ..
         } => {
-            collect_referenced_proof_names(callee, names, dependencies);
+            collect_referenced_names(callee, names, dependencies);
             for argument in arguments {
-                collect_referenced_proof_names(argument, names, dependencies);
+                collect_referenced_names(argument, names, dependencies);
             }
         }
         Expr::FieldAccess { target, .. } => {
-            collect_referenced_proof_names(target, names, dependencies);
+            collect_referenced_names(target, names, dependencies);
         }
         Expr::Cleanup { body, cleanup, .. } => {
-            collect_referenced_proof_names(body, names, dependencies);
-            collect_referenced_proof_names(cleanup, names, dependencies);
+            collect_referenced_names(body, names, dependencies);
+            collect_referenced_names(cleanup, names, dependencies);
         }
         Expr::While {
             condition, body, ..
         } => {
-            collect_referenced_proof_names(condition, names, dependencies);
-            collect_referenced_proof_names(body, names, dependencies);
+            collect_referenced_names(condition, names, dependencies);
+            collect_referenced_names(body, names, dependencies);
         }
         Expr::RecordConstructor { arguments, .. }
         | Expr::ListLiteral {
@@ -344,18 +348,18 @@ fn collect_referenced_proof_names(
             ..
         } => {
             for argument in arguments {
-                collect_referenced_proof_names(argument, names, dependencies);
+                collect_referenced_names(argument, names, dependencies);
             }
         }
         Expr::RecordLiteral { fields, .. } => {
             for (_, value) in fields {
-                collect_referenced_proof_names(value, names, dependencies);
+                collect_referenced_names(value, names, dependencies);
             }
         }
         Expr::MapLiteral { entries, .. } => {
             for (key, value) in entries {
-                collect_referenced_proof_names(key, names, dependencies);
-                collect_referenced_proof_names(value, names, dependencies);
+                collect_referenced_names(key, names, dependencies);
+                collect_referenced_names(value, names, dependencies);
             }
         }
         Expr::If {
@@ -364,15 +368,15 @@ fn collect_referenced_proof_names(
             else_branch,
             ..
         } => {
-            collect_referenced_proof_names(condition, names, dependencies);
-            collect_referenced_proof_names(then_branch, names, dependencies);
+            collect_referenced_names(condition, names, dependencies);
+            collect_referenced_names(then_branch, names, dependencies);
             if let Some(branch) = else_branch {
-                collect_referenced_proof_names(branch, names, dependencies);
+                collect_referenced_names(branch, names, dependencies);
             }
         }
         Expr::Foreach { iterable, body, .. } => {
-            collect_referenced_proof_names(iterable, names, dependencies);
-            collect_referenced_proof_names(body, names, dependencies);
+            collect_referenced_names(iterable, names, dependencies);
+            collect_referenced_names(body, names, dependencies);
         }
     }
 }

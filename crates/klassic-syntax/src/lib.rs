@@ -1685,6 +1685,15 @@ pub fn default_name(name: &str, position: usize) -> String {
 
 const DEFAULT_MARK: &str = "__default_";
 
+/// The parameter of `function` whose default value the function `name`
+/// answers with, if it is one of those.
+pub fn default_position(name: &str, function: &str) -> Option<usize> {
+    name.strip_prefix(function)?
+        .strip_prefix(DEFAULT_MARK)?
+        .parse()
+        .ok()
+}
+
 /// Whether a function answers with a default value.
 pub fn is_default_name(name: &str) -> bool {
     name.contains(DEFAULT_MARK)

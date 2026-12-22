@@ -1,19 +1,16 @@
 //! Run-time `Double` to text, emitted once per program through
 //! `PortableAsm` so the x86-64 and AArch64 backends share one routine.
 //!
-//! The output is what Rust's `Display` for `f64` prints, which is also what
-//! the compile-time folds print: integral values exactly with a `.0`
-//! suffix (`3.0`, `1e300` as all 301 digits), other finite values as the
-//! shortest decimal that round-trips (`0.1`, `0.30000000000000004`), in
-//! fixed notation, and `NaN` / `inf` / `-inf`.
+//! The output is what the compile-time folds print (`format_double` in
+//! `generator.rs`): the shortest decimal that round-trips (`0.1`,
+//! `0.30000000000000004`) with a digit on both sides of the point, and
+//! `NaN` / `inf` / `-inf`. From 10^16 up and below 10^-4 it has an exponent:
+//! `1.0e16`, `2.5e-7`. Whole numbers below 10^16 are printed exactly.
 //!
-//! Non-integral values use Ryu (Ulf Adams, "Ryu: fast float-to-string
-//! conversion", PLDI 2018). A non-integral double always has a negative
-//! binary exponent, so only Ryu's `e2 < 0` branch and its forward
-//! `5^i` table are needed. Exact ties round up, as Rust's formatter does;
+//! The digits come from Ryu (Ulf Adams, "Ryu: fast float-to-string
+//! conversion", PLDI 2018). Exact ties round up, as Rust's formatter does;
 //! with that rule the trailing-zero bookkeeping for the middle value is
-//! not needed, only the one for the lower bound. Integral values >= 2^63
-//! are printed exactly by doubling a base-10^9 big number.
+//! not needed, only the one for the lower bound.
 //!
 //! A `Float32` travels as the `Double` holding the same value, so its
 //! routine ([`Precision::Single`]) differs only in the interval the digits
@@ -36,10 +33,9 @@ pub(crate) enum Precision {
 }
 
 /// Bytes the caller provides at V6.
-pub(crate) const SCRATCH_BYTES: usize = 1152;
+pub(crate) const SCRATCH_BYTES: usize = 800;
 
-// Scratch layout (offsets from V6). The text comes first: at most
-// "-" + 309 digits + ".0", or "-0." + 323 zeros + 17 digits.
+// Scratch layout (offsets from V6). The text comes first.
 const OUT: i32 = 0;
 const TBL: i32 = 448;
 const LEN: i32 = 456;
@@ -55,43 +51,48 @@ const VM_TZ: i32 = 528;
 const LAST: i32 = 536;
 const E10: i32 = 544;
 const ACCEPT: i32 = 552;
-const MM_SHIFT: i32 = 560;
+/// Whether the text has an exponent.
+const SCIENTIFIC: i32 = 560;
 const Q: i32 = 568;
 const SHIFT: i32 = 576;
 const NDIG: i32 = 584;
 const POINT: i32 = 592;
-const NLIMB: i32 = 600;
+const EXPONENT: i32 = 600;
 const COUNT: i32 = 608;
 const MUL_LO: i32 = 616;
-/// `Single` only, once EXP / MAN have been read: the scaled interval ends.
+/// Once EXP / MAN have been read: the ends of the interval, scaled.
 const UPPER: i32 = EXP;
 const LOWER: i32 = MAN;
 const MUL_HI: i32 = 624;
 const IDX: i32 = 632;
 /// Digits, least significant first, one per qword (at most 20).
 const DIG: i32 = 640;
-/// Base-10^9 limbs, least significant first (at most 35).
-const LIMBS: i32 = 832;
 
 const POW5_BITCOUNT: u32 = 125;
 /// Entries of the forward table: `5^i` for i < 326 covers every
 /// double's `e2 < 0` case.
 const POW5_ENTRIES: u32 = 326;
+/// Entries of the inverse table: `2^k / 5^q` for q < 291 covers `e2 >= 0`.
+const INVERSE_ENTRIES: u32 = 291;
 
-/// The forward table `5^i` normalised to 125 bits, as (low, high) qwords
-/// little-endian: 16 bytes per entry.
+/// The forward table `5^i` normalised to 125 bits, then the inverse table
+/// `2^(bits(5^q) + 124) / 5^q + 1`, as (low, high) qwords little-endian: 16
+/// bytes per entry.
 pub(crate) fn pow5_table() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(POW5_ENTRIES as usize * 16);
+    let mut inverse = Vec::with_capacity(INVERSE_ENTRIES as usize * 16);
     let mut power: Vec<u32> = vec![1];
-    for _ in 0..POW5_ENTRIES {
+    for index in 0..POW5_ENTRIES {
         let bits = big_bits(&power);
         let value = if bits > POW5_BITCOUNT {
             big_shr(&power, bits - POW5_BITCOUNT)
         } else {
             big_shr(&power, 0) << (POW5_BITCOUNT - bits)
         };
-        bytes.extend_from_slice(&(value as u64).to_le_bytes());
-        bytes.extend_from_slice(&((value >> 64) as u64).to_le_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+        if index < INVERSE_ENTRIES {
+            inverse.extend_from_slice(&(big_inverse(&power) + 1).to_le_bytes());
+        }
         let mut carry = 0u64;
         for limb in power.iter_mut() {
             let x = *limb as u64 * 5 + carry;
@@ -102,7 +103,46 @@ pub(crate) fn pow5_table() -> Vec<u8> {
             power.push(carry as u32);
         }
     }
+    bytes.extend(inverse);
     bytes
+}
+
+/// floor(2^(bits(v) + 124) / v).
+fn big_inverse(v: &[u32]) -> u128 {
+    // Long division: the remainder starts as 2^(bits(v) - 1), which is at
+    // most `v` and equal to it only for 1.
+    let bits = big_bits(v);
+    let mut rest = vec![0u32; v.len() + 1];
+    rest[((bits - 1) / 32) as usize] = 1 << ((bits - 1) % 32);
+    let mut quotient = 0u128;
+    for step in 0..=POW5_BITCOUNT {
+        if step > 0 {
+            let mut carry = 0;
+            for limb in rest.iter_mut() {
+                let next = *limb >> 31;
+                *limb = (*limb << 1) | carry;
+                carry = next;
+            }
+        }
+        quotient <<= 1;
+        let limb = |at: usize| v.get(at).copied().unwrap_or(0);
+        let fits = (0..rest.len())
+            .rev()
+            .map(|at| rest[at].cmp(&limb(at)))
+            .find(|order| order.is_ne())
+            .is_none_or(|order| order.is_gt());
+        if fits {
+            quotient |= 1;
+            let mut borrow = false;
+            for (at, digit) in rest.iter_mut().enumerate() {
+                let (value, first) = digit.overflowing_sub(limb(at));
+                let (value, second) = value.overflowing_sub(u32::from(borrow));
+                *digit = value;
+                borrow = first || second;
+            }
+        }
+    }
+    quotient
 }
 
 fn big_bits(v: &[u32]) -> u32 {
@@ -207,6 +247,33 @@ impl<E: PortableAsm> F<'_, E> {
         self.a.or_reg_reg(R::V0, R::V2);
     }
 
+    /// The interval a `Double` rounds from, like `single_interval`. Half a
+    /// step is 2 units up, and 1 down where the steps get smaller.
+    fn double_interval(&mut self) {
+        // accept = m2 even
+        self.ld(R::V0, M2);
+        self.a.and_reg_imm32(R::V0, 1);
+        self.a.mov_imm64(R::V1, 1);
+        self.a.xor_reg_reg(R::V0, R::V1);
+        self.st(ACCEPT, R::V0);
+        self.ld(R::V9, M2);
+        self.a.shl_reg_imm8(R::V9, 2);
+        self.a.mov_reg_reg(R::V8, R::V9);
+        self.a.sub_reg_imm32(R::V8, 2);
+        let same_step = self.label();
+        self.ld(R::V0, MAN);
+        self.a.test_reg_reg(R::V0, R::V0);
+        self.a.jcc_label(C::NotEqual, same_step);
+        self.ld(R::V0, EXP);
+        self.a.cmp_reg_imm32(R::V0, 1);
+        self.a.jcc_label(C::LessEqual, same_step);
+        self.a.add_reg_imm32(R::V8, 1);
+        self.bind(same_step);
+        self.a.add_reg_imm32(R::V9, 2);
+        self.st(UPPER, R::V9);
+        self.st(LOWER, R::V8);
+    }
+
     /// The interval a `Float32` rounds from, in units of 2^E2 (four per step
     /// of the double's own mantissa): UPPER, LOWER, and whether the ends
     /// themselves round to the value (ACCEPT). Half a step is `2^k` units,
@@ -253,8 +320,26 @@ impl<E: PortableAsm> F<'_, E> {
     }
 
     /// Jump to `inexact` unless the interval end in `var` is a whole number
-    /// of 10^Q, which it is exactly when 2^Q divides it.
+    /// of 10^Q. That is so when 2^Q divides it, or 5^Q for a large value,
+    /// which has the powers of two in its exponent.
     fn unless_exact(&mut self, var: i32, inexact: E::TextLabel) {
+        let small = self.label();
+        let exact = self.label();
+        self.ld(R::V0, E2);
+        self.a.cmp_reg_imm32(R::V0, 0);
+        self.a.jcc_label(C::Less, small);
+        self.ld(R::V0, var);
+        self.ld(R::V9, Q);
+        let fives = self.label();
+        self.bind(fives);
+        self.a.test_reg_reg(R::V9, R::V9);
+        self.a.jcc_label(C::Equal, exact);
+        self.div(5);
+        self.a.test_reg_reg(R::V2, R::V2);
+        self.a.jcc_label(C::NotEqual, inexact);
+        self.a.sub_reg_imm32(R::V9, 1);
+        self.a.jmp_label(fives);
+        self.bind(small);
         self.ld(R::V1, Q);
         self.a.cmp_reg_imm32(R::V1, 63);
         self.a.jcc_label(C::GreaterEqual, inexact);
@@ -264,11 +349,12 @@ impl<E: PortableAsm> F<'_, E> {
         self.a.shl_reg_count(R::V0);
         self.a.cmp_reg_reg(R::V0, R::V8);
         self.a.jcc_label(C::NotEqual, inexact);
+        self.bind(exact);
     }
 
     /// VP and VM from UPPER and LOWER, with an end that is exact but does not
     /// belong to the value stepped inside, and VM_TZ.
-    fn single_bounds(&mut self) {
+    fn bounds(&mut self) {
         for (end, scaled) in [(UPPER, VP), (LOWER, VM)] {
             self.ld(R::V0, end);
             self.mul_shift();
@@ -379,26 +465,28 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.bind(scaled);
 
     // Integral values.
-    let fractional = f.label();
+    let shortest = f.label();
     let negative_e2 = f.label();
     let suffix = f.label();
     f.ld(R::V0, E2);
     f.a.cmp_reg_imm32(R::V0, 0);
     f.a.jcc_label(C::Less, negative_e2);
-    let big = f.label();
     f.a.cmp_reg_imm32(R::V0, 11);
-    f.a.jcc_label(C::GreaterEqual, big);
+    f.a.jcc_label(C::GreaterEqual, shortest);
     // 0 <= e2 <= 10: m2 << e2 < 2^63.
     f.a.mov_reg_reg(R::V1, R::V0);
     f.ld(R::V0, M2);
     f.a.shl_reg_count(R::V0);
+    f.a.mov_imm64(R::V1, 10_000_000_000_000_000);
+    f.a.cmp_reg_reg(R::V0, R::V1);
+    f.a.jcc_label(C::AboveOrEqual, shortest);
     f.a.mov_imm64(R::V11, 1);
     f.a.call_label(f.put_digits);
     f.a.jmp_label(suffix);
     // e2 < 0: integral when the low -e2 bits are zero (needs e2 > -53).
     f.bind(negative_e2);
     f.a.cmp_reg_imm32(R::V0, -53);
-    f.a.jcc_label(C::LessEqual, fractional);
+    f.a.jcc_label(C::LessEqual, shortest);
     f.a.mov_imm64(R::V1, 0);
     f.a.sub_reg_reg(R::V1, R::V0); // V1 = -e2
     f.ld(R::V0, M2);
@@ -407,129 +495,54 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.shl_reg_count(R::V0);
     f.ld(R::V8, M2);
     f.a.cmp_reg_reg(R::V0, R::V8);
-    f.a.jcc_label(C::NotEqual, fractional);
+    f.a.jcc_label(C::NotEqual, shortest);
     f.a.mov_reg_reg(R::V0, R::V9);
     f.a.mov_imm64(R::V11, 1);
     f.a.call_label(f.put_digits);
     f.a.jmp_label(suffix);
 
-    // e2 >= 11: m2 * 2^e2 >= 2^63, exactly, in base-10^9 limbs.
-    f.bind(big);
-    f.ld(R::V0, M2);
-    f.div(1_000_000_000);
-    f.st(LIMBS, R::V2);
-    f.div(1_000_000_000);
-    f.st(LIMBS + 8, R::V2);
-    f.st(LIMBS + 16, R::V0);
-    f.set(NLIMB, 3);
-    f.ld(R::V0, E2);
-    f.st(COUNT, R::V0);
-    let double_loop = f.label();
-    let doubled = f.label();
-    f.bind(double_loop);
-    f.ld(R::V0, COUNT);
-    f.a.test_reg_reg(R::V0, R::V0);
-    f.a.jcc_label(C::Equal, doubled);
-    f.a.sub_reg_imm32(R::V0, 1);
-    f.st(COUNT, R::V0);
-    // carry in V9, limb index in V8 (byte offset), limb count in V11 (bytes)
-    f.a.mov_imm64(R::V9, 0);
-    f.a.mov_imm64(R::V8, 0);
-    f.ld(R::V11, NLIMB);
-    f.a.shl_reg_imm8(R::V11, 3);
-    let limb_loop = f.label();
-    let limbs_done = f.label();
-    f.bind(limb_loop);
-    f.a.cmp_reg_reg(R::V8, R::V11);
-    f.a.jcc_label(C::Equal, limbs_done);
-    f.a.mov_reg_reg(R::V7, R::V6);
-    f.a.add_reg_reg(R::V7, R::V8);
-    f.a.load_ptr_disp32(R::V0, R::V7, LIMBS);
-    f.a.add_reg_reg(R::V0, R::V0);
-    f.a.add_reg_reg(R::V0, R::V9);
-    f.div(1_000_000_000);
-    f.a.store_ptr_disp32(R::V7, LIMBS, R::V2);
-    f.a.mov_reg_reg(R::V9, R::V0);
-    f.a.add_reg_imm32(R::V8, 8);
-    f.a.jmp_label(limb_loop);
-    f.bind(limbs_done);
-    f.a.test_reg_reg(R::V9, R::V9);
-    f.a.jcc_label(C::Equal, double_loop);
-    f.a.mov_reg_reg(R::V7, R::V6);
-    f.a.add_reg_reg(R::V7, R::V8);
-    f.a.store_ptr_disp32(R::V7, LIMBS, R::V9);
-    f.ld(R::V0, NLIMB);
-    f.a.add_reg_imm32(R::V0, 1);
-    f.st(NLIMB, R::V0);
-    f.a.jmp_label(double_loop);
-    f.bind(doubled);
-    // Skip zero top limbs, print the top one plainly and the rest as
-    // nine digits each.
-    let trim = f.label();
-    let trimmed = f.label();
-    f.bind(trim);
-    f.ld(R::V0, NLIMB);
-    f.a.cmp_reg_imm32(R::V0, 1);
-    f.a.jcc_label(C::Equal, trimmed);
-    f.a.mov_reg_reg(R::V7, R::V0);
-    f.a.shl_reg_imm8(R::V7, 3);
-    f.a.add_reg_reg(R::V7, R::V6);
-    f.a.load_ptr_disp32(R::V1, R::V7, LIMBS - 8);
-    f.a.test_reg_reg(R::V1, R::V1);
-    f.a.jcc_label(C::NotEqual, trimmed);
-    f.a.sub_reg_imm32(R::V0, 1);
-    f.st(NLIMB, R::V0);
-    f.a.jmp_label(trim);
-    f.bind(trimmed);
-    f.a.mov_imm64(R::V11, 1);
-    let limb_print = f.label();
-    let limbs_printed = f.label();
-    f.bind(limb_print);
-    f.ld(R::V0, NLIMB);
-    f.a.test_reg_reg(R::V0, R::V0);
-    f.a.jcc_label(C::Equal, limbs_printed);
-    f.a.sub_reg_imm32(R::V0, 1);
-    f.st(NLIMB, R::V0);
-    f.a.shl_reg_imm8(R::V0, 3);
-    f.a.add_reg_reg(R::V0, R::V6);
-    f.a.load_ptr_disp32(R::V0, R::V0, LIMBS);
-    f.a.call_label(f.put_digits);
-    f.a.mov_imm64(R::V11, 9);
-    f.a.jmp_label(limb_print);
-    f.bind(limbs_printed);
     f.bind(suffix);
     f.put_str(b".0");
     f.a.jmp_label(done);
 
-    // Ryu, e2 < 0 branch, with Ryu's e2 = our e2 - 2.
-    f.bind(fractional);
+    // Ryu, with Ryu's e2 = our e2 - 2.
+    f.bind(shortest);
     f.ld(R::V0, E2);
     f.a.sub_reg_imm32(R::V0, 2);
     f.st(E2, R::V0);
     match precision {
-        Precision::Double => {
-            // accept = m2 even; mm_shift = man != 0 || exp <= 1
-            f.ld(R::V0, M2);
-            f.a.and_reg_imm32(R::V0, 1);
-            f.a.mov_imm64(R::V1, 1);
-            f.a.xor_reg_reg(R::V0, R::V1);
-            f.st(ACCEPT, R::V0);
-            let shift_one = f.label();
-            let shift_set = f.label();
-            f.ld(R::V0, MAN);
-            f.a.test_reg_reg(R::V0, R::V0);
-            f.a.jcc_label(C::NotEqual, shift_one);
-            f.ld(R::V0, EXP);
-            f.a.cmp_reg_imm32(R::V0, 1);
-            f.a.jcc_label(C::LessEqual, shift_one);
-            f.set(MM_SHIFT, 0);
-            f.a.jmp_label(shift_set);
-            f.bind(shift_one);
-            f.set(MM_SHIFT, 1);
-            f.bind(shift_set);
-        }
+        Precision::Double => f.double_interval(),
         Precision::Single => f.single_interval(),
     }
+    let ready = f.label();
+    let small = f.label();
+    f.ld(R::V0, E2);
+    f.a.cmp_reg_imm32(R::V0, 0);
+    f.a.jcc_label(C::Less, small);
+    // e2 >= 0: q = e10 = log10Pow2(e2) - (e2 > 3)
+    f.a.mov_reg_reg(R::V9, R::V0);
+    f.mul(78_913);
+    f.a.shr_reg_imm8(R::V0, 18);
+    let large_q_ready = f.label();
+    f.a.cmp_reg_imm32(R::V9, 3);
+    f.a.jcc_label(C::LessEqual, large_q_ready);
+    f.a.sub_reg_imm32(R::V0, 1);
+    f.bind(large_q_ready);
+    f.st(Q, R::V0);
+    f.st(E10, R::V0);
+    f.a.mov_reg_reg(R::V8, R::V0);
+    f.a.add_reg_imm32(R::V0, POW5_ENTRIES as i32);
+    f.st(IDX, R::V0);
+    // k = 125 + pow5bits(q) - 1; shift = q + k - e2 - 64
+    f.a.mov_reg_reg(R::V0, R::V8);
+    f.mul(1_217_359);
+    f.a.shr_reg_imm8(R::V0, 19);
+    f.a.add_reg_imm32(R::V0, POW5_BITCOUNT as i32 - 64);
+    f.a.add_reg_reg(R::V0, R::V8);
+    f.a.sub_reg_reg(R::V0, R::V9);
+    f.st(SHIFT, R::V0);
+    f.a.jmp_label(ready);
+    f.bind(small);
     // ne = -e2; q = log10Pow5(ne) - (ne > 1)
     f.a.mov_imm64(R::V0, 0);
     f.ld(R::V1, E2);
@@ -559,6 +572,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.sub_reg_reg(R::V1, R::V0);
     f.a.sub_reg_imm32(R::V1, 64);
     f.st(SHIFT, R::V1);
+    f.bind(ready);
     // mul = table[i]
     f.ld(R::V0, IDX);
     f.a.shl_reg_imm8(R::V0, 4);
@@ -573,43 +587,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.shl_reg_imm8(R::V0, 2);
     f.mul_shift();
     f.st(VR, R::V0);
-    match precision {
-        Precision::Double => {
-            f.ld(R::V0, M2);
-            f.a.shl_reg_imm8(R::V0, 2);
-            f.a.add_reg_imm32(R::V0, 2);
-            f.mul_shift();
-            f.st(VP, R::V0);
-            f.ld(R::V0, M2);
-            f.a.shl_reg_imm8(R::V0, 2);
-            f.a.sub_reg_imm32(R::V0, 1);
-            f.ld(R::V1, MM_SHIFT);
-            f.a.sub_reg_reg(R::V0, R::V1);
-            f.mul_shift();
-            f.st(VM, R::V0);
-            // q <= 1: if accept, vm_tz = mm_shift == 1, else vp -= 1. Ryu also
-            // sets vr_tz there and for q < 63; with exact ties rounding up, vr_tz
-            // never changes the result, so it is not tracked.
-            f.set(VM_TZ, 0);
-            let tz_done = f.label();
-            f.ld(R::V0, Q);
-            f.a.cmp_reg_imm32(R::V0, 1);
-            f.a.jcc_label(C::Above, tz_done);
-            let reject = f.label();
-            f.ld(R::V0, ACCEPT);
-            f.a.test_reg_reg(R::V0, R::V0);
-            f.a.jcc_label(C::Equal, reject);
-            f.ld(R::V0, MM_SHIFT);
-            f.st(VM_TZ, R::V0);
-            f.a.jmp_label(tz_done);
-            f.bind(reject);
-            f.ld(R::V0, VP);
-            f.a.sub_reg_imm32(R::V0, 1);
-            f.st(VP, R::V0);
-            f.bind(tz_done);
-        }
-        Precision::Single => f.single_bounds(),
-    }
+    f.bounds();
 
     // Drop digits while vp / 10 > vm / 10, tracking whether vm stays a
     // multiple of ten.
@@ -670,7 +648,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.st(VR, R::V0);
     f.bind(rounded);
 
-    // Fixed notation: point = digit count + e10 (< digit count here).
+    // The value is 0.d1d2... * 10^point, with point = digit count + e10.
     f.ld(R::V0, VR);
     f.a.mov_imm64(R::V11, 1);
     f.a.call_label(f.to_digits);
@@ -678,7 +656,18 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.ld(R::V1, E10);
     f.a.add_reg_reg(R::V0, R::V1);
     f.st(POINT, R::V0);
+    let scientific = f.label();
     let with_int_part = f.label();
+    f.a.sub_reg_imm32(R::V0, 1);
+    f.st(EXPONENT, R::V0);
+    f.set(SCIENTIFIC, 1);
+    f.ld(R::V0, EXPONENT);
+    f.a.cmp_reg_imm32(R::V0, 16);
+    f.a.jcc_label(C::GreaterEqual, scientific);
+    f.a.cmp_reg_imm32(R::V0, -4);
+    f.a.jcc_label(C::Less, scientific);
+    f.set(SCIENTIFIC, 0);
+    f.ld(R::V0, POINT);
     f.a.cmp_reg_imm32(R::V0, 0);
     f.a.jcc_label(C::Greater, with_int_part);
     f.put_str(b"0.");
@@ -694,6 +683,9 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.jmp_label(zeros);
     f.bind(zeros_done);
     f.set(POINT, u64::MAX); // no point among the digits
+    f.a.jmp_label(with_int_part);
+    f.bind(scientific);
+    f.set(POINT, 1);
     f.bind(with_int_part);
     // Digits from most significant (index NDIG - 1) down; '.' after
     // POINT of them.
@@ -724,6 +716,27 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.call_label(f.put_byte);
     f.a.jmp_label(digit_loop);
     f.bind(digits_done);
+    f.ld(R::V0, SCIENTIFIC);
+    f.a.test_reg_reg(R::V0, R::V0);
+    f.a.jcc_label(C::Equal, done);
+    let has_fraction = f.label();
+    f.ld(R::V0, COUNT);
+    f.a.cmp_reg_imm32(R::V0, 1);
+    f.a.jcc_label(C::NotEqual, has_fraction);
+    f.put_str(b".0");
+    f.bind(has_fraction);
+    f.put(b'e');
+    let magnitude = f.label();
+    f.ld(R::V0, EXPONENT);
+    f.a.cmp_reg_imm32(R::V0, 0);
+    f.a.jcc_label(C::GreaterEqual, magnitude);
+    f.put(b'-');
+    f.a.mov_imm64(R::V0, 0);
+    f.ld(R::V1, EXPONENT);
+    f.a.sub_reg_reg(R::V0, R::V1);
+    f.bind(magnitude);
+    f.a.mov_imm64(R::V11, 1);
+    f.a.call_label(f.put_digits);
 
     f.bind(done);
     f.ld(R::V0, LEN);
@@ -796,11 +809,18 @@ mod tests {
     #[test]
     fn pow5_table_matches_ryu() {
         let table = pow5_table();
-        assert_eq!(table.len(), POW5_ENTRIES as usize * 16);
+        assert_eq!(table.len(), (POW5_ENTRIES + INVERSE_ENTRIES) as usize * 16);
         assert_eq!(entry(&table, 0), (0, 1152921504606846976));
         assert_eq!(entry(&table, 1), (0, 1441151880758558720));
         assert_eq!(entry(&table, 2), (0, 1801439850948198400));
         // 5^26 has 61 bits, so it sits in the high qword shifted by 64.
         assert_eq!(entry(&table, 26), (0, 5u64.pow(26)));
+        // `DOUBLE_POW5_INV_SPLIT`.
+        let inverse = POW5_ENTRIES as usize;
+        assert_eq!(entry(&table, inverse), (1, 2305843009213693952));
+        assert_eq!(
+            entry(&table, inverse + 1),
+            (11068046444225730970, 1844674407370955161)
+        );
     }
 }

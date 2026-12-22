@@ -386,6 +386,7 @@ pub fn builtin_names() -> HashSet<String> {
         .collect()
 }
 
+mod check_order;
 mod isolated;
 mod method_calls;
 pub use method_calls::arrange_method_calls;
@@ -1774,10 +1775,13 @@ impl TypeChecker {
         match expr {
             Expr::Block { expressions, span } => {
                 self.predeclare_proofs(expressions);
+                let order =
+                    check_order::check_order(expressions, |name| self.lookup(name).is_some());
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
-                let mut errors = Vec::new();
-                for expression in expressions {
+                let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
+                for position in order {
+                    let expression = &expressions[position];
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
@@ -1785,11 +1789,15 @@ impl TypeChecker {
                     let scopes = self.scopes.len();
                     let constraints = self.inferred_constraints.len();
                     match self.infer_expr(expression) {
-                        Ok(ty) => last = ty,
+                        Ok(ty) => {
+                            if position + 1 == expressions.len() {
+                                last = ty;
+                            }
+                        }
                         Err(error) => {
                             // Each part of a tuple reports the same mistake.
-                            if errors.last() != Some(&error) {
-                                errors.push(error);
+                            if errors.last().is_none_or(|(_, known)| *known != error) {
+                                errors.push((position, error));
                             }
                             if errors.len() == MAX_REPORTED_ERRORS
                                 || !self.forget_failed(expression, scopes, constraints)
@@ -1801,8 +1809,10 @@ impl TypeChecker {
                 }
                 self.current_top_level_def = None;
                 if !errors.is_empty() {
-                    let mut first = errors.remove(0);
-                    first.further = errors;
+                    errors.sort_by_key(|(position, _)| *position);
+                    let mut errors = errors.into_iter().map(|(_, error)| error);
+                    let mut first = errors.next().expect("there are errors");
+                    first.further = errors.collect();
                     return Err(first);
                 }
                 self.settle_inferred_constraints(*span)?;
@@ -3028,10 +3038,15 @@ impl TypeChecker {
             Expr::Block { expressions, .. } => {
                 self.push_scope();
                 self.predeclare_proofs(expressions);
+                let order =
+                    check_order::check_order(expressions, |name| self.lookup(name).is_some());
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
-                for expression in expressions {
-                    last = self.infer_expr(expression)?;
+                for position in order {
+                    let ty = self.infer_expr(&expressions[position])?;
+                    if position + 1 == expressions.len() {
+                        last = ty;
+                    }
                 }
                 self.pop_scope();
                 Ok(last)
