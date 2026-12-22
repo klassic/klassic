@@ -9980,7 +9980,10 @@ impl<M: Machine> Emitter<M> {
         let elem = match list_ty {
             ValueType::List(elem) => elem,
             // Mapping over an empty list is an empty list, whatever f is.
-            ValueType::EmptyList => return Ok(ValueType::EmptyList),
+            ValueType::EmptyList => {
+                self.close_temp_roots(mark);
+                return Ok(ValueType::EmptyList);
+            }
             _ => return Err(unsupported(list.span(), "mapping over this value")),
         };
         // Three frame slots: the input cursor, the accumulated output and the
@@ -11298,7 +11301,11 @@ impl<M: Machine> Emitter<M> {
         let elem = match list_ty {
             ValueType::List(elem) => elem,
             // Folding an empty list is the initial value.
-            ValueType::EmptyList => return Ok(initial_ty),
+            ValueType::EmptyList => {
+                self.load_slot(Reg::X0, acc);
+                self.close_temp_roots(mark);
+                return Ok(initial_ty);
+            }
             _ => return Err(unsupported(list.span(), "folding over this value")),
         };
         self.store_slot(Reg::X0, cursor);

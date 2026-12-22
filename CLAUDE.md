@@ -212,6 +212,8 @@ When adding syntax or semantics:
 - A call in tail position reuses the frame, so recursion can stand for a loop.
 - `break` and `continue` act on the innermost loop, `return` on the `def`; none
   of them can leave a lambda. `cleanup` clauses in between run.
+- `def f(x: Int, y: Int = 3)`: the parser declares a function per default value,
+  and `default_arguments.rs` fills in calls by name that leave arguments out.
 - `def f(x) = ...` and `(x) => ...` lambdas; placeholders like `_ + 1`. Top-level
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.

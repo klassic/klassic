@@ -5086,6 +5086,8 @@ fn native_programs_give_the_expected_output() {
         "recover",
         "exits",
         "tuples",
+        "default_arguments",
+        "empty_collections",
         "recover_threads",
         "json",
     ] {

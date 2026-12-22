@@ -1933,3 +1933,55 @@ fn tuples_are_checked() {
         );
     }
 }
+
+#[test]
+fn default_arguments_are_checked() {
+    for (source, expected) in [
+        ("def f(n: Int, m: Int = 2): Int = n * m; f(4)", "8"),
+        (
+            "def f(n = 1, m = 2) = [n m]; [f() f(5) f(5, 6)]",
+            "[[1, 2], [5, 2], [5, 6]]",
+        ),
+        (
+            "def f(n: Int = 1): Int = n; val g = (f) => f(2); g((x) => x + 1)",
+            "3",
+        ),
+        ("foldLeft([])([1])((acc, x) => cons(x)(acc))", "[1]"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        (
+            "def f(n: Int, m: Int = 2): Int = n * m; f()",
+            "function expects 2 arguments but got 0",
+        ),
+        ("def f(n: Int = \"x\"): Int = n; f(1)", "type mismatch"),
+        (
+            "def f(n: Int = 1, m: Int): Int = n; f(1, 2)",
+            "needs one too",
+        ),
+        (
+            "def f(n: Int, m: Int = n): Int = m; f(1)",
+            "undefined variable `n`",
+        ),
+        (
+            "extension (this: Int) { def p(n: Int = 1) = n }",
+            "a method cannot have default arguments",
+        ),
+        (
+            "def f(n: Int = head([])): Int = n; f()",
+            "f: head expects a non-empty list",
+        ),
+        (
+            "def f() = { while(true) { def g(n: Int = break) = n; g() } }",
+            "`break` outside of a loop",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
