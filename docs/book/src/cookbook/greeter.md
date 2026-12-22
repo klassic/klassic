@@ -7,7 +7,7 @@ graceful error exits, and string concatenation.
 ```kl,norun
 val args = CommandLine#args()
 
-if (size(args) != 1) {
+if(size(args) != 1) {
   printlnError("usage: greet <name>")
   Process#exit(1)
 }
@@ -35,7 +35,7 @@ echo "exit: $?"
 
 ```kl
 val args = CommandLine#args()
-val name = if (size(args) == 0) "stranger" else head(args)
+val name = if(size(args) == 0) "stranger" else head(args)
 println("Hello, " + name + "!")
 ```
 
@@ -43,7 +43,7 @@ println("Hello, " + name + "!")
 
 ```kl
 val args = CommandLine#args()
-foreach (name in args) {
+foreach(name in args) {
   println("Hello, " + name + "!")
 }
 ```

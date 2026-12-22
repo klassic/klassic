@@ -1,4 +1,4 @@
-//! `klassic check` and `klassic test`: commands over many files.
+//! `klassic check`, `klassic test` and `klassic fmt`: commands over many files.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use klassic_native::NativeCompilerConfig;
 use klassic_span::SourceFile;
-use klassic_syntax::{Expr, parse_source};
+use klassic_syntax::{Expr, format::format_source, parse_source};
 
 use crate::{TemporaryExecutable, compile_and_report, read_program, user_modules_for};
 
@@ -75,6 +75,41 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
     }
     println!("{summary}");
     if failed + broken == 0 { Ok(()) } else { Err(1) }
+}
+
+/// Lay out `paths` in the standard way. With `only_check`, name the files
+/// that are not and fail if there are any.
+pub fn format(paths: &[PathBuf], only_check: bool) -> Result<(), u8> {
+    let mut failed = false;
+    for path in source_files(paths)? {
+        let report = |error| {
+            eprintln!("{}: {error}", path.display());
+            1
+        };
+        let written = std::fs::read_to_string(&path).map_err(report)?;
+        let source = SourceFile::new(path.display().to_string(), read_program(&path)?);
+        let mut text = match format_source(&source) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("{}", error.render(&source));
+                failed = true;
+                continue;
+            }
+        };
+        if written.starts_with("#!") {
+            text.replace_range(..2, "#!");
+        }
+        if text == written {
+            continue;
+        }
+        println!("{}", path.display());
+        if only_check {
+            failed = true;
+        } else {
+            std::fs::write(&path, text).map_err(report)?;
+        }
+    }
+    if failed { Err(1) } else { Ok(()) }
 }
 
 fn build(path: &Path, text: &str, config: NativeCompilerConfig) -> Result<Vec<u8>, u8> {

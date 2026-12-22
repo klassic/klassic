@@ -1,4 +1,4 @@
-//! `klassic check` and `klassic test`.
+//! `klassic check`, `klassic test` and `klassic fmt`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -206,4 +206,55 @@ fn a_test_is_a_function_without_parameters() {
         "parameter.kl:1:1: a `@test` takes no parameters\n\
          method.kl:2:3: a method cannot be a `@test`\n"
     );
+}
+
+#[test]
+fn fmt_lays_out_files_and_names_the_ones_it_changed() {
+    let project = Project::new(
+        "fmt",
+        &[
+            ("good.kl", "println(1)\n"),
+            (
+                "a/loose.kl",
+                "#!/usr/bin/env klassic\nif (true) {\nprintln( 1+2 )\n}",
+            ),
+        ],
+    );
+    let loose = fs::read_to_string(project.path().join("a/loose.kl")).expect("source");
+    let changed = "a/loose.kl\n".to_string();
+    let (code, out, _) = project.run(&["fmt", "--check", "."]);
+    assert_eq!((code, &out), (Some(1), &changed));
+    let read = || fs::read_to_string(project.path().join("a/loose.kl")).expect("source");
+    assert_eq!(read(), loose, "--check writes nothing");
+
+    let (code, out, _) = project.run(&["fmt", "."]);
+    assert_eq!((code, &out), (Some(0), &changed));
+    assert_eq!(
+        read(),
+        "#!/usr/bin/env klassic\nif(true) {\n  println(1 + 2)\n}\n"
+    );
+    let (code, out, _) = project.run(&["fmt", "--check", "."]);
+    assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn fmt_leaves_a_file_with_a_syntax_error_alone() {
+    let project = Project::new("fmt-error", &[("bad.kl", "val  = 1"), ("next.kl", "f( )")]);
+    let (code, out, errors) = project.run(&["fmt", "bad.kl", "next.kl"]);
+    assert_eq!((code, out.as_str()), (Some(1), "next.kl\n"));
+    assert!(errors.starts_with("bad.kl:1:"), "{errors}");
+    let text = fs::read_to_string(project.path().join("bad.kl")).expect("source");
+    assert_eq!(text, "val  = 1");
+}
+
+#[test]
+fn the_standard_library_and_the_examples_are_laid_out() {
+    let project = Project::new("fmt-own", &[("empty.kl", "")]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for directory in ["stdlib", "examples"] {
+        let directory = root.join(directory);
+        let (code, out, errors) =
+            project.run(&["fmt", "--check", directory.to_str().expect("UTF-8 path")]);
+        assert_eq!((code, out.as_str(), errors.as_str()), (Some(0), "", ""));
+    }
 }

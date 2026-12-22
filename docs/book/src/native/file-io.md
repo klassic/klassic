@@ -20,7 +20,7 @@ Or stream it line-by-line:
 
 ```kl,norun
 val lines = FileInput#readLines("notes.txt")
-foreach (line in lines) {
+foreach(line in lines) {
   println(line)
 }
 ```
@@ -44,7 +44,7 @@ FileOutput#writeLines("output.txt", ["one", "two", "three"])
 ## Existence and deletion
 
 ```kl
-if (FileOutput#exists("scratch.txt")) {
+if(FileOutput#exists("scratch.txt")) {
   FileOutput#delete("scratch.txt")
 }
 ```
@@ -55,8 +55,8 @@ if (FileOutput#exists("scratch.txt")) {
 Dir#mkdir("/tmp/klassic-demo")
 Dir#mkdirs("/tmp/klassic-demo/nested/path")
 
-if (Dir#exists("/tmp/klassic-demo")) {
-  foreach (entry in Dir#list("/tmp/klassic-demo")) {
+if(Dir#exists("/tmp/klassic-demo")) {
+  foreach(entry in Dir#list("/tmp/klassic-demo")) {
     println(entry)
   }
 }

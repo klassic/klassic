@@ -10,7 +10,7 @@ val all = StandardInput#all()
 println("Read #{length(all)} bytes")
 
 val lines = StandardInput#lines()
-foreach (line in lines) {
+foreach(line in lines) {
   println("> " + line)
 }
 ```
@@ -34,7 +34,7 @@ a value of any type. Bytes that are not text are read and written with
 ```kl
 val rest = CommandLine#args()
 println("got #{size(rest)} arguments")
-foreach (a in rest) {
+foreach(a in rest) {
   println(a)
 }
 ```
@@ -45,7 +45,7 @@ foreach (a in rest) {
 ## Process exit
 
 ```kl,norun
-if (size(args) == 0) {
+if(size(args) == 0) {
   printlnError("usage: tool <input>")
   Process#exit(1)
 }
@@ -56,11 +56,11 @@ if (size(args) == 0) {
 ## Environment variables
 
 ```kl
-if (Environment#exists("DEBUG")) {
+if(Environment#exists("DEBUG")) {
   println("DEBUG=" + Environment#get("DEBUG"))
 }
 
-foreach (entry in Environment#vars()) {
+foreach(entry in Environment#vars()) {
   println(entry)
 }
 ```
@@ -79,13 +79,13 @@ case-sensitive.
 
 ```kl,norun
 val args = CommandLine#args()
-if (size(args) != 1) {
+if(size(args) != 1) {
   printlnError("usage: cat <path>")
   Process#exit(1)
 }
 
 val path = head(args)
-if (!FileOutput#exists(path)) {
+if(!FileOutput#exists(path)) {
   printlnError("error: " + path + " does not exist")
   Process#exit(2)
 }

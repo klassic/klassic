@@ -9,7 +9,7 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Tools around the compiler
 
-- A formatter and a language server.
+- A language server.
 - Dependencies between projects.
 
 ## 2. Reach

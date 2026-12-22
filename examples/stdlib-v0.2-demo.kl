@@ -47,6 +47,6 @@ println(getOrElse(some(42), 0))
 // Postfix match on enum values
 val describe = some(42) match {
   case Some(v) => "got " + toString(v)
-  case None    => "nothing"
+  case None => "nothing"
 }
 println(describe)

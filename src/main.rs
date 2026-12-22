@@ -233,6 +233,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let target = run_target(&command.config)?;
             project::test(&paths, native_config(target), &command.script_args)
         }
+        RunAction::FormatFiles { paths, check } => project::format(&paths, check),
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
             start_repl(native_config(target), &command.script_args);

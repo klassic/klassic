@@ -2186,3 +2186,19 @@ fn printing_without_a_line_end() {
         "1[a]2"
     );
 }
+
+#[test]
+fn a_chain_of_calls_goes_on_in_the_next_line() {
+    for (source, expected) in [
+        (
+            "[1 2 3]\n  .map((x) => x + 1)\n\n  // and\n  .map((x) => x * 2)",
+            "[4, 6, 8]",
+        ),
+        (
+            "record P { x: Int }\nval p = #P(3)\nval y = p\n  .x + 1\ny",
+            "4",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}

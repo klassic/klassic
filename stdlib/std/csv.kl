@@ -13,7 +13,7 @@ module std.csv
 // at run time. `field` and `fieldCount` read a record without building a list.
 
 // The character at `i`, or "" past the end.
-def csvCharAt(text: String, i: Int): String = if (i < length(text)) substring(text, i, i + 1) else ""
+def csvCharAt(text: String, i: Int): String = if(i < length(text)) substring(text, i, i + 1) else ""
 
 // Where the record starting at `from` ends: the index of the first line
 // break outside quotes, or the end of the text.
@@ -22,12 +22,12 @@ def csvRecordEnd(text: String, from: Int): Int = {
   mutable i = from
   mutable quoted = false
   mutable found = n
-  while (i < n) {
+  while(i < n) {
     val c = substring(text, i, i + 1)
-    if (c == "\"") {
-      quoted = if (quoted) false else true
+    if(c == "\"") {
+      quoted = if(quoted) false else true
       i = i + 1
-    } else if ((c == "\n") && (quoted == false)) {
+    } else if((c == "\n") && (quoted == false)) {
       found = i
       i = n
     } else {
@@ -42,9 +42,9 @@ def csvRecordEnd(text: String, from: Int): Int = {
 def csvClosingQuote(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
-  while (i < end) {
-    if (substring(text, i, i + 1) == "\"") {
-      if (csvCharAt(text, i + 1) == "\"") {
+  while(i < end) {
+    if(substring(text, i, i + 1) == "\"") {
+      if(csvCharAt(text, i + 1) == "\"") {
         i = i + 2
       } else {
         found = i
@@ -61,8 +61,8 @@ def csvClosingQuote(text: String, from: Int, end: Int): Int = {
 def csvNextComma(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
-  while (i < end) {
-    if (substring(text, i, i + 1) == ",") {
+  while(i < end) {
+    if(substring(text, i, i + 1) == ",") {
       found = i
       i = end
     } else {
@@ -78,29 +78,29 @@ def csvFields(text: String, from: Int, end: Int): List<String> = {
   mutable reversed: List<String> = []
   mutable i = from
   mutable more = true
-  while (more) {
+  while(more) {
     val quoted = csvCharAt(text, i) == "\""
-    val close = if (quoted) csvClosingQuote(text, i + 1, end) else i
+    val close = if(quoted) csvClosingQuote(text, i + 1, end) else i
     val comma = csvNextComma(text, close, end)
-    val value = if (quoted) replaceAll(substring(text, i + 1, close), "\"\"", "\"") else substring(text, i, comma)
+    val value = if(quoted) replaceAll(substring(text, i + 1, close), "\"\"", "\"") else substring(text, i, comma)
     reversed = cons(value)(reversed)
-    if (comma < end) {
+    if(comma < end) {
       i = comma + 1
     } else {
       more = false
     }
   }
   mutable fields: List<String> = []
-  foreach (f in reversed) {
+  foreach(f in reversed) {
     fields = cons(f)(fields)
   }
   fields
 }
 
 def csvRecords(text: String, from: Int): List<List<String>> =
-  if (from >= length(text)) [] else {
+  if(from >= length(text)) [] else {
     val stop = csvRecordEnd(text, from)
-    val end = if ((stop > from) && (csvCharAt(text, stop - 1) == "\r")) stop - 1 else stop
+    val end = if((stop > from) && (csvCharAt(text, stop - 1) == "\r")) stop - 1 else stop
     cons(csvFields(text, from, end))(csvRecords(text, stop + 1))
   }
 
@@ -111,14 +111,14 @@ def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
   mutable k = 0
   mutable found = -1
   mutable more = true
-  while (more) {
-    if (k == index) {
+  while(more) {
+    if(k == index) {
       found = i
       more = false
     } else {
-      val close = if (csvCharAt(text, i) == "\"") csvClosingQuote(text, i + 1, end) else i
+      val close = if(csvCharAt(text, i) == "\"") csvClosingQuote(text, i + 1, end) else i
       val comma = csvNextComma(text, close, end)
-      if (comma < end) {
+      if(comma < end) {
         i = comma + 1
         k = k + 1
       } else {
@@ -131,7 +131,7 @@ def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
 
 // The value of the field that starts at `start` in `text[.., end)`.
 def csvFieldValue(text: String, start: Int, end: Int): String =
-  if (csvCharAt(text, start) == "\"")
+  if(csvCharAt(text, start) == "\"")
     replaceAll(substring(text, start + 1, csvClosingQuote(text, start + 1, end)), "\"\"", "\"")
   else substring(text, start, csvNextComma(text, start, end))
 
@@ -141,10 +141,10 @@ def fieldCount(line: String): Int = {
   mutable n = 1
   mutable i = 0
   mutable more = true
-  while (more) {
-    val close = if (csvCharAt(line, i) == "\"") csvClosingQuote(line, i + 1, end) else i
+  while(more) {
+    val close = if(csvCharAt(line, i) == "\"") csvClosingQuote(line, i + 1, end) else i
     val comma = csvNextComma(line, close, end)
-    if (comma < end) {
+    if(comma < end) {
       i = comma + 1
       n = n + 1
     } else {
@@ -160,7 +160,7 @@ def fieldCount(line: String): Int = {
 def field(line: String, index: Int): String = {
   val end = length(line)
   val start = csvFieldStart(line, 0, end, index)
-  if (start < 0) "" else csvFieldValue(line, start, end)
+  if(start < 0) "" else csvFieldValue(line, start, end)
 }
 
 // Parses CSV text into rows of fields. A final line break does not start
@@ -172,7 +172,7 @@ def parseLine(line: String): List<String> = csvFields(line, 0, length(line))
 
 // Quotes a field when it contains a comma, a quote or a line break.
 def escapeField(field: String): String =
-  if ((indexOf(field, ",") >= 0) || (indexOf(field, "\"") >= 0) || (indexOf(field, "\n") >= 0) || (indexOf(field, "\r") >= 0))
+  if((indexOf(field, ",") >= 0) || (indexOf(field, "\"") >= 0) || (indexOf(field, "\n") >= 0) || (indexOf(field, "\r") >= 0))
     "\"" + replaceAll(field, "\"", "\"\"") + "\""
   else field
 
@@ -180,8 +180,8 @@ def escapeField(field: String): String =
 def formatLine(fields: List<String>): String = {
   mutable out = ""
   mutable first = true
-  foreach (f in fields) {
-    if (first) first = false else out = out + ","
+  foreach(f in fields) {
+    if(first) first = false else out = out + ","
     out = out + escapeField(f)
   }
   out
@@ -190,7 +190,7 @@ def formatLine(fields: List<String>): String = {
 // Rows as CSV text; every record ends with `\n`.
 def format(rows: List<List<String>>): String = {
   mutable out = ""
-  foreach (row in rows) {
+  foreach(row in rows) {
     out = out + formatLine(row) + "\n"
   }
   out

@@ -1,4 +1,4 @@
-# Checking and Testing
+# Checking, Testing and Laying Out
 
 ## Finding mistakes without running
 
@@ -64,3 +64,20 @@ file. Tests therefore cannot disturb each other's variables, but they do
 share the files they write. Tests can stand next to the functions of a
 module, or in files of their own that import it. In a program that is
 run or built in the usual way, a test is a function that nobody calls.
+
+## Laying out
+
+`klassic fmt` gives source files one layout and names the ones it changed.
+With `--check` it only names them, and its exit status is 1 if there are
+any, for a check before a commit:
+
+```bash
+klassic fmt src program.kl
+klassic fmt --check .
+```
+
+Where a line breaks stays your choice. The formatter sets the rest: two
+spaces of indentation for each level, one space around operators and after
+commas, `if(` without a space, and at most one empty line in a row. Comments
+and strings stay as written. It never changes what a program means, and it
+leaves a file with a syntax error alone.

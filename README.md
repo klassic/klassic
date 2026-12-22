@@ -73,7 +73,7 @@ def describe(s: Shape): String = s match {
 println(describe(Rect(3.0, 4.0)))   // a 3.0x4.0 box
 
 val ages = %["alice": 30, "bob": 27]
-foreach (name in ["alice", "bob"]) {
+foreach(name in ["alice", "bob"]) {
   println("#{name} is #{ages.getOrElse(name, 0)}")
 }
 ```
@@ -92,6 +92,7 @@ klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
 klassic check src                  # report mistakes without running anything
 klassic test                       # run the @test functions in this directory
+klassic fmt src                    # lay out the source files in the standard way
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 klassic --gc=legacy build program.kl -o out   # opt out of the generational GC

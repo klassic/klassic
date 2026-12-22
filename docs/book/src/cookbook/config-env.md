@@ -5,7 +5,7 @@ defaults. A common pattern for twelve-factor-style services.
 
 ```kl
 def env_or(name: String, fallback: String): String =
-  if (Environment#exists(name)) Environment#get(name)
+  if(Environment#exists(name)) Environment#get(name)
   else fallback
 
 val host = env_or("APP_HOST", "0.0.0.0")
@@ -39,7 +39,7 @@ have short aliases (`getEnv`, `hasEnv`, `env`):
 
 ```kl
 def env_or(name: String, fallback: String): String =
-  if (hasEnv(name)) getEnv(name) else fallback
+  if(hasEnv(name)) getEnv(name) else fallback
 
 println(env_or("USER", "anonymous"))
 ```
@@ -47,7 +47,7 @@ println(env_or("USER", "anonymous"))
 ## Listing every variable
 
 ```kl
-foreach (entry in env()) {
+foreach(entry in env()) {
   println(entry)        // KEY=VALUE format
 }
 ```

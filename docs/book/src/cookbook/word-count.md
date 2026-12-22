@@ -8,7 +8,7 @@ or build a native executable for any target.
 
 ```kl,norun
 val args = CommandLine#args()
-if (size(args) != 1) {
+if(size(args) != 1) {
   printlnError("usage: wc <path>")
   Process#exit(1)
 }
@@ -17,11 +17,11 @@ val path = head(args)
 val raw = FileInput#readAll(path)
 
 mutable counts = Map#empty()
-foreach (word in raw.trim().words()) {
+foreach(word in raw.trim().words()) {
   counts = Map#put(counts, word, counts.getOrElse(word, 0) + 1)
 }
 
-foreach (entry in counts.toPairs()) {
+foreach(entry in counts.toPairs()) {
   println(entry.key + ": " + entry.value)
 }
 ```
