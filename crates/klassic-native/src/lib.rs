@@ -1880,32 +1880,29 @@ fn inline_module_imports(
     // inlined module to that module's mangled name. Main's own top-level
     // defs are locals so they never get mangled.
     let main_defs = module_free_def_names(&expr);
-    let main_scope = build_rename_scope(None, &[], &main_imports, &mangled_modules, &paths);
     let main_locals: HashSet<String> = main_defs.into_iter().collect();
-    let expr = rename_scope_expr(expr, &main_scope, &main_locals);
-    let Expr::Block { expressions, .. } = expr else {
-        // No top-level block to splice into (single-expression program):
-        // the modules can only be prelude-dependent, so place them first.
-        let mut combined = module_decls;
-        combined.push(expr);
-        return Ok(Expr::Block {
-            expressions: combined,
-            span,
-        });
+    // The prelude and the helpers of builtins come first in the same text. An
+    // import of the program must not change what their names mean.
+    let (own_imports, user_imports): (Vec<_>, Vec<_>) = main_imports
+        .into_iter()
+        .partition(|import| import.span.start < prelude_offset);
+    let expressions = match expr {
+        Expr::Block { expressions, .. } => expressions,
+        single => vec![single],
     };
-
-    let mut combined = Vec::with_capacity(expressions.len() + module_decls.len());
-    let mut inserted = false;
-    for expression in expressions {
-        if !inserted && expression.span().start >= prelude_offset {
-            combined.append(&mut module_decls);
-            inserted = true;
+    let (own, user): (Vec<_>, Vec<_>) = expressions
+        .into_iter()
+        .partition(|expression| expression.span().start < prelude_offset);
+    let rename = |expressions: Vec<Expr>, imports: &[InlineImport]| {
+        let scope = build_rename_scope(None, &[], imports, &mangled_modules, &paths);
+        match rename_scope_expr(Expr::Block { expressions, span }, &scope, &main_locals) {
+            Expr::Block { expressions, .. } => expressions,
+            other => vec![other],
         }
-        combined.push(expression);
-    }
-    if !inserted {
-        combined.append(&mut module_decls);
-    }
+    };
+    let mut combined = rename(own, &own_imports);
+    combined.append(&mut module_decls);
+    combined.append(&mut rename(user, &user_imports));
     Ok(Expr::Block {
         expressions: combined,
         span,
