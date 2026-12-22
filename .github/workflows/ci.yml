@@ -392,7 +392,8 @@ jobs:
           cargo test -p klassic-native gc_macho_clock_fixture_has_real_import
           test -s cross-exec-out/macos/gc/worker.macho
           test -s cross-exec-out/macos/gc/clock.macho
-          target/debug/klassic --gc-log-format=json --gc-verify \
+          # These programs are fitted to when a heap of 192 MiB is collected.
+          target/debug/klassic --gc-log-format=json --gc-verify --gc-hard-max=201326592 \
             --target aarch64-apple-darwin build tests/gc_generational/sparse_old_page.kl \
             -o cross-exec-out/macos/gc/sparse-old-page.macho
           python3 - <<'PY'
@@ -412,6 +413,7 @@ jobs:
                                     .replace("@FILLER@", "f" * length))
                   subprocess.run([
                       "target/debug/klassic", "--gc-log-format=json", "--gc-verify",
+                      "--gc-hard-max=201326592",
                       "--target", "aarch64-apple-darwin", "build", str(source),
                       "-o", f"cross-exec-out/macos/gc/sparse-old-move-{length}.macho",
                   ], check=True)
