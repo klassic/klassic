@@ -380,6 +380,8 @@ pub struct FunctionUse {
     /// `Int` and `Double`. The backends expand a generic body for the
     /// operand kinds they can see, which are only those two.
     pub generic_at_sized_type: bool,
+    /// Whether its type carries type class constraints.
+    pub constrained: bool,
 }
 
 /// Every use of a function or extension method at concrete types.
@@ -398,6 +400,17 @@ pub struct ProgramUses {
 /// a method there has no name of its own. The native compiler uses this to
 /// specialize recursive generic functions.
 pub fn typecheck_program_function_uses(expr: &Expr) -> Result<ProgramUses, Diagnostic> {
+    program_uses(expr, false)
+}
+
+/// The same, and a type nothing in the program decides, like the element type
+/// of `last([])`, counts as `Int` in the uses outside every `def`: no value
+/// of it can exist, so any type will do.
+pub fn typecheck_program_uses_with_defaults(expr: &Expr) -> Result<ProgramUses, Diagnostic> {
+    program_uses(expr, true)
+}
+
+fn program_uses(expr: &Expr, defaults: bool) -> Result<ProgramUses, Diagnostic> {
     let _scope = isolated::UserTypesGuard::enter();
     let mut checker = TypeChecker {
         function_uses: Some(Vec::new()),
@@ -409,8 +422,8 @@ pub fn typecheck_program_function_uses(expr: &Expr) -> Result<ProgramUses, Diagn
     let functions = checker.function_uses.take().unwrap_or_default();
     let methods = std::mem::take(&mut checker.method_uses);
     Ok(ProgramUses {
-        functions: checker.concrete_uses(functions),
-        methods: checker.concrete_uses(methods),
+        functions: checker.concrete_uses(functions, defaults),
+        methods: checker.concrete_uses(methods, defaults),
     })
 }
 
@@ -1651,7 +1664,7 @@ impl TypeChecker {
         }
     }
 
-    fn concrete_uses(&self, uses: Vec<RecordedUse>) -> Vec<FunctionUse> {
+    fn concrete_uses(&self, uses: Vec<RecordedUse>, defaults: bool) -> Vec<FunctionUse> {
         uses.into_iter()
             .filter_map(|usage| {
                 let RecordedUse {
@@ -1662,11 +1675,16 @@ impl TypeChecker {
                     generic,
                     constrained,
                 } = usage;
-                let ty = self.resolve(&ty);
-                let sized = generic && self.mentions_sized_type(&ty);
-                if constrained && !sized {
-                    return None;
+                let mut ty = self.resolve(&ty);
+                if defaults && enclosing_def.is_none() {
+                    let open = free_vars(&ty)
+                        .into_iter()
+                        .filter(|var| matches!(var, GenericVar::Type(_)))
+                        .map(|var| (var, Type::Int))
+                        .collect();
+                    ty = replace_generic_vars(&ty, &open);
                 }
+                let sized = generic && self.mentions_sized_type(&ty);
                 let Type::Function(params, result) = ty else {
                     return None;
                 };
@@ -1680,6 +1698,7 @@ impl TypeChecker {
                         .collect::<Option<Vec<_>>>()?,
                     result: concrete_annotation(&result)?,
                     generic_at_sized_type: sized,
+                    constrained,
                 })
             })
             .collect()
@@ -3255,7 +3274,7 @@ impl TypeChecker {
         self.declare_poly(
             "ToDo".to_string(),
             false,
-            Type::Function(vec![], Box::new(Type::Dynamic)),
+            Type::Function(vec![], Box::new(any.clone())),
         );
         self.declare_poly(
             "assert".to_string(),

@@ -4,11 +4,6 @@
 //! the `<expression>` source name). The expected outputs were recorded from
 //! the former tree-walking evaluator when it was retired, so these cases
 //! also document that native behaviour matches what it used to do.
-//!
-//! A `*_native_gaps` test holds programs the evaluator handled and the
-//! native compiler does not handle (or handles differently) yet; it is
-//! `#[ignore]`d and runs with `cargo test --test language_regressions --
-//! --ignored`.
 
 #![allow(clippy::needless_update)]
 
@@ -145,7 +140,6 @@ fn path_string(path: &Path) -> String {
 }
 
 #[test]
-#[ignore = "native gap: `map` with a block-bodied lambda"]
 fn pragmatic_file_processing_spec_is_covered() {
     let csv = path_string(&unique_temp_path("data.csv"));
     let out = path_string(&unique_temp_path("out.txt"));
@@ -352,7 +346,6 @@ fn user_module_files_are_imported() {
 }
 
 #[test]
-#[ignore = "native gap: module-qualified call `user.util#inc`"]
 fn user_module_members_are_callable_qualified() {
     let dir = unique_temp_path("modules-qualified");
     std::fs::create_dir_all(dir.join("user")).unwrap();
@@ -520,7 +513,6 @@ fn closures_keep_the_innermost_binding_of_a_captured_name() {
     check(&[Case {
         source: "val n = 3\nval captures = { val n = 100\n  (x) => x + n }\ncaptures(n)",
         expect: Expect::Value("103"),
-        aarch64_gap: true,
         ..Case::DEFAULT
     }]);
 }
@@ -783,7 +775,6 @@ fn instance_method_signature_is_checked_against_the_class() {
         },
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" }\ninstance Show<List<'a>> where Show<'a> { def show(xs: List<'a>): String = \"L\" }\nshow([1 2 3])",
-            aarch64_gap: true,
             expect: Expect::Value("L"),
             ..Case::DEFAULT
         },
@@ -1244,7 +1235,6 @@ fn placeholder_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x) = _\nmap([1])(f(1))",
-            aarch64_gap: true,
             expect: Expect::Value("[1]"),
             ..Case::DEFAULT
         },
@@ -1369,19 +1359,13 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
             expect: Expect::Value("()"),
             ..Case::DEFAULT
         },
+        Case {
+            source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
+            expect: Expect::Error(":1:25: fact: not implemented yet"),
+            aarch64_gap: true,
+            ..Case::DEFAULT
+        },
     ]);
-}
-
-/// Programs the former evaluator ran that the native compiler does not
-/// handle (or handles differently) yet. Run with `--ignored` to track them.
-#[test]
-#[ignore = "native gap"]
-fn runtime_error_helper_specs_are_covered_more_directly_native_gaps() {
-    check(&[Case {
-        source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
-        expect: Expect::Error(":1:25: fact: not implemented yet"),
-        ..Case::DEFAULT
-    }]);
 }
 
 #[test]
