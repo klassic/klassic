@@ -5024,7 +5024,13 @@ fn build_and_run(
 #[test]
 fn native_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-programs");
-    for name in ["function_values", "types", "system", "redefined_names"] {
+    for name in [
+        "function_values",
+        "types",
+        "system",
+        "redefined_names",
+        "assigned_by_functions",
+    ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
             .expect("fixture should have an expected output")

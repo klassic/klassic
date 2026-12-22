@@ -1230,10 +1230,14 @@ struct Emitter<M: Machine> {
     last_rooted_push: Option<(usize, usize, Reg)>,
     box_mutable_captures: bool,
     boxed_mutable_slots: HashSet<u32>,
+    /// Slots of this function that hold the box of another one's variable.
+    borrowed_slots: HashSet<u32>,
     /// Slots that hold a `mutable` itself rather than its box.
     mutable_slots: HashSet<u32>,
     /// Every name the program declares `mutable`.
     mutable_names: HashSet<String>,
+    /// The names that a function assigns without declaring them.
+    assigned_by_functions: HashSet<String>,
     /// The `mutable` names to box because a function value captures them, and
     /// those found on the way that were not (see `generator_closures`).
     must_box: HashSet<String>,
@@ -1809,6 +1813,20 @@ impl<M: Machine> Emitter<M> {
             return initial;
         }
         self.settled_type(name, initial, &assigned, &mut Vec::new(), 0)
+    }
+
+    /// `initial` merged with the type the binding was declared with. A function
+    /// that assigns the binding is compiled apart from what reads it, so the
+    /// declaration has to say what an empty initial value leaves open.
+    fn declared_mutable_type(
+        &mut self,
+        annotation: &klassic_syntax::TypeAnnotation,
+        initial: ValueType,
+    ) -> ValueType {
+        self.annotation_type(&annotation.text, annotation.span)
+            .ok()
+            .and_then(|declared| self.merge_types(initial, declared))
+            .unwrap_or(initial)
     }
 
     /// `initial` merged with the types of the values `assigned` to `name`.
@@ -2403,6 +2421,7 @@ impl<M: Machine> Emitter<M> {
             .fold(offset, u32::max);
         self.next_local_offset = offset;
         self.boxed_mutable_slots.retain(|slot| *slot < offset);
+        self.borrowed_slots.retain(|slot| *slot < offset);
     }
 
     fn declare_local(&mut self, name: &str, ty: ValueType) -> u32 {
@@ -11214,7 +11233,8 @@ impl<M: Machine> Emitter<M> {
         // closed over here travels as hidden trailing arguments; the callee
         // binds them to its own slots (`capture_slots`).
         let mut capture_params: Vec<(usize, Hidden)> = Vec::new();
-        for (_, index) in &lambda_params {
+        let passed = self.lambdas_reached(lambda_params.iter().map(|(_, index)| *index).collect());
+        for index in &passed {
             let frame = self.lambda_envs[*index].frame;
             for (name, _) in self.lambda_captures_used(*index) {
                 let Some((slot, ty)) = self.captured_slot(*index, &name, frame) else {
@@ -12092,6 +12112,23 @@ impl<M: Machine> Emitter<M> {
         used
     }
 
+    /// `lambdas` and the lambdas their bodies call by a captured name.
+    fn lambdas_reached(&self, mut lambdas: Vec<usize>) -> Vec<usize> {
+        let mut next = 0;
+        while let Some(index) = lambdas.get(next).copied() {
+            next += 1;
+            let (params, body) = &self.lambdas[index];
+            let mut seen: HashSet<&String> = params.iter().collect();
+            let free = crate::expr_walk::free_names(body);
+            for (name, reached) in self.lambda_envs[index].lambdas.iter().rev() {
+                if free.contains(name) && seen.insert(name) && !lambdas.contains(reached) {
+                    lambdas.push(*reached);
+                }
+            }
+        }
+        lambdas
+    }
+
     fn lookup_dict(&self, name: &str) -> Option<Vec<(String, usize)>> {
         self.dict_bindings
             .iter()
@@ -12752,6 +12789,7 @@ impl<M: Machine> Emitter<M> {
         // "already matched". The set belongs to one activation of one body.
         let saved_matched = std::mem::take(&mut self.matched_enum_slots);
         let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
+        let saved_borrowed = std::mem::take(&mut self.borrowed_slots);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
         self.emit_receive_arguments(&params, &capture_params, &globals);
@@ -12773,6 +12811,7 @@ impl<M: Machine> Emitter<M> {
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
         self.boxed_mutable_slots = saved_boxed;
+        self.borrowed_slots = saved_borrowed;
         self.cell_slots = saved_cells;
         debug_assert!(self.temp_cells.is_empty());
         self.temp_cells = saved_temps;
@@ -13065,6 +13104,7 @@ impl<M: Machine> Emitter<M> {
                 name,
                 value,
                 mutable,
+                annotation,
                 ..
             } => {
                 // Remember a string literal's text for the builtins that need
@@ -13218,6 +13258,10 @@ impl<M: Machine> Emitter<M> {
                 // assignments are already in the tree, so the slot's type is
                 // the merge of them all.
                 let ty = self.widened_mutable_type(name, ty);
+                let ty = match annotation {
+                    Some(annotation) if *mutable => self.declared_mutable_type(annotation, ty),
+                    _ => ty,
+                };
                 let boxed = *mutable
                     && (self.box_mutable_captures
                         || self.must_box.contains(name)
@@ -13258,10 +13302,16 @@ impl<M: Machine> Emitter<M> {
                     && !self.matched_enum_slots.contains(&offset)
                     && let Some(merged) = self.merge_types(ty, expected)
                 {
-                    for scope in self.scopes.iter_mut().rev() {
-                        if let Some(entry) = scope.get_mut(name) {
+                    if self.borrowed_slots.contains(&offset) {
+                        return Err(unsupported(
+                            *span,
+                            &format!("a function that settles the type of `{name}`"),
+                        ));
+                    }
+                    // A lambda expanded here has its own entry for the slot.
+                    for scope in &mut self.scopes {
+                        for entry in scope.values_mut().filter(|entry| entry.0 == offset) {
                             entry.1 = merged;
-                            break;
                         }
                     }
                     fits = true;
@@ -13777,6 +13827,7 @@ fn emit_program_boxing<M: Machine + Default>(
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
         mutable_names: mutable_names(expr),
+        assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box,
         statement_calls: statement_calls(expr),
         ..Emitter::default()

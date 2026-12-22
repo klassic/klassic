@@ -374,6 +374,7 @@ impl<M: Machine> Emitter<M> {
         self.bind_local(name, ty, slot);
         if boxed {
             self.boxed_mutable_slots.insert(slot);
+            self.borrowed_slots.insert(slot);
         }
         Ok(true)
     }
@@ -653,7 +654,7 @@ fn functions_of(ty: ValueType) -> Option<ClosureSet> {
     }
 }
 
-fn plain_name(name: &str) -> &str {
+pub(super) fn plain_name(name: &str) -> &str {
     name.strip_prefix("$global$").unwrap_or(name)
 }
 
