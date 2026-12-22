@@ -3498,6 +3498,13 @@ impl TypeChecker {
             false,
             Type::Function(vec![Type::String, Type::Int], Box::new(Type::Int)),
         );
+        for name in ["String#byteIndexOf", "String#byteLastIndexOf"] {
+            self.declare_poly(
+                name.to_string(),
+                false,
+                Type::Function(vec![Type::String, Type::String], Box::new(Type::Int)),
+            );
+        }
         self.declare_poly(
             "String#byteSlice".to_string(),
             false,

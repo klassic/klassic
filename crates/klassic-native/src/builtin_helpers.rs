@@ -67,24 +67,25 @@ def klassicBuiltinSortNames(names: List<String>, n: Int): List<String> =
 def klassicBuiltinReplaceLiteral(s: String, from: String, to: String): String = s
 
 def klassicBuiltinReplaceDigits(s: String, to: String): String = {
-  val n = length(s)
+  val n = String#byteLength(s)
   mutable out = ""
+  mutable from = 0
   mutable i = 0
   while (i < n) {
-    val c = substring(s, i, i + 1)
-    out = out + (if (matches(c, "[0-9]")) to else c)
+    val c = String#byteAt(s, i)
     i = i + 1
+    if (48 <= c && c <= 57) {
+      out = out + String#byteSlice(s, from, i - 1) + to
+      from = i
+    }
   }
-  out
+  out + String#byteSlice(s, from, n)
 }
 
 def klassicBuiltinReplaceEmpty(s: String, to: String): String = {
-  val n = length(s)
   mutable out = to
-  mutable i = 0
-  while (i < n) {
-    out = out + substring(s, i, i + 1) + to
-    i = i + 1
+  foreach (c in split(s, "")) {
+    out = out + c + to
   }
   out
 }
@@ -119,15 +120,16 @@ def klassicBuiltinParseDoubleOr(s: String, fallback: Double): Double =
   if (String#isDouble(s)) String#parseDouble(s) else fallback
 
 def klassicBuiltinFormatNext(t: String, from: Int): Int = {
-  val n = length(t)
+  val n = String#byteLength(t)
   mutable i = from
   mutable found = n
-  while (i < n) {
-    val two = substring(t, i, i + 2)
-    if (two == "{}") {
+  while (i + 1 < n) {
+    val c = String#byteAt(t, i)
+    val d = String#byteAt(t, i + 1)
+    if (c == 123 && d == 125) {
       found = i
       i = n
-    } else if ((two == "{{") || (two == "}}")) {
+    } else if ((c == 123 || c == 125) && c == d) {
       i = i + 2
     } else {
       i = i + 1
@@ -138,27 +140,28 @@ def klassicBuiltinFormatNext(t: String, from: Int): Int = {
 
 def klassicBuiltinFormatText(t: String, from: Int, to: Int): String = {
   mutable out = ""
+  mutable copied = from
   mutable i = from
-  while (i < to) {
-    val two = substring(t, i, i + 2)
-    if (two == "{{") {
-      out = out + "{"
+  while (i + 1 < to) {
+    val c = String#byteAt(t, i)
+    val d = String#byteAt(t, i + 1)
+    if (c == 123 && d == 125) {
+      out = out + String#byteSlice(t, copied, i)
       i = i + 2
-    } else if (two == "}}") {
-      out = out + "}"
+      copied = i
+    } else if ((c == 123 || c == 125) && c == d) {
+      out = out + String#byteSlice(t, copied, i + 1)
       i = i + 2
-    } else if (two == "{}") {
-      i = i + 2
+      copied = i
     } else {
-      out = out + substring(t, i, i + 1)
       i = i + 1
     }
   }
-  out
+  out + String#byteSlice(t, copied, to)
 }
 
 def klassicBuiltinFormat(t: String, args: List<'a>): String = {
-  val n = length(t)
+  val n = String#byteLength(t)
   mutable out = ""
   mutable pos = 0
   foreach (a in args) {

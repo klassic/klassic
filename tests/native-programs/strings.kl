@@ -1,0 +1,33 @@
+import std.csv.{parse, fieldCount, field}
+import std.path.{basename, dirname, fileExtension, withoutExtension}
+import std.string
+
+// Lengths and positions count characters, whatever they take in UTF-8.
+val text = "aé日本😀日"
+println(length(text))
+println([indexOf(text, "日") lastIndexOf(text, "日") indexOf(text, "a") indexOf(text, "x") lastIndexOf(text, "x")])
+println([indexOf(text, "") lastIndexOf(text, "") indexOf("", "日") lastIndexOf("", "")])
+println(substring(text, indexOf(text, "本"), lastIndexOf(text, "日")))
+println(text.at(text.indexOf("😀")))
+println(replace(text, "本", "-"))
+println(replace(text, "日", ""))
+println(replace(text, "x", "-"))
+println(basename("資料/日本/語.txt"))
+println(dirname("資料/日本/語.txt"))
+println(fileExtension("日本語.txt"))
+println(withoutExtension("資料/日本語.txt"))
+
+// The bytes, by operations of their own.
+println([text.byteLength() text.byteIndexOf("日") text.byteLastIndexOf("日") text.byteIndexOf("x")])
+println(text.byteSlice(text.byteIndexOf("日"), text.byteLastIndexOf("日")))
+
+// What scans its text by bytes leaves the characters whole.
+println(format("{{日}} は {}、{} {", ["本" "😀"]))
+println(format("あ{}", ["い" "う"]))
+println(format("{}{}", ["あ"]))
+println(replaceAll("第1章と23頁", "[0-9]", "＃"))
+println(replaceAll("日本", "", "-") + replaceAll("", "", "+"))
+println("日".padStart(4, "あい") + "日".padEnd(3, "."))
+println(parse("名前,\"東京, \"\"日本\"\"\"\r\n😀,\n\"改\n行\",é"))
+println(fieldCount("あ,\"い,う\",え"))
+println(field("あ,\"い,う\",え", 1))

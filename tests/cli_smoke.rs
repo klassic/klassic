@@ -5091,6 +5091,7 @@ fn native_programs_give_the_expected_output() {
         "empty_collections",
         "recover_threads",
         "json",
+        "strings",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
