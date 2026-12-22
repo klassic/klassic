@@ -24,3 +24,4 @@ m=%[a: [1, 2], b: [3]] u=()
 1
 0
 AB<builtin:toUpperCase>
+got 7

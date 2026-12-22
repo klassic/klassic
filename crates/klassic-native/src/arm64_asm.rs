@@ -29,6 +29,8 @@ pub(crate) struct Assembler {
     pub(super) fixups: Vec<DataFixup>,
     pub(super) imports: Vec<macho::ImportSymbol>,
     pub(super) labels: Vec<Option<usize>>,
+    /// Where the label bound last points.
+    pub(super) last_bound: usize,
     pub(super) branches: Vec<BranchFixup>,
     /// Total bytes reserved in `__DATA,__bss` (the GC's zero-init cells).
     /// Zero for pre-GC programs, so no writable segment is emitted.
@@ -191,6 +193,7 @@ impl Assembler {
     pub(super) fn bind(&mut self, label: Label) {
         debug_assert!(self.labels[label.0].is_none(), "label bound twice");
         self.labels[label.0] = Some(self.code.len());
+        self.last_bound = self.code.len();
     }
 
     pub(super) fn branch(&mut self, label: Label, kind: BranchKind) {
@@ -1650,6 +1653,7 @@ impl Machine for Assembler {
     }
 
     const HAS_COLOR_REGISTERS: bool = true;
+    const ATOMIC_TEMPORARIES: &'static [Reg] = &[Reg::X10, Reg::X11, Reg::X12];
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
     fn shared(&mut self) -> &mut Self {
@@ -1660,6 +1664,45 @@ impl Machine for Assembler {
         let at = self.code.len();
         self.word(0xd503_201f); // nop
         at
+    }
+
+    fn code_end(&mut self) -> usize {
+        self.code.len()
+    }
+    fn undo_to(&mut self, end: usize) -> bool {
+        if self.last_bound > end {
+            return false;
+        }
+        self.code.truncate(end);
+        while self.branches.last().is_some_and(|it| it.code_offset >= end) {
+            self.branches.pop();
+        }
+        while self.fixups.last().is_some_and(|it| it.adrp_offset >= end) {
+            self.fixups.pop();
+        }
+        true
+    }
+    fn push_group(&mut self, regs: &[Reg]) {
+        for pair in regs.chunks(2) {
+            match *pair {
+                // stp first, second, [sp, #-16]!
+                [first, second] => {
+                    self.word(0xa9bf_03e0 | (second as u32) << 10 | first as u32);
+                }
+                _ => self.push(pair[0]),
+            }
+        }
+    }
+    fn pop_group(&mut self, regs: &[Reg]) {
+        for pair in regs.chunks(2).rev() {
+            match *pair {
+                // ldp first, second, [sp], #16
+                [first, second] => {
+                    self.word(0xa8c1_03e0 | (second as u32) << 10 | first as u32);
+                }
+                _ => self.pop(pair[0]),
+            }
+        }
     }
 
     fn save_link(&mut self) {

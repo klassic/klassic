@@ -3450,3 +3450,7 @@ A function is a value in the shared generator (`generator_closures.rs`). Its typ
 `--gc=legacy` works in the shared generator on x86-64 too. That collector keeps its colours in r13-r15, which are ordinary registers there, so `LegacyGc::emit_with_colors` loads them around each of its routines and the load barrier reads its mask from memory (`Machine::HAS_COLOR_REGISTERS`).
 
 The shared generator compiles enums and `match` itself, on any type, with literal patterns and guards; `desugar_enums` now runs only for the generator in `lib.rs`. A lookup in a map or set whose keys are lists, records or enums compares them by content. On macOS such a lookup used to answer null for a key it did not share by reference.
+
+What a call has to save is a property of the machine: `Machine::push_group` lays saved registers out as it likes, and `ATOMIC_TEMPORARIES` names those that only AArch64's atomic sequences use. A concatenation chain or an interpolation evaluates all its pieces first and allocates one string (`emit_joined_text`), a `match` with several arms reads the tag once, and `pop_rooted` right after `push_rooted` removes both, so a call's last argument costs no root.
+
+Type class dispatch looks at the first argument that mentions the class's type, `'f<'a>` included, so instances of higher-kinded classes are picked before code generation.

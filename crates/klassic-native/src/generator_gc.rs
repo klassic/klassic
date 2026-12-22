@@ -284,7 +284,15 @@ impl<M: Machine> Emitter<M> {
     /// Emit the runtime, the machine's leaves and the root hook.
     pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
-        for (legacy, inner) in runtime.wrapped {
+        let trampolines = [
+            Some(self.alloc_trampoline_label()),
+            Some(self.store_trampoline_label()),
+            None,
+        ];
+        for ((legacy, inner), trampoline) in runtime.wrapped.into_iter().zip(trampolines) {
+            if let Some(trampoline) = trampoline {
+                self.asm.bind(trampoline);
+            }
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
         // Every root is a RootCell, so the hook for raw slots visits nothing.
@@ -299,8 +307,8 @@ impl<M: Machine> Emitter<M> {
 
 /// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
 /// kept by the target).
-fn emit_keep_registers(asm: &mut impl Machine, entry: Label, target: Label) {
-    const KEPT: [Reg; 12] = [
+fn emit_keep_registers<M: Machine>(asm: &mut M, entry: Label, target: Label) {
+    const KEPT: [Reg; 9] = [
         Reg::X1,
         Reg::X2,
         Reg::X3,
@@ -310,19 +318,14 @@ fn emit_keep_registers(asm: &mut impl Machine, entry: Label, target: Label) {
         Reg::X7,
         Reg::X8,
         Reg::X9,
-        Reg::X10,
-        Reg::X11,
-        Reg::X12,
     ];
     asm.bind(entry);
     asm.push_frame_record();
-    for reg in KEPT {
-        asm.push(reg);
-    }
+    asm.push_group(&KEPT);
+    asm.push_group(M::ATOMIC_TEMPORARIES);
     asm.branch(target, BranchKind::Link);
-    for reg in KEPT.into_iter().rev() {
-        asm.pop(reg);
-    }
+    asm.pop_group(M::ATOMIC_TEMPORARIES);
+    asm.pop_group(&KEPT);
     asm.pop_frame_record();
     asm.ret();
 }
