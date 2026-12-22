@@ -508,12 +508,12 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
         },
         Case {
             source: "enum W { case Wrap(n: Int); case End }\ndef f(w: W): Int = w match { case Wrap(1) => 11; case End => 99 }\nf(Wrap(42))",
-            expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap"),
+            expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap(_)"),
             ..Case::DEFAULT
         },
         Case {
             source: "enum Box { case Full(c: Box); case Empty }\ndef f(b: Box): Int = b match { case Full(Full(x)) => 1; case Empty => 2 }\nf(Full(Empty))",
-            expect: Expect::Error(":2:22: match on `Box` is not exhaustive: missing Full"),
+            expect: Expect::Error(":2:22: match on `Box` is not exhaustive: missing Full(Empty)"),
             ..Case::DEFAULT
         },
         Case {
@@ -1922,7 +1922,7 @@ fn tuples_are_checked() {
         ),
         (
             "enum S { case C; case R(w: Int, h: Int) }; def f(s: S) = s match { case C => 1; case R(0, _) => 2 }",
-            "match on `S` is not exhaustive: missing R",
+            "match on `S` is not exhaustive: missing R(_, _)",
         ),
     ] {
         let output = run_expression(source, false);

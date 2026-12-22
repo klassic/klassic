@@ -24409,7 +24409,7 @@ fn build_target_aarch64_apple_darwin_enums_run() {
          println(s match { case Tag(label, n) => label + \"=\" + toString(n); case Empty => \"none\" })\n\
          println(Empty match { case Tag(label, n) => label; case Empty => \"none\" })\n\
          val t = Branch(Leaf(7), Leaf(2))\n\
-         println(t match { case Leaf(v) => v; case Branch(Leaf(a), r) => a * 100 + total(r) })\n\
+         println(t match { case Leaf(v) => v; case Branch(Leaf(a), r) => a * 100 + total(r); case Branch(_, r) => total(r) })\n\
          println(Leaf(5) match { case Leaf(v) if v > 3 => \"big\"; case Leaf(v) => \"small\"; case Branch(l, r) => \"branch\" })\n",
     )
     .expect("temp source file should write");

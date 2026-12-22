@@ -4976,8 +4976,11 @@ impl TypeChecker {
             .filter_map(|(variant, fields)| {
                 let example =
                     self.uncovered_variant(&rows, variant, &schema, fields, &enum_args, &[])?;
-                // Tuples have one variant, so naming it would say nothing.
-                Some(if is_tuple_name(variant) {
+                let mentioned = patterns.iter().any(|pattern| {
+                    matches!(pattern, klassic_syntax::Pattern::Constructor { name, .. }
+                        if name == variant)
+                });
+                Some(if mentioned {
                     example.join("")
                 } else {
                     variant.clone()
