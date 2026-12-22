@@ -21581,10 +21581,14 @@ fn windows_gc_stress_and_poison_stay_correct() {
 /// (stdout, stderr) of the compiled binary.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn build_and_run_gc_program(source: &str, flags: &[&str]) -> (String, String) {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
+    // Many tests share this helper in parallel, and two can read the same
+    // clock value, so the names are numbered instead.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = format!(
+        "{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let source_path = std::env::temp_dir().join(format!("klassic_gc_flag_{stamp}.kl"));
     let output_path = std::env::temp_dir().join(format!("klassic_gc_flag_{stamp}.bin"));
     fs::write(&source_path, source).expect("temp source file should write");

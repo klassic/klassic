@@ -499,20 +499,16 @@ fn gc_windows_gc_clock_uses_native_shim() {
     );
     g.gc_log = true;
     let clock = RelocTarget::Text(g.windows_runtime().win_monotonic_ns);
-    for emit in [
-        NativeCodeGenerator::emit_gc_collect_runtime as fn(&mut NativeCodeGenerator),
-        NativeCodeGenerator::emit_gc_mark_start_runtime,
-        NativeCodeGenerator::emit_gc_mark_end_runtime,
-    ] {
-        let before = g.asm.relocs.len();
-        emit(&mut g);
-        assert_eq!(
-            g.asm.relocs[before..]
-                .iter()
-                .filter(|r| r.target == clock)
-                .count(),
-            2,
-            "each stopped phase must emit both clock reads on Windows"
-        );
-    }
+    g.prepare_legacy_gc();
+    let gc = g.legacy_gc.expect("legacy collector prepared");
+    let before = g.asm.relocs.len();
+    gc.emit_routines(&mut g);
+    assert_eq!(
+        g.asm.relocs[before..]
+            .iter()
+            .filter(|r| r.target == clock)
+            .count(),
+        6,
+        "full collection, mark start and mark end each read the clock twice"
+    );
 }

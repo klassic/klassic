@@ -555,6 +555,7 @@ mod gc_layout;
 mod gc_shape;
 mod heap_collections;
 mod heap_values;
+mod legacy_gc;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
@@ -4876,76 +4877,6 @@ struct NativeCodeGenerator {
     command_line_argc: DataLabel,
     command_line_argv1_base: DataLabel,
     environment_base: DataLabel,
-    /// Base/bump/end of the CURRENT allocation region (128 KiB).
-    gc_heap_base: DataLabel,
-    gc_heap_top: DataLabel,
-    gc_heap_end: DataLabel,
-    /// Head of the free-region list (regions reclaimed whole; the link to
-    /// the next free region is stored in a free region's first qword).
-    gc_free_region_head: DataLabel,
-    gc_mark_worklist: DataLabel,
-    gc_mark_worklist_top: DataLabel,
-    gc_trace_cursor: DataLabel,
-    gc_trace_end: DataLabel,
-    gc_shadow_stack: DataLabel,
-    gc_shadow_stack_top: DataLabel,
-    /// Per-region bump watermark, indexed by region number
-    /// (GC_RESERVE_REGIONS qwords). `top[i] == region_base(i)` means the
-    /// region is free/empty; `top[i] > base` means it is in use.
-    gc_region_top: DataLabel,
-    /// Base of the whole up-front reservation. Region i base =
-    /// gc_region_base + (i << GC_REGION_SHIFT).
-    gc_region_base: DataLabel,
-    /// High-water count of regions ever handed out from the reservation.
-    gc_committed_count: DataLabel,
-    /// Soft budget: regions the mutator may touch before a forced
-    /// collection. Doubles on stall, capped at GC_RESERVE_REGIONS.
-    gc_budget_regions: DataLabel,
-    /// M6 incremental-marking state. `gc_phase`: 0 = Idle, 1 = Mark.
-    /// `gc_good_color` / `gc_bad_mask`: the current-cycle color and its
-    /// bad-color test mask (these flip each cycle, so the reserved
-    /// registers r14/r15 are caches reloaded from here at MarkStart).
-    /// The byte counters drive the proactive-cycle and per-quantum
-    /// triggers; the fallback cells track worklist-overflow degrades.
-    gc_phase: DataLabel,
-    gc_good_color: DataLabel,
-    gc_bad_mask: DataLabel,
-    gc_bytes_since_cycle: DataLabel,
-    gc_bytes_since_quantum: DataLabel,
-    gc_stw_fallback_pending: DataLabel,
-    gc_stw_fallbacks: DataLabel,
-    /// M7 evacuation state. gc_region_live[512]: live bytes per region
-    /// (filled by the sweep, drives sparsest-first selection).
-    /// gc_region_fromspace[512]: 1 = region is from-space/ghost this
-    /// cycle. gc_header_mark: the current-parity header mark bit (toggles
-    /// each MarkStart). gc_mark_color: the persistent pointer mark-color
-    /// parity. gc_evac_*: the dedicated to-space bump for evacuation (not
-    /// the mutator's). gc_reloc_*: the incremental relocate walk cursor.
-    gc_region_live: DataLabel,
-    gc_region_fromspace: DataLabel,
-    gc_header_mark: DataLabel,
-    gc_mark_color: DataLabel,
-    gc_evac_region_base: DataLabel,
-    gc_evac_top: DataLabel,
-    gc_evac_end: DataLabel,
-    gc_reloc_scan_idx: DataLabel,
-    gc_reloc_block: DataLabel,
-    gc_relocated_count: DataLabel,
-    gc_collect_counter: DataLabel,
-    /// `--gc-log` statistics cells (all `.data` i64, initialised 0):
-    /// total allocations, total payload+header bytes handed out, and
-    /// the max / cumulative collection-pause nanoseconds measured via
-    /// the platform monotonic clock around each collection pause.
-    gc_alloc_count: DataLabel,
-    gc_bytes_allocated: DataLabel,
-    gc_pause_max_ns: DataLabel,
-    gc_pause_total_ns: DataLabel,
-    /// Scratch `timespec` (two i64) for the pause-timing clock_gettime
-    /// calls; only touched when `gc_log` is set.
-    /// Monotonic nanoseconds captured at a collection's entry, read
-    /// back at its exit to compute the pause. Single-threaded and
-    /// `gc_collect` never re-enters, so a global cell is safe.
-    gc_pause_start_ns: DataLabel,
     /// `--gc-log` (report GC stats to stderr at exit) and `--gc-stress`
     /// (collect before every allocation). Both compile-time; zero cost
     /// when off.
@@ -4964,10 +4895,8 @@ struct NativeCodeGenerator {
     /// unbarriered dereference faults on a non-canonical address and the
     /// load-barrier slow path is exercised on every load.
     gc_poison: bool,
-    /// M7 degrade switch: when true, evacuation is disabled and the
-    /// collector behaves exactly as M6 (mark-sweep, non-moving). A
-    /// bisection anchor for the moving-GC milestone.
-    gc_evac_off: bool,
+    /// `--gc=legacy`: the shared collector, created by `compile`.
+    legacy_gc: Option<legacy_gc::LegacyGc<TextLabel, DataLabel>>,
     /// `--gc=generational` (M-G1): heap strings use the generational GC
     /// ABI (offset references, RootCells, TLAB allocation) instead of the
     /// legacy collector. Off by default; the default path is unchanged.
@@ -4983,43 +4912,12 @@ struct NativeCodeGenerator {
     #[cfg(test)]
     gc_test: Option<GcTestProgram>,
     gc_alloc: TextLabel,
-    gc_collect: TextLabel,
-    /// M6: the collector factored into separately-callable STW pieces.
-    gc_mark_roots: TextLabel,
-    gc_trace: TextLabel,
     gc_store_pointer: TextLabel,
-    gc_sweep: TextLabel,
-    gc_clear_all_marks: TextLabel,
-    gc_stw_mark_complete: TextLabel,
-    gc_drain: TextLabel,
-    gc_evacuate: TextLabel,
-    gc_acquire_evac_region: TextLabel,
-    gc_relocate_start: TextLabel,
-    gc_relocate_quantum: TextLabel,
-    gc_relocate_finish: TextLabel,
-    gc_free_ghost_regions: TextLabel,
-    gc_relocate_fix_roots: TextLabel,
-    gc_mark_start: TextLabel,
-    gc_mark_end: TextLabel,
-    gc_mark_visit: TextLabel,
     gc_deep_equal: TextLabel,
     /// ZGC load-barrier slow path: heals a bad-colored heap pointer
     /// (strip, recolor to good, self-heal store) and returns the raw
     /// address. Leaf routine; clobbers only rax (output) and r11.
     gc_load_barrier_slow: TextLabel,
-    /// Acquire a fresh empty region as the current bump target (from the
-    /// free-region pool, else the uncommitted tail within budget).
-    gc_acquire_region: TextLabel,
-    /// Allocate an object larger than one region as a contiguous run of
-    /// regions carved from the uncommitted tail.
-    gc_alloc_large: TextLabel,
-    /// Raise the soft region budget after an allocation stall.
-    gc_grow_budget: TextLabel,
-    gc_bounds_error: TextLabel,
-    gc_oom_text: DataLabel,
-    gc_worklist_overflow_text: DataLabel,
-    gc_shadow_overflow_text: DataLabel,
-    gc_shadow_underflow_text: DataLabel,
     /// The shared shadow-stack push and pop, called rather than inlined: the
     /// protocol lives in `portable_asm` so both hand-emitted backends run the
     /// same one.
@@ -5063,7 +4961,6 @@ struct NativeCodeGenerator {
     /// itself does not carry; the cell is the key because `CompiledLiteralValue`
     /// already identifies the element by it.
     literal_enum_shapes: HashMap<DataLabel, ConcreteEnumShape>,
-    gc_bounds_error_text: DataLabel,
     /// Lowest rsp the program may reach before the prologue probe
     /// aborts: initial rsp minus RLIMIT_STACK plus a safety margin,
     /// computed at startup. Zero (probe never fires) when the limit is
@@ -5246,89 +5143,14 @@ impl NativeCodeGenerator {
         let command_line_argc = asm.data_label_with_i64s(&[0]);
         let command_line_argv1_base = asm.data_label_with_i64s(&[0]);
         let environment_base = asm.data_label_with_i64s(&[0]);
-        let gc_heap_base = asm.data_label_with_i64s(&[0]);
-        let gc_heap_top = asm.data_label_with_i64s(&[0]);
-        let gc_heap_end = asm.data_label_with_i64s(&[0]);
-        let gc_free_region_head = asm.data_label_with_i64s(&[0]);
-        // The GC tables live in an anonymous mmap made at startup;
-        // these .data qwords hold only each table's base pointer, so
-        // binaries don't embed hundreds of KB of zeros.
-        let gc_mark_worklist = asm.data_label_with_i64s(&[0]);
-        let gc_mark_worklist_top = asm.data_label_with_i64s(&[0]);
-        let gc_trace_cursor = asm.data_label_with_i64s(&[0]);
-        let gc_trace_end = asm.data_label_with_i64s(&[0]);
-        let gc_shadow_stack = asm.data_label_with_i64s(&[0]);
-        let gc_shadow_stack_top = asm.data_label_with_i64s(&[0]);
-        // Per-region watermark array (one qword per reservable region);
-        // this one is embedded rather than mmap'd (4 KiB of zeros).
-        let gc_region_top = asm.data_label_with_i64s(&vec![0; Self::GC_RESERVE_REGIONS as usize]);
-        let gc_region_base = asm.data_label_with_i64s(&[0]);
-        let gc_committed_count = asm.data_label_with_i64s(&[0]);
-        let gc_budget_regions = asm.data_label_with_i64s(&[0]);
-        // M6 cells. gc_good_color / gc_bad_mask are seeded at startup by
-        // emit_initialize_color_registers (they depend on --gc-poison),
-        // so they start at 0 here and are written before first use.
-        let gc_phase = asm.data_label_with_i64s(&[0]);
-        let gc_good_color = asm.data_label_with_i64s(&[0]);
-        let gc_bad_mask = asm.data_label_with_i64s(&[0]);
-        let gc_bytes_since_cycle = asm.data_label_with_i64s(&[0]);
-        let gc_bytes_since_quantum = asm.data_label_with_i64s(&[0]);
-        let gc_stw_fallback_pending = asm.data_label_with_i64s(&[0]);
-        let gc_stw_fallbacks = asm.data_label_with_i64s(&[0]);
-        let gc_region_live = asm.data_label_with_i64s(&vec![0; Self::GC_RESERVE_REGIONS as usize]);
-        let gc_region_fromspace =
-            asm.data_label_with_i64s(&vec![0; Self::GC_RESERVE_REGIONS as usize]);
-        let gc_header_mark = asm.data_label_with_i64s(&[0]);
-        let gc_mark_color = asm.data_label_with_i64s(&[0]);
-        let gc_evac_region_base = asm.data_label_with_i64s(&[0]);
-        let gc_evac_top = asm.data_label_with_i64s(&[0]);
-        let gc_evac_end = asm.data_label_with_i64s(&[0]);
-        let gc_reloc_scan_idx = asm.data_label_with_i64s(&[0]);
-        let gc_reloc_block = asm.data_label_with_i64s(&[0]);
-        let gc_relocated_count = asm.data_label_with_i64s(&[0]);
-        let gc_collect_counter = asm.data_label_with_i64s(&[0]);
-        let gc_alloc_count = asm.data_label_with_i64s(&[0]);
-        let gc_bytes_allocated = asm.data_label_with_i64s(&[0]);
-        let gc_pause_max_ns = asm.data_label_with_i64s(&[0]);
-        let gc_pause_total_ns = asm.data_label_with_i64s(&[0]);
-        let gc_pause_start_ns = asm.data_label_with_i64s(&[0]);
         let random_state = asm.data_label_with_i64s(&[0]);
         let gc_alloc = asm.create_text_label();
-        let gc_collect = asm.create_text_label();
-        let gc_mark_roots = asm.create_text_label();
-        let gc_trace = asm.create_text_label();
         let gc_store_pointer = asm.create_text_label();
-        let gc_sweep = asm.create_text_label();
-        let gc_clear_all_marks = asm.create_text_label();
-        let gc_stw_mark_complete = asm.create_text_label();
-        let gc_drain = asm.create_text_label();
-        let gc_evacuate = asm.create_text_label();
-        let gc_acquire_evac_region = asm.create_text_label();
-        let gc_relocate_start = asm.create_text_label();
-        let gc_relocate_quantum = asm.create_text_label();
-        let gc_relocate_finish = asm.create_text_label();
-        let gc_free_ghost_regions = asm.create_text_label();
-        let gc_relocate_fix_roots = asm.create_text_label();
-        let gc_mark_start = asm.create_text_label();
-        let gc_mark_end = asm.create_text_label();
-        let gc_mark_visit = asm.create_text_label();
         let gc_deep_equal = asm.create_text_label();
         let gc_load_barrier_slow = asm.create_text_label();
-        let gc_acquire_region = asm.create_text_label();
-        let gc_alloc_large = asm.create_text_label();
-        let gc_grow_budget = asm.create_text_label();
-        let gc_bounds_error = asm.create_text_label();
-        let gc_oom_text = asm.data_label_with_bytes(b"klassic gc: out of memory\n");
-        let gc_worklist_overflow_text =
-            asm.data_label_with_bytes(b"klassic gc: mark worklist overflow\n");
-        let gc_shadow_overflow_text =
-            asm.data_label_with_bytes(b"klassic gc: shadow stack overflow\n");
-        let gc_shadow_underflow_text =
-            asm.data_label_with_bytes(b"klassic gc: shadow stack underflow\n");
         let literal_root_seed = asm.create_text_label();
         let gc_shadow_push = asm.create_text_label();
         let gc_shadow_pop = asm.create_text_label();
-        let gc_bounds_error_text = asm.data_label_with_bytes(b"klassic gc: index out of bounds\n");
         let stack_floor = asm.data_label_with_i64s(&[0]);
         let stack_overflow_abort = asm.create_text_label();
         let stack_overflow_text = asm.data_label_with_bytes(b"klassic: stack overflow\n");
@@ -5422,43 +5244,6 @@ impl NativeCodeGenerator {
             command_line_argc,
             command_line_argv1_base,
             environment_base,
-            gc_heap_base,
-            gc_heap_top,
-            gc_heap_end,
-            gc_free_region_head,
-            gc_mark_worklist,
-            gc_mark_worklist_top,
-            gc_trace_cursor,
-            gc_trace_end,
-            gc_shadow_stack,
-            gc_shadow_stack_top,
-            gc_region_top,
-            gc_region_base,
-            gc_committed_count,
-            gc_budget_regions,
-            gc_phase,
-            gc_good_color,
-            gc_bad_mask,
-            gc_bytes_since_cycle,
-            gc_bytes_since_quantum,
-            gc_stw_fallback_pending,
-            gc_stw_fallbacks,
-            gc_region_live,
-            gc_region_fromspace,
-            gc_header_mark,
-            gc_mark_color,
-            gc_evac_region_base,
-            gc_evac_top,
-            gc_evac_end,
-            gc_reloc_scan_idx,
-            gc_reloc_block,
-            gc_relocated_count,
-            gc_collect_counter,
-            gc_alloc_count,
-            gc_bytes_allocated,
-            gc_pause_max_ns,
-            gc_pause_total_ns,
-            gc_pause_start_ns,
             gc_log: false,
             gc_log_json: false,
             gc_verify: false,
@@ -5470,44 +5255,16 @@ impl NativeCodeGenerator {
             gc_geometry: gc_codegen::production::HeapGeometry::default(),
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
-            // Evacuation is ON: the collector moves live objects out of
-            // sparse regions (heap compaction). Set true to degrade to
-            // the M6 non-moving mark-sweep for bisection.
-            gc_evac_off: false,
+            legacy_gc: None,
             gc_generational: false,
             gc_gen: None,
             gc_worker_thread: false,
             #[cfg(test)]
             gc_test: None,
             gc_alloc,
-            gc_collect,
-            gc_mark_roots,
-            gc_trace,
             gc_store_pointer,
-            gc_sweep,
-            gc_clear_all_marks,
-            gc_stw_mark_complete,
-            gc_drain,
-            gc_evacuate,
-            gc_acquire_evac_region,
-            gc_relocate_start,
-            gc_relocate_quantum,
-            gc_relocate_finish,
-            gc_free_ghost_regions,
-            gc_relocate_fix_roots,
-            gc_mark_start,
-            gc_mark_end,
-            gc_mark_visit,
             gc_deep_equal,
             gc_load_barrier_slow,
-            gc_acquire_region,
-            gc_alloc_large,
-            gc_grow_budget,
-            gc_bounds_error,
-            gc_oom_text,
-            gc_worklist_overflow_text,
-            gc_shadow_overflow_text,
-            gc_shadow_underflow_text,
             gc_shadow_push,
             gc_shadow_pop,
             literal_root_seed,
@@ -5522,7 +5279,6 @@ impl NativeCodeGenerator {
             heap_slot_types: HashMap::new(),
             thread_shared_data: BTreeSet::new(),
             literal_enum_shapes: HashMap::new(),
-            gc_bounds_error_text,
             stack_floor,
             stack_overflow_abort,
             stack_overflow_text,
@@ -6351,6 +6107,8 @@ impl NativeCodeGenerator {
         self.emit_store_command_line_state();
         if self.gc_generational {
             self.prepare_generational_runtime();
+        } else {
+            self.prepare_legacy_gc();
         }
         if let Some(runtime) = &self.gc_gen {
             let startup = runtime.labels.startup;
@@ -6379,9 +6137,8 @@ impl NativeCodeGenerator {
             }
         }
         self.emit_initialize_stack_floor();
-        if self.gc_gen.is_none() {
-            self.emit_initialize_gc_heap();
-            self.emit_initialize_color_registers();
+        if let Some(gc) = self.legacy_gc {
+            gc.emit_startup(&mut self);
         }
         // Roots the cells that collection literals spill heap pointers into.
         // The routine is emitted after every literal has been compiled, so
@@ -6398,10 +6155,10 @@ impl NativeCodeGenerator {
         self.compile_top_level(expr)?;
         self.emit_queued_threads()?;
         if self.gc_log {
-            if self.gc_gen.is_some() {
-                self.emit_generational_log_report();
+            if let Some(gc) = self.legacy_gc {
+                gc.emit_log_report(&mut self);
             } else {
-                self.emit_gc_log_report();
+                self.emit_generational_log_report();
             }
         } else if let Some(runtime) = self.gc_gen.as_ref().filter(|_| self.gc_verify) {
             self.asm.call_label(runtime.labels.verify);
@@ -6423,38 +6180,9 @@ impl NativeCodeGenerator {
         if let Some((entry, _)) = self.double_parse {
             double_parse::emit(&mut self, entry);
         }
-        self.emit_gc_mark_visit_runtime();
-        if self.gc_gen.is_none() {
-            self.emit_gc_deep_equal_runtime();
+        if let Some(gc) = self.legacy_gc {
+            gc.emit_routines(&mut self);
         }
-        self.emit_gc_load_barrier_slow_runtime();
-        if self.gc_gen.is_none() {
-            self.emit_gc_alloc_runtime();
-        }
-        self.emit_gc_collect_runtime();
-        self.emit_gc_mark_roots_runtime();
-        self.emit_gc_trace_runtime();
-        if self.gc_gen.is_none() {
-            self.emit_gc_store_pointer_runtime();
-        }
-        self.emit_gc_sweep_runtime();
-        self.emit_gc_clear_all_marks_runtime();
-        self.emit_gc_stw_mark_complete_runtime();
-        self.emit_gc_drain_runtime();
-        self.emit_gc_evacuate_runtime();
-        self.emit_gc_acquire_evac_region_runtime();
-        self.emit_gc_relocate_start_runtime();
-        self.emit_gc_relocate_quantum_runtime();
-        self.emit_gc_relocate_finish_runtime();
-        self.emit_gc_free_ghost_regions_runtime();
-        self.emit_gc_relocate_fix_roots_runtime();
-        self.emit_gc_mark_start_runtime();
-        self.emit_gc_mark_end_runtime();
-        self.emit_gc_acquire_region_runtime();
-        self.emit_gc_alloc_large_runtime();
-        self.emit_gc_grow_budget_runtime();
-        self.emit_gc_bounds_error_runtime();
-        self.emit_gc_shadow_runtime();
         self.emit_generational_runtime();
         if self.is_windows {
             self.emit_win_init_runtime();
@@ -40990,21 +40718,10 @@ impl NativeCodeGenerator {
     // single non-x86-64 home for the collector's ABI); these associated
     // aliases keep the `Self::GC_*` call sites throughout this file
     // unchanged.
-    const GC_REGION_SIZE: u64 = crate::gc_layout::GC_REGION_SIZE;
-    // GC_REGION_SHIFT's last `Self::` user moved to the portable emitter.
-    const GC_RESERVE_REGIONS: u64 = crate::gc_layout::GC_RESERVE_REGIONS;
-    const GC_RESERVE_BYTES: u64 = crate::gc_layout::GC_RESERVE_BYTES;
-    const GC_INITIAL_BUDGET_REGIONS: u64 = crate::gc_layout::GC_INITIAL_BUDGET_REGIONS;
-    const GC_TABLES_BYTES: u64 = crate::gc_layout::GC_TABLES_BYTES;
-    // GC_MARK_WORKLIST_LEN's last in-lib.rs user moved to the portable
-    // emitter; reference crate::gc_layout::GC_MARK_WORKLIST_LEN directly.
-    const GC_SHADOW_STACK_LEN: usize = crate::gc_layout::GC_SHADOW_STACK_LEN;
     const GC_MAX_PAYLOAD_SIZE: u64 = crate::gc_layout::GC_MAX_PAYLOAD_SIZE;
     const GC_MAX_STRING_ALLOC_SIZE: u64 = crate::gc_layout::GC_MAX_STRING_ALLOC_SIZE;
     const GC_MAX_POINTER_SLOT_COUNT: u64 = crate::gc_layout::GC_MAX_POINTER_SLOT_COUNT;
 
-    /// Initialize the GC heap: mmap a private anonymous region and seed the
-    /// heap_base / heap_top / heap_end globals.
     /// Compute the stack floor at startup: `getrlimit(RLIMIT_STACK)`
     /// gives the stack size; the floor is the current rsp (≈ the stack
     /// top this early) minus that size, plus a safety margin so the
@@ -42124,102 +41841,35 @@ impl NativeCodeGenerator {
         self.emit_exit_code(1);
     }
 
-    // Colored-pointer + phase/header GC design constants. Definitions and
-    // prose live in `gc_layout`; these are `Self::GC_*` aliases.
-    const GC_COLOR_M0: u64 = crate::gc_layout::GC_COLOR_M0;
-    const GC_COLOR_M1: u64 = crate::gc_layout::GC_COLOR_M1;
-    const GC_COLOR_R: u64 = crate::gc_layout::GC_COLOR_R;
-    const GC_COLOR_MASK: u64 = crate::gc_layout::GC_COLOR_MASK;
-    const GC_COLOR_STRIP: u64 = crate::gc_layout::GC_COLOR_STRIP;
-    const GC_COLOR_BAD_MASK: u64 = crate::gc_layout::GC_COLOR_BAD_MASK;
-    // The GC phase tags and mark quantum sizes (GC_PHASE_IDLE/MARK/RELOCATE,
-    // GC_MARK_QUANTUM/BYTES) have no `Self::` users left in this file: every
-    // GC routine that referenced them moved to the portable emitter, which
-    // reads them from crate::gc_layout directly.
-    // GC_FWD's last lib.rs user moved to the portable emitter; reference
-    // crate::gc_layout::GC_FWD directly if needed here again.
-    // GC_HMARK0 / GC_HMARK_BOTH have no direct `Self::` use left in this
-    // file: HMARK0's only reference was inside HMARK_BOTH's definition
-    // (now in gc_layout), and HMARK_BOTH's last user (gc_mark_start) moved
-    // to the portable emitter. Reference them via `crate::gc_layout::` if
-    // ever needed here again.
-    const GC_HMARK1: u64 = crate::gc_layout::GC_HMARK1;
-
-    /// Initialize the reserved color registers once, before any user
-    /// code or collector routine runs. r13 = strip mask, r14 = good
-    /// color (M1 under --gc-poison, so every stored pointer is bad and
-    /// exercises the slow path / faults if unbarriered), r15 = bad mask.
-    /// All three are callee-saved, so they survive every syscall and
-    /// Windows shim and never need reloading in M5 (no phase flips yet).
-    fn emit_initialize_color_registers(&mut self) {
-        // r13 (strip mask) is a true constant. r14 (good color) and r15
-        // (bad-color test mask) FLIP each mark cycle (M6), so they are
-        // caches of the gc_good_color / gc_bad_mask cells, seeded here
-        // and reloaded only at MarkStart. Seed the cells first, then
-        // load the registers from them.
-        self.asm.mov_imm64(Reg::R13, Self::GC_COLOR_STRIP);
-        // Idle good/bad. With the moving collector (evac on) the Idle and
-        // Relocate phases use good = R, bad = M0|M1: any pointer NOT
-        // colored R (i.e. left at a mark color, hence possibly pointing at
-        // a ghost) is "bad" and takes the slow path, which follows
-        // forwarding. Without moving (evac off) this stays the M6 scheme
-        // (good = M0, bad = M1|R), where Idle keeps the last mark color
-        // good so Idle loads stay on the fast path.
-        let good_color = if self.gc_poison {
-            if self.gc_evac_off {
-                Self::GC_COLOR_M1
-            } else {
-                Self::GC_COLOR_R
-            }
-        } else if self.gc_evac_off {
-            Self::GC_COLOR_M0
-        } else {
-            Self::GC_COLOR_R
+    /// Create the legacy collector around the labels generated code calls.
+    fn prepare_legacy_gc(&mut self) {
+        let entries = legacy_gc::MutatorEntries {
+            alloc: self.gc_alloc,
+            store_pointer: self.gc_store_pointer,
+            deep_equal: self.gc_deep_equal,
+            load_barrier_slow: self.gc_load_barrier_slow,
+            shadow_push: self.gc_shadow_push,
+            shadow_pop: self.gc_shadow_pop,
         };
-        self.asm.mov_imm64(Reg::Rax, good_color);
-        self.asm.mov_data_addr(Reg::R10, self.gc_good_color);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        // Bad mask. Under --gc-poison it is COLOR_MASK (every colored
-        // pointer is bad -> every load slow-paths / unbarriered deref
-        // faults). Otherwise: evac off -> M1|R (M6); evac on -> M0|M1
-        // (the non-R colors, so unremapped pointers slow-path in Idle).
-        let bad_mask = if self.gc_poison {
-            Self::GC_COLOR_MASK
-        } else if self.gc_evac_off {
-            Self::GC_COLOR_BAD_MASK
-        } else {
-            Self::GC_COLOR_M0 | Self::GC_COLOR_M1
+        let options = legacy_gc::LegacyGcOptions {
+            log: self.gc_log,
+            stress: self.gc_stress,
+            poison: self.gc_poison,
         };
-        self.asm.mov_imm64(Reg::Rax, bad_mask);
-        self.asm.mov_data_addr(Reg::R10, self.gc_bad_mask);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm.mov_data_addr(Reg::R14, self.gc_good_color);
-        self.asm.load_ptr_disp32(Reg::R14, Reg::R14, 0);
-        self.asm.mov_data_addr(Reg::R15, self.gc_bad_mask);
-        self.asm.load_ptr_disp32(Reg::R15, Reg::R15, 0);
-        // M7: seed the header-mark parity to a valid single bit (0 would
-        // make the first mark a no-op). The first MarkStart toggles it, so
-        // cycles alternate HMARK0 <-> HMARK1.
-        self.asm.mov_imm64(Reg::Rax, Self::GC_HMARK1);
-        self.asm.mov_data_addr(Reg::R10, self.gc_header_mark);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm.mov_imm64(Reg::Rax, Self::GC_COLOR_M1);
-        self.asm.mov_data_addr(Reg::R10, self.gc_mark_color);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        self.legacy_gc = Some(legacy_gc::LegacyGc::new(entries, options, |words| {
+            self.asm.data_label_with_i64s(&vec![0; words])
+        }));
     }
 
-    fn emit_initialize_gc_heap(&mut self) {
-        // Reserve the whole region heap up front: one anonymous mapping
-        // of GC_RESERVE_BYTES (64 MiB). Linux demand-pages it, so only
-        // regions the mutator actually touches cost physical memory; the
-        // soft budget (gc_budget_regions) bounds how many it may touch
-        // before a collection. On Windows win_mmap commits the range,
-        // which is pagefile-backed and zero-filled on touch.
+    /// rax = a new zero-filled mapping of `bytes` bytes; exits with a
+    /// diagnostic when the system refuses. Linux demand-pages the mapping;
+    /// on Windows win_mmap commits it, zero-filled on touch.
+    fn emit_map_zeroed(&mut self, bytes: u64) {
         if !self.is_windows {
             self.emit_syscall_number(PlatformSyscall::Mmap);
         }
         self.asm.mov_imm64(Reg::Rdi, 0); // addr = NULL
-        self.asm.mov_imm64(Reg::Rsi, Self::GC_RESERVE_BYTES);
+        self.asm.mov_imm64(Reg::Rsi, bytes);
         self.asm
             .mov_imm64(Reg::Rdx, self.platform.mmap_prot_read_write());
         self.asm
@@ -42232,102 +41882,17 @@ impl NativeCodeGenerator {
         } else {
             self.asm.syscall();
         }
-
-        // Bail out hard if mmap returned a negative errno value.
-        let mmap_ok = self.asm.create_text_label();
+        // A failed mmap returns a negative errno value.
+        let mapped = self.asm.create_text_label();
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
-        self.asm.jcc_label(Condition::GreaterEqual, mmap_ok);
-        let label = self.asm.data_label_with_bytes(b"klassic gc: mmap failed\n");
-        self.emit_write_data_raw(
-            self.platform.stderr_fd(),
-            label,
-            b"klassic gc: mmap failed\n".len(),
-        );
+        self.asm.jcc_label(Condition::GreaterEqual, mapped);
+        let message = b"klassic gc: mmap failed\n";
+        let label = self.asm.data_label_with_bytes(message);
+        self.emit_write_data_raw(self.platform.stderr_fd(), label, message.len());
         self.emit_exit_code(1);
-        self.asm.bind_text_label(mmap_ok);
-
-        // region_base = rax (base of the whole reservation).
-        self.asm.mov_data_addr(Reg::R10, self.gc_region_base);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        // Region 0 is the initial current region: heap_base = heap_top =
-        // rax, heap_end = rax + GC_REGION_SIZE.
-        self.asm.mov_data_addr(Reg::R10, self.gc_heap_base);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm.mov_data_addr(Reg::R10, self.gc_heap_top);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        // region_top[0] = rax (region 0 empty: top == base).
-        self.asm.mov_data_addr(Reg::R10, self.gc_region_top);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm.mov_imm64(Reg::Rcx, Self::GC_REGION_SIZE);
-        self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
-        self.asm.mov_data_addr(Reg::R10, self.gc_heap_end);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-
-        // free_region_head = 0; committed_count = 1; budget = initial.
-        self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.mov_data_addr(Reg::R10, self.gc_free_region_head);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm.mov_imm64(Reg::Rax, 1);
-        self.asm.mov_data_addr(Reg::R10, self.gc_committed_count);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm
-            .mov_imm64(Reg::Rax, Self::GC_INITIAL_BUDGET_REGIONS);
-        self.asm.mov_data_addr(Reg::R10, self.gc_budget_regions);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-
-        // Map the GC tables (shadow stack, mark worklist) in one
-        // anonymous mapping — mmap memory is zero-filled, which is
-        // exactly the tables' required initial state.
-        if !self.is_windows {
-            self.emit_syscall_number(PlatformSyscall::Mmap);
-        }
-        self.asm.mov_imm64(Reg::Rdi, 0);
-        self.asm.mov_imm64(Reg::Rsi, Self::GC_TABLES_BYTES);
-        self.asm
-            .mov_imm64(Reg::Rdx, self.platform.mmap_prot_read_write());
-        self.asm
-            .mov_imm64(Reg::R10, self.platform.mmap_private_anonymous_flags());
-        self.asm
-            .mov_imm64(Reg::R8, self.platform.mmap_anonymous_fd());
-        self.asm.mov_imm64(Reg::R9, 0);
-        if self.is_windows {
-            self.asm.call_label(self.windows_runtime().win_mmap);
-        } else {
-            self.asm.syscall();
-        }
-        let tables_ok = self.asm.create_text_label();
-        self.asm.cmp_reg_imm8(Reg::Rax, 0);
-        self.asm.jcc_label(Condition::GreaterEqual, tables_ok);
-        let tables_failed = self.asm.data_label_with_bytes(b"klassic gc: mmap failed\n");
-        self.emit_write_data_raw(
-            self.platform.stderr_fd(),
-            tables_failed,
-            b"klassic gc: mmap failed\n".len(),
-        );
-        self.emit_exit_code(1);
-        self.asm.bind_text_label(tables_ok);
-        // The single mmap now backs just two tables: the shadow stack
-        // (root source) at the base, then the mark worklist.
-        self.asm.mov_data_addr(Reg::R10, self.gc_shadow_stack);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        self.asm
-            .add_reg_imm32(Reg::Rax, (Self::GC_SHADOW_STACK_LEN * 8) as i32);
-        self.asm.mov_data_addr(Reg::R10, self.gc_mark_worklist);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
-        // The region heap needs no per-segment bookkeeping: region 0 is
-        // already installed as the current region and region_top[0] is
-        // its base (empty). Further regions are acquired on demand.
+        self.asm.bind_text_label(mapped);
     }
 
-    /// Subroutine signature: rdi = payload size in bytes, rsi = type tag.
-    /// Returns rax = pointer to user data (16-byte object header sits at
-    /// rax-16). On allocation failure, runs the collector once and retries.
-    ///
-    /// Stack frame layout after prologue (offsets relative to rbp):
-    ///   [rbp +  0]: saved rbp
-    ///   [rbp -  8]: saved rbx
-    ///   [rbp - 16]: total block size (header + payload, 16-byte aligned)
-    ///   [rbp - 24]: type tag
     /// Read a monotonic nanosecond timestamp into RAX. Windows calls a QPC shim
     /// with private stack scratch. Linux folds CLOCK_MONOTONIC's timespec.
     /// The Linux path clobbers
@@ -42360,9 +41925,6 @@ impl NativeCodeGenerator {
         self.asm.add_reg_imm32(Reg::Rsp, 16);
     }
 
-    /// One `<label><number>` field of the `--gc-log` exit report,
-    /// written to stderr. `print_i64` reloads all its inputs, so no
-    /// register is live across this helper.
     /// Create the M-G1 labels and data (`--gc=generational`).
     fn prepare_generational_runtime(&mut self) {
         use gc_codegen::production::{
@@ -44104,691 +43666,6 @@ impl NativeCodeGenerator {
         self.asm.bind_text_label(done);
         self.asm.pop_reg(Reg::R13);
         self.asm.pop_reg(Reg::R12);
-    }
-
-    fn emit_gc_log_field(&mut self, label: &[u8], cell: DataLabel) {
-        let text = self.asm.data_label_with_bytes(label);
-        self.emit_write_data_raw(self.platform.stderr_fd(), text, label.len());
-        self.asm.mov_data_addr(Reg::Rdi, cell);
-        self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
-        self.asm.mov_imm64(Reg::Rsi, self.platform.stderr_fd());
-        self.asm.mov_imm64(Reg::Rdx, 0); // no leading newline
-        self.asm.call_label(self.print_i64);
-    }
-
-    /// Emit the `--gc-log` statistics line to stderr. Called from the
-    /// normal exit path just before `exit(0)` when `gc_log` is set.
-    fn emit_gc_log_report(&mut self) {
-        self.emit_gc_log_field(b"gc: collections=", self.gc_collect_counter);
-        self.emit_gc_log_field(b" allocs=", self.gc_alloc_count);
-        self.emit_gc_log_field(b" bytes=", self.gc_bytes_allocated);
-        self.emit_gc_log_field(b" max_pause_ns=", self.gc_pause_max_ns);
-        self.emit_gc_log_field(b" total_pause_ns=", self.gc_pause_total_ns);
-        self.emit_gc_log_field(b" stw_fallbacks=", self.gc_stw_fallbacks);
-        // Peak committed regions (heap high-water) and the number of live
-        // objects the moving collector has evacuated (relocated > 0 proves
-        // compaction actually ran).
-        self.emit_gc_log_field(b" committed=", self.gc_committed_count);
-        self.emit_gc_log_field(b" relocated=", self.gc_relocated_count);
-        let newline = self.asm.data_label_with_bytes(b"\n");
-        self.emit_write_data_raw(self.platform.stderr_fd(), newline, 1);
-    }
-
-    /// Capture the monotonic clock into gc_pause_start_ns on Linux/Windows.
-    /// Emitted at the start of each
-    /// STW pause (MarkStart, MarkEnd, and the synchronous full collect).
-    ///
-    /// The STW pauses themselves are now emitted by the portable
-    /// `portable_asm::emit_gc_pause_start` / `emit_gc_pause_end` free
-    /// functions; every GC routine that brackets a pause has been migrated
-    /// onto the trait, so the former inherent wrappers are gone. Callers
-    /// build a `PauseCells` here and use `gc_log` to enable timing.
-    fn gc_mark_scan_cells(&self) -> portable_asm::MarkScanCells<DataLabel> {
-        portable_asm::MarkScanCells {
-            top: self.gc_mark_worklist_top,
-            cursor: self.gc_trace_cursor,
-            end: self.gc_trace_end,
-        }
-    }
-
-    fn gc_pause_cells(&self) -> portable_asm::PauseCells<DataLabel> {
-        portable_asm::PauseCells {
-            start_ns: self.gc_pause_start_ns,
-            total_ns: self.gc_pause_total_ns,
-            max_ns: self.gc_pause_max_ns,
-        }
-    }
-
-    fn emit_gc_alloc_runtime(&mut self) {
-        // Pass runtime scan state, codegen flags and diagnostics to the
-        // shared allocator, including its partial-mark completion check.
-        let entry = self.gc_alloc;
-        let cells = portable_asm::AllocCells {
-            phase: self.gc_phase,
-            bytes_since_cycle: self.gc_bytes_since_cycle,
-            budget_regions: self.gc_budget_regions,
-            bytes_since_quantum: self.gc_bytes_since_quantum,
-            mark_scan: self.gc_mark_scan_cells(),
-            header_mark: self.gc_header_mark,
-            alloc_count: self.gc_alloc_count,
-            bytes_allocated: self.gc_bytes_allocated,
-            heap_top: self.gc_heap_top,
-            heap_end: self.gc_heap_end,
-            oom_text: self.gc_oom_text,
-        };
-        let targets = portable_asm::AllocTargets {
-            mark_start: self.gc_mark_start,
-            trace: self.gc_trace,
-            mark_end: self.gc_mark_end,
-            relocate_quantum: self.gc_relocate_quantum,
-            collect: self.gc_collect,
-            grow_budget: self.gc_grow_budget,
-            acquire_region: self.gc_acquire_region,
-            alloc_large: self.gc_alloc_large,
-        };
-        let flags = portable_asm::AllocFlags {
-            stress: self.gc_stress,
-            log: self.gc_log,
-        };
-        let stderr_fd = self.platform.stderr_fd();
-        portable_asm::emit_gc_alloc(
-            self,
-            entry,
-            cells,
-            targets,
-            flags,
-            b"klassic gc: out of memory\n".len(),
-            stderr_fd,
-        );
-    }
-
-    fn emit_gc_collect_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper). The
-        // collection counter is bumped once per cycle inside gc_sweep.
-        let entry = self.gc_collect;
-        let timing = self.gc_log;
-        let pause = self.gc_pause_cells();
-        let targets = portable_asm::CollectTargets {
-            stw_mark_complete: self.gc_stw_mark_complete,
-            free_ghost_regions: self.gc_free_ghost_regions,
-            sweep: self.gc_sweep,
-            relocate_quantum: self.gc_relocate_quantum,
-            mark_end: self.gc_mark_end,
-        };
-        portable_asm::emit_gc_collect(self, entry, timing, pause, self.gc_phase, targets);
-    }
-
-    /// Mark roots: walk the GC shadow stack (the sole root source),
-    /// pushing each non-null root target onto the mark worklist via
-    /// gc_mark_visit. The caller resets the worklist top first.
-    fn emit_gc_mark_roots_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_mark_roots;
-        portable_asm::emit_gc_mark_roots(
-            self,
-            entry,
-            self.gc_shadow_stack,
-            self.gc_shadow_stack_top,
-            self.gc_mark_visit,
-        );
-    }
-
-    /// No-poll pointer store with current-epoch marking assistance.
-    fn emit_gc_store_pointer_runtime(&mut self) {
-        portable_asm::emit_gc_store_pointer(
-            self,
-            self.gc_store_pointer,
-            self.gc_phase,
-            self.gc_mark_visit,
-        );
-    }
-
-    /// Trace a bounded number of object openings and pointer fields.
-    fn emit_gc_trace_runtime(&mut self) {
-        let entry = self.gc_trace;
-        portable_asm::emit_gc_trace(
-            self,
-            entry,
-            self.gc_mark_scan_cells(),
-            self.gc_mark_worklist,
-            self.gc_mark_visit,
-        );
-    }
-
-    /// Sweep: region-based reclamation -- clear mark bits and reclaim
-    /// whole-dead regions onto the free-region pool.
-    fn emit_gc_sweep_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_sweep;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_sweep(
-            self,
-            entry,
-            tables,
-            self.gc_collect_counter,
-            self.gc_free_region_head,
-            self.gc_header_mark,
-            self.gc_region_live,
-        );
-    }
-
-    /// Clear the mark bit on EVERY block of every committed region,
-    /// without reclaiming anything. Used by the STW-degrade path: an
-    /// incremental mark leaves marks partially set, so a from-scratch
-    /// STW re-mark must start from a fully-clear state. Own frame:
-    /// [rbp-8] = region index, [rbp-16] = committed bound.
-    fn emit_gc_clear_all_marks_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_clear_all_marks;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_clear_all_marks(self, entry, tables);
-    }
-
-    /// From-scratch STW mark to fixpoint (the collector's IDLE-cycle and
-    /// degrade path). Clears all marks (an incremental cycle may have
-    /// set some), resets the worklist, scans roots, and traces to
-    /// fixpoint. Does NOT flip the mark color and does NOT sweep -- the
-    /// caller sweeps.
-    fn emit_gc_stw_mark_complete_runtime(&mut self) {
-        let entry = self.gc_stw_mark_complete;
-        let targets = portable_asm::StwMarkTargets {
-            clear_all_marks: self.gc_clear_all_marks,
-            mark_roots: self.gc_mark_roots,
-            drain: self.gc_drain,
-        };
-        portable_asm::emit_gc_stw_mark_complete(
-            self,
-            entry,
-            targets,
-            self.gc_stw_fallback_pending,
-            self.gc_mark_scan_cells(),
-            self.gc_worklist_overflow_text,
-            b"klassic gc: mark worklist overflow\n".len(),
-        );
-    }
-
-    /// Drain the mark worklist to fixpoint by running quanta back to
-    /// back. Used by the STW paths (gc_stw_mark_complete, gc_mark_end).
-    fn emit_gc_drain_runtime(&mut self) {
-        let entry = self.gc_drain;
-        let trace = self.gc_trace;
-        let scan = self.gc_mark_scan_cells();
-        portable_asm::emit_gc_drain(self, entry, trace, scan);
-    }
-
-    /// MarkStart (short STW pause): flip the mark color to the new cycle,
-    /// reload the reserved color-register caches, reset the worklist,
-    /// scan roots, and enter the Mark phase. O(roots).
-    fn emit_gc_mark_start_runtime(&mut self) {
-        // Shared MarkStart resets both the queue and any old scan cursor;
-        // the host supplies its color-mode flags and runtime data cells.
-        let entry = self.gc_mark_start;
-        let timing = self.gc_log;
-        let pause = self.gc_pause_cells();
-        let cells = portable_asm::MarkStartCells {
-            header_mark: self.gc_header_mark,
-            good_color: self.gc_good_color,
-            bad_mask: self.gc_bad_mask,
-            mark_color: self.gc_mark_color,
-            scan: self.gc_mark_scan_cells(),
-            phase: self.gc_phase,
-        };
-        let mode = portable_asm::MarkColorMode {
-            evac_off: self.gc_evac_off,
-            poison: self.gc_poison,
-        };
-        portable_asm::emit_gc_mark_start(
-            self,
-            entry,
-            timing,
-            pause,
-            cells,
-            self.gc_mark_roots,
-            mode,
-        );
-    }
-
-    /// MarkEnd (short STW pause): finish the cycle. If the worklist
-    /// overflowed during the incremental quanta, degrade to a
-    /// from-scratch STW re-mark; otherwise drain the remaining frontier
-    /// to fixpoint (a straggler may have been added by the barrier), and
-    /// if THAT overflows, degrade. Then sweep and return to Idle.
-    fn emit_gc_mark_end_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_mark_end;
-        let timing = self.gc_log;
-        let pause = self.gc_pause_cells();
-        let targets = portable_asm::MarkEndTargets {
-            drain: self.gc_drain,
-            stw_mark_complete: self.gc_stw_mark_complete,
-            free_ghost_regions: self.gc_free_ghost_regions,
-            sweep: self.gc_sweep,
-            relocate_start: self.gc_relocate_start,
-        };
-        portable_asm::emit_gc_mark_end(
-            self,
-            entry,
-            timing,
-            pause,
-            targets,
-            self.gc_stw_fallback_pending,
-            self.gc_stw_fallbacks,
-        );
-    }
-
-    /// `gc_mark_visit(addr)` (rdi = addr): if addr points to an unmarked
-    /// heap block, sets its mark bit and pushes it onto the trace
-    /// worklist. A no-op when addr is null or already marked. Aborts if
-    /// the worklist is full.
-    fn emit_gc_mark_visit_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_mark_visit;
-        let worklist = portable_asm::MarkWorklist {
-            header_mark: self.gc_header_mark,
-            worklist: self.gc_mark_worklist,
-            worklist_top: self.gc_mark_worklist_top,
-            stw_fallback_pending: self.gc_stw_fallback_pending,
-        };
-        portable_asm::emit_gc_mark_visit(self, entry, worklist);
-    }
-
-    /// `gc_load_barrier_slow` (in: rax = bad-colored heap pointer,
-    /// r10 = the field address it was loaded from; out: rax = raw
-    /// stripped pointer). Heals the slot: strips the color, recolors to
-    /// the good color (r14), and stores the good-colored pointer back to
-    /// the slot (self-heal; a plain store, single mutator). Under M5's
-    /// STW non-moving collector this is the entire slow path -- no
-    /// marking, no relocation, no allocation, so it cannot recurse. Only
-    /// reached for a non-null pointer (a null slot ANDs to zero against
-    /// the bad mask and takes the fast path).
-    fn emit_gc_load_barrier_slow_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_load_barrier_slow;
-        portable_asm::emit_gc_load_barrier_slow(
-            self,
-            entry,
-            self.gc_phase,
-            self.gc_region_base,
-            self.gc_region_fromspace,
-            self.gc_evacuate,
-            self.gc_mark_visit,
-        );
-    }
-
-    /// `gc_deep_equal(a, b)` (rdi = a, rsi = b) compares two heap values
-    /// structurally, returning rax = 1 when they are equal and rax = 0
-    /// otherwise. It is the native counterpart of the evaluator's
-    /// structural equality on enums (and any other heap value reachable
-    /// from one): the `==` / `!=` site calls it instead of comparing the
-    /// two pointers by identity, which would report two freshly built
-    /// copies of the same value as unequal.
-    ///
-    /// Every heap object carries the 16-byte `[size|mark][type_tag]`
-    /// header. The two operands share a type (the checker proved it), so
-    /// their tags match and their meaningful content occupies the same
-    /// leading slots/bytes — but their *block* sizes can differ, because
-    /// the allocator may hand a value a larger free block without
-    /// splitting it. The surplus is always zero-filled padding, and the
-    /// meaningful content (a record's real fields, a string's
-    /// length-prefixed bytes, a list's length-prefixed elements, a boxed
-    /// scalar's 8 bytes) is always a prefix no longer than either block.
-    /// So comparing only the shorter payload is exact: any real
-    /// difference lies within that prefix, and the tail of the larger
-    /// block is padding that does not affect equality. `GC_TYPE_RAW_BYTES`
-    /// payloads are compared qword by qword; `GC_TYPE_POINTER_*` payloads
-    /// are compared slot by slot by recursing, with the pointer-list tag
-    /// first checking the two leading integer lengths and skipping that
-    /// word. An enum's variant tag is itself slot 0 (a boxed integer), so
-    /// distinct variants fall out at the first slot. The recursion depth
-    /// tracks the nesting depth of the compared values, not the heap size.
-    fn emit_gc_deep_equal_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper). Recursive:
-        // the entry label is also the self-call target.
-        let entry = self.gc_deep_equal;
-        portable_asm::emit_gc_deep_equal(self, entry);
-    }
-
-    /// `gc_acquire_region` (no args): install a fresh empty region as the
-    /// current bump target and return rax = 1, or rax = 0 if none is
-    /// available (free pool empty and the committed count has reached the
-    /// soft budget). Leaf routine (no syscall, no call): touches only
-    /// caller-saved registers. First flushes the current region's
-    /// watermark so a subsequent sweep can walk it.
-    fn emit_gc_acquire_region_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_acquire_region;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_acquire_region(
-            self,
-            entry,
-            tables,
-            self.gc_free_region_head,
-            self.gc_budget_regions,
-            self.gc_heap_end,
-        );
-    }
-
-    // ===================== M7 evacuation machinery =====================
-    // These routines implement the moving collector. They are emitted
-    // now but stay unreachable until the activation step flips
-    // gc_evac_off to false and rewrites gc_relocate_start to enter the
-    // Relocate phase. Kept together for locality.
-
-    /// Free every from-space (ghost) region back onto the free pool.
-    /// Called at MarkEnd, after the mark reaches fixpoint, so no live
-    /// slot still references a ghost (soundness invariant III). Freed
-    /// regions are zeroed on reuse, erasing stale forwarding words.
-    fn emit_gc_free_ghost_regions_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_free_ghost_regions;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_free_ghost_regions(
-            self,
-            entry,
-            tables,
-            self.gc_free_region_head,
-            self.gc_region_live,
-        );
-    }
-
-    /// Acquire a fresh to-space region into the dedicated evacuation bump
-    /// (gc_evac_*), NOT the mutator's bump (gc_heap_*). rdi = size needed
-    /// (<= REGION_SIZE). Flushes the previous evac region's watermark
-    /// first. Never fails: the headroom invariant guarantees a region.
-    fn emit_gc_acquire_evac_region_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper). The
-        // exhaustion-diagnostic label and stderr fd are host-side details
-        // resolved here and passed in.
-        let entry = self.gc_acquire_evac_region;
-        let msg = b"klassic gc: evacuation exhausted the heap reservation\n";
-        let txt = self.asm.data_label_with_bytes(msg);
-        let stderr_fd = self.platform.stderr_fd();
-        let cells = portable_asm::EvacRegionCells {
-            evac_region_base: self.gc_evac_region_base,
-            evac_top: self.gc_evac_top,
-            evac_end: self.gc_evac_end,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            free_region_head: self.gc_free_region_head,
-        };
-        portable_asm::emit_gc_acquire_evac_region(self, entry, cells, txt, msg.len(), stderr_fd);
-    }
-
-    /// Evacuate one object: rdi = user pointer. Returns rax = to-space
-    /// user pointer. Idempotent (follows an existing forwarding word).
-    /// Copies the block into the evacuation bump, installs a forwarding
-    /// word (new_user | FWD) in the old header, and stashes the size in
-    /// the old word1 for the linear relocate walk. Non-recursive: it
-    /// only copies, never allocates through gc_alloc. Preserves the
-    /// reserved color registers.
-    fn emit_gc_evacuate_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper). The
-        // oversized-diagnostic label and stderr fd are resolved here.
-        let entry = self.gc_evacuate;
-        let msg = b"klassic gc: evacuation object exceeds a region\n";
-        let txt = self.asm.data_label_with_bytes(msg);
-        let stderr_fd = self.platform.stderr_fd();
-        let cells = portable_asm::EvacBumpCells {
-            evac_top: self.gc_evac_top,
-            evac_end: self.gc_evac_end,
-            relocated_count: self.gc_relocated_count,
-        };
-        portable_asm::emit_gc_evacuate(
-            self,
-            entry,
-            cells,
-            self.gc_acquire_evac_region,
-            txt,
-            msg.len(),
-            stderr_fd,
-        );
-    }
-
-    /// Fix up all roots at RelocateStart: walk the shadow stack and, for
-    /// each root pointing into a from-space region, evacuate-or-follow so
-    /// the root points at the to-space copy. Roots are raw (uncolored);
-    /// the shadow stack holds slot ADDRESSES, so the rewrite is in place.
-    fn emit_gc_relocate_fix_roots_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_relocate_fix_roots;
-        portable_asm::emit_gc_relocate_fix_roots(
-            self,
-            entry,
-            self.gc_shadow_stack,
-            self.gc_shadow_stack_top,
-            self.gc_region_base,
-            self.gc_region_fromspace,
-            self.gc_evacuate,
-        );
-    }
-
-    /// One incremental relocation quantum: rdi = byte budget. Linearly
-    /// walks the from-space regions (cursor in gc_reloc_scan_idx/block),
-    /// evacuating each live, not-yet-forwarded block, until the budget is
-    /// spent or all from-space is drained -> gc_relocate_finish.
-    fn emit_gc_relocate_quantum_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_relocate_quantum;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        let cells = portable_asm::RelocQuantumCells {
-            reloc_scan_idx: self.gc_reloc_scan_idx,
-            reloc_block: self.gc_reloc_block,
-            header_mark: self.gc_header_mark,
-        };
-        portable_asm::emit_gc_relocate_quantum(
-            self,
-            entry,
-            tables,
-            cells,
-            self.gc_evacuate,
-            self.gc_relocate_finish,
-        );
-    }
-
-    /// Finish relocation: flush the final evacuation watermark and return
-    /// to Idle. From-space regions stay flagged (freed at the next
-    /// MarkEnd, once the next mark confirms nothing references them).
-    fn emit_gc_relocate_finish_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_relocate_finish;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_relocate_finish(
-            self,
-            entry,
-            tables,
-            self.gc_evac_region_base,
-            self.gc_evac_top,
-            self.gc_phase,
-            self.gc_bytes_since_cycle,
-        );
-    }
-
-    /// RelocateStart (fused into the MarkEnd pause). Selects the sparsest
-    /// non-current regions as from-space (subject to the headroom
-    /// invariant), fixes up the roots to their to-space copies, switches
-    /// to the Idle/Relocate color config (good = R), and enters the
-    /// Relocate phase. If evacuation is compiled off, or nothing worth
-    /// evacuating is selected, it just closes the cycle to Idle (M6).
-    fn emit_gc_relocate_start_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper). The
-        // evac_off / poison codegen flags are passed through.
-        let entry = self.gc_relocate_start;
-        let cells = portable_asm::RelocateStartCells {
-            good_color: self.gc_good_color,
-            bad_mask: self.gc_bad_mask,
-            free_region_head: self.gc_free_region_head,
-            budget_regions: self.gc_budget_regions,
-            committed_count: self.gc_committed_count,
-            heap_base: self.gc_heap_base,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            region_live: self.gc_region_live,
-            region_fromspace: self.gc_region_fromspace,
-            evac_region_base: self.gc_evac_region_base,
-            evac_top: self.gc_evac_top,
-            evac_end: self.gc_evac_end,
-            reloc_scan_idx: self.gc_reloc_scan_idx,
-            reloc_block: self.gc_reloc_block,
-            bytes_since_quantum: self.gc_bytes_since_quantum,
-            phase: self.gc_phase,
-            bytes_since_cycle: self.gc_bytes_since_cycle,
-        };
-        portable_asm::emit_gc_relocate_start(
-            self,
-            entry,
-            cells,
-            self.gc_relocate_fix_roots,
-            self.gc_evac_off,
-            self.gc_poison,
-        );
-    }
-
-    /// `gc_alloc_large(rdi = total, rsi = tag)`: allocate an object bigger
-    /// than one region as a contiguous run of N = ceil(total / region)
-    /// regions carved from the uncommitted tail. Returns rax = user
-    /// pointer or 0 if the run does not fit under the budget. The run's
-    /// first region carries a watermark spanning the whole object so the
-    /// sweep reads exactly one block; member regions are left empty so
-    /// the sweep skips them. Leaf routine.
-    fn emit_gc_alloc_large_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait; behavior
-        // is byte-identical (the x86-64 impl is a 1:1 wrapper).
-        let entry = self.gc_alloc_large;
-        let tables = portable_asm::RegionTables {
-            heap_base: self.gc_heap_base,
-            heap_top: self.gc_heap_top,
-            region_base: self.gc_region_base,
-            region_top: self.gc_region_top,
-            committed_count: self.gc_committed_count,
-            region_fromspace: self.gc_region_fromspace,
-        };
-        portable_asm::emit_gc_alloc_large(
-            self,
-            entry,
-            tables,
-            self.gc_budget_regions,
-            self.gc_free_region_head,
-        );
-    }
-
-    /// `gc_grow_budget(rdi = total)`: raise the soft region budget after
-    /// an allocation stall. Grows to max(2*budget, committed + N) capped
-    /// at GC_RESERVE_REGIONS, where N covers the pending request. Returns
-    /// rax = 1 if the budget could grow enough, rax = 0 if even the whole
-    /// reservation cannot hold the request. Leaf routine.
-    fn emit_gc_grow_budget_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait: the
-        // routine's logic is now architecture-independent (a future
-        // AArch64 backend would provide a `PortableAsm` impl and reuse
-        // this exact function); only the x86-64 instruction encoding is
-        // per-backend. Behavior is byte-identical -- the x86-64
-        // `PortableAsm` impl is a 1:1 thin wrapper over `Assembler`.
-        let entry = self.gc_grow_budget;
-        let committed = self.gc_committed_count;
-        let budget = self.gc_budget_regions;
-        portable_asm::emit_gc_grow_budget(self, entry, committed, budget);
-    }
-
-    /// `gc_bounds_error` is a non-returning subroutine that prints a
-    /// fixed diagnostic and exits with status 1. The list / string
-    /// builtins jump here directly when they detect an index outside
-    /// the stored length range.
-    /// The shadow stack's push and pop, from the shared source both
-    /// hand-emitted backends use. Called rather than inlined: the sequence is
-    /// about twenty instructions and every rooted temporary needs one.
-    fn emit_gc_shadow_runtime(&mut self) {
-        let push = self.gc_shadow_push;
-        let pop = self.gc_shadow_pop;
-        let stack = self.gc_shadow_stack;
-        let top = self.gc_shadow_stack_top;
-        let overflow = self.gc_shadow_overflow_text;
-        let underflow = self.gc_shadow_underflow_text;
-        portable_asm::emit_gc_shadow_push_runtime(
-            self,
-            push,
-            stack,
-            top,
-            overflow,
-            b"klassic gc: shadow stack overflow\n".len(),
-        );
-        portable_asm::emit_gc_shadow_pop_runtime(
-            self,
-            pop,
-            top,
-            underflow,
-            b"klassic gc: shadow stack underflow\n".len(),
-        );
-    }
-
-    fn emit_gc_bounds_error_runtime(&mut self) {
-        // Migrated onto the portable `PortableAsm` emitter trait -- the
-        // first GC routine to use its platform primitives. The control
-        // flow (bind, write diagnostic, exit) is architecture-independent;
-        // the OS interface (Linux/macOS syscall vs Windows shim) lives in
-        // the impl. Byte-identical to the previous inline emission.
-        let entry = self.gc_bounds_error;
-        let text = self.gc_bounds_error_text;
-        let len = b"klassic gc: index out of bounds\n".len();
-        portable_asm::emit_gc_bounds_error(self, entry, text, len);
     }
 
     fn push_scope(&mut self) {
@@ -48343,12 +47220,14 @@ impl Assembler {
     }
 
     fn finish(self) -> ObjectFile {
-        // Code that was rolled back leaves labels nothing refers to.
+        // A label nothing refers to may stay unbound: each collector defines
+        // only the entry points its own barriers call, and code that was
+        // rolled back leaves its labels behind.
         for reloc in &self.relocs {
             if let RelocTarget::Text(label) = reloc.target {
                 assert!(
                     self.text_labels[label.0].is_some(),
-                    "a text label in use should be bound"
+                    "a referenced text label should be bound"
                 );
             }
         }
@@ -48358,7 +47237,7 @@ impl Assembler {
             text_labels: self
                 .text_labels
                 .into_iter()
-                .map(Option::unwrap_or_default)
+                .map(|offset| offset.unwrap_or(usize::MAX))
                 .collect(),
             data_labels: self.data_labels,
             relocs: self.relocs,

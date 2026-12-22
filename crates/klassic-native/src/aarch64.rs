@@ -21,6 +21,7 @@ use klassic_syntax::{ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, Str
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
 use crate::double_format::Precision;
+use crate::legacy_gc::{LegacyGc, LegacyGcOptions, MutatorEntries};
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
 #[path = "gc_codegen/macos_generational.rs"]
@@ -75,18 +76,6 @@ const DEFAULT_FILE_MODE: u64 = 0o644;
 /// `0o755`: rwxr-xr-x, the default mode for a newly created directory.
 const DEFAULT_DIR_MODE: u64 = 0o755;
 /// Darwin `mmap`. Heap segments come straight from the kernel.
-/// M9: whether the collector stays non-moving. `false` turns on
-/// evacuation -- `relocate_start` advances into the Relocate phase instead
-/// of returning to Idle, sparse regions become from-space, the load
-/// barrier's slow path evacuates on demand and self-heals, and the
-/// forwarding-word paths in `mark_visit` / `gc_load_barrier_slow` (whose
-/// bit test is the first real user of the AArch64 `bt` lowering) go live.
-/// The mutator is ready for it: every routine re-derives interior pointers
-/// from a rooted slot after an allocation rather than carrying them across,
-/// and the shadow stack holds slot *addresses*, so `relocate_fix_roots`
-/// rewrites a moved reference where the mutator will next read it.
-const GC_EVAC_OFF: bool = false;
-
 const SYS_MMAP: u16 = 197;
 
 /// Bytes reserved on the machine stack for one rendered Double: the shared
@@ -1901,6 +1890,35 @@ impl portable_asm::PortableAsm for Assembler {
         Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_EXIT));
         self.svc_0x80();
     }
+    fn const_bytes(&mut self, bytes: &[u8]) -> PortDataAddr {
+        PortDataAddr::Rodata(self.intern_rodata(bytes))
+    }
+    fn plat_map_zeroed(&mut self, bytes: u64) {
+        Assembler::mov_imm64(self, Reg::X0, 0);
+        Assembler::mov_imm64(self, Reg::X1, bytes);
+        Assembler::mov_imm64(self, Reg::X2, PROT_READ_WRITE);
+        Assembler::mov_imm64(self, Reg::X3, MMAP_ANON_PRIVATE);
+        Assembler::mov_imm64(self, Reg::X4, u64::MAX); // fd = -1
+        Assembler::mov_imm64(self, Reg::X5, 0);
+        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_MMAP));
+        self.svc_0x80();
+        self.emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
+    }
+    fn plat_report_text(&mut self, text: &[u8]) {
+        self.emit_write_rodata(STDERR_FD, text);
+    }
+    fn plat_report_number(&mut self) {
+        // The formatter leaves the first digit in x1 and works downwards
+        // from the end of a 32-byte stack buffer.
+        self.sub_sp_imm(32);
+        self.emit_int_digits(false);
+        self.add_reg_sp_imm(Reg::X2, 32);
+        self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+        Assembler::mov_imm64(self, Reg::X0, STDERR_FD);
+        Assembler::mov_imm64(self, Reg::X16, u64::from(SYS_WRITE));
+        self.svc_0x80();
+        self.add_sp_imm(32);
+    }
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_gc_monotonic_ns();
     }
@@ -2805,7 +2823,7 @@ struct Emitter {
     list_reverse_label: Option<Label>,
     /// Label of the GC load barrier's slow path (`gc_load_barrier_slow`).
     /// Created lazily so the first user -- a barriered read or
-    /// `reserve_gc_state`, whichever comes first -- owns it; the routine
+    /// `prepare_legacy_gc`, whichever comes first -- owns it; the routine
     /// body itself is always emitted with the rest of the GC runtime.
     gc_load_barrier_label: Option<Label>,
     /// Wrappers around the two GC routines that save what this backend has
@@ -2821,9 +2839,6 @@ struct Emitter {
     /// `--gc-verify`: the same wrapper around `field_store_check`, called
     /// on every store fast-path hit.
     gc_store_check_trampoline_label: Option<Label>,
-    /// `__bss` cells for the GC shadow stack (base pointer, top index),
-    /// shared by `reserve_gc_state` and the mutator's root pushes.
-    shadow_stack_cells: Option<(DataLabel, DataLabel)>,
     /// Labels of the two tiny shadow-stack helpers, emitted on demand.
     shadow_push_label: Option<Label>,
     shadow_pop_label: Option<Label>,
@@ -5873,21 +5888,6 @@ impl Emitter {
         );
     }
 
-    /// The two shadow-stack cells, reserved on first use.
-    fn shadow_cells(&mut self) -> (DataLabel, DataLabel) {
-        match self.shadow_stack_cells {
-            Some(cells) => cells,
-            None => {
-                let cells = (
-                    self.asm.reserve_data_cells(1),
-                    self.asm.reserve_data_cells(1),
-                );
-                self.shadow_stack_cells = Some(cells);
-                cells
-            }
-        }
-    }
-
     fn shadow_push_routine_label(&mut self) -> Label {
         match self.shadow_push_label {
             Some(label) => label,
@@ -6131,42 +6131,6 @@ impl Emitter {
             self.asm.branch(pop, BranchKind::Link);
         }
         self.asm.pop_frame_record();
-    }
-
-    /// `bl`-called: root the slot whose address is in x0. Preserves every
-    /// register (x1-x3 are saved). Overflowing the shadow stack is fatal --
-    /// the same diagnostic the portable routines use for their tables.
-    fn emit_shadow_push_routine(&mut self, label: Label) {
-        // Legacy collector only: generational roots are RootCells.
-        let (base, top) = self.shadow_cells();
-        let (base, top) = (PortDataAddr::Bss(base), PortDataAddr::Bss(top));
-        let text = self
-            .asm
-            .intern_rodata(b"klassic gc: shadow stack overflow\n");
-        crate::portable_asm::emit_gc_shadow_push_runtime(
-            &mut self.asm,
-            label,
-            base,
-            top,
-            PortDataAddr::Rodata(text),
-            b"klassic gc: shadow stack overflow\n".len(),
-        );
-    }
-
-    /// `bl`-called: drop one shadow-stack root. Preserves every register.
-    fn emit_shadow_pop_routine(&mut self, label: Label) {
-        let (_, top) = self.shadow_cells();
-        let top = PortDataAddr::Bss(top);
-        let text = self
-            .asm
-            .intern_rodata(b"klassic gc: shadow stack underflow\n");
-        crate::portable_asm::emit_gc_shadow_pop_runtime(
-            &mut self.asm,
-            label,
-            top,
-            PortDataAddr::Rodata(text),
-            b"klassic gc: shadow stack underflow\n".len(),
-        );
     }
 
     /// M7: copy the string object in x0 onto the GC heap, leaving the copy
@@ -14722,661 +14686,32 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) {
     }
 }
 
+impl Emitter {
+    /// Create the legacy collector around the labels the call sites use.
+    /// Emits no code.
+    fn prepare_legacy_gc(&mut self) -> LegacyGc<Label, PortDataAddr> {
+        let entries = MutatorEntries {
+            alloc: self.gc_alloc_entry_label(),
+            store_pointer: self.gc_store_pointer_entry(),
+            deep_equal: self.gc_deep_equal_label(),
+            load_barrier_slow: self.load_barrier_label(),
+            shadow_push: self.shadow_push_routine_label(),
+            shadow_pop: self.shadow_pop_routine_label(),
+        };
+        let options = LegacyGcOptions {
+            log: self.gc_log,
+            stress: self.gc_stress,
+            poison: self.gc_poison,
+        };
+        LegacyGc::new(entries, options, |words| {
+            PortDataAddr::Bss(self.asm.reserve_data_cells(words))
+        })
+    }
+}
+
 /// Compile the whole program to a signed Mach-O arm64 executable.
 /// `lowered_enums` names the enums `desugar_enums` already lowered to
 /// `__gc_record` shape.
-/// Every data cell, diagnostic string, and subroutine label the portable
-/// ZGC needs, reserved in one pass and threaded into the `emit_gc_*`
-/// calls. Mirrors the x86-64 backend's GC field set (lib.rs) one-to-one.
-/// The single-qword cells and the three 512-entry region arrays live in
-/// `__DATA,__bss`; the diagnostic strings live in read-only `__const`.
-struct GcState {
-    heap_base: PortDataAddr,
-    heap_top: PortDataAddr,
-    heap_end: PortDataAddr,
-    free_region_head: PortDataAddr,
-    mark_worklist: PortDataAddr,
-    mark_worklist_top: PortDataAddr,
-    trace_cursor: PortDataAddr,
-    trace_end: PortDataAddr,
-    shadow_stack: PortDataAddr,
-    shadow_stack_top: PortDataAddr,
-    region_base: PortDataAddr,
-    committed_count: PortDataAddr,
-    budget_regions: PortDataAddr,
-    phase: PortDataAddr,
-    good_color: PortDataAddr,
-    bad_mask: PortDataAddr,
-    bytes_since_cycle: PortDataAddr,
-    bytes_since_quantum: PortDataAddr,
-    stw_fallback_pending: PortDataAddr,
-    stw_fallbacks: PortDataAddr,
-    header_mark: PortDataAddr,
-    mark_color: PortDataAddr,
-    evac_region_base: PortDataAddr,
-    evac_top: PortDataAddr,
-    evac_end: PortDataAddr,
-    reloc_scan_idx: PortDataAddr,
-    reloc_block: PortDataAddr,
-    relocated_count: PortDataAddr,
-    collect_counter: PortDataAddr,
-    alloc_count: PortDataAddr,
-    bytes_allocated: PortDataAddr,
-    pause_max_ns: PortDataAddr,
-    pause_total_ns: PortDataAddr,
-    pause_start_ns: PortDataAddr,
-    region_top: PortDataAddr,
-    region_live: PortDataAddr,
-    region_fromspace: PortDataAddr,
-    oom: (PortDataAddr, usize),
-    worklist_overflow: (PortDataAddr, usize),
-    bounds_error_text: (PortDataAddr, usize),
-    evac_exhausted: (PortDataAddr, usize),
-    evac_oversized: (PortDataAddr, usize),
-    l_alloc: Label,
-    l_collect: Label,
-    l_mark_roots: Label,
-    l_trace: Label,
-    l_sweep: Label,
-    l_clear_all_marks: Label,
-    l_stw_mark_complete: Label,
-    l_drain: Label,
-    l_evacuate: Label,
-    l_acquire_evac_region: Label,
-    l_relocate_start: Label,
-    l_relocate_quantum: Label,
-    l_relocate_finish: Label,
-    l_free_ghost_regions: Label,
-    l_relocate_fix_roots: Label,
-    l_mark_start: Label,
-    l_mark_end: Label,
-    l_mark_visit: Label,
-    l_store_pointer: Label,
-    l_deep_equal: Label,
-    l_load_barrier_slow: Label,
-    l_acquire_region: Label,
-    l_alloc_large: Label,
-    l_grow_budget: Label,
-    l_bounds_error: Label,
-}
-
-impl Emitter {
-    /// Store a register's value into a single-qword GC `__bss` cell,
-    /// using X10 as the address scratch.
-    fn emit_store_gc_cell_reg(&mut self, cell: PortDataAddr, value: Reg) {
-        let PortDataAddr::Bss(label) = cell else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X10, label);
-        self.asm.str_imm(value, Reg::X10, 0);
-    }
-
-    /// Store a 64-bit immediate into a single-qword GC `__bss` cell
-    /// (X11 holds the value, X10 the address).
-    fn emit_store_gc_cell_imm(&mut self, cell: PortDataAddr, value: u64) {
-        self.asm.mov_imm64(Reg::X11, value);
-        self.emit_store_gc_cell_reg(cell, Reg::X11);
-    }
-
-    /// M7 (infra): bring the GC region heap online at startup -- the
-    /// AArch64 mirror of the x86-64 `emit_initialize_gc_heap`. mmaps the
-    /// whole region reservation (demand-paged) and the runtime tables
-    /// (shadow stack + mark worklist, zero-filled by mmap), then installs
-    /// region-0 metadata. Runs before the bump heap is armed; while
-    /// allocations still bump (pre go-live) these cells are written but
-    /// unread, so this only exercises the startup path.
-    fn emit_gc_init_heap(&mut self, gc: &GcState) {
-        // mmap(NULL, GC_RESERVE_BYTES, RW, MAP_ANON|PRIVATE, -1, 0).
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm
-            .mov_imm64(Reg::X1, crate::gc_layout::GC_RESERVE_BYTES);
-        self.asm.mov_imm64(Reg::X2, PROT_READ_WRITE);
-        self.asm.mov_imm64(Reg::X3, MMAP_ANON_PRIVATE);
-        self.asm.mov_imm64(Reg::X4, u64::MAX); // fd = -1
-        self.asm.mov_imm64(Reg::X5, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MMAP));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
-        // region_base = heap_base = heap_top = region_top[0] = base (x0).
-        self.emit_store_gc_cell_reg(gc.region_base, Reg::X0);
-        self.emit_store_gc_cell_reg(gc.heap_base, Reg::X0);
-        self.emit_store_gc_cell_reg(gc.heap_top, Reg::X0);
-        self.emit_store_gc_cell_reg(gc.region_top, Reg::X0); // element 0
-        // heap_end = base + GC_REGION_SIZE.
-        self.asm
-            .mov_imm64(Reg::X1, crate::gc_layout::GC_REGION_SIZE);
-        self.asm.add_reg(Reg::X2, Reg::X0, Reg::X1);
-        self.emit_store_gc_cell_reg(gc.heap_end, Reg::X2);
-        // free_region_head = 0; committed_count = 1; budget = initial.
-        self.emit_store_gc_cell_imm(gc.free_region_head, 0);
-        self.emit_store_gc_cell_imm(gc.committed_count, 1);
-        self.emit_store_gc_cell_imm(
-            gc.budget_regions,
-            crate::gc_layout::GC_INITIAL_BUDGET_REGIONS,
-        );
-        // mmap(NULL, GC_TABLES_BYTES, ...) for the shadow stack + worklist.
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm
-            .mov_imm64(Reg::X1, crate::gc_layout::GC_TABLES_BYTES);
-        self.asm.mov_imm64(Reg::X2, PROT_READ_WRITE);
-        self.asm.mov_imm64(Reg::X3, MMAP_ANON_PRIVATE);
-        self.asm.mov_imm64(Reg::X4, u64::MAX);
-        self.asm.mov_imm64(Reg::X5, 0);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_MMAP));
-        self.asm.svc_0x80();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic gc: mmap failed\n");
-        // shadow_stack = tables base; mark_worklist = base + SHADOW_LEN*8.
-        self.emit_store_gc_cell_reg(gc.shadow_stack, Reg::X0);
-        self.asm
-            .mov_imm64(Reg::X1, (crate::gc_layout::GC_SHADOW_STACK_LEN * 8) as u64);
-        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
-        self.emit_store_gc_cell_reg(gc.mark_worklist, Reg::X0);
-    }
-
-    /// M7 (infra): seed the callee-saved colour registers (X24 strip mask,
-    /// X25 good colour, X26 bad-colour test mask) and the colour/mark
-    /// cells -- the AArch64 mirror of `emit_initialize_color_registers`.
-    /// X25/X26 cache the cells; MarkStart reloads them each cycle.
-    ///
-    /// With the moving collector (M9) Idle and Relocate use good = R and
-    /// bad = M0|M1: a reference still carrying a mark colour may point at a
-    /// ghost, so it is "bad" and its next load slow-paths and follows the
-    /// forwarding word. The non-moving scheme keeps the last mark colour
-    /// good instead, so Idle loads stay on the fast path.
-    fn emit_gc_init_colors(&mut self, gc: &GcState, evac_off: bool) {
-        self.asm
-            .mov_imm64(Reg::X24, crate::gc_layout::GC_COLOR_STRIP);
-        // --gc-poison makes every colour except the current good one bad, so
-        // any reference read without the barrier -- or stored without being
-        // coloured -- faults or slow-paths immediately. It is the coverage
-        // canary for the two barriers.
-        let good = match (self.gc_poison, evac_off) {
-            (true, true) => crate::gc_layout::GC_COLOR_M1,
-            (true, false) => crate::gc_layout::GC_COLOR_R,
-            (false, true) => crate::gc_layout::GC_COLOR_M0,
-            (false, false) => crate::gc_layout::GC_COLOR_R,
-        };
-        let bad = if self.gc_poison {
-            crate::gc_layout::GC_COLOR_MASK
-        } else if evac_off {
-            crate::gc_layout::GC_COLOR_BAD_MASK
-        } else {
-            crate::gc_layout::GC_COLOR_M0 | crate::gc_layout::GC_COLOR_M1
-        };
-        self.emit_store_gc_cell_imm(gc.good_color, good);
-        self.emit_store_gc_cell_imm(gc.bad_mask, bad);
-        let PortDataAddr::Bss(good) = gc.good_color else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X10, good);
-        self.asm.ldr_imm(Reg::X25, Reg::X10, 0);
-        let PortDataAddr::Bss(bad) = gc.bad_mask else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X10, bad);
-        self.asm.ldr_imm(Reg::X26, Reg::X10, 0);
-        // Header-mark parity (nonzero so the first mark isn't a no-op) and
-        // the initial mark colour.
-        self.emit_store_gc_cell_imm(gc.header_mark, crate::gc_layout::GC_HMARK1);
-        self.emit_store_gc_cell_imm(gc.mark_color, crate::gc_layout::GC_COLOR_M1);
-    }
-
-    /// `--gc-log`: write one `label=<value>` field of GC statistics to
-    /// stderr, reading the counter out of its `__bss` cell.
-    fn emit_gc_log_field(&mut self, label: &[u8], cell: PortDataAddr) {
-        self.asm.emit_write_rodata(STDERR_FD, label);
-        let PortDataAddr::Bss(dl) = cell else {
-            unreachable!("GC cells live in __bss");
-        };
-        self.asm.load_data_address(Reg::X0, dl);
-        self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-        // Render the value with the shared decimal formatter (which writes
-        // into a 32-byte stack buffer and leaves the first digit in x1 and
-        // the buffer end in x2).
-        self.asm.sub_sp_imm(32);
-        self.asm.emit_int_digits(false);
-        self.asm.add_reg_sp_imm(Reg::X2, 32);
-        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-        self.asm.mov_imm64(Reg::X0, STDERR_FD);
-        self.asm.mov_imm64(Reg::X16, u64::from(SYS_WRITE));
-        self.asm.svc_0x80();
-        self.asm.add_sp_imm(32);
-    }
-
-    /// `--gc-log`: the one-line statistics report, written to stderr just
-    /// before a normal exit. `collections` proving non-zero is what shows
-    /// the collector actually ran, which is how the stress corpus asserts
-    /// it is doing work rather than silently never collecting.
-    fn emit_gc_log_report(&mut self, gc: &GcState) {
-        self.emit_gc_log_field(b"gc: collections=", gc.collect_counter);
-        self.emit_gc_log_field(b" allocs=", gc.alloc_count);
-        self.emit_gc_log_field(b" bytes=", gc.bytes_allocated);
-        self.emit_gc_log_field(b" committed=", gc.committed_count);
-        self.emit_gc_log_field(b" relocated=", gc.relocated_count);
-        self.emit_gc_log_field(b" stw_fallbacks=", gc.stw_fallbacks);
-        self.emit_gc_log_field(b" max_pause_ns=", gc.pause_max_ns);
-        self.emit_gc_log_field(b" total_pause_ns=", gc.pause_total_ns);
-        self.asm.emit_write_rodata(STDERR_FD, b"\n");
-    }
-
-    /// Reserve all GC cells (single qwords + the three region arrays) in
-    /// `__DATA,__bss`, intern the diagnostic strings, and create the
-    /// subroutine labels.
-    fn reserve_gc_state(&mut self) -> GcState {
-        const REGIONS: usize = crate::gc_layout::GC_RESERVE_REGIONS as usize;
-        // Shared with the mutator's root pushes (whichever side runs first
-        // reserves them), so both address the same two cells.
-        let (shadow_stack_cell, shadow_stack_top_cell) = self.shadow_cells();
-        let mut cell = || PortDataAddr::Bss(self.asm.reserve_data_cells(1));
-        let heap_base = cell();
-        let heap_top = cell();
-        let heap_end = cell();
-        let free_region_head = cell();
-        let mark_worklist = cell();
-        let mark_worklist_top = cell();
-        let trace_cursor = cell();
-        let trace_end = cell();
-        let shadow_stack = PortDataAddr::Bss(shadow_stack_cell);
-        let shadow_stack_top = PortDataAddr::Bss(shadow_stack_top_cell);
-        let region_base = cell();
-        let committed_count = cell();
-        let budget_regions = cell();
-        let phase = cell();
-        let good_color = cell();
-        let bad_mask = cell();
-        let bytes_since_cycle = cell();
-        let bytes_since_quantum = cell();
-        let stw_fallback_pending = cell();
-        let stw_fallbacks = cell();
-        let header_mark = cell();
-        let mark_color = cell();
-        let evac_region_base = cell();
-        let evac_top = cell();
-        let evac_end = cell();
-        let reloc_scan_idx = cell();
-        let reloc_block = cell();
-        let relocated_count = cell();
-        let collect_counter = cell();
-        let alloc_count = cell();
-        let bytes_allocated = cell();
-        let pause_max_ns = cell();
-        let pause_total_ns = cell();
-        let pause_start_ns = cell();
-        let region_top = PortDataAddr::Bss(self.asm.reserve_data_cells(REGIONS));
-        let region_live = PortDataAddr::Bss(self.asm.reserve_data_cells(REGIONS));
-        let region_fromspace = PortDataAddr::Bss(self.asm.reserve_data_cells(REGIONS));
-
-        let mut string = |bytes: &[u8]| {
-            (
-                PortDataAddr::Rodata(self.asm.intern_rodata(bytes)),
-                bytes.len(),
-            )
-        };
-        let oom = string(b"klassic gc: out of memory\n");
-        let worklist_overflow = string(b"klassic gc: mark worklist overflow\n");
-        let bounds_error_text = string(b"klassic gc: index out of bounds\n");
-        let evac_exhausted = string(b"klassic gc: evacuation exhausted the heap reservation\n");
-        let evac_oversized = string(b"klassic gc: evacuation object exceeds a region\n");
-        // Share one label with the mutator's barriered reads (whichever
-        // side runs first creates it) so their `bl` lands on this body.
-        let l_load_barrier_slow = self.load_barrier_label();
-        // Likewise shared with every mutator allocation site.
-        let l_alloc = self.gc_alloc_entry_label();
-        let l_deep_equal = self.gc_deep_equal_label();
-
-        GcState {
-            heap_base,
-            heap_top,
-            heap_end,
-            free_region_head,
-            mark_worklist,
-            mark_worklist_top,
-            trace_cursor,
-            trace_end,
-            shadow_stack,
-            shadow_stack_top,
-            region_base,
-            committed_count,
-            budget_regions,
-            phase,
-            good_color,
-            bad_mask,
-            bytes_since_cycle,
-            bytes_since_quantum,
-            stw_fallback_pending,
-            stw_fallbacks,
-            header_mark,
-            mark_color,
-            evac_region_base,
-            evac_top,
-            evac_end,
-            reloc_scan_idx,
-            reloc_block,
-            relocated_count,
-            collect_counter,
-            alloc_count,
-            bytes_allocated,
-            pause_max_ns,
-            pause_total_ns,
-            pause_start_ns,
-            region_top,
-            region_live,
-            region_fromspace,
-            oom,
-            worklist_overflow,
-            bounds_error_text,
-            evac_exhausted,
-            evac_oversized,
-            l_alloc,
-            l_collect: self.asm.new_label(),
-            l_mark_roots: self.asm.new_label(),
-            l_trace: self.asm.new_label(),
-            l_sweep: self.asm.new_label(),
-            l_clear_all_marks: self.asm.new_label(),
-            l_stw_mark_complete: self.asm.new_label(),
-            l_drain: self.asm.new_label(),
-            l_evacuate: self.asm.new_label(),
-            l_acquire_evac_region: self.asm.new_label(),
-            l_relocate_start: self.asm.new_label(),
-            l_relocate_quantum: self.asm.new_label(),
-            l_relocate_finish: self.asm.new_label(),
-            l_free_ghost_regions: self.asm.new_label(),
-            l_relocate_fix_roots: self.asm.new_label(),
-            l_mark_start: self.asm.new_label(),
-            l_mark_end: self.asm.new_label(),
-            l_mark_visit: self.asm.new_label(),
-            l_store_pointer: self.gc_store_pointer_entry(),
-            l_deep_equal,
-            l_load_barrier_slow,
-            l_acquire_region: self.asm.new_label(),
-            l_alloc_large: self.asm.new_label(),
-            l_grow_budget: self.asm.new_label(),
-            l_bounds_error: self.asm.new_label(),
-        }
-    }
-
-    /// Emit the shared GC runtime routines into the code buffer.
-    /// Pause timestamps use libSystem's monotonic clock when logging is enabled.
-    /// The routines are emitted after the program body and reached by GC calls.
-    fn emit_gc_runtime(&mut self, gc: &GcState) {
-        use portable_asm as pa;
-        let asm = &mut self.asm;
-        let evac_off = GC_EVAC_OFF;
-        let poison = self.gc_poison;
-        let timing = self.gc_log;
-        let scan = pa::MarkScanCells {
-            top: gc.mark_worklist_top,
-            cursor: gc.trace_cursor,
-            end: gc.trace_end,
-        };
-        let stderr_fd = 2u64;
-        let tables = pa::RegionTables {
-            heap_base: gc.heap_base,
-            heap_top: gc.heap_top,
-            region_base: gc.region_base,
-            region_top: gc.region_top,
-            committed_count: gc.committed_count,
-            region_fromspace: gc.region_fromspace,
-        };
-        let pause = pa::PauseCells {
-            start_ns: gc.pause_start_ns,
-            total_ns: gc.pause_total_ns,
-            max_ns: gc.pause_max_ns,
-        };
-
-        pa::emit_gc_mark_visit(
-            asm,
-            gc.l_mark_visit,
-            pa::MarkWorklist {
-                header_mark: gc.header_mark,
-                worklist: gc.mark_worklist,
-                worklist_top: gc.mark_worklist_top,
-                stw_fallback_pending: gc.stw_fallback_pending,
-            },
-        );
-        pa::emit_gc_store_pointer(asm, gc.l_store_pointer, gc.phase, gc.l_mark_visit);
-        pa::emit_gc_deep_equal(asm, gc.l_deep_equal);
-        pa::emit_gc_load_barrier_slow(
-            asm,
-            gc.l_load_barrier_slow,
-            gc.phase,
-            gc.region_base,
-            gc.region_fromspace,
-            gc.l_evacuate,
-            gc.l_mark_visit,
-        );
-        pa::emit_gc_alloc(
-            asm,
-            gc.l_alloc,
-            pa::AllocCells {
-                phase: gc.phase,
-                bytes_since_cycle: gc.bytes_since_cycle,
-                budget_regions: gc.budget_regions,
-                bytes_since_quantum: gc.bytes_since_quantum,
-                mark_scan: scan,
-                header_mark: gc.header_mark,
-                alloc_count: gc.alloc_count,
-                bytes_allocated: gc.bytes_allocated,
-                heap_top: gc.heap_top,
-                heap_end: gc.heap_end,
-                oom_text: gc.oom.0,
-            },
-            pa::AllocTargets {
-                mark_start: gc.l_mark_start,
-                trace: gc.l_trace,
-                mark_end: gc.l_mark_end,
-                relocate_quantum: gc.l_relocate_quantum,
-                collect: gc.l_collect,
-                grow_budget: gc.l_grow_budget,
-                acquire_region: gc.l_acquire_region,
-                alloc_large: gc.l_alloc_large,
-            },
-            pa::AllocFlags {
-                stress: self.gc_stress,
-                // Counting allocations and bytes is what makes the exit
-                // report's `allocs=` / `bytes=` fields meaningful.
-                log: self.gc_log,
-            },
-            gc.oom.1,
-            stderr_fd,
-        );
-        pa::emit_gc_collect(
-            asm,
-            gc.l_collect,
-            timing,
-            pause,
-            gc.phase,
-            pa::CollectTargets {
-                stw_mark_complete: gc.l_stw_mark_complete,
-                free_ghost_regions: gc.l_free_ghost_regions,
-                sweep: gc.l_sweep,
-                relocate_quantum: gc.l_relocate_quantum,
-                mark_end: gc.l_mark_end,
-            },
-        );
-        pa::emit_gc_mark_roots(
-            asm,
-            gc.l_mark_roots,
-            gc.shadow_stack,
-            gc.shadow_stack_top,
-            gc.l_mark_visit,
-        );
-        pa::emit_gc_trace(asm, gc.l_trace, scan, gc.mark_worklist, gc.l_mark_visit);
-        pa::emit_gc_sweep(
-            asm,
-            gc.l_sweep,
-            tables,
-            gc.collect_counter,
-            gc.free_region_head,
-            gc.header_mark,
-            gc.region_live,
-        );
-        pa::emit_gc_clear_all_marks(asm, gc.l_clear_all_marks, tables);
-        pa::emit_gc_stw_mark_complete(
-            asm,
-            gc.l_stw_mark_complete,
-            pa::StwMarkTargets {
-                clear_all_marks: gc.l_clear_all_marks,
-                mark_roots: gc.l_mark_roots,
-                drain: gc.l_drain,
-            },
-            gc.stw_fallback_pending,
-            scan,
-            gc.worklist_overflow.0,
-            gc.worklist_overflow.1,
-        );
-        pa::emit_gc_drain(asm, gc.l_drain, gc.l_trace, scan);
-        pa::emit_gc_evacuate(
-            asm,
-            gc.l_evacuate,
-            pa::EvacBumpCells {
-                evac_top: gc.evac_top,
-                evac_end: gc.evac_end,
-                relocated_count: gc.relocated_count,
-            },
-            gc.l_acquire_evac_region,
-            gc.evac_oversized.0,
-            gc.evac_oversized.1,
-            stderr_fd,
-        );
-        pa::emit_gc_acquire_evac_region(
-            asm,
-            gc.l_acquire_evac_region,
-            pa::EvacRegionCells {
-                evac_region_base: gc.evac_region_base,
-                evac_top: gc.evac_top,
-                evac_end: gc.evac_end,
-                region_base: gc.region_base,
-                region_top: gc.region_top,
-                committed_count: gc.committed_count,
-                free_region_head: gc.free_region_head,
-            },
-            gc.evac_exhausted.0,
-            gc.evac_exhausted.1,
-            stderr_fd,
-        );
-        pa::emit_gc_relocate_start(
-            asm,
-            gc.l_relocate_start,
-            pa::RelocateStartCells {
-                good_color: gc.good_color,
-                bad_mask: gc.bad_mask,
-                free_region_head: gc.free_region_head,
-                budget_regions: gc.budget_regions,
-                committed_count: gc.committed_count,
-                heap_base: gc.heap_base,
-                region_base: gc.region_base,
-                region_top: gc.region_top,
-                region_live: gc.region_live,
-                region_fromspace: gc.region_fromspace,
-                evac_region_base: gc.evac_region_base,
-                evac_top: gc.evac_top,
-                evac_end: gc.evac_end,
-                reloc_scan_idx: gc.reloc_scan_idx,
-                reloc_block: gc.reloc_block,
-                bytes_since_quantum: gc.bytes_since_quantum,
-                phase: gc.phase,
-                bytes_since_cycle: gc.bytes_since_cycle,
-            },
-            gc.l_relocate_fix_roots,
-            evac_off,
-            poison,
-        );
-        pa::emit_gc_relocate_quantum(
-            asm,
-            gc.l_relocate_quantum,
-            tables,
-            pa::RelocQuantumCells {
-                reloc_scan_idx: gc.reloc_scan_idx,
-                reloc_block: gc.reloc_block,
-                header_mark: gc.header_mark,
-            },
-            gc.l_evacuate,
-            gc.l_relocate_finish,
-        );
-        pa::emit_gc_relocate_finish(
-            asm,
-            gc.l_relocate_finish,
-            tables,
-            gc.evac_region_base,
-            gc.evac_top,
-            gc.phase,
-            gc.bytes_since_cycle,
-        );
-        pa::emit_gc_free_ghost_regions(
-            asm,
-            gc.l_free_ghost_regions,
-            tables,
-            gc.free_region_head,
-            gc.region_live,
-        );
-        pa::emit_gc_relocate_fix_roots(
-            asm,
-            gc.l_relocate_fix_roots,
-            gc.shadow_stack,
-            gc.shadow_stack_top,
-            gc.region_base,
-            gc.region_fromspace,
-            gc.l_evacuate,
-        );
-        pa::emit_gc_mark_start(
-            asm,
-            gc.l_mark_start,
-            timing,
-            pause,
-            pa::MarkStartCells {
-                header_mark: gc.header_mark,
-                good_color: gc.good_color,
-                bad_mask: gc.bad_mask,
-                mark_color: gc.mark_color,
-                scan,
-                phase: gc.phase,
-            },
-            gc.l_mark_roots,
-            pa::MarkColorMode { evac_off, poison },
-        );
-        pa::emit_gc_mark_end(
-            asm,
-            gc.l_mark_end,
-            timing,
-            pause,
-            pa::MarkEndTargets {
-                drain: gc.l_drain,
-                stw_mark_complete: gc.l_stw_mark_complete,
-                free_ghost_regions: gc.l_free_ghost_regions,
-                sweep: gc.l_sweep,
-                relocate_start: gc.l_relocate_start,
-            },
-            gc.stw_fallback_pending,
-            gc.stw_fallbacks,
-        );
-        pa::emit_gc_acquire_region(
-            asm,
-            gc.l_acquire_region,
-            tables,
-            gc.free_region_head,
-            gc.budget_regions,
-            gc.heap_end,
-        );
-        pa::emit_gc_alloc_large(
-            asm,
-            gc.l_alloc_large,
-            tables,
-            gc.budget_regions,
-            gc.free_region_head,
-        );
-        pa::emit_gc_grow_budget(asm, gc.l_grow_budget, gc.committed_count, gc.budget_regions);
-        pa::emit_gc_bounds_error(
-            asm,
-            gc.l_bounds_error,
-            gc.bounds_error_text.0,
-            gc.bounds_error_text.1,
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_macho_program(
     expr: &Expr,
@@ -15420,20 +14755,13 @@ pub(crate) fn emit_macho_program(
     emitter.asm.mov_reg(Reg::X22, Reg::X1);
     emitter.asm.mov_reg(Reg::X23, Reg::X2);
 
-    // M7 (infra): reserve the GC cells/labels and bring the region heap +
-    // colour registers online at startup, before the bump heap is armed.
-    // Allocations still bump below, so the collector stays inert -- this
-    // only exercises the startup mmap/seeding path (validated live on
-    // arm64 CI) ahead of the go-live flip. reserve_gc_state emits no code
-    // (it only reserves __bss cells / rodata / labels), so calling it here
-    // and emitting the routine bodies after main is unchanged.
-    let gc = emitter.reserve_gc_state();
-    if config.gc_generational {
+    // Bring the collector online before the program's own frame exists.
+    let legacy_gc = (!config.gc_generational).then(|| emitter.prepare_legacy_gc());
+    if let Some(gc) = &legacy_gc {
+        gc.emit_startup(&mut emitter.asm);
+    } else {
         emitter.prepare_generational();
         emitter.emit_generational_startup();
-    } else {
-        emitter.emit_gc_init_heap(&gc);
-        emitter.emit_gc_init_colors(&gc, GC_EVAC_OFF);
     }
 
     // Reserved now, sized once the program has been compiled -- see
@@ -15454,10 +14782,10 @@ pub(crate) fn emit_macho_program(
         return Err(unsupported(expr.span(), "this many local variables"));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
-    if emitter.gc_log && config.gc_generational {
+    if let Some(gc) = legacy_gc.as_ref().filter(|_| config.gc_log) {
+        gc.emit_log_report(&mut emitter.asm);
+    } else if emitter.gc_log && config.gc_generational {
         emitter.emit_generational_log_report();
-    } else if config.gc_log {
-        emitter.emit_gc_log_report(&gc);
     } else if config.gc_verify && config.gc_generational {
         emitter.emit_generational_verify();
     }
@@ -15552,18 +14880,12 @@ pub(crate) fn emit_macho_program(
             "internal error: a generational root was emitted as a shadow-stack slot",
         ));
     }
-    if let Some(label) = emitter.shadow_push_label {
-        emitter.emit_shadow_push_routine(label);
-    }
-    if let Some(label) = emitter.shadow_pop_label {
-        emitter.emit_shadow_pop_routine(label);
-    }
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
-    if config.gc_generational {
-        emitter.emit_generational_runtime();
+    if let Some(gc) = &legacy_gc {
+        gc.emit_routines(&mut emitter.asm);
     } else {
-        emitter.emit_gc_runtime(&gc);
+        emitter.emit_generational_runtime();
     }
     // The two wrappers that save this backend's live registers around the
     // routines above, so no call site carries a list of its own.
@@ -16007,8 +15329,16 @@ mod tests {
         let grow = asm.new_label();
         crate::portable_asm::emit_gc_grow_budget(&mut asm, grow, cc, br);
 
-        let bounds = asm.new_label();
-        crate::portable_asm::emit_gc_bounds_error(&mut asm, bounds, PortDataAddr::Rodata(0), 32);
+        // shadow_pop reaches the write and exit primitives.
+        let pop = asm.new_label();
+        let top = PortDataAddr::Bss(asm.reserve_data_cells(1));
+        crate::portable_asm::emit_gc_shadow_pop_runtime(
+            &mut asm,
+            pop,
+            top,
+            PortDataAddr::Rodata(0),
+            32,
+        );
 
         let worklist_top = PortDataAddr::Bss(asm.reserve_data_cells(1));
         let drain = asm.new_label();
