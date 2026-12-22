@@ -193,6 +193,18 @@ jobs:
   # are cfg-gated to macOS + aarch64, so the generated machine code is
   # crash-checked here on every push. A guard test fails the job if the
   # runner ever stops being arm64 (which would silently skip them).
+  vscode-extension:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+
   test-macos:
     if: ${{ !inputs.gc_performance }}
     runs-on: macos-latest

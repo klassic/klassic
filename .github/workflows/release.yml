@@ -131,12 +131,33 @@ jobs:
         with:
           files: klassic-*.zip
 
+  release-vscode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Package
+        run: |
+          npm ci
+          npm test
+          npm run package -- --out klassic-vscode.vsix
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: editors/vscode/klassic-vscode.vsix
+
   # Sets the curated release body exactly once, after every asset job
   # has attached its files. Cutting a release therefore requires
   # docs/release-notes/<tag>.md to exist — write it before tagging.
   release-notes:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [release-linux, release-macos, release-windows]
+    needs: [release-linux, release-macos, release-windows, release-vscode]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -155,6 +155,13 @@ program.
   = "linux", target_arch = "x86_64"))]`, Mach-O path `#[cfg(all(target_os =
   "macos", target_arch = "aarch64"))]`.
 
+### Editors
+
+`editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
+a client that starts `klassic lsp`. A new keyword goes into
+`syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
+standard library and the examples.
+
 ### Docs
 
 - `docs/architecture-rust.md` — how the compiler is put together today. Change

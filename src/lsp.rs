@@ -804,9 +804,7 @@ fn completion(document: &Document, offset: usize) -> Option<Json> {
             return Some(exported_items(&import.path, &modules).into());
         }
         let members = notes_for(STDLIB_PRELUDE, source.text(), &modules, Some(end)).members;
-        let items = members
-            .iter()
-            .filter(|member| !member.name.starts_with("__"));
+        let items = members.iter().filter(|member| !member.name.contains("__"));
         return Some(
             items
                 .map(|member| {
