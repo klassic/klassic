@@ -414,6 +414,20 @@ fn assignable(actual: ValueType, expected: ValueType) -> bool {
             && matches!(expected, ValueType::Map(..) | ValueType::EmptyMap))
 }
 
+/// Whether a parameter of type `expected` may take an argument predicted to
+/// be `actual`. Only two different kinds of type rule each other out.
+fn may_take(expected: ValueType, actual: Option<ValueType>) -> bool {
+    actual.is_none_or(|actual| {
+        assignable(actual, expected)
+            || std::mem::discriminant(&actual) == std::mem::discriminant(&expected)
+            || matches!(actual, ValueType::Nullable(_) | ValueType::Never)
+            || matches!(expected, ValueType::Nullable(_))
+    })
+}
+
+/// What the name of an instance method gets when a builtin has it too.
+const INSTANCE_METHOD_SUFFIX: &str = "$own";
+
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
 /// order. A structural shape has an empty name.
@@ -2899,6 +2913,9 @@ impl<M: Machine> Emitter<M> {
                     && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
                 {
                     return Err(unsupported(*span, what));
+                }
+                if let Some(builtin) = self.builtin_behind_instance(expr, &mut Vec::new(), 0) {
+                    return self.expression(&builtin);
                 }
                 if let Some(resolved) = self.resolve_curried_builtin(expr) {
                     return self.expression(&resolved);
@@ -9471,20 +9488,15 @@ impl<M: Machine> Emitter<M> {
                 self.emit_path_cstring(&arguments[0])?;
                 // The source waits as a root: a run-time target path allocates,
                 // and a collection would move the buffer it is parked in.
-                // Under --gc=generational a root must address an object's
-                // payload, not an interior byte, so the buffer's own address
-                // (payload - 8) is what waits; a rodata path stays external.
-                let generational = self.gc_gen.is_some();
-                if generational {
-                    self.asm.sub_reg_imm(Reg::X0, Reg::X0, 8);
-                }
+                // A root must address an object's payload, not an interior
+                // byte, so the buffer's own address (payload - 8) is what
+                // waits; a rodata path stays external.
+                self.asm.sub_reg_imm(Reg::X0, Reg::X0, 8);
                 self.push_rooted(Reg::X0);
                 self.emit_path_cstring(&arguments[1])?;
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                if generational {
-                    self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
-                }
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
                 self.emit_dir_move();
                 Ok(Some(ValueType::Unit))
             }
@@ -10553,6 +10565,9 @@ impl<M: Machine> Emitter<M> {
             Expr::Call {
                 callee, arguments, ..
             } => {
+                if let Some(builtin) = self.builtin_behind_instance(expr, locals, depth) {
+                    return self.static_type_under(&builtin, locals, depth + 1);
+                }
                 if let Some(resolved) = self.resolve_curried_builtin(expr) {
                     return self.static_type_under(&resolved, locals, depth + 1);
                 }
@@ -12118,6 +12133,104 @@ impl<M: Machine> Emitter<M> {
         self.lambda_bindings[depth].get(name).copied()
     }
 
+    /// `call` as a call of the builtin, when it is spelled like an instance
+    /// method that shares the builtin's name and no instance takes its
+    /// arguments: with a `Functor` instance's `map(f, xs)` in the program,
+    /// `map(xs, f)` and `map(xs)(f)` still mean the list builtin.
+    fn builtin_behind_instance(
+        &mut self,
+        call: &Expr,
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> Option<Expr> {
+        let (mut head, mut arguments) = (call, None);
+        while let Expr::Call {
+            callee,
+            arguments: applied,
+            ..
+        } = head
+        {
+            head = callee;
+            arguments = Some(applied);
+        }
+        let Expr::Identifier { name, .. } = head else {
+            return None;
+        };
+        let builtin = name.strip_suffix(INSTANCE_METHOD_SUFFIX)?;
+        let arguments = arguments?;
+        let types: Vec<(bool, Option<ValueType>)> = arguments
+            .iter()
+            .map(|argument| {
+                let function = self.lambda_argument(argument).is_some();
+                let ty = if function {
+                    None
+                } else {
+                    self.static_type_under(argument, locals, depth + 1)
+                };
+                (function || matches!(ty, Some(ValueType::Closure(_))), ty)
+            })
+            .collect();
+        let concrete = self.functions.iter().any(|(own, info)| {
+            own == name
+                && info.params.len() == types.len()
+                && info
+                    .params
+                    .iter()
+                    .zip(&types)
+                    .all(|((_, expected), (_, actual))| may_take(*expected, *actual))
+        });
+        if concrete {
+            return None;
+        }
+        let generic: Vec<Vec<Option<String>>> = self
+            .generic_functions
+            .iter()
+            .filter(|generic| generic.name == *name && generic.params.len() == types.len())
+            .map(|generic| generic.param_annotations.clone())
+            .collect();
+        for annotations in generic {
+            let accepts = annotations.iter().zip(&types).all(|(annotation, actual)| {
+                let Some(text) = annotation else {
+                    return true;
+                };
+                let (is_function, actual) = *actual;
+                if text.trim_start().starts_with('(') && text.contains("=>") {
+                    return is_function || actual.is_none();
+                }
+                match self.annotation_type(text, call.span()) {
+                    Ok(expected) => !is_function && may_take(expected, actual),
+                    // Written over a type variable: only its outermost
+                    // constructor can rule an argument out.
+                    Err(_) => {
+                        let wants_list = text.trim_start().starts_with("List<");
+                        !(wants_list
+                            && (is_function
+                                || actual.is_some_and(|actual| {
+                                    !matches!(
+                                        actual,
+                                        ValueType::List(_)
+                                            | ValueType::EmptyList
+                                            | ValueType::Nullable(_)
+                                    )
+                                })))
+                    }
+                }
+            });
+            if accepts {
+                return None;
+            }
+        }
+        let mut resolved = call.clone();
+        let mut head = &mut resolved;
+        while let Expr::Call { callee, .. } = head {
+            head = callee;
+        }
+        if let Expr::Identifier { name, .. } = head {
+            *name = builtin.to_string();
+        }
+        Some(resolved)
+    }
+
     /// The parameters and body of a lambda argument, whether it was written
     /// out at the call site or passed in under a name -- a higher-order def
     /// hands its own lambda parameter on, so both spellings turn up.
@@ -13607,14 +13720,14 @@ fn rename_redefined_builtins(mut program: Expr) -> Expr {
                     && builtins.contains(name)
                 {
                     methods.insert(name.clone());
-                    *name = format!("{name}$own");
+                    name.push_str(INSTANCE_METHOD_SUFFIX);
                 }
             }
         }
     }
     for from in methods {
         for expression in expressions.iter_mut() {
-            let to = format!("{from}$own");
+            let to = format!("{from}{INSTANCE_METHOD_SUFFIX}");
             crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
         }
     }

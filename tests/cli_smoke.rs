@@ -31398,6 +31398,10 @@ fn cross_exec_programs_print_what_they_say() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross-exec");
     for (name, expected) in [
         (
+            "11-higher-order-instances.kl",
+            "[2, 4, 6, 8, 10]\n[20]\n[2, 3, 4]\n[2, 3, 4]\n[2, 3, 4]\n[a!, b!]\n[9, 18]\n[2]\ndone\n",
+        ),
+        (
             "50-local-functions.kl",
             "8\ntrue\n108\n[2, 4, 6]\n7\n[4, 2, 1]\n[b, a]\n17\n16\n",
         ),
@@ -31424,5 +31428,71 @@ fn cross_exec_programs_print_what_they_say() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}");
+    }
+}
+
+/// An instance method named like a builtin takes over only the calls that an
+/// instance fits.
+#[test]
+fn an_instance_method_leaves_the_builtin_of_its_name_reachable() {
+    let output = Command::new(klassic_bin())
+        .arg("-e")
+        .arg(
+            r#"typeclass Sized<'a> where {
+  size: ('a) => Int
+}
+record P { x: Int }
+instance Sized<P> where {
+  def size(p: P): Int = p.x
+}
+println(size([1, 2, 3]))
+println(size(#P(9)))"#,
+        )
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n9\n()\n");
+}
+
+/// `Dir#move` keeps its source path across the allocation of its target.
+#[test]
+fn dir_move_survives_a_collection_between_its_paths() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let base = std::env::temp_dir()
+        .join(format!("klassic-dir-move-{stamp}"))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let source = format!(
+        r#"val from = "{base}-from"
+val to = "{base}-to"
+Dir#mkdir(from)
+Dir#move(from, to)
+println(Dir#exists(from))
+println(Dir#isDirectory(to))
+Dir#delete(to)
+println("done")"#
+    );
+    for gc in ["--gc=legacy", "--gc=generational"] {
+        let output = Command::new(klassic_bin())
+            .args([gc, "--gc-stress", "-e", &source])
+            .output()
+            .expect("binary should run");
+        assert!(
+            output.status.success(),
+            "{gc}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "false\ntrue\ndone\n()\n",
+            "{gc}"
+        );
     }
 }

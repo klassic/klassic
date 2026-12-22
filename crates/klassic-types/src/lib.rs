@@ -391,6 +391,10 @@ pub struct FunctionUse {
     /// Parameter and result types, spelled as type annotations.
     pub params: Vec<String>,
     pub result: String,
+    /// `result` is a default for a type that no parameter mentions either, so
+    /// it says nothing about the value: a higher-kinded instance's method can
+    /// have such a result, whose type only its body tells.
+    pub result_unknown: bool,
     /// The name is generic and is used here at a numeric type other than
     /// `Int` and `Double`. The backends expand a generic body for the
     /// operand kinds they can see, which are only those two.
@@ -1702,6 +1706,14 @@ impl TypeChecker {
                     constrained,
                 } = usage;
                 let mut ty = self.resolve(&ty);
+                let result_unknown = match &ty {
+                    Type::Function(params, result) => {
+                        let decided: HashSet<GenericVar> =
+                            params.iter().flat_map(free_vars).collect();
+                        free_vars(result).iter().any(|var| !decided.contains(var))
+                    }
+                    _ => false,
+                };
                 if defaults && enclosing_def.is_none() {
                     let open = free_vars(&ty)
                         .into_iter()
@@ -1723,6 +1735,7 @@ impl TypeChecker {
                         .map(concrete_annotation)
                         .collect::<Option<Vec<_>>>()?,
                     result: concrete_annotation(&result)?,
+                    result_unknown,
                     generic_at_sized_type: sized,
                     constrained,
                 })

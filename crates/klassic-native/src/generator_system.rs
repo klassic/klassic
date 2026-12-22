@@ -50,11 +50,13 @@ const COPY: &str = r#"{
   __closeDescriptor(output)
 }"#;
 
+/// A prefix that is a directory is left alone: creating the `C:` of a Windows
+/// path does not fail the way creating an existing directory does.
 const MAKE_DIRECTORIES: &str = r#"
   mutable prefix = ""
   foreach (part in split(slashed, "/")) {
     prefix = prefix + part
-    if (part != "") {
+    if (part != "" && !Dir#isDirectory(prefix)) {
       __makeDirectory(prefix)
     }
     prefix = prefix + "/"

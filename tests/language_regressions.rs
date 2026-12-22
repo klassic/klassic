@@ -260,23 +260,20 @@ fn dir_specs_are_covered_more_directly() {
     std::fs::write(list_dir.join("file1.txt"), "content1").unwrap();
     std::fs::write(list_dir.join("file2.txt"), "content2").unwrap();
     std::fs::create_dir_all(list_dir.join("subdir")).unwrap();
-    // The AArch64 backend does not build `Dir#list` or `Dir#copy` yet.
-    if !cfg!(target_arch = "aarch64") {
-        let listed = value_of(&format!(r#"Dir#list("{}")"#, path_string(&list_dir)));
-        for name in ["file1.txt", "file2.txt", "subdir"] {
-            assert!(listed.contains(name), "{listed}");
-        }
-
-        let source = unique_temp_path("copy-source.txt");
-        let target = unique_temp_path("copy-target.txt");
-        std::fs::write(&source, "test content").unwrap();
-        value_of(&format!(
-            r#"Dir#copy("{}", "{}")"#,
-            path_string(&source),
-            path_string(&target)
-        ));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
+    let listed = value_of(&format!(r#"Dir#list("{}")"#, path_string(&list_dir)));
+    for name in ["file1.txt", "file2.txt", "subdir"] {
+        assert!(listed.contains(name), "{listed}");
     }
+
+    let source = unique_temp_path("copy-source.txt");
+    let target = unique_temp_path("copy-target.txt");
+    std::fs::write(&source, "test content").unwrap();
+    value_of(&format!(
+        r#"Dir#copy("{}", "{}")"#,
+        path_string(&source),
+        path_string(&target)
+    ));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
 
     let move_source = unique_temp_path("move-source.txt");
     let move_target = unique_temp_path("move-target.txt");
