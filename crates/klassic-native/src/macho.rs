@@ -72,6 +72,40 @@ impl ImportSymbol {
     }
 }
 
+/// One GOT slot: a symbol and the library that has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Import {
+    /// The name as the linker knows it, underscore included.
+    pub(crate) symbol: String,
+    /// The library's install name.
+    pub(crate) library: String,
+}
+
+impl From<ImportSymbol> for Import {
+    fn from(symbol: ImportSymbol) -> Self {
+        Self {
+            symbol: symbol.name().to_owned(),
+            library: LIBSYSTEM.to_owned(),
+        }
+    }
+}
+
+/// The libraries to load, in the order their ordinals count from 1: libSystem
+/// first, then whatever else the imports name.
+fn libraries(imports: &[Import]) -> Vec<&str> {
+    let mut libraries = vec![LIBSYSTEM];
+    for import in imports {
+        if !libraries.contains(&import.library.as_str()) {
+            libraries.push(&import.library);
+        }
+    }
+    libraries
+}
+
+fn load_dylib_size(library: &str) -> u32 {
+    (24 + library.len() as u32 + 1).next_multiple_of(8)
+}
+
 /// Which segment a `DataFixup` addresses: the read-only `__TEXT,__const`
 /// (constants, strings) or the writable `__DATA,__bss` (the GC's cells).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,8 +146,7 @@ const LC_BUILD_VERSION: u32 = 0x32;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 const LC_LOAD_DYLIB: u32 = 0xc;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
-const LIBSYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
-const LOAD_DYLIB_COMMAND_SIZE: u32 = 56;
+const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 const DYLD_INFO_COMMAND_SIZE: u32 = 48;
 
 const VM_PROT_READ: u32 = 0x1;
@@ -187,7 +220,7 @@ pub(crate) fn write_executable(
     fixups: &[DataFixup],
     identifier: &str,
     bss_size: u64,
-    imports: &[ImportSymbol],
+    imports: &[Import],
 ) -> Vec<u8> {
     // Imports require a file-backed GOT; GC globals require zero-fill BSS.
     // Omit both sections when unused. Without imports, preserve the existing
@@ -210,8 +243,18 @@ pub(crate) fn write_executable(
         + DYSYMTAB_COMMAND_SIZE
         + BUILD_VERSION_COMMAND_SIZE
         + CODE_SIGNATURE_COMMAND_SIZE
-        + if has_imports { LOAD_DYLIB_COMMAND_SIZE + DYLD_INFO_COMMAND_SIZE } else { 0 };
-    let ncmds = 9 + u32::from(has_data) + 2 * u32::from(has_imports);
+        + if has_imports {
+            libraries(imports).iter().map(|library| load_dylib_size(library)).sum::<u32>()
+                + DYLD_INFO_COMMAND_SIZE
+        } else {
+            0
+        };
+    let loaded = if has_imports {
+        libraries(imports).len() as u32
+    } else {
+        0
+    };
+    let ncmds = 9 + u32::from(has_data) + u32::from(has_imports) + loaded;
     let header_end = 32 + u64::from(sizeofcmds);
     let code_offset = align_to(header_end, 16);
     let rodata_offset = align_to(code_offset + code.len() as u64, 8);
@@ -396,17 +439,18 @@ pub(crate) fn write_executable(
     out.u64(0); // stacksize: default
 
     if has_imports {
-        out.u32(LC_LOAD_DYLIB);
-        out.u32(LOAD_DYLIB_COMMAND_SIZE);
-        out.u32(24); // dylib name offset
-        out.u32(0); // timestamp
-        out.u32(0x10000); // current version 1.0.0
-        out.u32(0x10000); // compatibility version 1.0.0
-        out.bytes.extend_from_slice(LIBSYSTEM);
-        out.bytes.resize(
-            out.bytes.len() + LOAD_DYLIB_COMMAND_SIZE as usize - 24 - LIBSYSTEM.len(),
-            0,
-        );
+        for library in libraries(imports) {
+            let size = load_dylib_size(library);
+            out.u32(LC_LOAD_DYLIB);
+            out.u32(size);
+            out.u32(24); // dylib name offset
+            out.u32(0); // timestamp
+            out.u32(0x10000); // current version 1.0.0
+            out.u32(0x10000); // compatibility version 1.0.0
+            out.bytes.extend_from_slice(library.as_bytes());
+            out.bytes
+                .resize(out.bytes.len() + size as usize - 24 - library.len(), 0);
+        }
 
         out.u32(LC_DYLD_INFO_ONLY);
         out.u32(DYLD_INFO_COMMAND_SIZE);
@@ -494,15 +538,29 @@ struct ImportTables {
 }
 
 impl ImportTables {
-    fn new(imports: &[ImportSymbol], file_offset: u64) -> Self {
+    fn new(imports: &[Import], file_offset: u64) -> Self {
         if imports.is_empty() {
             return Self::default();
         }
-        let mut bytes = vec![0x11, 0x51]; // dylib ordinal 1; BIND_TYPE_POINTER
-        for (index, symbol) in imports.iter().enumerate() {
-            assert!(!imports[..index].contains(symbol), "duplicate import slot");
+        let libraries = libraries(imports);
+        let ordinal = |import: &Import| {
+            let at = libraries.iter().position(|known| *known == import.library);
+            at.expect("every import's library is loaded") as u64 + 1
+        };
+        let mut bytes = Vec::new();
+        let mut current = 0;
+        for (index, import) in imports.iter().enumerate() {
+            assert!(!imports[..index].contains(import), "duplicate import slot");
+            if ordinal(import) != current {
+                current = ordinal(import);
+                bytes.push(0x20); // SET_DYLIB_ORDINAL_ULEB
+                push_uleb(&mut bytes, current);
+            }
+            if index == 0 {
+                bytes.push(0x51); // BIND_TYPE_POINTER
+            }
             bytes.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM, no weak flags
-            bytes.extend_from_slice(symbol.name().as_bytes());
+            bytes.extend_from_slice(import.symbol.as_bytes());
             bytes.push(0);
             bytes.push(0x72); // SET_SEGMENT_AND_OFFSET_ULEB: __DATA is segment 2
             push_uleb(&mut bytes, index as u64 * 8);
@@ -514,12 +572,13 @@ impl ImportTables {
         let symoff =
             u32::try_from(file_offset + bytes.len() as u64).expect("Mach-O symoff overflow");
         let mut strings = vec![0];
-        for symbol in imports {
+        for import in imports {
             bytes.extend_from_slice(&(strings.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&[1, 0]); // N_UNDF | N_EXT, NO_SECT
-            bytes.extend_from_slice(&0x100_u16.to_le_bytes()); // dylib ordinal 1, non-lazy
+            // The library's ordinal in the high byte; non-lazy.
+            bytes.extend_from_slice(&((ordinal(import) as u16) << 8).to_le_bytes());
             bytes.extend_from_slice(&0_u64.to_le_bytes());
-            strings.extend_from_slice(symbol.name().as_bytes());
+            strings.extend_from_slice(import.symbol.as_bytes());
             strings.push(0);
         }
         let stroff =
@@ -805,7 +864,7 @@ mod tests {
                 &fixups,
                 "binding-test",
                 bss_size,
-                &[ImportSymbol::ClockGettime],
+                &[ImportSymbol::ClockGettime.into()],
             );
             let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
             let u64_at = |p| u64::from_le_bytes(image[p..p + 8].try_into().unwrap());
@@ -844,9 +903,9 @@ mod tests {
             let dyld = command(LC_DYLD_INFO_ONLY);
             assert_eq!(u32_at(dyld + 8), 0); // no rebases of zero initial GOT entries
             let bind = &image[u32_at(dyld + 16)..u32_at(dyld + 16) + u32_at(dyld + 20)];
-            assert_eq!(&bind[..3], &[0x11, 0x51, 0x40]); // ordinal, type, symbol
-            let end = bind[3..].iter().position(|&b| b == 0).unwrap() + 3;
-            assert_eq!(&bind[3..end], b"_clock_gettime");
+            assert_eq!(&bind[..4], &[0x20, 1, 0x51, 0x40]); // ordinal, type, symbol
+            let end = bind[4..].iter().position(|&b| b == 0).unwrap() + 4;
+            assert_eq!(&bind[4..end], b"_clock_gettime");
             assert_eq!(&bind[end + 1..], &[0x72, 0, 0x90, 0]); // __DATA+0, bind, done
             let symtab = command(LC_SYMTAB);
             let symbol = u32_at(symtab + 8);
@@ -888,12 +947,12 @@ mod tests {
             &[],
             "imports",
             16,
-            &[super::ImportSymbol::ClockGettime],
+            &[super::ImportSymbol::ClockGettime.into()],
         );
         assert!(
             image
                 .windows(super::LIBSYSTEM.len())
-                .any(|s| s == super::LIBSYSTEM)
+                .any(|s| s == super::LIBSYSTEM.as_bytes())
         );
         let symbol = b"_clock_gettime\0";
         assert!(image.windows(symbol.len()).any(|s| s == symbol));

@@ -36,6 +36,11 @@ pub(super) fn global_key(name: &str) -> String {
     format!("$global${name}")
 }
 
+/// The program binding a scope entry made by `global_key` stands for.
+pub(super) fn global_name(key: &str) -> Option<&str> {
+    key.strip_prefix("$global$")
+}
+
 /// The variables and functions `expr` mentions and does not bind itself. A
 /// method call names its function by the field, which is listed with a dot in
 /// front: `r.count` can call `count` but does not read a variable of that name.

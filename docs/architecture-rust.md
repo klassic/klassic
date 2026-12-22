@@ -167,6 +167,25 @@ formatter (`double_format.rs`) and the number parser (`double_parse.rs`).
 With `--gc=legacy` a program has one thread: a `thread` body runs after the
 main program, so a `thread` inside another construct is refused.
 
+## Foreign functions
+
+`extern` parses to a function whose body is `__extern(library, symbol,
+signature, arguments...)`. `generator_ffi.rs` emits the call, copying `String`
+arguments into a static area and telling the collector the thread is away;
+`Machine::foreign_call` follows the target's C calling convention. The imports
+go into the executable itself:
+
+- ELF: a program with an `extern` is dynamic (`write_dynamic_executable`:
+  interpreter, `PT_DYNAMIC`, `GLOB_DAT` relocations). The C library owns FS,
+  so such a program keeps its thread record in GS. Others stay static.
+- PE: one import descriptor per DLL.
+- Mach-O: one `LC_LOAD_DYLIB` per library, bound by ordinal.
+
+C never calls Klassic. A callback handed to a library is a stub that appends
+four words to a queue (`__eventCallback`, `__messageCallback`), which the
+program reads; `__handler` turns any `() => Unit` into one type that can be
+stored for it.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.

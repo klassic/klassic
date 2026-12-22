@@ -53,4 +53,5 @@ machine and operating-system files, never in a second lowering of the language.
 1. Add new targets (Linux AArch64, Intel macOS) by extending the target
    registry and combining an existing machine with another operating system.
 2. An in-house linker (reading relocatable objects) is the path to separate
-   compilation, a precompiled stdlib, and FFI.
+   compilation and a precompiled stdlib. Shared libraries do not need it:
+   the ELF, PE and Mach-O writers write the import tables of `extern`.

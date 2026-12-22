@@ -1,0 +1,29 @@
+extern "libc.so.6" def abs(x: Int): Int
+extern "libc.so.6" def strlen(s: String): Long
+extern "libc.so.6" def getenv(name: String): String
+extern "libm.so.6" def pow(a: Double, b: Double): Double
+extern "libc.so.6" def puts(s: String): Int
+extern "libc.so.6" def fflush(f: Long): Int
+extern "libc.so.6" def toUpper(c: Int): Int = "toupper"
+extern "libc.so.6" def snprintf(buf: Long, n: Long, fmt: String, a: Int, b: Int, c: Int, d: Int, e: Int): Int
+extern "libc.so.6" def malloc(n: Long): Long
+extern "libc.so.6" def free(p: Long): Unit
+println(abs(-5))
+println(strlen("héllo"))
+println(getenv("KLASSIC_FFI"))
+println(getenv("NOPE_NOT_SET") == "")
+println(pow(2.0, 10.0))
+puts("from puts")
+fflush(0L)
+println(toUpper(97))
+val buf = malloc(128L)
+snprintf(buf, 128L, "%d %d %d %d %d", 1, 2, 3, 4, 5)
+println(__stringAt(buf))
+__pokeByte(buf, 88)
+println(__stringAt(buf))
+println(__peekByte(buf + 2L))
+free(buf)
+mutable i = 0
+mutable t = 0L
+while(i < 2000) { t += strlen("abcdefgh #{i}"); i += 1 }
+println(t)

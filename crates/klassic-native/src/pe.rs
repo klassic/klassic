@@ -70,8 +70,6 @@ const SIZE_OF_STACK_COMMIT: u64 = 0x0001_0000;
 const SIZE_OF_HEAP_RESERVE: u64 = 0x0010_0000;
 const SIZE_OF_HEAP_COMMIT: u64 = 0x0000_1000;
 
-const KERNEL32_DLL: &str = "KERNEL32.DLL\0";
-
 fn align_to(value: u64, alignment: u64) -> u64 {
     value.div_ceil(alignment) * alignment
 }
@@ -131,23 +129,67 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     let rdata_rva = align_to(text_rva + text_virtual_size, SECTION_ALIGNMENT);
     let rdata_file_offset = align_to(text_file_offset + text_raw_size, FILE_ALIGNMENT);
 
-    let import_dir_off: u64 = 0;
-    let import_dir_size: u64 = 20 * 2; // one DLL descriptor + a zero terminator
-    let ilt_off = import_dir_off + import_dir_size;
-    let ilt_size = 8 * (ImportSymbol::ALL.len() as u64 + 1); // + zero terminator
-    let iat_off = ilt_off + ilt_size;
-    let iat_size = ilt_size;
-
-    let mut hint_name_offsets = Vec::with_capacity(ImportSymbol::ALL.len());
-    let mut cursor = iat_off + iat_size;
-    for symbol in ImportSymbol::ALL {
-        hint_name_offsets.push(cursor);
-        // WORD Hint + ASCIIZ name, padded to an even total length.
-        let entry_len = 2 + symbol.name().len() + 1;
-        cursor += align_to(entry_len as u64, 2);
+    // One import descriptor per library: KERNEL32 for the run-time system,
+    // then those of the program's `extern` declarations.
+    let mut libraries: Vec<(&str, Vec<&str>)> = vec![(
+        "KERNEL32.DLL",
+        ImportSymbol::ALL
+            .iter()
+            .map(|symbol| symbol.name())
+            .collect(),
+    )];
+    // Where each `extern` landed: (library, place in its list).
+    let mut foreign_places = Vec::with_capacity(object.foreign.len());
+    let foreign = object.foreign.clone();
+    for (library, symbol) in &foreign {
+        let at = libraries[1..]
+            .iter()
+            .position(|(known, _)| known == library)
+            .map_or_else(
+                || {
+                    libraries.push((library, Vec::new()));
+                    libraries.len() - 1
+                },
+                |at| at + 1,
+            );
+        foreign_places.push((at, libraries[at].1.len()));
+        libraries[at].1.push(symbol);
     }
-    let dll_name_off = cursor;
-    let rdata_virtual_size = dll_name_off + KERNEL32_DLL.len() as u64;
+
+    let import_dir_off: u64 = 0;
+    let import_dir_size: u64 = 20 * (libraries.len() as u64 + 1); // + a zero terminator
+    let mut cursor = align_to(import_dir_off + import_dir_size, 8);
+    // Lookup tables, then address tables, each ending in a zero.
+    let mut table_offsets = || -> Vec<u64> {
+        libraries
+            .iter()
+            .map(|(_, symbols)| {
+                let at = cursor;
+                cursor += 8 * (symbols.len() as u64 + 1);
+                at
+            })
+            .collect()
+    };
+    let ilt_offsets = table_offsets();
+    let iat_offsets = table_offsets();
+
+    let mut hint_name_offsets = Vec::new();
+    for (_, symbols) in &libraries {
+        for symbol in symbols {
+            hint_name_offsets.push(cursor);
+            // WORD Hint + ASCIIZ name, padded to an even total length.
+            cursor += align_to(2 + symbol.len() as u64 + 1, 2);
+        }
+    }
+    let library_name_offsets: Vec<u64> = libraries
+        .iter()
+        .map(|(library, _)| {
+            let at = cursor;
+            cursor += library.len() as u64 + 1;
+            at
+        })
+        .collect();
+    let rdata_virtual_size = cursor;
     let rdata_raw_size = align_to(rdata_virtual_size, FILE_ALIGNMENT);
 
     // ---- .data: the generator's object.data verbatim (RW: mixes
@@ -162,47 +204,50 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     // ---- patch relocations now that every section's VA is final ----
     let text_va = IMAGE_BASE + text_rva;
     let data_va = IMAGE_BASE + data_rva;
-    let iat_va = IMAGE_BASE + rdata_rva + iat_off;
-    patch_relocations(&mut object, text_va, data_va, iat_va);
+    let iat_va = IMAGE_BASE + rdata_rva + iat_offsets[0];
+    let foreign_slots: Vec<u64> = foreign_places
+        .iter()
+        .map(|&(library, at)| IMAGE_BASE + rdata_rva + iat_offsets[library] + 8 * at as u64)
+        .collect();
+    patch_relocations(&mut object, text_va, data_va, iat_va, &foreign_slots);
 
     // ---- build .rdata content ----
     let mut rdata = Writer {
         bytes: Vec::with_capacity(rdata_virtual_size as usize),
     };
-    // IMAGE_IMPORT_DESCRIPTOR for KERNEL32.DLL.
-    rdata.u32((rdata_rva + ilt_off) as u32); // OriginalFirstThunk (-> ILT)
-    rdata.u32(0); // TimeDateStamp
-    rdata.u32(0); // ForwarderChain
-    rdata.u32((rdata_rva + dll_name_off) as u32); // Name
-    rdata.u32((rdata_rva + iat_off) as u32); // FirstThunk (-> IAT)
+    for (index, _) in libraries.iter().enumerate() {
+        rdata.u32((rdata_rva + ilt_offsets[index]) as u32); // OriginalFirstThunk (-> ILT)
+        rdata.u32(0); // TimeDateStamp
+        rdata.u32(0); // ForwarderChain
+        rdata.u32((rdata_rva + library_name_offsets[index]) as u32); // Name
+        rdata.u32((rdata_rva + iat_offsets[index]) as u32); // FirstThunk (-> IAT)
+    }
     rdata.push_bytes(&[0u8; 20]); // null descriptor terminator
-    debug_assert_eq!(rdata.bytes.len() as u64, ilt_off);
-    // ILT: RVAs into the hint/name table, non-ordinal (bit 63 clear).
-    for &offset in &hint_name_offsets {
-        rdata.u64(rdata_rva + offset);
-    }
-    rdata.u64(0);
-    debug_assert_eq!(rdata.bytes.len() as u64, iat_off);
-    // IAT: identical initial content to the ILT; the loader overwrites
-    // this array in place with resolved addresses. Generated `call
-    // [rip+disp32]` instructions (via `call_import`) target these
-    // slots, never the ILT.
-    for &offset in &hint_name_offsets {
-        rdata.u64(rdata_rva + offset);
-    }
-    rdata.u64(0);
-    debug_assert_eq!(rdata.bytes.len() as u64, hint_name_offsets[0]);
-    for (symbol, &offset) in ImportSymbol::ALL.iter().zip(hint_name_offsets.iter()) {
-        debug_assert_eq!(rdata.bytes.len() as u64, offset);
-        rdata.u16(0); // Hint
-        rdata.push_bytes(symbol.name().as_bytes());
-        rdata.u8(0); // NUL terminator
-        if !rdata.bytes.len().is_multiple_of(2) {
-            rdata.u8(0); // pad to an even offset for the next entry
+    // The address tables start as copies of the lookup tables: RVAs into the
+    // hint/name table. The loader overwrites them with the addresses, and
+    // generated `call [rip+disp32]` instructions read those.
+    for offsets in [&ilt_offsets, &iat_offsets] {
+        let mut names = hint_name_offsets.iter();
+        for (index, (_, symbols)) in libraries.iter().enumerate() {
+            rdata.pad_to(offsets[index] as usize);
+            for _ in symbols {
+                rdata.u64(rdata_rva + names.next().expect("one name per symbol"));
+            }
+            rdata.u64(0);
         }
     }
-    debug_assert_eq!(rdata.bytes.len() as u64, dll_name_off);
-    rdata.push_bytes(KERNEL32_DLL.as_bytes());
+    let names = libraries.iter().flat_map(|(_, symbols)| symbols);
+    for (symbol, &offset) in names.zip(hint_name_offsets.iter()) {
+        rdata.pad_to(offset as usize);
+        rdata.u16(0); // Hint
+        rdata.push_bytes(symbol.as_bytes());
+        rdata.u8(0); // NUL terminator
+    }
+    for ((library, _), &offset) in libraries.iter().zip(&library_name_offsets) {
+        rdata.pad_to(offset as usize);
+        rdata.push_bytes(library.as_bytes());
+        rdata.u8(0);
+    }
     debug_assert_eq!(rdata.bytes.len() as u64, rdata_virtual_size);
     rdata.pad_to(rdata_raw_size as usize);
 
@@ -346,7 +391,13 @@ fn write_section_header(
     out.u32(characteristics);
 }
 
-fn patch_relocations(object: &mut ObjectFile, text_va: u64, data_va: u64, iat_va: u64) {
+fn patch_relocations(
+    object: &mut ObjectFile,
+    text_va: u64,
+    data_va: u64,
+    iat_va: u64,
+    foreign_slots: &[u64],
+) {
     for reloc in &object.relocs {
         match reloc.kind {
             RelocKind::Rel32 => {
@@ -354,6 +405,7 @@ fn patch_relocations(object: &mut ObjectFile, text_va: u64, data_va: u64, iat_va
                     RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
                     RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
                     RelocTarget::Import(symbol) => iat_va + (symbol.iat_index() as u64) * 8,
+                    RelocTarget::Foreign(index) => foreign_slots[index as usize],
                 };
                 let next = text_va + reloc.pos as u64 + 4;
                 let value = (target as i64 - next as i64) as i32;
@@ -363,7 +415,7 @@ fn patch_relocations(object: &mut ObjectFile, text_va: u64, data_va: u64, iat_va
                 let target = match reloc.target {
                     RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
                     RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
-                    RelocTarget::Import(_) => {
+                    RelocTarget::Import(_) | RelocTarget::Foreign(_) => {
                         unreachable!("no codegen path emits an Abs64 relocation against an import")
                     }
                 };

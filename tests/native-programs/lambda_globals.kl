@@ -1,0 +1,64 @@
+// A function handed a lambda reads what the functions that lambda calls read.
+val names: Array<String> = Array#empty()
+val alive: Array<Boolean> = Array#empty()
+val notes = %["k": 1]
+
+def rename(i: Int, name: String): Unit = if(alive[i]) {
+  names[i] = name
+}
+def showNotes() = println(notes)
+def run(h: () => Unit): Unit = {
+  h()
+  println("ran")
+}
+def apply(f: (Boolean) => Unit): Unit = run(() => f(true))
+
+names.push("a")
+alive.push(true)
+run(() => rename(0, "one"))
+println(names[0])
+run(() => showNotes())
+apply((on) => {
+  rename(0, "two #{on}")
+})
+println(names[0])
+
+// A function stored in a list of handlers, called later.
+def nothing(): Unit = ()
+val handlers = Array#new(0, __handler(nothing))
+def add(h: () => Unit): Int = {
+  handlers.push(__handler(h))
+  Array#size(handlers) - 1
+}
+def checkbox(onToggle: (Boolean) => Unit): Int = {
+  mutable state = false
+  add(() => {
+    state = !state
+    onToggle(state)
+  })
+}
+def fire(i: Int): Unit = {
+  val handler = handlers[i]
+  handler()
+}
+mutable count = 0
+val first = add(() => {
+  count += 1
+  println("first #{count}")
+})
+val box = checkbox((on) => {
+  rename(0, "box #{on}")
+  println(names[0])
+})
+val adding = add(() => {
+  val later = add(() => println("later #{count}"))
+  fire(later)
+})
+fire(first)
+fire(box)
+fire(box)
+fire(adding)
+fire(first)
+foreach(handler in handlers) {
+  handler()
+}

@@ -20,8 +20,8 @@
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::{
-    BranchKind, Collector, CollectorEntries, Cond, FileKind, Label, Machine, NativeCall, OpenFor,
-    OsCall, OsError, Reg, ThreadRoutines,
+    Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind, ForeignArg,
+    ForeignFunction, Label, Machine, NativeCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
 };
 use crate::{
     Condition, DataLabel, GenerationalRuntime, NativeTarget, NativeTargetContext, Reg as R, Reloc,
@@ -73,6 +73,8 @@ pub(crate) struct X64<const WINDOWS: bool> {
     /// Constant data, laid out by `into_executable`, and the labels into it.
     rodata: Vec<u8>,
     rodata_labels: Vec<(DataLabel, usize)>,
+    /// Whether the program calls C libraries, which may start threads.
+    foreign: bool,
     /// Register-keeping wrappers: (block, unblock, heap write).
     wrappers: Option<[Label; 3]>,
 }
@@ -98,6 +100,7 @@ impl<const WINDOWS: bool> Default for X64<WINDOWS> {
             call: None,
             rodata: Vec::new(),
             rodata_labels: Vec::new(),
+            foreign: false,
             wrappers: None,
         }
     }
@@ -126,6 +129,33 @@ fn r(reg: Reg) -> R {
 impl<const WINDOWS: bool> X64<WINDOWS> {
     fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
+    }
+
+    /// Add the four arguments of a C callback to the queue, using only
+    /// registers that neither calling convention asks a function to keep or
+    /// passes arguments in.
+    fn emit_queue_event(&mut self, queue: Address<Self>) {
+        let arguments = if WINDOWS {
+            [R::Rcx, R::Rdx, R::R8, R::R9]
+        } else {
+            [R::Rdi, R::Rsi, R::Rdx, R::Rcx]
+        };
+        let full = self.new_label();
+        self.asm().mov_data_addr(R::R10, queue);
+        self.asm().load_ptr_disp32(R::Rax, R::R10, 0);
+        self.constant(R::R11, u64::from(EVENT_CAPACITY));
+        self.compare(R::Rax, R::R11);
+        self.asm().jcc_label(Condition::AboveOrEqual, full);
+        self.asm().shl_reg_imm8(R::Rax, 5);
+        self.asm().add_reg_reg(R::Rax, R::R10);
+        for (at, &argument) in arguments.iter().enumerate() {
+            self.asm()
+                .store_ptr_disp32(R::Rax, 8 + 8 * at as i32, argument);
+        }
+        self.asm().load_ptr_disp32(R::Rax, R::R10, 0);
+        self.asm().inc_reg(R::Rax);
+        self.asm().store_ptr_disp32(R::R10, 0, R::Rax);
+        self.bind(full);
     }
 
     /// `[base + index + disp]` operand of a one-byte or `0f`-prefixed opcode.
@@ -334,7 +364,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
     /// Number of the call and how many arguments it takes.
     fn os_number(&self, call: OsCall) -> (u64, usize) {
         match call {
-            OsCall::Exit if self.generator.gc_worker_thread => (231, 1), // exit_group
+            // exit_group, when there are other threads to take along.
+            OsCall::Exit if self.generator.gc_worker_thread || self.foreign => (231, 1),
             OsCall::Exit => (60, 1),
             OsCall::Read => (0, 3),
             OsCall::Write => (1, 3),
@@ -1093,6 +1124,125 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             self.lea(R::Rsp, R::Rsp, -8); // back to a multiple of 16
         }
     }
+    fn use_foreign_libraries(&mut self) {
+        if !WINDOWS {
+            // The dynamic loader and the C library keep their thread block
+            // in FS; threads they start must not be left behind on exit.
+            self.asm().record_in_gs = true;
+            self.foreign = true;
+        }
+    }
+
+    fn foreign_call(&mut self, function: &ForeignFunction) {
+        const SYSTEM_V: [R; 6] = [R::Rdi, R::Rsi, R::Rdx, R::Rcx, R::R8, R::R9];
+        const WINDOWS_X64: [R; 4] = [R::Rcx, R::Rdx, R::R8, R::R9];
+        // Where each argument goes: a register, or a slot of the stack.
+        enum Place {
+            General(R),
+            Sse(u32),
+            Stack(i32),
+        }
+        let count = function.arguments.len();
+        let (mut general, mut sse) = (0, 0);
+        // Windows leaves room below the stacked arguments for the four
+        // passed in registers.
+        let mut stacked = if WINDOWS { 32 } else { 0 };
+        let places: Vec<Place> = function
+            .arguments
+            .iter()
+            .enumerate()
+            .map(|(at, kind)| {
+                let place = if WINDOWS {
+                    // Position decides the register, whatever the type.
+                    match (at < 4, kind) {
+                        (true, ForeignArg::Word) => Some(Place::General(WINDOWS_X64[at])),
+                        (true, ForeignArg::Double) => Some(Place::Sse(at as u32)),
+                        (false, _) => None,
+                    }
+                } else {
+                    match kind {
+                        ForeignArg::Word if general < SYSTEM_V.len() => {
+                            general += 1;
+                            Some(Place::General(SYSTEM_V[general - 1]))
+                        }
+                        ForeignArg::Double if sse < 8 => {
+                            sse += 1;
+                            Some(Place::Sse(sse - 1))
+                        }
+                        _ => None,
+                    }
+                };
+                place.unwrap_or_else(|| {
+                    stacked += 8;
+                    Place::Stack(stacked - 8)
+                })
+            })
+            .collect();
+        // Both ABIs keep r12; it remembers where the arguments are.
+        self.mov(SCRATCH, R::Rsp);
+        self.asm().and_reg_imm32(R::Rsp, -16);
+        let room = (stacked + 15) & !15;
+        if room > 0 {
+            self.asm().sub_reg_imm32(R::Rsp, room);
+        }
+        let from = |at: usize| 16 * (count - 1 - at) as i32;
+        for (at, place) in places.iter().enumerate() {
+            if let Place::Stack(to) = place {
+                self.asm().load_ptr_disp32(R::Rax, SCRATCH, from(at));
+                self.asm().store_ptr_disp32(R::Rsp, *to, R::Rax);
+            }
+        }
+        for (at, place) in places.iter().enumerate() {
+            match place {
+                Place::General(reg) => {
+                    self.asm().load_ptr_disp32(*reg, SCRATCH, from(at));
+                }
+                Place::Sse(number) => {
+                    self.asm().load_ptr_disp32(R::Rax, SCRATCH, from(at));
+                    self.sse(0x66, true, 0x6e, *number, R::Rax as u32); // movq
+                }
+                Place::Stack(_) => {}
+            }
+        }
+        // A variadic function reads here how many SSE registers it got.
+        self.constant(R::Rax, u64::from(sse));
+        self.asm().call_foreign(function.library, function.symbol);
+        self.mov(R::Rsp, SCRATCH);
+    }
+
+    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
+        self.bind(entry);
+        self.emit_queue_event(queue);
+        self.constant(R::Rax, result);
+        self.ret();
+    }
+
+    fn emit_message_callback(
+        &mut self,
+        entry: Label,
+        queue: Address<Self>,
+        fallback: Address<Self>,
+        messages: &[u32],
+    ) {
+        self.bind(entry);
+        let note = self.new_label();
+        // The message is the second argument.
+        let message = if WINDOWS { R::Rdx } else { R::Rsi };
+        for &number in messages {
+            self.asm().mov_reg_reg32(R::Rax, message);
+            self.constant(R::R10, u64::from(number));
+            self.compare(R::Rax, R::R10);
+            self.asm().jcc_label(Condition::Equal, note);
+        }
+        self.asm().mov_data_addr(R::Rax, fallback);
+        self.asm().load_ptr_disp32(R::Rax, R::Rax, 0);
+        self.asm().jmp_reg(R::Rax);
+        self.bind(note);
+        self.emit_queue_event(queue);
+        self.constant(R::Rax, 0);
+        self.ret();
+    }
+
     fn argument_count(&mut self, scratch: Reg) -> Reg {
         let cell = self.generator.command_line_argc;
         self.asm().mov_data_addr(r(scratch), cell);

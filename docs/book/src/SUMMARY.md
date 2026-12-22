@@ -39,6 +39,7 @@
 - [File and Directory I/O](./native/file-io.md)
 - [Standard Streams and the Environment](./native/process.md)
 - [Threads, Sleep, Stopwatch](./native/concurrency.md)
+- [Calling C Libraries](./native/foreign-functions.md)
 
 # Reference
 

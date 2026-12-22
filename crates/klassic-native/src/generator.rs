@@ -42,6 +42,8 @@ mod generator_calls;
 mod generator_closures;
 #[path = "generator_exits.rs"]
 mod generator_exits;
+#[path = "generator_ffi.rs"]
+mod generator_ffi;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "generator_recover.rs"]
@@ -57,7 +59,7 @@ mod os;
 
 pub(crate) use asm::Assembler as Darwin;
 use asm::*;
-use generator_calls::{GlobalUses, Hidden};
+use generator_calls::{GlobalUses, Hidden, global_name};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
@@ -1123,6 +1125,11 @@ struct Emitter<M: Machine> {
     string_hash_label: Option<Label>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
+    foreign: generator_ffi::ForeignState<M>,
+    /// The lambdas `__handler` was given, each with the function that calls
+    /// it, and the routine that picks among them.
+    handlers: Vec<(u32, Label)>,
+    handler_dispatcher: Option<Label>,
     recover: Option<RecoverRoutines>,
     /// `--gc=legacy`: the pointer to the innermost record to come back to.
     recover_cell: Option<Address<M>>,
@@ -7660,6 +7667,9 @@ impl<M: Machine> Emitter<M> {
         if let Some(desugared) = self.desugar_collection_op(name, arguments, span) {
             return self.expression(&desugared).map(Some);
         }
+        if let Some(ty) = self.foreign_builtin(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         if let Some(ty) = self.emit_closure_primitive(name, arguments)? {
             return Ok(Some(ty));
         }
@@ -10659,6 +10669,21 @@ impl<M: Machine> Emitter<M> {
                     "String#parseInt" | "__parseInt64" | "__float64ToInt64" | "__doubleBits" => {
                         return Some(ValueType::Int);
                     }
+                    "__extern" => {
+                        return match arguments.get(2) {
+                            Some(Expr::String { value, .. }) => {
+                                Some(generator_ffi::extern_result_type(value))
+                            }
+                            _ => None,
+                        };
+                    }
+                    "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
+                    | "__messageCallback" => return Some(ValueType::Int),
+                    "__pokeByte" | "__pokeWord" => return Some(ValueType::Unit),
+                    "__stringAt" => return Some(ValueType::Str),
+                    "__handler" => return Some(Self::handler_type()),
+                    "__closure_id" => return Some(ValueType::Int),
+                    "__closure_call_handler" => return Some(ValueType::Unit),
                     "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
                         return Some(ValueType::Str);
                     }
@@ -11030,9 +11055,11 @@ impl<M: Machine> Emitter<M> {
             }
         }
         // The program's bindings that the body reads, or a lambda it calls.
-        let reached: Vec<(Vec<String>, Expr)> = lambda_params
+        // `passed` also has the lambdas those lambdas call, whose reads they
+        // need just as much.
+        let reached: Vec<(Vec<String>, Expr)> = passed
             .iter()
-            .map(|(_, index)| *index)
+            .copied()
             .chain(
                 dict_params
                     .iter()
@@ -11853,9 +11880,19 @@ impl<M: Machine> Emitter<M> {
                 .insert(name, fields);
         }
         for (name, slot, ty) in env.values {
-            let (slot, ty) = self
-                .captured_slot(index, &name, env.frame)
-                .unwrap_or((slot, ty));
+            let found = match global_name(&name) {
+                // In another frame the program's binding is where that frame
+                // received it: the slot of the lambda's own frame means
+                // nothing here, and a function the lambda calls looks it up.
+                Some(global) if env.frame != self.frame_id => {
+                    let Some(here) = self.lookup_global(global) else {
+                        continue;
+                    };
+                    Some(here)
+                }
+                _ => self.captured_slot(index, &name, env.frame),
+            };
+            let (slot, ty) = found.unwrap_or((slot, ty));
             self.scopes
                 .last_mut()
                 .expect("emitter scope")
@@ -13593,6 +13630,11 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.global_uses = GlobalUses::of_program(expr);
     emitter.shared_globals = emitter.global_uses.captured_by_functions(expr);
 
+    let uses_foreign =
+        crate::expr_references_any_name(expr, &HashSet::from(["__extern".to_owned()]));
+    if uses_foreign {
+        emitter.asm.use_foreign_libraries();
+    }
     emitter.asm.capture_entry_arguments();
 
     // Bring the collector online before the program's own frame exists.
@@ -13604,6 +13646,9 @@ fn emit_program_boxing<M: Machine + Default>(
     } else {
         emitter.prepare_generational();
         emitter.emit_generational_startup();
+        if uses_foreign {
+            emitter.emit_note_main_thread();
+        }
     }
 
     // Reserved now, sized once the program has been compiled -- see
@@ -13705,6 +13750,8 @@ fn emit_program_boxing<M: Machine + Default>(
         emitter.emit_member_string_routine(label);
     }
     emitter.emit_recover_routines();
+    emitter.emit_handler_dispatcher();
+    emitter.emit_foreign_callbacks();
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }
@@ -13803,6 +13850,7 @@ pub(super) fn gc_metadata_test_payload() -> (Vec<u8>, [usize; 8]) {
             crate::macho::ImportSymbol::Mmap,
             crate::macho::ImportSymbol::Munmap
         ]
+        .map(crate::macho::Import::from)
     );
     let got = asm.code.len().next_multiple_of(8);
     asm.code.resize(got + 16, 0);
