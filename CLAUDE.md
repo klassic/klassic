@@ -100,6 +100,7 @@ external toolchain. One generator serves all targets
   `generator_arrays.rs` + `arrays.kl` (mutable arrays),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
+  `generator_net.rs` (the socket calls under `std.net`),
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -150,6 +151,7 @@ program.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
   - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
+  - `tests/network.rs` — `std.net` and `std.http` against sockets of the test.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
@@ -267,7 +269,8 @@ When adding syntax or semantics:
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.regex` (the builtin `matches` uses it as well), `std.gui`
-  (one source per operating system under `stdlib/std/gui/`).
+  (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
+  under `stdlib/std/net/`), `std.http`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system (`generator_ffi.rs`).
 - Type classes with constraints, including higher-kinded examples.

@@ -19,7 +19,8 @@ use std::fmt;
 
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::{
-    STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STDLIB_MODULES,
+    STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STD_NET_LINUX_SOURCE,
+    STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STDLIB_MODULES,
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
@@ -1824,13 +1825,18 @@ fn inline_module_imports(
         if parsed_by_path.contains_key(&path) {
             continue;
         }
-        // `std.gui` is written per system.
+        // `std.gui` and `std.net` are written per system.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
             }
             ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
             ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
+            ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
+                STD_NET_LINUX_SOURCE
+            }
+            ("std.net", NativeTarget::WindowsX86_64) => STD_NET_WINDOWS_SOURCE,
+            ("std.net", NativeTarget::MacosAarch64) => STD_NET_MACOS_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
         };
         let parsed = parse_module(format!("<stdlib {path}>"), source.to_string())?;

@@ -1,0 +1,16 @@
+[127.0.0.1]
+[::1]
+[2001:db8::8:800:200c:417a]
+[::]
+[1:2:3:4:5:6:7:8]
+[fe80::]
+[::ffff:102:304]
+false
+Some(you said hello)
+Some(you said こんにちは)
+you said last
+
+Err(the connection is closed)
+Err(cannot connect to 127.0.0.1 at port 1: connection refused)
+Err(0 is not a port, which is a number up to 65535)
+Err(the listener is closed)

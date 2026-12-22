@@ -1,0 +1,18 @@
+import std.bytes.{bytesOf, rawText}
+import std.list.{filter}
+
+// Connections over TCP. An operation that fails stops the program with a
+// run-time error, which `attempt` of std.result receives.
+//
+// What a system has its own way for is in the file beside this one that is
+// named after it: `netSystem...`.
+
+// The bytes of an address: 4 for IPv4, 16 for IPv6.
+record NetAddress { bytes: Array<Byte> }
+
+// `state` holds where the bytes that were received but not read yet start and
+// end in the memory at `buffer`, and 1 once the connection is closed.
+record Connection { handle: Long; buffer: Long; state: Array<Int> }
+
+// `state` holds 1 once the listener is closed.
+record Listener { handle: Long; port: Int; state: Array<Int> }

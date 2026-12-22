@@ -46,6 +46,8 @@ mod generator_exits;
 mod generator_ffi;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_net.rs"]
+mod generator_net;
 #[path = "generator_recover.rs"]
 mod generator_recover;
 #[path = "generator_system.rs"]
@@ -7688,6 +7690,9 @@ impl<M: Machine> Emitter<M> {
         if let Some(ty) = self.foreign_builtin(name, arguments, span)? {
             return Ok(Some(ty));
         }
+        if let Some(ty) = self.net_builtin(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         if let Some(ty) = self.emit_closure_primitive(name, arguments)? {
             return Ok(Some(ty));
         }
@@ -10621,8 +10626,9 @@ impl<M: Machine> Emitter<M> {
                     }
                     "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
                     | "__messageCallback" => return Some(ValueType::Int),
-                    "__pokeByte" | "__pokeWord" => return Some(ValueType::Unit),
-                    "__stringAt" => return Some(ValueType::Str),
+                    "__net" => return Some(ValueType::Int),
+                    "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
+                    "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
                     "__handler" => return Some(Self::handler_type()),
                     "__closure_id" => return Some(ValueType::Int),
                     "__closure_call_handler" => return Some(ValueType::Unit),

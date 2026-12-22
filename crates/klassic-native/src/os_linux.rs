@@ -20,6 +20,7 @@ const AT_FDCWD: i64 = -100;
 
 /// `MAP_PRIVATE | MAP_ANONYMOUS`.
 const MAP_ANONYMOUS: u64 = 0x22;
+const SOCK_CLOEXEC: u64 = 0x8_0000;
 
 mod number {
     pub(super) const GETCWD: u64 = 17;
@@ -59,6 +60,16 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::Map => number::MMAP,
         OsCall::Advise => 233,
         OsCall::WaitProcess => 260, // `wait4`
+        OsCall::Socket => 198,
+        OsCall::Bind => 200,
+        OsCall::Listen => 201,
+        OsCall::Connect => 203,
+        OsCall::SocketName => 204,
+        OsCall::SendTo => 206,
+        OsCall::ReceiveFrom => 207,
+        OsCall::SocketOption => 208,
+        OsCall::Shutdown => 210,
+        OsCall::Accept => 242, // `accept4`
     }
 }
 
@@ -102,6 +113,7 @@ impl Assembler {
                 }
             }
             OsCall::Map => self.mov_imm64(Reg::X3, MAP_ANONYMOUS),
+            OsCall::Accept => self.mov_imm64(Reg::X3, SOCK_CLOEXEC),
             _ => {}
         }
         self.mov_imm64(Reg::X16, number_of(call));

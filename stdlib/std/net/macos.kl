@@ -1,0 +1,52 @@
+// ---------- macOS --------------------------------------------------------------
+
+val netFamily4: Int = 2
+val netFamily6: Int = 30
+val netStream: Int = 1
+val netSendFlags: Int = 0
+// ECONNABORTED
+val netAborted: Int = 53
+
+def netSystemStart(): Unit = ()
+
+// SO_NOSIGPIPE: writing to a closed connection is an error, not a signal.
+def netSystemPrepare(handle: Long): Unit = {
+  netOption(handle, 65535, 4130, 1L, 4)
+  ()
+}
+
+def netSystemFamily(memory: Long, family: Int, length: Int): Unit = {
+  __pokeByte(memory, length)
+  __pokeByte(memory + 1L, family)
+}
+
+def netSystemReuse(handle: Long): Unit = {
+  netOption(handle, 65535, 4, 1L, 4)
+  ()
+}
+
+// Seconds and microseconds, for receiving and for sending.
+def netSystemTimeout(handle: Long, millis: Int): Unit = {
+  val memory = netAllocate(16)
+  __pokeWord(memory, long(millis / 1000))
+  __pokeWord(memory + 8L, long(millis % 1000) * 1000L)
+  __net("option", handle, 65535L, 4102L, memory, 16L)
+  __net("option", handle, 65535L, 4101L, memory, 16L)
+  netRelease(memory, 16)
+}
+
+def netSystemReason(error: Int): String =
+  if(error == 13) "permission denied"
+  else if(error == 24) "too many open files"
+  else if(error == 32) "the other side closed the connection"
+  else if(error == 35 || error == 60) "timed out"
+  else if(error == 47) "this kind of address is not supported"
+  else if(error == 48) "the port is in use"
+  else if(error == 49) "the address is not one of this machine"
+  else if(error == 51) "the network is unreachable"
+  else if(error == 54) "the other side reset the connection"
+  else if(error == 61) "connection refused"
+  else if(error == 65) "the host is unreachable"
+  else "error #{error}"
+
+def netPeekFamily(address: Long): Int = netByte(address + 1L)

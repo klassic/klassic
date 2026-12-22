@@ -1,0 +1,31 @@
+import std.net.{listen}
+import std.http
+import std.result
+import std.option
+val listener = listen(0)
+val base = "http://127.0.0.1:#{listener.port}"
+def handle(r: #Request): #Response =
+  if(r.path == "/hello") respond(200, "hello #{r.parameter("name").getOrElse("nobody")}")
+  else if(r.path == "/echo") respond(201, r.body, r.header("Content-Type").getOrElse("?"))
+  else if(r.path == "/move") respond(302, "").withHeader("Location", "hello?name=moved")
+  else if(r.path == "/fail") respond(200, "" + String#parseInt("x"))
+  else respond(404, "no #{r.path}")
+thread(() => serveOn(listener, handle, threads = 4))
+println(get(base + "/hello?name=" + encodeUrl("a b&ü")).body)
+println(get(base + "/move").body)
+val r = post(base + "/echo", "{\"a\": \"日本\"}")
+println("#{r.status} #{r.isOk()} #{r.header("content-type")} #{r.body}")
+println(get(base + "/x").status)
+println(get(base + "/fail").status)
+println(request("HEAD", base + "/hello").headers.get("content-length"))
+println(attempt(() => get("https://example.com/")))
+println(attempt(() => get("http://127.0.0.1/a b")))
+println(attempt(() => request("GET", base, %["X-A": "1\r\nX-B: 2"])).isErr())
+println(decodeUrl(encodeUrl("%41 é/")))
+println(String#byteLength(post(base + "/echo", "x".repeat(3000000)).body))
+mutable i = 0
+mutable t = 0
+while(i < 200) { t += get(base + "/hello").status; i += 1 }
+println(t)
+listener.close()
+println("end")

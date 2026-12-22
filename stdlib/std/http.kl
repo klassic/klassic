@@ -1,0 +1,447 @@
+module std.http
+
+import std.bytes.{bytesOf, rawText}
+import std.net.{connect, listen}
+import std.result.{attempt}
+
+// HTTP/1.1, as a client and as a server, one request to a connection. There
+// is no encryption, so `https` addresses are refused.
+//
+// A body is a `String` that holds the bytes as they are: UTF-8 text can be
+// used at once, and `bytes()` returns anything else.
+
+// The names of `headers` are in lower case.
+record Request { method: String; path: String; query: String; headers: Map<String, String>; body: String }
+record Response { status: Int; headers: Map<String, String>; body: String }
+
+record HttpUrl { host: String; port: Int; target: String }
+
+val httpLineBytes: Int = 65536
+val httpMostHeaders: Int = 200
+
+// ---------- messages ------------------------------------------------------------
+
+def httpSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
+
+// What is before the first `mark`, and what is behind it; ("text", "") without one.
+def httpSplit(text: String, mark: String): (String, String) = {
+  val at = String#byteIndexOf(text, mark)
+  if(at < 0) (text, "")
+  else (httpSlice(text, 0, at), httpSlice(text, at + String#byteLength(mark), String#byteLength(text)))
+}
+
+// Whether `text` can be the name of a header, or a method.
+def httpIsToken(text: String): Boolean = {
+  mutable i = 0
+  while(i < String#byteLength(text)) {
+    val c = String#byteAt(text, i)
+    if(c <= 32 || c >= 127 || contains("\"(),/:;<=>?@[\\]{}", String#byteSlice(text, i, i + 1))) return false
+    i += 1
+  }
+  i > 0
+}
+
+def httpHeader(name: String, value: String): String = {
+  if(!httpIsToken(name)) __fail("`#{name}` is not the name of a header")
+  if(contains(value, "\r") || contains(value, "\n")) __fail("the header `#{name}` has more than one line")
+  "#{name}: #{value}\r\n"
+}
+
+def httpLine(c: #Connection): String = c.readLineUpTo(httpLineBytes) match {
+  case Some(line) => line
+  case None => __fail("the message ends early or has too long a line")
+}
+
+def httpReadHeaders(c: #Connection): Map<String, String> = {
+  mutable headers: Map<String, String> = %[]
+  mutable count = 0
+  mutable line = httpLine(c)
+  while(line != "") {
+    count += 1
+    if(count > httpMostHeaders) __fail("the message has too many headers")
+    val (written, value) = httpSplit(line, ":")
+    if(!httpIsToken(written)) __fail("the message has a header without a name")
+    val name = toLowerCase(written)
+    val text = trim(value)
+    if(name == "content-length" && Map#containsKey(headers, name) && Map#get(headers, name) != text) {
+      __fail("the message has two lengths")
+    }
+    val all = if(Map#containsKey(headers, name) && name != "content-length") Map#get(headers, name) + ", " + text else text
+    headers = Map#put(headers, name, all)
+    line = httpLine(c)
+  }
+  headers
+}
+
+// The number written in `text` with digits of `base`, or a failure.
+def httpNumber(text: String, base: Int): Int = {
+  mutable value = 0L
+  mutable i = 0
+  val n = String#byteLength(text)
+  if(n == 0 || n > 15) __fail("the message has a length that is not a number")
+  while(i < n) {
+    val c = String#byteAt(text, i)
+    val digit = if(c >= 48 && c <= 57) c - 48 else if(c >= 97 && c <= 102) c - 87 else if(c >= 65 && c <= 70) c - 55 else 99
+    if(digit >= base) __fail("the message has a length that is not a number")
+    value = value * long(base) + long(digit)
+    i += 1
+  }
+  if(value > 2147483647L) __fail("the body is too large")
+  int(value)
+}
+
+def httpExactly(c: #Connection, count: Int): String = {
+  val text = c.readText(count)
+  if(String#byteLength(text) < count) __fail("the message ends early")
+  text
+}
+
+// The body behind `headers`, of at most `most` bytes. Without a length it goes
+// on to the end of the connection if `toEnd`, and is empty otherwise.
+def httpReadBody(c: #Connection, headers: Map<String, String>, toEnd: Boolean, most: Int): String = {
+  if(Map#containsKey(headers, "transfer-encoding")) {
+    if(toLowerCase(Map#get(headers, "transfer-encoding")) != "chunked") __fail("the message has an unknown encoding")
+    if(Map#containsKey(headers, "content-length") && !toEnd) __fail("the message has two lengths")
+    val parts: Array<String> = Array#empty()
+    mutable total = 0
+    mutable more = true
+    while(more) {
+      val (size, _) = httpSplit(httpLine(c), ";")
+      val count = httpNumber(trim(size), 16)
+      if(count > most - total) __fail("the body is too large")
+      if(count == 0) {
+        httpReadHeaders(c)
+        more = false
+      } else {
+        parts.push(httpExactly(c, count))
+        total += count
+        if(httpLine(c) != "") __fail("the message has a part of a wrong length")
+      }
+    }
+    join(parts.toList(), "")
+  } else if(Map#containsKey(headers, "content-length")) {
+    val count = httpNumber(Map#get(headers, "content-length"), 10)
+    if(count > most) __fail("the body is too large")
+    httpExactly(c, count)
+  } else if(toEnd) c.readAll()
+  else ""
+}
+
+// ---------- client --------------------------------------------------------------
+
+def httpUrl(url: String): #HttpUrl = {
+  val lower = toLowerCase(url)
+  if(startsWith(lower, "https://")) __fail("`#{url}` needs encryption, which std.http does not have")
+  if(!startsWith(lower, "http://")) __fail("`#{url}` does not start with http://")
+  val (whole, _) = httpSplit(httpSlice(url, 7, String#byteLength(url)), "#")
+  mutable at = 0
+  val n = String#byteLength(whole)
+  while(at < n && String#byteAt(whole, at) != 47 && String#byteAt(whole, at) != 63) { at += 1 }
+  val authority = httpSlice(whole, 0, at)
+  val rest = httpSlice(whole, at, n)
+  val target = if(startsWith(rest, "/")) rest else "/" + rest
+  mutable i = 0
+  while(i < String#byteLength(target)) {
+    val c = String#byteAt(target, i)
+    if(c <= 32 || c >= 127) __fail("`#{url}` has a character that must be written with `%`; see `encodeUrl`")
+    i += 1
+  }
+  // The colon of the port is behind the `]` of an IPv6 address.
+  val close = String#byteIndexOf(authority, "]")
+  val from = if(close < 0) 0 else close
+  val (_, port) = httpSplit(httpSlice(authority, from, String#byteLength(authority)), ":")
+  val host = if(close > 0) httpSlice(authority, 1, close) else {
+    val (name, _) = httpSplit(authority, ":")
+    name
+  }
+  if(host == "" || contains(authority, "@")) __fail("`#{url}` has no usable host")
+  #HttpUrl(host, if(port == "") 80 else httpNumber(port, 10), target)
+}
+
+def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
+  val parts: Array<String> = Array#empty()
+  parts.push("#{method} #{url.target} HTTP/1.1\r\n")
+  mutable given: Set<String> = %()
+  foreach((name, value) in httpEntries(headers)) {
+    given = Set#add(given, toLowerCase(name))
+    parts.push(httpHeader(name, value))
+  }
+  if(!Set#contains(given, "host")) {
+    val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
+    parts.push(httpHeader("Host", if(url.port == 80) host else "#{host}:#{url.port}"))
+  }
+  if(!Set#contains(given, "content-length") && (body != "" || method == "POST" || method == "PUT")) {
+    parts.push("Content-Length: #{String#byteLength(body)}\r\n")
+  }
+  parts.push("Connection: close\r\n\r\n")
+  parts.push(body)
+  c.write(join(parts.toList(), ""))
+  mutable status = 100
+  mutable answer: Map<String, String> = %[]
+  // 1xx only announces the answer.
+  while(status < 200) {
+    val line = httpLine(c)
+    val (version, rest) = httpSplit(line, " ")
+    if(!startsWith(version, "HTTP/1.")) __fail("the answer is not HTTP")
+    val (code, _) = httpSplit(rest, " ")
+    status = httpNumber(code, 10)
+    if(status < 100 || status > 999) __fail("the answer is not HTTP")
+    answer = httpReadHeaders(c)
+  }
+  val empty = method == "HEAD" || status == 204 || status == 304
+  #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647))
+}
+
+def httpEntries(headers: Map<String, String>): List<(String, String)> = {
+  val pairs: Array<(String, String)> = Array#empty()
+  foreach(name in Map#keys(headers)) { pairs.push((name, Map#get(headers, name))) }
+  pairs.toList()
+}
+
+// Send a request and return the answer, whatever its status. Failing to get
+// one is a run-time error, as is `timeout` milliseconds without progress.
+def request(method: String, url: String, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000): #Response = {
+  if(!httpIsToken(method)) __fail("`#{method}` is not a method")
+  val target = httpUrl(url)
+  val c = connect(target.host, target.port)
+  c.timeout(timeout)
+  val answer = attempt(() => httpExchange(c, method, target, headers, body))
+  c.close()
+  answer match {
+    case Ok(response) => response
+    case Err(message) => __fail("#{method} #{url}: #{message}")
+  }
+}
+
+// `location` as seen from `url`.
+def httpFollow(url: String, location: String): String =
+  if(contains(location, "://")) location
+  else {
+    val (whole, _) = httpSplit(url, "#")
+    val (path, _) = httpSplit(whole, "?")
+    val from = String#byteIndexOf(path, "://") + 3
+    val slash = String#byteIndexOf(httpSlice(path, from, String#byteLength(path)), "/")
+    val root = if(slash < 0) path else httpSlice(path, 0, from + slash)
+    if(startsWith(location, "//")) "http:" + location
+    else if(startsWith(location, "/")) root + location
+    else if(startsWith(location, "?")) path + location
+    else if(slash < 0) root + "/" + location
+    else httpTidy(root, httpSlice(path, from + slash, String#byteLastIndexOf(path, "/") + 1) + location)
+  }
+
+// `root` and the path `target`, whose `.` and `..` are carried out.
+def httpTidy(root: String, target: String): String = {
+  val at = String#byteIndexOf(target, "?")
+  val end = if(at < 0) String#byteLength(target) else at
+  val kept: Array<String> = Array#empty()
+  mutable last = ""
+  foreach(part in split(httpSlice(target, 1, end), "/")) {
+    last = part
+    if(part == "..") { if(kept.size() > 0) { kept.pop() } }
+    else if(part != ".") { kept.push(part) }
+  }
+  if(last == "." || last == "..") { kept.push("") }
+  root + "/" + join(kept.toList(), "/") + httpSlice(target, end, String#byteLength(target))
+}
+
+// GET `url`, following up to ten redirections.
+def get(url: String, headers: Map<String, String> = %[]): #Response = {
+  mutable at = url
+  mutable left = 10
+  mutable answer = request("GET", at, headers)
+  while(left > 0 && httpRedirects(answer)) {
+    left -= 1
+    at = httpFollow(at, Map#get(answer.headers, "location"))
+    answer = request("GET", at, headers)
+  }
+  answer
+}
+
+def httpRedirects(r: #Response): Boolean =
+  (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) && Map#containsKey(r.headers, "location")
+
+def post(url: String, body: String, contentType: String = "application/json"): #Response =
+  request("POST", url, %["Content-Type": contentType], body)
+
+// ---------- server --------------------------------------------------------------
+
+def respond(status: Int, body: String, contentType: String = "text/plain; charset=utf-8"): #Response =
+  #Response(status, %["Content-Type": contentType], body)
+
+def httpReason(status: Int): String =
+  if(status == 200) "OK"
+  else if(status == 201) "Created"
+  else if(status == 204) "No Content"
+  else if(status == 301) "Moved Permanently"
+  else if(status == 302) "Found"
+  else if(status == 304) "Not Modified"
+  else if(status == 400) "Bad Request"
+  else if(status == 401) "Unauthorized"
+  else if(status == 403) "Forbidden"
+  else if(status == 404) "Not Found"
+  else if(status == 405) "Method Not Allowed"
+  else if(status == 500) "Internal Server Error"
+  else if(status == 503) "Service Unavailable"
+  else "Status"
+
+def httpReadRequest(c: #Connection, most: Int): #Request = {
+  val line = httpLine(c)
+  val (method, rest) = httpSplit(line, " ")
+  val (target, version) = httpSplit(rest, " ")
+  if(!httpIsToken(method) || !startsWith(version, "HTTP/1.") || !startsWith(target, "/") && target != "*") {
+    __fail("this is not an HTTP request")
+  }
+  val headers = httpReadHeaders(c)
+  if(Map#containsKey(headers, "expect") && toLowerCase(Map#get(headers, "expect")) == "100-continue") {
+    c.write("HTTP/1.1 100 Continue\r\n\r\n")
+  }
+  val body = httpReadBody(c, headers, false, most)
+  val (path, query) = httpSplit(target, "?")
+  #Request(method, path, query, headers, body)
+}
+
+def httpWriteResponse(c: #Connection, r: #Response, head: Boolean): Unit = {
+  val parts: Array<String> = Array#empty()
+  parts.push("HTTP/1.1 #{r.status} #{httpReason(r.status)}\r\n")
+  foreach((name, value) in httpEntries(r.headers)) {
+    val lower = toLowerCase(name)
+    if(lower != "content-length" && lower != "connection" && lower != "transfer-encoding") {
+      parts.push(httpHeader(name, value))
+    }
+  }
+  val empty = r.status == 204 || r.status == 304
+  if(!empty) { parts.push("Content-Length: #{String#byteLength(r.body)}\r\n") }
+  parts.push("Connection: close\r\n\r\n")
+  if(!head && !empty) { parts.push(r.body) }
+  c.write(join(parts.toList(), ""))
+}
+
+def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: Int): Unit = {
+  c.timeout(30000)
+  attempt(() => httpReadRequest(c, most)) match {
+    case Err(message) => {
+      httpWriteResponse(c, respond(400, message + "\n"), false)
+      // Closing with something unread can take the answer back.
+      c.finish()
+      c.timeout(1000)
+      mutable left = 100
+      while(left > 0 && c.readSome() != "") { left -= 1 }
+    }
+    case Ok(r) => {
+      val response = attempt(() => handler(r)) match {
+        case Ok(made) => made
+        case Err(message) => {
+          printlnError("#{r.method} #{r.path}: #{message}")
+          respond(500, "internal server error\n")
+        }
+      }
+      httpWriteResponse(c, response, r.method == "HEAD")
+    }
+  }
+}
+
+def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int): Unit = {
+  while(!listener.isClosed()) {
+    attempt(() => listener.accept()) match {
+      case Ok(c) => {
+        // A client that goes away must not end the server.
+        attempt(() => httpAnswer(c, handler, most))
+        c.close()
+      }
+      // Too many open files, say: others are about to be closed.
+      case Err(_) => sleep(20)
+    }
+  }
+}
+
+// Answer the requests that come to `listener`, until it is closed, on `threads`
+// threads.
+// A handler that fails is answered with status 500. A body of more than
+// `maxBody` bytes is refused.
+def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216): Unit = {
+  mutable i = 1
+  while(i < threads) {
+    thread(() => httpWork(listener, handler, maxBody))
+    i += 1
+  }
+  httpWork(listener, handler, maxBody)
+}
+
+// Answer the requests to `port`. Programs on this machine can send some; with
+// `host = "0.0.0.0"`, those on any other too.
+def serve(port: Int, handler: (#Request) => #Response, host: String = "127.0.0.1"): Unit = serveOn(listen(port, host), handler)
+
+// ---------- texts in addresses ----------------------------------------------------
+
+// `text` with everything but letters, digits and `-._~` written as `%XX`.
+def encodeUrl(text: String): String = {
+  val digits = "0123456789ABCDEF"
+  val parts: Array<String> = Array#empty()
+  foreach(byte in bytesOf(text).toList()) {
+    val c = int(byte)
+    if(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 95 || c == 126) {
+      parts.push(__stringOfBytes(long(c), 1))
+    } else {
+      parts.push("%")
+      parts.push(httpSlice(digits, c >> 4, (c >> 4) + 1))
+      parts.push(httpSlice(digits, c & 15, (c & 15) + 1))
+    }
+  }
+  join(parts.toList(), "")
+}
+
+// The text `encodeUrl` was given. `+` is a space, as forms write it.
+def decodeUrl(text: String): String = {
+  val bytes: Array<Byte> = Array#empty()
+  val n = String#byteLength(text)
+  mutable i = 0
+  while(i < n) {
+    val c = String#byteAt(text, i)
+    val high = if(c == 37 && i + 2 < n) httpDigit(String#byteAt(text, i + 1)) else -1
+    val low = if(high >= 0) httpDigit(String#byteAt(text, i + 2)) else -1
+    if(low >= 0) {
+      bytes.push(uint8(high * 16 + low))
+      i += 3
+    } else {
+      bytes.push(uint8(if(c == 43) 32 else c))
+      i += 1
+    }
+  }
+  rawText(bytes)
+}
+
+def httpDigit(c: Int): Int =
+  if(c >= 48 && c <= 57) c - 48 else if(c >= 97 && c <= 102) c - 87 else if(c >= 65 && c <= 70) c - 55 else -1
+
+extension (this: Request) {
+  // The header `name`, in any case, or `None`.
+  def header(name: String): Option<String> = {
+    val lower = toLowerCase(name)
+    if(Map#containsKey(this.headers, lower)) Some(Map#get(this.headers, lower)) else None
+  }
+
+  // The value of `name` in the query, as in `?name=value`, or `None`.
+  def parameter(name: String): Option<String> = {
+    foreach(pair in split(this.query, "&")) {
+      val (key, value) = httpSplit(pair, "=")
+      if(pair != "" && decodeUrl(key) == name) return Some(decodeUrl(value))
+    }
+    None
+  }
+
+  def bytes(): Array<Byte> = bytesOf(this.body)
+}
+
+extension (this: Response) {
+  def header(name: String): Option<String> = {
+    val lower = toLowerCase(name)
+    if(Map#containsKey(this.headers, lower)) Some(Map#get(this.headers, lower)) else None
+  }
+
+  def isOk(): Boolean = this.status >= 200 && this.status < 300
+
+  def bytes(): Array<Byte> = bytesOf(this.body)
+
+  // The same answer with one more header.
+  def withHeader(name: String, value: String): #Response = #Response(this.status, Map#put(this.headers, name, value), this.body)
+}

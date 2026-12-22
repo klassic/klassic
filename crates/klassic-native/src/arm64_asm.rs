@@ -1832,6 +1832,24 @@ impl Machine for Assembler {
         !self.linux
     }
 
+    const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
+    const ACCEPT_FLAGS: u64 = 0; // Linux has some: see `linux_select`
+
+    fn library_net_call(&mut self, call: NetCall) {
+        assert!(!self.linux, "`std.net` has its own resolver on Linux");
+        let (symbol, count) = match call {
+            NetCall::Lookup => ("getaddrinfo", 4),
+            NetCall::Forget => ("freeaddrinfo", 1),
+            other => unreachable!("{other:?} is a system call"),
+        };
+        self.foreign_call(&ForeignFunction {
+            library: "/usr/lib/libSystem.B.dylib",
+            symbol,
+            arguments: &[ForeignArg::Word; 4][..count],
+        });
+        self.sxtw_reg(Reg::X0, Reg::X0);
+    }
+
     fn foreign_call(&mut self, function: &ForeignFunction) {
         let count = function.arguments.len();
         let (mut general, mut double, mut stacked) = (0_u32, 0_u32, 0_u32);

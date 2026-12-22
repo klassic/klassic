@@ -203,7 +203,7 @@ impl<M: Machine> Emitter<M> {
         Ok(Some(ty))
     }
 
-    fn integer(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+    pub(super) fn integer(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         if self.present_expression(expr)? != ValueType::Int {
             return Err(unsupported(
                 expr.span(),
