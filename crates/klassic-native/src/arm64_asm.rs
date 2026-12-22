@@ -2,154 +2,19 @@
 //! encoder the Apple Silicon code generator writes through, together with the
 //! `PortableAsm` implementation the shared collector routines use.
 
-use super::os::OsCall;
+use super::{gc_generational, os};
+use crate::gc_codegen::production::{Data, Labels, thread_offsets};
+use crate::gc_options::GcOptions;
+use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
 
-pub(super) const STDOUT_FD: u64 = 1;
-pub(super) const STDERR_FD: u64 = 2;
 /// One bump-allocator segment. Exhaustion mmaps a fresh segment (the
 /// old one leaks until the backend grows a collector — same place the
 /// x86_64 backend started).
 /// Darwin MAP_ANON | MAP_PRIVATE.
 pub(super) const MMAP_ANON_PRIVATE: u64 = 0x1002;
 pub(super) const PROT_READ_WRITE: u64 = 3;
-
-/// AArch64 general-purpose registers used by the subset. The numeric
-/// value is the register number in instruction encodings; 31 encodes
-/// `xzr` or `sp` depending on position and is handled inside the
-/// emission helpers rather than exposed here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reg {
-    X0 = 0,
-    X1 = 1,
-    X2 = 2,
-    X3 = 3,
-    X4 = 4,
-    X5 = 5,
-    X6 = 6,
-    X7 = 7,
-    X8 = 8,
-    X9 = 9,
-    X10 = 10,
-    X11 = 11,
-    X12 = 12,
-    /// Darwin syscall number register.
-    X16 = 16,
-    /// Intra-procedure scratch: the `--gc-verify` load fast path keeps the
-    /// loaded word here (`emit_field_load_fast`), and the store fast path
-    /// builds the new word here (`emit_field_store_fast`). Never live
-    /// elsewhere.
-    X17 = 17,
-    /// Reserved (formerly the bump allocator's next/end pointers, which
-    /// the garbage collector's `gc_alloc` and its `__DATA` cells replaced).
-    #[allow(dead_code)]
-    X19 = 19,
-    /// Reserved; see `X19`.
-    #[allow(dead_code)]
-    X20 = 20,
-    /// Callee-saved: `argc`, captured from dyld's `LC_MAIN` entry.
-    X21 = 21,
-    /// Callee-saved: `argv`, captured from dyld's `LC_MAIN` entry.
-    X22 = 22,
-    /// Callee-saved: `envp`, captured from dyld's `LC_MAIN` entry.
-    X23 = 23,
-    /// Callee-saved: GC load-barrier colour-strip mask (`ColorStrip`).
-    /// Seeded once at startup; the portable collector keeps it live.
-    #[allow(dead_code)]
-    X24 = 24,
-    /// Callee-saved: GC current good colour (`GoodColor`).
-    #[allow(dead_code)]
-    X25 = 25,
-    /// Callee-saved: GC bad-colour test mask (`BadMask`).
-    #[allow(dead_code)]
-    X26 = 26,
-    /// Callee-saved: current mutator record in generational code.
-    X28 = 28,
-    /// The frame pointer, as a base register for the GC's rbp-relative
-    /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
-    /// the frame through the local-slot helpers and `mov_fp_sp`.
-    #[allow(dead_code)]
-    X29 = 29,
-}
-
-/// AAPCS64 integer argument registers, in order.
-pub(super) const ARG_REGS: [Reg; 8] = [
-    Reg::X0,
-    Reg::X1,
-    Reg::X2,
-    Reg::X3,
-    Reg::X4,
-    Reg::X5,
-    Reg::X6,
-    Reg::X7,
-];
-
-/// AArch64 condition codes (B.cond / CSINC encodings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Cond {
-    Eq = 0,
-    Ne = 1,
-    /// Unsigned "higher or same" (carry set). Also the GC port's
-    /// `AboveOrEqual`. Same encoding as ARM `CS`. Inert until the
-    /// PortableAsm condition mapping (M4) constructs it.
-    #[allow(dead_code)]
-    Hs = 2,
-    /// Carry clear. Darwin's `svc #0x80` convention signals a
-    /// *successful* syscall this way (carry set = failure, x0 holds
-    /// the positive errno) — the mirror image of Linux's
-    /// negative-rax convention. Also the GC port's unsigned `Below`.
-    Cc = 3,
-    /// After `fcmp`: strictly less, unordered fails — the float `<`.
-    Mi = 4,
-    /// No signed overflow.
-    Vc = 7,
-    /// Unsigned "higher" (strictly greater). The GC port's `Above`.
-    /// Inert until the PortableAsm condition mapping (M4).
-    #[allow(dead_code)]
-    Hi = 8,
-    /// After `fcmp`: less-or-equal, unordered fails — the float `<=`.
-    Ls = 9,
-    Ge = 10,
-    Lt = 11,
-    Gt = 12,
-    Le = 13,
-}
-
-impl Cond {
-    /// The AArch64 condition encoding flips the polarity in the low
-    /// bit, which `cset` (alias of `csinc` with the inverted
-    /// condition) relies on.
-    pub(super) fn inverted_bits(self) -> u32 {
-        (self as u32) ^ 1
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Label(pub(super) usize);
-
-/// Handle to a zero-initialized cell in the writable `__DATA,__bss`
-/// section; the value is the byte offset from the segment base. The
-/// AArch64 analog of the x86-64 backend's data label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DataLabel(pub(super) usize);
-
-pub(super) enum BranchKind {
-    /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).
-    Address(Reg),
-    /// Position-independent address using a signed 32-bit displacement.
-    FarAddress(Reg),
-    /// `b label` — 26-bit signed word offset.
-    Unconditional,
-    /// `bl label` — 26-bit signed word offset, link register.
-    Link,
-    /// `b.cond label` — 19-bit signed word offset.
-    Conditional(Cond),
-    /// `cbz xreg, label`.
-    CompareZero(Reg),
-    /// `cbnz xreg, label`.
-    CompareNonZero(Reg),
-}
 
 pub(super) struct BranchFixup {
     pub(super) code_offset: usize,
@@ -704,97 +569,6 @@ impl Assembler {
         self.word(0xd400_1001);
     }
 
-    pub(super) fn intern_rodata(&mut self, bytes: &[u8]) -> usize {
-        let offset = self.rodata.len();
-        self.rodata.extend_from_slice(bytes);
-        offset
-    }
-
-    /// Intern a string literal as a `[len: u64][bytes]` object —
-    /// byte-identical to what the bump allocator produces, so every
-    /// string value is one pointer regardless of where it lives.
-    pub(super) fn intern_string_object(&mut self, text: &str) -> usize {
-        while !self.rodata.len().is_multiple_of(8) {
-            self.rodata.push(0);
-        }
-        let offset = self.rodata.len();
-        self.rodata
-            .extend_from_slice(&(text.len() as u64).to_le_bytes());
-        self.rodata.extend_from_slice(text.as_bytes());
-        offset
-    }
-
-    /// Intern a NUL-terminated C string — the shape every Darwin
-    /// path-taking syscall (`access`, and later `open`/`unlink`/...)
-    /// requires, distinct from `intern_string_object`'s length-prefixed
-    /// Klassic string layout.
-    pub(super) fn intern_nul_terminated(&mut self, text: &str) -> usize {
-        let offset = self.rodata.len();
-        self.rodata.extend_from_slice(text.as_bytes());
-        self.rodata.push(0);
-        offset
-    }
-
-    /// write(fd, <rodata bytes>, len) — clobbers x0/x1/x2/x16.
-    pub(super) fn emit_write_rodata(&mut self, fd: u64, bytes: &[u8]) {
-        let data_offset = self.intern_rodata(bytes);
-        self.mov_imm64(Reg::X0, fd);
-        self.load_rodata_address(Reg::X1, data_offset);
-        self.mov_imm64(Reg::X2, bytes.len() as u64);
-        self.os_call(OsCall::Write);
-    }
-
-    pub(super) fn emit_exit(&mut self, status: u64) {
-        self.mov_imm64(Reg::X0, status);
-        self.os_call(OsCall::Exit);
-    }
-
-    /// Decompose the signed integer in x0 into decimal digits at the
-    /// tail of a 32-byte stack buffer the caller has reserved
-    /// (`sub sp, #32`). Leaves x1 = first byte, sp+32 = one past the
-    /// end. Clobbers x0/x2-x5.
-    pub(super) fn emit_int_digits(&mut self, include_newline: bool) {
-        self.add_reg_sp_imm(Reg::X1, 32); // one past the buffer end
-        if include_newline {
-            self.mov_imm64(Reg::X3, b'\n' as u64);
-            self.store_byte_pre_decrement(Reg::X3, Reg::X1);
-        }
-        // x5 = 1 when negative, then continue with |value|.
-        self.cmp_x0_zero();
-        self.cset(Reg::X5, Cond::Lt);
-        let non_negative = self.new_label();
-        self.branch(non_negative, BranchKind::Conditional(Cond::Ge));
-        self.neg_x0();
-        self.bind(non_negative);
-        // Digit loop: do { x4 = x0 / 10; digit = x0 - x4*10; } while x0.
-        let digit_loop = self.new_label();
-        self.bind(digit_loop);
-        // Unsigned: |i64::MIN| only fits as an unsigned magnitude.
-        self.mov_imm64(Reg::X3, 10);
-        self.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
-        self.msub_reg(Reg::X2, Reg::X4, Reg::X3, Reg::X0);
-        self.add_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
-        self.store_byte_pre_decrement(Reg::X2, Reg::X1);
-        self.mov_reg(Reg::X0, Reg::X4);
-        self.branch(digit_loop, BranchKind::CompareNonZero(Reg::X0));
-        let no_sign = self.new_label();
-        self.branch(no_sign, BranchKind::CompareZero(Reg::X5));
-        self.mov_imm64(Reg::X3, b'-' as u64);
-        self.store_byte_pre_decrement(Reg::X3, Reg::X1);
-        self.bind(no_sign);
-    }
-
-    /// Format a signed integer and newline in a native stack buffer
-    /// and prepare the write arguments.
-    pub(super) fn prepare_int_line_write(&mut self) {
-        self.sub_sp_imm(32);
-        self.emit_int_digits(true);
-        // write(1, x1, (sp+32) - x1)
-        self.add_reg_sp_imm(Reg::X2, 32);
-        self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-        self.mov_imm64(Reg::X0, STDOUT_FD);
-    }
-
     /// `cmp x0, #0`
     pub(super) fn cmp_x0_zero(&mut self) {
         self.word(0xf100_001f);
@@ -909,58 +683,6 @@ impl Assembler {
     pub(super) fn cmp_imm(&mut self, reg: Reg, imm: u32) {
         debug_assert!(imm < 4096);
         self.word(0xf100_001f | (imm << 10) | ((reg as u32) << 5));
-    }
-
-    /// `dst = 1` if the byte in `byte_reg` is ASCII whitespace
-    /// (space/tab/LF/CR/VT/FF, matching the x86_64 backend's
-    /// `emit_jump_if_ascii_whitespace` set), `0` otherwise.
-    pub(super) fn is_ascii_whitespace_into(&mut self, byte_reg: Reg, dst: Reg) {
-        let is_ws = self.new_label();
-        let done = self.new_label();
-        for byte in [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c] {
-            self.cmp_imm(byte_reg, u32::from(byte));
-            self.branch(is_ws, BranchKind::Conditional(Cond::Eq));
-        }
-        self.mov_imm64(dst, 0);
-        self.branch(done, BranchKind::Unconditional);
-        self.bind(is_ws);
-        self.mov_imm64(dst, 1);
-        self.bind(done);
-    }
-
-    /// `dst = 1` if the `len` bytes at `a_ptr` equal the `len` bytes
-    /// at `b_ptr`, `0` otherwise. Consumes `len`/`a_ptr`/`b_ptr`
-    /// (post-increments through them) -- callers that need the
-    /// originals intact afterward should pass working copies.
-    /// `scratch1`/`scratch2` hold one byte from each side per
-    /// iteration.
-    pub(super) fn bytes_equal(
-        &mut self,
-        len: Reg,
-        a_ptr: Reg,
-        b_ptr: Reg,
-        dst: Reg,
-        scratch1: Reg,
-        scratch2: Reg,
-    ) {
-        let differ = self.new_label();
-        let same = self.new_label();
-        let done = self.new_label();
-        let loop_start = self.new_label();
-        self.bind(loop_start);
-        self.branch(same, BranchKind::CompareZero(len));
-        self.ldrb_post_increment(scratch1, a_ptr);
-        self.ldrb_post_increment(scratch2, b_ptr);
-        self.cmp_reg(scratch1, scratch2);
-        self.branch(differ, BranchKind::Conditional(Cond::Ne));
-        self.sub_reg_imm(len, len, 1);
-        self.branch(loop_start, BranchKind::Unconditional);
-        self.bind(same);
-        self.mov_imm64(dst, 1);
-        self.branch(done, BranchKind::Unconditional);
-        self.bind(differ);
-        self.mov_imm64(dst, 0);
-        self.bind(done);
     }
 
     /// `lsr xd, xn, #shift`
@@ -1297,18 +1019,6 @@ impl Assembler {
         self.bind(done);
         hit_range
     }
-}
-
-/// Address of a datum the portable GC codegen references through
-/// `mov_data_addr`: a byte in read-only `__TEXT,__const` (constants,
-/// diagnostic strings) or a cell in writable `__DATA,__bss` (the
-/// collector's mutable globals). The AArch64 `PortableAsm::DataLabel`.
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub(super) enum PortDataAddr {
-    Rodata(usize),
-    Bss(DataLabel),
-    Mutator(u32),
 }
 
 /// Scratch register for immediate materialization and large-displacement
@@ -1816,5 +1526,232 @@ impl portable_asm::PortableAsm for Assembler {
     }
     fn cycle_counter_rate(&mut self) {
         self.word(0xd53b_e000); // mrs x0, cntfrq_el0
+    }
+}
+
+macro_rules! forward {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)*) => {
+        $(fn $name(&mut self $(, $arg: $ty)*) $(-> $ret)? {
+            Assembler::$name(self $(, $arg)*)
+        })*
+    };
+}
+
+impl Machine for Assembler {
+    type Shared = Self;
+    type Mutators = gc_generational::Mutators;
+
+    forward! {
+        fn new_label() -> Label;
+        fn bind(label: Label);
+        fn branch(label: Label, kind: BranchKind);
+        fn patch_jump(at: usize, label: Label);
+        fn ret();
+        fn mov_imm64(reg: Reg, value: u64);
+        fn mov_reg(dst: Reg, src: Reg);
+        fn add_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn add_reg_imm(dst: Reg, src: Reg, imm: u32);
+        fn sub_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn sub_reg_imm(dst: Reg, src: Reg, imm: u32);
+        fn mul_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn sdiv_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn udiv_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn msub_reg(dst: Reg, lhs: Reg, rhs: Reg, acc: Reg);
+        fn adds_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn subs_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn smulh_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn umulh_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn sxtw_reg(dst: Reg, src: Reg);
+        fn neg_x0();
+        fn and_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn orr_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn eor_reg(dst: Reg, lhs: Reg, rhs: Reg);
+        fn lsl_imm(dst: Reg, src: Reg, shift: u32);
+        fn lsr_imm(dst: Reg, src: Reg, shift: u32);
+        fn cmp_reg(lhs: Reg, rhs: Reg);
+        fn cmp_imm(reg: Reg, imm: u32);
+        fn cmp_x0_zero();
+        fn cmp_reg_sign_of(lhs: Reg, rhs: Reg);
+        fn tst_reg(lhs: Reg, rhs: Reg);
+        fn cset(dst: Reg, cond: Cond);
+        fn fmov_d_from_x(d: u32, x: Reg);
+        fn fmov_x_from_d(x: Reg, d: u32);
+        fn fadd_d(dd: u32, dn: u32, dm: u32);
+        fn fsub_d(dd: u32, dn: u32, dm: u32);
+        fn fmul_d(dd: u32, dn: u32, dm: u32);
+        fn fdiv_d(dd: u32, dn: u32, dm: u32);
+        fn fsqrt_d(dd: u32, dn: u32);
+        fn fneg_d(dd: u32, dn: u32);
+        fn fabs_d(dd: u32, dn: u32);
+        fn scvtf_d_from_x(dd: u32, x: Reg);
+        fn fcvtzs_x_from_d(x: Reg, dn: u32);
+        fn frintp_d(dd: u32, dn: u32);
+        fn frinta_d(dd: u32, dn: u32);
+        fn frintz_d(dd: u32, dn: u32);
+        fn fcvt_s_from_d(sd: u32, dn: u32);
+        fn fcvt_d_from_s(dd: u32, sn: u32);
+        fn fcmp_d(dn: u32, dm: u32);
+        fn ldr_imm(dst: Reg, base: Reg, imm: u32);
+        fn str_imm(src: Reg, base: Reg, imm: u32);
+        fn ldr_reg_offset(dst: Reg, base: Reg, offset: Reg);
+        fn str_reg_offset(src: Reg, base: Reg, offset: Reg);
+        fn ldr_post_increment(dst: Reg, base: Reg);
+        fn str_post_increment(src: Reg, base: Reg);
+        fn ldrb(dst: Reg, base: Reg);
+        fn ldrb_reg_offset(dst: Reg, base: Reg, offset: Reg);
+        fn strb_reg_offset(src: Reg, base: Reg, offset: Reg);
+        fn ldrb_post_increment(dst: Reg, base: Reg);
+        fn strb_post_increment(src: Reg, base: Reg);
+        fn store_byte_pre_decrement(src: Reg, base: Reg);
+        fn push(reg: Reg);
+        fn pop(reg: Reg);
+        fn sub_sp_imm(imm: u32);
+        fn add_sp_imm(imm: u32);
+        fn add_reg_sp_imm(dst: Reg, imm: u32);
+        fn sub_sp_placeholder() -> usize;
+        fn patch_sub_sp(at: usize, imm: u32);
+        fn mov_fp_sp();
+        fn push_frame_record();
+        fn pop_frame_record();
+        fn load_local(reg: Reg, offset: u32);
+        fn store_local(reg: Reg, offset: u32);
+        fn load_rodata_address(reg: Reg, data_offset: usize);
+        fn reserve_data_cells(count: usize) -> DataLabel;
+        fn load_data_address(reg: Reg, label: DataLabel);
+        fn os_select(call: OsCall);
+        fn os_trap();
+        fn os_branch_if_ok(ok: Label);
+        fn os_branch_if_error(error: OsError, target: Label);
+        fn cset_syscall_succeeded();
+        fn os_fail_path_too_long();
+        fn os_open_arguments(purpose: OpenFor);
+        fn os_mkdir_arguments();
+        fn os_stat_arguments(path: Reg, buffer: Reg) -> Reg;
+        fn os_compare_stat_kind(buffer: Reg, kind: FileKind);
+        fn os_wall_clock_millis(message: &[u8]);
+    }
+
+    const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
+    const PATH_BYTES: u32 = os::PATH_BYTES;
+    const SEPARATE_PARKS: bool = false;
+    const RECOMMIT: bool = true;
+
+    fn shared(&mut self) -> &mut Self {
+        self
+    }
+
+    fn jump_placeholder(&mut self) -> usize {
+        let at = self.code.len();
+        self.word(0xd503_201f); // nop
+        at
+    }
+
+    fn save_link(&mut self) {
+        self.push_frame_record(); // the bl clobbers x30
+    }
+    fn restore_link(&mut self) {
+        self.pop_frame_record();
+    }
+
+    fn push_flags(&mut self) {
+        self.push(Reg::X10);
+        self.word(0xd53b_420a); // mrs x10, nzcv
+        self.push(Reg::X10);
+    }
+    fn pop_flags(&mut self) {
+        self.pop(Reg::X10);
+        self.word(0xd51b_420a); // msr nzcv, x10
+        self.pop(Reg::X10);
+    }
+
+    fn native_call(&mut self, call: NativeCall) {
+        self.call_import(match call {
+            NativeCall::CurrentDirectory => macho::ImportSymbol::Getcwd,
+            NativeCall::Sleep => macho::ImportSymbol::Usleep,
+        });
+    }
+
+    /// dyld calls the `LC_MAIN` entry as a plain AAPCS64 call: x0 = argc,
+    /// x1 = argv, x2 = envp, x3 = apple. They stay in callee-saved registers.
+    fn capture_entry_arguments(&mut self) {
+        self.mov_reg(Reg::X21, Reg::X0);
+        self.mov_reg(Reg::X22, Reg::X1);
+        self.mov_reg(Reg::X23, Reg::X2);
+    }
+    fn argument_count(&mut self, _scratch: Reg) -> Reg {
+        Reg::X21
+    }
+    fn arguments(&mut self, _scratch: Reg) -> Reg {
+        Reg::X22
+    }
+    fn environment(&mut self, _scratch: Reg) -> Reg {
+        Reg::X23
+    }
+
+    fn rodata(&mut self) -> &mut Vec<u8> {
+        &mut self.rodata
+    }
+
+    /// Writable cells and any libSystem imports share the signed image's
+    /// `__DATA` mapping, with BSS kept separate from file-backed binding
+    /// slots.
+    fn into_executable(mut self) -> Vec<u8> {
+        self.finish();
+        macho::write_executable(
+            self.code,
+            self.rodata,
+            &self.fixups,
+            "klassic",
+            self.bss_len as u64,
+            &self.imports,
+        )
+    }
+
+    fn create_mutators(&mut self) -> Self::Mutators {
+        gc_generational::Mutators::new(self)
+    }
+    fn thread_routines(mutators: &Self::Mutators) -> ThreadRoutines {
+        mutators.routines()
+    }
+    fn enter_main_mutator(&mut self, mutators: Option<&Self::Mutators>, runtime: DataLabel) {
+        gc_generational::enter_main_mutator(self, mutators, runtime);
+    }
+    fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
+        self.add_reg_imm(dst, Reg::X28, offset);
+    }
+    fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
+        let o = thread_offsets();
+        self.emit_field_load_fast(o.load_bad as u32, o.heap_base as u32, slow, check);
+    }
+    fn emit_heap_field_store(&mut self, heap_pages: u32, slow: Label, check: Option<Label>) {
+        let o = thread_offsets();
+        self.emit_field_store_fast(
+            o.store_bad as u32,
+            o.heap_base as u32,
+            o.field_color as u32,
+            o.page_metadata as u32,
+            heap_pages,
+            slow,
+            check,
+        );
+    }
+    fn emit_collector_leaves(&mut self, labels: &Labels<Label>) {
+        gc_generational::emit_leaves(self, labels);
+    }
+    fn emit_thread_routines(
+        &mut self,
+        mutators: Self::Mutators,
+        labels: &Labels<Label>,
+        runtime: PortDataAddr,
+    ) {
+        gc_generational::emit_thread_routines(self, mutators, labels, runtime);
+    }
+    fn emit_collector(
+        &mut self,
+        labels: &Labels<Label>,
+        data: &Data<PortDataAddr>,
+        options: &GcOptions,
+    ) {
+        gc_generational::emit_collector(self, labels, data, options);
     }
 }

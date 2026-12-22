@@ -405,7 +405,7 @@ pub(super) fn emit_startup_prepare(a: &mut Assembler) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aarch64::DataLabel;
+    use crate::machine::{DataLabel, Machine, OsCall};
     use crate::portable_asm::{PortableAsm, Reg as P};
 
     fn checked_call(a: &mut Assembler, function: Label, failed: Label) {
@@ -613,10 +613,10 @@ mod tests {
         a.branch(metadata_unmap, B::Link);
         a.branch(failed, B::CompareZero(R::X0));
         a.mov_imm64(R::X0, 0);
-        a.os_call(super::super::OsCall::Exit);
+        a.os_call(OsCall::Exit);
         a.bind(failed);
         a.mov_imm64(R::X0, 1);
-        a.os_call(super::super::OsCall::Exit);
+        a.os_call(OsCall::Exit);
         for (&name, &label) in names.iter().zip(&labels) {
             a.bind(label);
             match name {

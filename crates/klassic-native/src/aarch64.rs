@@ -23,19 +23,21 @@ use klassic_types::numeric::UNSUPPORTED_PREFIX;
 use crate::double_format::Precision;
 use crate::gc_options::GcOptions;
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
-use crate::macho;
-use crate::portable_asm;
+use crate::machine::*;
+use crate::portable_asm::{self, PortableAsm};
 #[path = "arm64_asm.rs"]
 mod asm;
 #[path = "gc_codegen/macos_generational.rs"]
 mod gc_generational;
 #[path = "gc_codegen/macos.rs"]
 mod gc_macos;
+#[path = "generator_gc.rs"]
+mod generator_gc;
 #[path = "os_darwin.rs"]
 mod os;
 
 use asm::*;
-use os::{FileKind, OpenFor, OsCall, OsError};
+use generator_gc::GenRuntime;
 
 /// Bytes reserved on the machine stack for one rendered Double: the shared
 /// formatter's scratch, whose front receives the text.
@@ -863,8 +865,8 @@ struct CapturedEnv {
 }
 
 #[derive(Default)]
-struct Emitter {
-    asm: Assembler,
+struct Emitter<M: Machine> {
+    asm: M,
     functions: Vec<(String, FunctionInfo)>,
     /// Indices of functions reached from compiled code; only these
     /// are emitted (the stdlib prelude declares many functions the
@@ -934,7 +936,7 @@ struct Emitter {
     gc_options: GcOptions,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
-    gc_gen: Option<gc_generational::GenRuntime>,
+    gc_gen: Option<GenRuntime<M>>,
     /// Number of shadow-stack roots pushed in each open scope, so leaving
     /// a scope pops exactly its own.
     scope_root_counts: Vec<usize>,
@@ -1060,7 +1062,7 @@ struct SpawnedThread {
     span: Span,
 }
 
-impl Emitter {
+impl<M: Machine> Emitter<M> {
     fn lookup(&self, name: &str) -> Option<(u32, ValueType)> {
         self.scopes
             .iter()
@@ -2067,7 +2069,7 @@ impl Emitter {
         for reg in [Reg::X10, Reg::X11, Reg::X12] {
             self.asm.push(reg);
         }
-        portable_asm::PortableAsm::call_label(&mut self.asm, label);
+        self.asm.shared().call_label(label);
         for reg in [Reg::X12, Reg::X11, Reg::X10] {
             self.asm.pop(reg);
         }
@@ -2104,7 +2106,7 @@ impl Emitter {
                 self.asm.push(reg);
             }
             for _ in 0..count {
-                portable_asm::PortableAsm::call_label(&mut self.asm, pop);
+                self.asm.shared().call_label(pop);
             }
             for reg in [Reg::X12, Reg::X11, Reg::X10] {
                 self.asm.pop(reg);
@@ -2244,11 +2246,9 @@ impl Emitter {
                     if is_heap_pointer(ty) {
                         self.emit_gc_load_ptr(Reg::X0, 0);
                     } else {
-                        portable_asm::PortableAsm::atomic_load_acquire(
-                            &mut self.asm,
-                            portable_asm::Reg::V0,
-                            portable_asm::Reg::V0,
-                        );
+                        self.asm
+                            .shared()
+                            .atomic_load_acquire(portable_asm::Reg::V0, portable_asm::Reg::V0);
                     }
                 }
                 Ok(ty)
@@ -3128,7 +3128,7 @@ impl Emitter {
         // in the GC heap: the collector's sweep walks a region block by
         // block through object headers, and a raw header-less block would
         // desynchronise that walk.
-        self.asm.sub_sp_imm(os::STAT_BUFFER_BYTES);
+        self.asm.sub_sp_imm(M::STAT_BUFFER_BYTES);
         self.asm.add_reg_sp_imm(Reg::X6, 0);
 
         let path = self.asm.os_stat_arguments(Reg::X7, Reg::X6);
@@ -3143,7 +3143,7 @@ impl Emitter {
         self.asm.os_compare_stat_kind(Reg::X6, kind);
         self.asm.cset(Reg::X0, Cond::Eq);
         self.asm.bind(done);
-        self.asm.add_sp_imm(os::STAT_BUFFER_BYTES);
+        self.asm.add_sp_imm(M::STAT_BUFFER_BYTES);
     }
 
     /// `Dir#move`(source, target): rename syscall on the two
@@ -3173,7 +3173,8 @@ impl Emitter {
     /// name computed at run time -- `env_or(name)` reading its own parameter --
     /// searches the same way a literal one does.
     fn emit_environment_lookup(&mut self) {
-        self.asm.mov_reg(Reg::X6, Reg::X23); // envp cursor
+        let environment = self.asm.environment(Reg::X6);
+        self.asm.mov_reg(Reg::X6, environment); // cursor
         self.asm.mov_reg(Reg::X4, Reg::X9); // key bytes, kept for each entry
         self.asm.mov_reg(Reg::X5, Reg::X10); // key length
         let loop_start = self.asm.new_label();
@@ -3753,9 +3754,9 @@ impl Emitter {
     /// which also picks up the new address once the collector moves objects.
     fn emit_gc_alloc_call(&mut self, shape: crate::gc_shape::BuiltinShape) {
         let entry = self.alloc_trampoline_label();
-        self.asm.push_frame_record(); // the bl clobbers x30
-        crate::portable_asm::emit_gc_alloc_dynamic(&mut self.asm, entry, shape);
-        self.asm.pop_frame_record();
+        self.asm.save_link();
+        crate::portable_asm::emit_gc_alloc_dynamic(self.asm.shared(), entry, shape);
+        self.asm.restore_link();
     }
 
     /// Validate the source count before scaling/alignment can wrap it.
@@ -3788,7 +3789,12 @@ impl Emitter {
         // Collection can use adapter scratch registers (including x12 in
         // CAS). Preserve live caller state just as dynamic allocations do.
         let entry = self.alloc_trampoline_label();
-        crate::portable_asm::emit_gc_alloc_object(&mut self.asm, entry, (words * 8) as u64, shape);
+        crate::portable_asm::emit_gc_alloc_object(
+            self.asm.shared(),
+            entry,
+            (words * 8) as u64,
+            shape,
+        );
     }
 
     /// Box a scalar (in x0) into its own single-slot `RAW_BYTES` object,
@@ -3798,7 +3804,7 @@ impl Emitter {
     /// representation the shared enum lowering already uses).
     fn emit_box_scalar(&mut self) {
         let entry = self.alloc_trampoline_label();
-        crate::portable_asm::emit_gc_box_scalar(&mut self.asm, entry);
+        crate::portable_asm::emit_gc_box_scalar(self.asm.shared(), entry);
     }
 
     /// Unbox a scalar: load it from the single-slot box whose user
@@ -3820,7 +3826,7 @@ impl Emitter {
     }
 
     fn emit_unbox_scalar(&mut self) {
-        crate::portable_asm::emit_gc_unbox_scalar(&mut self.asm);
+        crate::portable_asm::emit_gc_unbox_scalar(self.asm.shared());
     }
 
     /// Shared pointer-store barrier: marks old/new references during Mark.
@@ -3839,7 +3845,7 @@ impl Emitter {
     fn emit_gc_store_field(&mut self, base: Reg, offset: u32, value: Reg) {
         assert!(base != Reg::X5 && value != Reg::X5);
         let entry = self.store_trampoline_label();
-        self.asm.push_frame_record();
+        self.asm.save_link();
         self.asm.push(Reg::X4);
         self.asm.push(Reg::X5);
         self.asm.mov_imm64(Reg::X5, offset as u64);
@@ -3848,33 +3854,24 @@ impl Emitter {
         self.emit_gc_store_call(entry);
         self.asm.pop(Reg::X5);
         self.asm.pop(Reg::X4);
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
     }
 
     /// The field store at a site (x5 = field address, x4 = value): under
-    /// `--gc=generational` the inline fast path, whose miss calls `slow`
-    /// (`Assembler::emit_field_store_fast`); otherwise a plain call.
+    /// `--gc=generational` the inline fast path, whose miss calls `slow`;
+    /// otherwise a plain call.
     fn emit_gc_store_call(&mut self, slow: Label) {
         if self.gc_gen.is_none() {
             self.asm.branch(slow, BranchKind::Link);
             return;
         }
-        let o = crate::gc_codegen::production::thread_offsets();
         let heap_pages =
             (self.gc_options.geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
         let check = self
             .gen_labels()
             .verify_heap
             .then(|| self.store_check_trampoline_label());
-        self.asm.emit_field_store_fast(
-            o.store_bad as u32,
-            o.heap_base as u32,
-            o.field_color as u32,
-            o.page_metadata as u32,
-            heap_pages,
-            slow,
-            check,
-        );
+        self.asm.emit_heap_field_store(heap_pages, slow, check);
     }
 
     fn shadow_push_routine_label(&mut self) -> Label {
@@ -3946,10 +3943,10 @@ impl Emitter {
         }
         let push = self.shadow_push_routine_label();
         self.asm.push(Reg::X0); // x0 is the argument register below
-        self.asm.push_frame_record(); // the bl clobbers x30
+        self.asm.save_link();
         self.asm.add_reg_imm(Reg::X0, Reg::X29, offset);
         self.asm.branch(push, BranchKind::Link);
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
         self.asm.pop(Reg::X0);
         *self
             .scope_root_counts
@@ -3982,10 +3979,10 @@ impl Emitter {
         }
         let push = self.shadow_push_routine_label();
         self.asm.push(Reg::X0); // the argument register below
-        self.asm.push_frame_record(); // the bl clobbers x30
+        self.asm.save_link();
         self.asm.add_reg_imm(Reg::X0, base, offset);
         self.asm.branch(push, BranchKind::Link);
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
         self.asm.pop(Reg::X0);
     }
 
@@ -4010,12 +4007,12 @@ impl Emitter {
         }
         let push = self.shadow_push_routine_label();
         self.asm.push(reg); // [sp] = the value, and the slot to root
-        self.asm.push_frame_record(); // the bl clobbers x30
+        self.asm.save_link();
         self.asm.push(Reg::X0); // x0 is the argument register below
         self.asm.add_reg_sp_imm(Reg::X0, 32); // &value slot
         self.asm.branch(push, BranchKind::Link);
         self.asm.pop(Reg::X0);
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
     }
 
     /// Pop a `push_rooted` temporary into `reg`, dropping its root.
@@ -4115,11 +4112,11 @@ impl Emitter {
             return;
         }
         let pop = self.shadow_pop_routine_label();
-        self.asm.push_frame_record(); // the bl clobbers x30
+        self.asm.save_link();
         for _ in 0..count {
             self.asm.branch(pop, BranchKind::Link);
         }
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
     }
 
     /// M7: copy the string object in x0 onto the GC heap, leaving the copy
@@ -4171,7 +4168,7 @@ impl Emitter {
         self.asm.sub_sp_imm(PATH_BUF_SIZE / 2);
         self.asm.add_reg_sp_imm(Reg::X0, 0);
         self.asm.mov_imm64(Reg::X1, u64::from(PATH_BUF_SIZE));
-        self.emit_gen_native_import(macho::ImportSymbol::Getcwd);
+        self.emit_native_call(NativeCall::CurrentDirectory);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
         self.emit_fatal_output(b"klassic: Dir#current failed\n");
@@ -4473,7 +4470,7 @@ impl Emitter {
         }
         self.asm.ldr_imm(Reg::X0, Reg::X8, 0);
         let slow = self.barrier_trampoline_label();
-        crate::portable_asm::emit_gc_load_barrier(&mut self.asm, slow);
+        crate::portable_asm::emit_gc_load_barrier(self.asm.shared(), slow);
     }
 
     /// Allocate a GC heap string whose payload is `[len][bytes...]`, with
@@ -5516,13 +5513,12 @@ impl Emitter {
     /// (`double_format.rs`). Clobbers x0-x11; the caller reserves and
     /// releases the stack space.
     fn emit_runtime_double_ascii(&mut self, buffer: Reg, precision: Precision) {
-        use portable_asm::{PortableAsm, Reg as P};
+        use portable_asm::Reg as P;
         let (entry, table) = match self.double_format {
             Some(routine) => routine,
             None => {
-                while !self.asm.rodata.len().is_multiple_of(16) {
-                    self.asm.rodata.push(0);
-                }
+                let rodata = self.asm.rodata();
+                rodata.resize(rodata.len().next_multiple_of(16), 0);
                 let table = self.asm.intern_rodata(&crate::double_format::pow5_table());
                 let entry = self.asm.new_label();
                 self.double_format = Some((entry, table));
@@ -5542,8 +5538,10 @@ impl Emitter {
         };
         self.asm.mov_reg(Reg::X5, Reg::X0); // V7 = bits
         self.asm.mov_reg(Reg::X4, buffer); // V6 = scratch
-        PortableAsm::mov_data_addr(&mut self.asm, P::V2, PortDataAddr::Rodata(table));
-        PortableAsm::call_label(&mut self.asm, entry);
+        self.asm
+            .shared()
+            .mov_data_addr(P::V2, PortDataAddr::Rodata(table));
+        self.asm.shared().call_label(entry);
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.asm.mov_reg(Reg::X1, Reg::X4);
     }
@@ -7703,7 +7701,8 @@ impl Emitter {
                 self.asm.mov_imm64(Reg::X0, 0); // nil
                 self.store_slot(Reg::X0, acc);
                 self.emit_root_frame_slot(acc);
-                self.asm.mov_reg(Reg::X0, Reg::X23); // envp
+                let environment = self.asm.environment(Reg::X0);
+                self.asm.mov_reg(Reg::X0, environment);
                 self.store_slot(Reg::X0, cursor);
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
@@ -7740,11 +7739,13 @@ impl Emitter {
                 let done = self.asm.new_label();
                 self.asm.bind(loop_start);
                 self.load_slot(Reg::X0, index);
-                self.asm.cmp_reg(Reg::X0, Reg::X21); // argc
+                let count = self.asm.argument_count(Reg::X1);
+                self.asm.cmp_reg(Reg::X0, count);
                 self.asm.branch(done, BranchKind::Conditional(Cond::Ge));
                 // argv[index]
                 self.asm.lsl_imm(Reg::X0, Reg::X0, 3);
-                self.asm.add_reg(Reg::X0, Reg::X22, Reg::X0);
+                let arguments = self.asm.arguments(Reg::X1);
+                self.asm.add_reg(Reg::X0, arguments, Reg::X0);
                 self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                 self.emit_heap_string_from_cstring();
                 self.push_rooted(Reg::X0);
@@ -7993,21 +7994,18 @@ impl Emitter {
                     if copied.is_empty() {
                         self.asm.mov_imm64(Reg::X3, 0);
                     } else {
-                        self.asm
-                            .rodata
-                            .resize(self.asm.rodata.len().next_multiple_of(8), 0);
-                        let offsets = self.asm.rodata.len();
+                        let rodata = self.asm.rodata();
+                        rodata.resize(rodata.len().next_multiple_of(8), 0);
+                        let offsets = rodata.len();
                         for offset in &copied {
-                            self.asm
-                                .rodata
-                                .extend_from_slice(&u64::from(*offset).to_le_bytes());
+                            rodata.extend_from_slice(&u64::from(*offset).to_le_bytes());
                         }
-                        self.asm.rodata.extend_from_slice(&u64::MAX.to_le_bytes());
+                        rodata.extend_from_slice(&u64::MAX.to_le_bytes());
                         self.asm.load_rodata_address(Reg::X3, offsets);
                     }
-                    self.asm.push_frame_record();
+                    self.asm.save_link();
                     self.asm.branch(spawn, BranchKind::Link);
-                    self.asm.pop_frame_record();
+                    self.asm.restore_link();
                     self.spawned_threads.push(SpawnedThread {
                         entry,
                         lambda: index,
@@ -9313,7 +9311,7 @@ impl Emitter {
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // V2 = length
         self.asm.add_reg_imm(Reg::X5, Reg::X0, 8); // V7 = bytes
         self.asm.add_reg_sp_imm(Reg::X4, 0); // V6 = scratch
-        portable_asm::PortableAsm::call_label(&mut self.asm, entry);
+        self.asm.shared().call_label(entry);
         self.asm.add_sp_imm(SCRATCH - FIRST);
         self.asm.add_sp_imm(FIRST);
     }
@@ -9611,9 +9609,9 @@ impl Emitter {
         // Prepending reversed the order; put it back.
         self.load_slot(Reg::X0, acc);
         let reverse = self.reverse_label();
-        self.asm.push_frame_record(); // the bl clobbers x30
+        self.asm.save_link();
         self.asm.branch(reverse, BranchKind::Link);
-        self.asm.pop_frame_record();
+        self.asm.restore_link();
         self.close_temp_roots(mark);
         let _ = span;
         Ok(ValueType::List(mapped_elem))
@@ -11521,7 +11519,7 @@ impl Emitter {
     fn emit_random_state_address(&mut self) {
         if self.gc_gen.is_some() {
             let offset = crate::gc_codegen::production::thread_offsets().random as u32;
-            self.asm.add_reg_imm(Reg::X1, Reg::X28, offset);
+            self.asm.mutator_field_address(Reg::X1, offset);
         } else {
             let state = self.random_state_cell();
             self.asm.load_data_address(Reg::X1, state);
@@ -12005,8 +12003,7 @@ impl Emitter {
         // A declaration in the enclosing scope gets one cell even if its
         // initializer is conditional or runs on every iteration. Discover
         // these roots while emitting the body, then wire up the entry jump.
-        let entry = self.asm.code.len();
-        self.asm.word(0xd503_201f); // nop
+        let entry = self.asm.jump_placeholder();
         let body = self.asm.new_label();
         self.asm.bind(body);
         let outer = self.deferred_cells.replace(DeferredCells {
@@ -12294,8 +12291,7 @@ impl Emitter {
                     if is_heap_pointer(expected) {
                         self.emit_gc_store_field(Reg::X1, 0, Reg::X0);
                     } else {
-                        portable_asm::PortableAsm::atomic_store_release(
-                            &mut self.asm,
+                        self.asm.shared().atomic_store_release(
                             portable_asm::Reg::V1,
                             portable_asm::Reg::V0,
                         );
@@ -12380,7 +12376,7 @@ struct DeferredCells {
 /// declaration. Two passes so records can reference each other in any
 /// order; declarations the subset cannot type (generics, function
 /// fields) are skipped and produce a use-site diagnostic instead.
-fn collect_records(expr: &Expr, emitter: &mut Emitter) {
+fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
     let Expr::Block { expressions, .. } = expr else {
         return;
     };
@@ -12541,7 +12537,7 @@ fn collect_records(expr: &Expr, emitter: &mut Emitter) {
 /// function. Defs with missing or unsupported annotations are skipped
 /// silently — the stdlib prelude is full of them — and calling one
 /// produces the call-site diagnostic instead.
-fn collect_functions(expr: &Expr, emitter: &mut Emitter) {
+fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
     let Expr::Block { expressions, .. } = expr else {
         return;
     };
@@ -12630,7 +12626,7 @@ fn collect_functions(expr: &Expr, emitter: &mut Emitter) {
     }
 }
 
-impl Emitter {
+impl<M: Machine> Emitter<M> {
     /// Create the legacy collector around the labels the call sites use.
     /// Emits no code.
     fn prepare_legacy_gc(&mut self) -> LegacyGc<Label, PortDataAddr> {
@@ -12658,7 +12654,7 @@ pub(crate) fn emit_macho_program(
     lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let mut emitter = Emitter {
+    let mut emitter = Emitter::<Assembler> {
         lowered_enums,
         lowered_enum_table,
         gc_options: GcOptions::from_config(&config)
@@ -12676,18 +12672,12 @@ pub(crate) fn emit_macho_program(
     collect_records(expr, &mut emitter);
     collect_functions(expr, &mut emitter);
 
-    // dyld calls the LC_MAIN entry as a plain AAPCS64 call:
-    // x0=argc, x1=argv, x2=envp, x3=apple. Capture into callee-saved
-    // registers before anything else can clobber x0-x2 (M16, issue
-    // #538).
-    emitter.asm.mov_reg(Reg::X21, Reg::X0);
-    emitter.asm.mov_reg(Reg::X22, Reg::X1);
-    emitter.asm.mov_reg(Reg::X23, Reg::X2);
+    emitter.asm.capture_entry_arguments();
 
     // Bring the collector online before the program's own frame exists.
     let legacy_gc = (!config.gc_generational).then(|| emitter.prepare_legacy_gc());
     if let Some(gc) = &legacy_gc {
-        gc.emit_startup(&mut emitter.asm);
+        gc.emit_startup(emitter.asm.shared());
     } else {
         emitter.prepare_generational();
         emitter.emit_generational_startup();
@@ -12712,7 +12702,7 @@ pub(crate) fn emit_macho_program(
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
     if let Some(gc) = &legacy_gc {
-        gc.emit_exit_report(&mut emitter.asm);
+        gc.emit_exit_report(emitter.asm.shared());
     } else {
         emitter.emit_generational_exit_report();
     }
@@ -12775,13 +12765,13 @@ pub(crate) fn emit_macho_program(
         emitter.emit_member_scalar_routine(label);
     }
     if let Some((entry, _)) = emitter.double_format {
-        crate::double_format::emit(&mut emitter.asm, entry, Precision::Double);
+        crate::double_format::emit(emitter.asm.shared(), entry, Precision::Double);
     }
     if let Some(entry) = emitter.float32_format {
-        crate::double_format::emit(&mut emitter.asm, entry, Precision::Single);
+        crate::double_format::emit(emitter.asm.shared(), entry, Precision::Single);
     }
     if let Some(entry) = emitter.double_parse {
-        crate::double_parse::emit(&mut emitter.asm, entry);
+        crate::double_parse::emit(emitter.asm.shared(), entry);
     }
     if let Some(label) = emitter.integer_overflow_label {
         emitter.asm.bind(label);
@@ -12810,7 +12800,7 @@ pub(crate) fn emit_macho_program(
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
     if let Some(gc) = &legacy_gc {
-        gc.emit_routines(&mut emitter.asm);
+        gc.emit_routines(emitter.asm.shared());
     } else {
         emitter.emit_generational_runtime();
     }
@@ -12818,18 +12808,7 @@ pub(crate) fn emit_macho_program(
     // routines above, so no call site carries a list of its own.
     emitter.emit_gc_call_trampolines();
 
-    emitter.asm.finish();
-    // Writable GC cells and any libSystem imports share the signed image's
-    // __DATA mapping, with BSS kept separate from file-backed binding slots.
-    let bss_len = emitter.asm.bss_len as u64;
-    Ok(macho::write_executable(
-        emitter.asm.code,
-        emitter.asm.rodata,
-        &emitter.asm.fixups,
-        "klassic",
-        bss_len,
-        &emitter.asm.imports,
-    ))
+    Ok(emitter.asm.into_executable())
 }
 
 #[cfg(test)]
@@ -12862,7 +12841,7 @@ pub(super) fn gc_clock_test_image() -> Vec<u8> {
     asm.mov_imm64(Reg::X0, 1);
     asm.os_call(OsCall::Exit);
     asm.finish();
-    macho::write_executable(
+    crate::macho::write_executable(
         asm.code,
         asm.rodata,
         &asm.fixups,
@@ -12891,12 +12870,15 @@ pub(super) fn gc_metadata_test_payload() -> (Vec<u8>, [usize; 8]) {
     asm.finish();
     assert_eq!(
         asm.imports,
-        [macho::ImportSymbol::Mmap, macho::ImportSymbol::Munmap]
+        [
+            crate::macho::ImportSymbol::Mmap,
+            crate::macho::ImportSymbol::Munmap
+        ]
     );
     let got = asm.code.len().next_multiple_of(8);
     asm.code.resize(got + 16, 0);
     for fixup in &asm.fixups {
-        assert_eq!(fixup.section, macho::FixupSection::Imports);
+        assert_eq!(fixup.section, crate::macho::FixupSection::Imports);
         assert_eq!(fixup.add_offset, fixup.adrp_offset + 4);
         let delta = i32::try_from(got + fixup.data_offset).unwrap()
             - i32::try_from(fixup.adrp_offset).unwrap();

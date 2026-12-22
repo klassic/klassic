@@ -10,44 +10,8 @@
 //! `svc #0x80`. A failed call sets the carry flag and leaves the error number
 //! in `x0`.
 
-use super::{Assembler, BranchKind, Cond, Label, Reg, STDERR_FD};
-
-/// An operating-system call. Arguments go in `x0..` in the order given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OsCall {
-    /// (status)
-    Exit,
-    /// (fd, buffer, length) -> bytes read
-    Read,
-    /// (fd, bytes, length) -> bytes written
-    Write,
-    /// (path, flags, mode) -> fd; see `os_open_arguments`
-    Open,
-    /// (fd)
-    Close,
-    /// (path)
-    Unlink,
-    /// (path, 0), succeeding when the path exists
-    Access,
-    /// (path)
-    Rmdir,
-    /// (path, mode); see `os_mkdir_arguments`
-    Mkdir,
-    /// see `os_stat_arguments`
-    Stat,
-    /// (fd, buffer)
-    StatDescriptor,
-    /// (from, to)
-    Rename,
-    /// see `os_wall_clock_millis`
-    TimeOfDay,
-    /// (address, length, protection, flags, fd, offset) -> address
-    Map,
-    /// (address, length)
-    Unmap,
-    /// (address, length, advice)
-    Advise,
-}
+use super::Assembler;
+use crate::machine::*;
 
 impl OsCall {
     /// BSD system call number (bsd/kern/syscalls.master).
@@ -74,30 +38,6 @@ impl OsCall {
     }
 }
 
-/// What a file is opened for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OpenFor {
-    Reading,
-    /// Create the file, or empty an existing one.
-    Writing,
-    /// Create the file, or write after what it already holds.
-    Appending,
-}
-
-/// A failure the generator treats differently from the rest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OsError {
-    NotFound,
-    AlreadyExists,
-}
-
-/// The type a path stats to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FileKind {
-    Directory,
-    Regular,
-}
-
 /// Bytes `OsCall::Stat` fills in.
 pub(super) const STAT_BUFFER_BYTES: u32 = 144;
 
@@ -114,11 +54,6 @@ impl Assembler {
     /// Enter the kernel.
     pub(super) fn os_trap(&mut self) {
         self.svc_0x80();
-    }
-
-    pub(super) fn os_call(&mut self, call: OsCall) {
-        self.os_select(call);
-        self.os_trap();
     }
 
     /// Branch when the preceding call succeeded.
@@ -140,16 +75,6 @@ impl Assembler {
     /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
     pub(super) fn cset_syscall_succeeded(&mut self) {
         self.cset(Reg::X0, Cond::Cc);
-    }
-
-    /// Print `message` to stderr and exit with status 1 if the preceding
-    /// call failed.
-    pub(super) fn emit_abort_if_syscall_failed(&mut self, message: &[u8]) {
-        let ok = self.new_label();
-        self.os_branch_if_ok(ok);
-        self.emit_write_rodata(STDERR_FD, message);
-        self.emit_exit(1);
-        self.bind(ok);
     }
 
     /// Leave the state a call given an overlong path would have left.

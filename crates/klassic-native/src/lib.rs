@@ -562,6 +562,7 @@ mod numeric_fold;
 
 #[allow(clippy::result_large_err)]
 mod aarch64;
+mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
