@@ -96,13 +96,8 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
 /// the separate AArch64 backend does.
 const X86_64_ONLY_NATIVE_GAPS: &[&str] = &["reference/stdlib-modules.md#31"];
 
-/// A gap of the AArch64 backend (Mach-O) that the x86_64 backend already
-/// builds: it has no `Dir#list`.
-const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &["reference/stdlib-modules.md#24"];
-
 fn is_known_native_gap(id: &str) -> bool {
-    (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
-        || (cfg!(target_arch = "aarch64") && AARCH64_ONLY_NATIVE_GAPS.contains(&id))
+    cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id)
 }
 
 #[test]
