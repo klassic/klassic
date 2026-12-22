@@ -1,6 +1,8 @@
 # Strings
 
-Klassic strings are UTF-8. Automatic garbage collection means you
+A Klassic string is a sequence of characters (Unicode code points):
+lengths and positions count characters. In memory it is one contiguous
+run of UTF-8 bytes, not a list. Automatic garbage collection means you
 never manage a string's storage yourself — a literal, an
 interpolated result, and the output of a loop that concatenates in
 a `mutable` are all just `String` values, managed identically by
@@ -51,7 +53,8 @@ val mixed = "count = " + 42
 | `replace(s, from, to)` | Replace first occurrence |
 | `replaceAll(s, from, to)` | Replace every occurrence |
 | `startsWith(s, prefix)`, `endsWith(s, suffix)` | Boolean predicates |
-| `contains(s, needle)`, `indexOf(s, needle)` | Membership / first index |
+| `contains(s, needle)` | Whether `needle` occurs |
+| `indexOf(s, needle)`, `lastIndexOf(s, needle)` | Character position of the first / last occurrence, or -1 |
 | `repeat(s, n)` | Concatenate `s` with itself `n` times |
 | `reverse(s)` | UTF-8 aware reverse |
 | `split(s, delimiter)` | Returns a list of segments |
@@ -63,6 +66,9 @@ Method-style calls work too:
 val tidy = "  Klassic  ".trim().toUpperCase()
 println(tidy)   // KLASSIC
 ```
+
+To take a string apart into its bytes, or to scan a long text quickly,
+use the [byte operations of `std.string`](../reference/stdlib-modules.md#stdstring).
 
 Strings also order lexicographically by code point, so `<`, `<=`, `>`,
 and `>=` work on text and `std.list.sort` can sort it:
