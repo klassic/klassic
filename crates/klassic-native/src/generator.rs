@@ -5507,10 +5507,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
-    /// `indexOf(s, needle)` / `lastIndexOf(s, needle)`: s in x0, needle in x1
-    /// -> the *byte* offset in x0, or -1. Byte rather than character, because
-    /// the evaluator answers with what Rust's `find`/`rfind` answer with.
-    /// Scanning forward and keeping the last match is `rfind`.
+    /// `String#byteIndexOf(s, needle)` / `String#byteLastIndexOf(s, needle)`:
+    /// s in x0, needle in x1 -> the byte offset in x0, or -1, and in x2 the
+    /// address of the bytes of s. Scanning forward and keeping the last match
+    /// finds the last one.
     fn emit_str_index_of(&mut self, last: bool) {
         let not_found = self.asm.new_label();
         let done = self.asm.new_label();
@@ -5656,8 +5656,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
-    /// `length(s)`: UTF-8 character count, matching the evaluator —
-    /// bytes whose top two bits are not `10` start a character.
     /// `toUpperCase`/`toLowerCase`: s in x0 -> fresh string object in
     /// x0, ASCII bytes shifted, everything else copied unchanged
     /// (matching the evaluator's and x86_64 backend's ASCII-only
@@ -6316,9 +6314,27 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
     }
 
+    /// `length(s)`: s in x0 -> how many characters it has in x0.
     fn emit_str_char_count(&mut self) {
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         self.asm.add_reg_imm(Reg::X3, Reg::X0, 8);
+        self.emit_count_chars();
+    }
+
+    /// Turn what `emit_str_index_of` answered into a count of characters.
+    fn emit_char_index_from_byte_offset(&mut self) {
+        let absent = self.asm.new_label();
+        self.asm.cmp_imm(Reg::X0, 0);
+        self.asm.branch(absent, BranchKind::Conditional(Cond::Lt));
+        self.asm.mov_reg(Reg::X3, Reg::X2);
+        self.asm.mov_reg(Reg::X2, Reg::X0);
+        self.emit_count_chars();
+        self.asm.bind(absent);
+    }
+
+    /// x0 = how many characters start in the x2 bytes at x3: every byte whose
+    /// top two bits are not `10` starts one. x2-x5 are clobbered.
+    fn emit_count_chars(&mut self) {
         self.asm.mov_imm64(Reg::X4, 0);
         let count_loop = self.asm.new_label();
         let done = self.asm.new_label();
@@ -7936,7 +7952,10 @@ impl<M: Machine> Emitter<M> {
                 }
                 Ok(Some(ValueType::Bool))
             }
-            ("indexOf", 2) | ("lastIndexOf", 2) => {
+            ("indexOf", 2)
+            | ("lastIndexOf", 2)
+            | ("String#byteIndexOf", 2)
+            | ("String#byteLastIndexOf", 2) => {
                 if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "indexOf of a non-string"));
                 }
@@ -7946,7 +7965,10 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                self.emit_str_index_of(name == "lastIndexOf");
+                self.emit_str_index_of(matches!(name, "lastIndexOf" | "String#byteLastIndexOf"));
+                if matches!(name, "indexOf" | "lastIndexOf") {
+                    self.emit_char_index_from_byte_offset();
+                }
                 Ok(Some(ValueType::Int))
             }
             // `repeat(s, n)`: n copies of s, put together from 1, 2, 4, ...
@@ -8047,25 +8069,27 @@ impl<M: Machine> Emitter<M> {
                 let end = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.asm.branch(absent, BranchKind::Conditional(Cond::Lt));
-                // head = substring(source, 0, at)
+                // head = the `at` bytes before the match
                 self.load_slot(Reg::X2, at);
-                self.asm.mov_imm64(Reg::X1, 0);
-                self.load_slot(Reg::X0, source);
-                self.emit_substring();
+                self.asm.mov_imm64(Reg::X1, 8);
+                self.load_slot(Reg::X9, source);
+                self.emit_copy_slice();
                 self.store_slot(Reg::X0, head);
                 // head = head + to
                 self.load_slot(Reg::X1, to);
                 self.load_slot(Reg::X0, head);
                 self.emit_str_concat();
                 self.store_slot(Reg::X0, head);
-                // tail = substring(source, at + len(from), len(source))
+                // tail = the bytes after it
                 self.load_slot(Reg::X0, from);
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
                 self.load_slot(Reg::X0, at);
                 self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1);
-                self.load_slot(Reg::X0, source);
-                self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
-                self.emit_substring();
+                self.load_slot(Reg::X9, source);
+                self.asm.ldr_imm(Reg::X2, Reg::X9, 0);
+                self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+                self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+                self.emit_copy_slice();
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.load_slot(Reg::X0, head);
                 self.emit_str_concat();
@@ -10550,9 +10574,23 @@ impl<M: Machine> Emitter<M> {
                     // `floor`/`int`/`ceil` are Int-valued here, like the
                     // evaluator's -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
-                    "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "Map#size"
-                    | "String#byteLength" | "String#byteAt" | "Set#size" | "indexOf"
-                    | "lastIndexOf" | "Math#gcd" | "Math#powInt" | "Math#sqrtInt" => {
+                    "size"
+                    | "length"
+                    | "toInt"
+                    | "floor"
+                    | "int"
+                    | "ceil"
+                    | "Map#size"
+                    | "String#byteLength"
+                    | "String#byteAt"
+                    | "String#byteIndexOf"
+                    | "String#byteLastIndexOf"
+                    | "Set#size"
+                    | "indexOf"
+                    | "lastIndexOf"
+                    | "Math#gcd"
+                    | "Math#powInt"
+                    | "Math#sqrtInt" => {
                         return Some(ValueType::Int);
                     }
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"

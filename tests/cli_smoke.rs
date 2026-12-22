@@ -5105,6 +5105,7 @@ fn native_programs_give_the_expected_output() {
         "recover_threads",
         "json",
         "lambda_globals",
+        "strings",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))

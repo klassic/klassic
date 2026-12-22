@@ -145,8 +145,8 @@ println("hello".sliceFromTo(1, 4))        // ell
 `substring` and `at` count characters from the start of the text, so
 their cost grows with the position. Code that scans a long text should go
 by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
-`byteAt(i)` and `byteSlice(start, end)`. `byteSlice` refuses to cut a
-character in two. `fromCodePoint(n)` is the character with a Unicode
+`byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and
+`byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `fromCodePoint(n)` is the character with a Unicode
 number.
 
 ```klassic
@@ -156,6 +156,7 @@ val text = "x=あ"
 println(text.byteLength())          // 5
 println(text.byteAt(1))             // 61
 println(text.byteSlice(2, 5))       // あ
+println(text.byteIndexOf("あ"))     // 2
 println(fromCodePoint(12354))       // あ
 ```
 
