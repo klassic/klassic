@@ -38,6 +38,30 @@ const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
 const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
 const STD_PROCESS_SOURCE: &str = include_str!("../../../stdlib/std/process.kl");
+/// `std.gui` is written over the widgets of one system: the shared half and
+/// the half for that system, in one module.
+macro_rules! gui_source {
+    ($backend:literal) => {
+        concat!(
+            "module std.gui\n",
+            include_str!("../../../stdlib/std/gui/common.kl"),
+            include_str!(concat!("../../../stdlib/std/gui/", $backend))
+        )
+    };
+}
+pub const STD_GUI_GTK_SOURCE: &str = gui_source!("gtk.kl");
+pub const STD_GUI_WIN32_SOURCE: &str = gui_source!("win32.kl");
+pub const STD_GUI_APPKIT_SOURCE: &str = gui_source!("appkit.kl");
+/// The one for the machine the compiler runs on, for tools that do not build
+/// for a particular target.
+const STD_GUI_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_GUI_WIN32_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_GUI_APPKIT_SOURCE
+} else {
+    STD_GUI_GTK_SOURCE
+};
+
 const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
 const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
 const STD_ARRAY_SOURCE: &str = include_str!("../../../stdlib/std/array.kl");
@@ -113,6 +137,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.process",
         diagnostic_name: "<stdlib std.process>",
         source: STD_PROCESS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.gui",
+        diagnostic_name: "<stdlib std.gui>",
+        source: STD_GUI_SOURCE,
     },
     EmbeddedModule {
         path: "std.dir",

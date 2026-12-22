@@ -1,0 +1,70 @@
+//! `std.gui`.
+//!
+//! `widgets_answer_the_same_on_every_system` opens real windows. On Linux that
+//! needs GTK 3 and a display, so it is ignored there and CI runs it under
+//! `xvfb-run cargo test --test gui -- --include-ignored`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repository(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+#[test]
+fn gui_programs_build_for_every_target() {
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+    ] {
+        for source in ["tests/gui/widgets.kl", "examples/gui_counter.kl"] {
+            let executable = std::env::temp_dir().join(format!(
+                "klassic-gui-{}-{target}-{}",
+                std::process::id(),
+                source.replace(['/', '.'], "-")
+            ));
+            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+                .args(["--target", target, "build"])
+                .arg(repository(source))
+                .arg("-o")
+                .arg(&executable)
+                .output()
+                .expect("klassic should run");
+            let _ = fs::remove_file(&executable);
+            assert!(
+                output.status.success(),
+                "{source} for {target}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "needs GTK 3 and a display")]
+fn widgets_answer_the_same_on_every_system() {
+    let expected = fs::read_to_string(repository("tests/gui/widgets.out"))
+        .expect("fixture should have an expected output")
+        .replace("\r\n", "\n");
+    for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(flags)
+            .arg(repository("tests/gui/widgets.kl"))
+            .output()
+            .expect("klassic should run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            expected,
+            "{flags:?}\n{stderr}"
+        );
+        assert!(output.status.success(), "{flags:?}\n{stderr}");
+    }
+}

@@ -248,7 +248,10 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.test`.
+  `std.file`, `std.process`, `std.test`, `std.gui` (one source per operating
+  system under `stdlib/std/gui/`).
+- `extern "library" def f(...): T = "symbol"` calls a shared library of the
+  system (`generator_ffi.rs`).
 - Type classes with constraints, including higher-kinded examples.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is

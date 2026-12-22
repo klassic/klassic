@@ -1,0 +1,17 @@
+import std.gui.{window, column, row, label, button, textField, checkbox, slider, setText, setEnabled, close, run}
+
+val win = window("Klassic GUI", 360, 240)
+val col = column(win)
+val greeting = label(col, "Hello, world")
+val name = textField(col, "world", (text) => setText(greeting, "Hello, #{text}"))
+mutable count = 0
+val counter = label(col, "Clicked 0 times")
+val bar = row(col)
+val more = button(bar, "Click me", () => {
+  count += 1
+  setText(counter, "Clicked #{count} times")
+})
+val quit = button(bar, "Close", () => close(win))
+val enabled = checkbox(col, "Button enabled", true, (on) => setEnabled(more, on))
+val level = slider(col, 0, 100, 40, (value) => setText(greeting, "Level #{value}"))
+run()

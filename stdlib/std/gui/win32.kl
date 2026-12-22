@@ -1,0 +1,282 @@
+
+// ---- Win32. Windows lays out nothing, so the program places every control.
+
+extern "kernel32.dll" def getModuleHandle(name: Long): Long = "GetModuleHandleW"
+extern "kernel32.dll" def getModuleHandleByName(name: String): Long = "GetModuleHandleA"
+extern "kernel32.dll" def getProcAddress(library: Long, name: String): Long = "GetProcAddress"
+extern "kernel32.dll" def getProcessHeap(): Long = "GetProcessHeap"
+extern "kernel32.dll" def heapAlloc(heap: Long, flags: Int, bytes: Long): Long = "HeapAlloc"
+extern "kernel32.dll" def heapFree(heap: Long, flags: Int, block: Long): Int = "HeapFree"
+extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: String, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
+extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
+extern "gdi32.dll" def createFont(height: Int, width: Int, escapement: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strikeOut: Int, charSet: Int, output: Int, clip: Int, quality: Int, pitch: Int, face: Long): Long = "CreateFontW"
+extern "comctl32.dll" def initCommonControls(settings: Long): Int = "InitCommonControlsEx"
+extern "user32.dll" def registerClass(description: Long): Int = "RegisterClassExW"
+extern "user32.dll" def createWindow(extendedStyle: Int, className: Long, title: Long, style: Int, x: Int, y: Int, width: Int, height: Int, parent: Long, menu: Long, owner: Long, data: Long): Long = "CreateWindowExW"
+extern "user32.dll" def adjustWindowRect(rectangle: Long, style: Int, menu: Int, extendedStyle: Int): Int = "AdjustWindowRectEx"
+extern "user32.dll" def getClientRect(window: Long, rectangle: Long): Int = "GetClientRect"
+extern "user32.dll" def loadCursor(instance_: Long, name: Long): Long = "LoadCursorW"
+extern "user32.dll" def showWindow(window: Long, how: Int): Int = "ShowWindow"
+extern "user32.dll" def destroyWindow(window: Long): Int = "DestroyWindow"
+extern "user32.dll" def moveWindow(window: Long, x: Int, y: Int, width: Int, height: Int, repaint: Int): Int = "MoveWindow"
+extern "user32.dll" def enableWindow(window: Long, enabled: Int): Int = "EnableWindow"
+extern "user32.dll" def sendMessage(window: Long, message: Int, first: Long, second: Long): Long = "SendMessageW"
+extern "user32.dll" def setWindowText(window: Long, text: Long): Int = "SetWindowTextW"
+extern "user32.dll" def getWindowTextLength(window: Long): Int = "GetWindowTextLengthW"
+extern "user32.dll" def getWindowText(window: Long, text: Long, space: Int): Int = "GetWindowTextW"
+extern "user32.dll" def getMessage(message: Long, window: Long, first: Int, last: Int): Int = "GetMessageW"
+extern "user32.dll" def peekMessage(message: Long, window: Long, first: Int, last: Int, remove: Int): Int = "PeekMessageW"
+extern "user32.dll" def translateMessage(message: Long): Int = "TranslateMessage"
+extern "user32.dll" def dispatchMessage(message: Long): Long = "DispatchMessageW"
+extern "user32.dll" def isDialogMessage(window: Long, message: Long): Int = "IsDialogMessageW"
+extern "user32.dll" def getAncestor(window: Long, which: Int): Long = "GetAncestor"
+
+val guiCodePage = 65001
+mutable guiHeap = 0L
+mutable guiInstance = 0L
+mutable guiClassName = 0L
+mutable guiFont = 0L
+// Room for one MSG, RECT or other structure a call fills in.
+mutable guiScratch = 0L
+val guiStale: Array<Int> = Array#empty()
+
+def guiAllocate(bytes: Long): Long = heapAlloc(guiHeap, 8, bytes)
+def guiFree(block: Long): Unit = {
+  heapFree(guiHeap, 0, block)
+  ()
+}
+
+// A zero-terminated UTF-16 copy, for the caller to free.
+def guiWide(text: String): Long = {
+  val length = multiByteToWideChar(guiCodePage, 0, text, -1, 0L, 0)
+  val wide = guiAllocate(long(length) * 2L)
+  multiByteToWideChar(guiCodePage, 0, text, -1, wide, length)
+  wide
+}
+
+def guiNarrow(wide: Long): String = {
+  val length = wideCharToMultiByte(guiCodePage, 0, wide, -1, 0L, 0, 0L, 0L)
+  val bytes = guiAllocate(long(length) + 1L)
+  wideCharToMultiByte(guiCodePage, 0, wide, -1, bytes, length, 0L, 0L)
+  val text = __stringAt(bytes)
+  guiFree(bytes)
+  text
+}
+
+def guiRead32(at: Long): Int = {
+  val value = __peekByte(at) + __peekByte(at + 1L) * 256 + __peekByte(at + 2L) * 65536
+  val top = __peekByte(at + 3L)
+  if(top < 128) value + top * 16777216 else value + (top - 256) * 16777216
+}
+
+def backendStart(): Unit = {
+  guiHeap = getProcessHeap()
+  guiInstance = getModuleHandle(0L)
+  guiScratch = guiAllocate(80L)
+  // INITCOMMONCONTROLSEX: its size, then ICC_BAR_CLASSES.
+  __pokeWord(guiScratch, 8L + 4L * 4294967296L)
+  initCommonControls(guiScratch)
+  guiClassName = guiWide("KlassicWindow")
+  val name = guiWide("Segoe UI")
+  guiFont = createFont(-12, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, name)
+  guiFree(name)
+  val fallback = getProcAddress(getModuleHandleByName("user32.dll"), "DefWindowProcW")
+  // WM_SIZE, WM_CLOSE, WM_COMMAND and WM_HSCROLL become events.
+  val procedure = __messageCallback(fallback, 5, 16, 273, 276)
+  // WNDCLASSEXW
+  __pokeWord(guiScratch, 80L)
+  __pokeWord(guiScratch + 8L, procedure)
+  __pokeWord(guiScratch + 16L, 0L)
+  __pokeWord(guiScratch + 24L, guiInstance)
+  __pokeWord(guiScratch + 32L, 0L)
+  __pokeWord(guiScratch + 40L, loadCursor(0L, 32512L))
+  // The background of a dialog: COLOR_BTNFACE + 1.
+  __pokeWord(guiScratch + 48L, 16L)
+  __pokeWord(guiScratch + 56L, 0L)
+  __pokeWord(guiScratch + 64L, guiClassName)
+  __pokeWord(guiScratch + 72L, 0L)
+  if(registerClass(guiScratch) == 0) {
+    __fail("gui: cannot register the window class")
+  }
+}
+
+def backendWindow(title: String, width: Int, height: Int): Long = {
+  // WS_OVERLAPPEDWINDOW; the size asked for is that of the inside.
+  val style = 13565952
+  __pokeWord(guiScratch, 0L)
+  __pokeWord(guiScratch + 8L, long(width) + long(height) * 4294967296L)
+  adjustWindowRect(guiScratch, style, 0, 0)
+  val outerWidth = guiRead32(guiScratch + 8L) - guiRead32(guiScratch)
+  val outerHeight = guiRead32(guiScratch + 12L) - guiRead32(guiScratch + 4L)
+  val caption = guiWide(title)
+  // CW_USEDEFAULT for the position.
+  val window = createWindow(0, guiClassName, caption, style, -2147483648, 0, outerWidth, outerHeight, 0L, 0L, guiInstance, 0L)
+  guiFree(caption)
+  if(window == 0L) {
+    __fail("gui: cannot create a window")
+  }
+  window
+}
+
+def backendWatchWindow(id: Int): Unit = ()
+
+def guiControl(id: Int, className: String, text: String, style: Int): Long = {
+  val name = guiWide(className)
+  val caption = guiWide(text)
+  // WS_CHILD | WS_VISIBLE
+  val control = createWindow(0, name, caption, 1342177280 + style, 0, 0, 0, 0, guiHandles[guiOwners[id]], 0L, guiInstance, 0L)
+  guiFree(name)
+  guiFree(caption)
+  if(control == 0L) {
+    __fail("gui: cannot create a control")
+  }
+  // WM_SETFONT
+  sendMessage(control, 48, guiFont, 1L)
+  guiStale.push(guiOwners[id])
+  control
+}
+
+def backendContainer(id: Int, vertical: Boolean): Long = 0L
+def backendLabel(id: Int, text: String): Long = guiControl(id, "STATIC", text, 0)
+// WS_TABSTOP
+def backendButton(id: Int, text: String): Long = guiControl(id, "BUTTON", text, 65536)
+// WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL
+def backendTextField(id: Int, text: String): Long = {
+  val mark = guiMark()
+  val field = guiControl(id, "EDIT", text, 65536 + 8388608 + 128)
+  guiDropSince(mark)
+  field
+}
+
+// WS_TABSTOP | BS_AUTOCHECKBOX
+def backendCheckbox(id: Int, text: String, checked: Boolean): Long = {
+  val box = guiControl(id, "BUTTON", text, 65536 + 3)
+  // BM_SETCHECK
+  sendMessage(box, 241, if(checked) 1L else 0L, 0L)
+  box
+}
+
+def backendSlider(id: Int, low: Int, high: Int, value: Int): Long = {
+  val bar = guiControl(id, "msctls_trackbar32", "", 65536)
+  // TBM_SETRANGEMIN, TBM_SETRANGEMAX, TBM_SETPOS
+  sendMessage(bar, 1031, 0L, long(low))
+  sendMessage(bar, 1032, 0L, long(high))
+  sendMessage(bar, 1029, 1L, long(value))
+  bar
+}
+
+def backendWatch(id: Int): Unit = ()
+
+def guiLayout(id: Int): Unit = {
+  getClientRect(guiHandles[id], guiScratch)
+  val width = guiRead32(guiScratch + 8L)
+  guiPlace(id, guiMargin, guiMargin, width - 2 * guiMargin)
+}
+
+// The arguments of the window procedure: window, message, and two words.
+def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = {
+  val number = message % 4294967296L
+  if(number == 16L) {
+    guiWidgetAt(window)
+  } else if(number == 5L) {
+    val id = guiWidgetAt(window)
+    if(id >= 0) {
+      guiLayout(id)
+    }
+    -1
+  } else {
+    val id = if(second == 0L) -1 else guiWidgetAt(second)
+    // Of the notifications, only BN_CLICKED and EN_CHANGE matter.
+    val notification = first / 65536L % 65536L
+    if(id < 0 || number == 276L) {
+      id
+    } else if(guiKinds[id] == guiTextFieldKind) {
+      if(notification == 768L) id else -1
+    } else if(notification == 0L && guiKinds[id] != guiLabelKind) {
+      id
+    } else {
+      -1
+    }
+  }
+}
+
+def backendSetText(id: Int, text: String): Unit = {
+  val wide = guiWide(text)
+  setWindowText(guiHandles[id], wide)
+  guiFree(wide)
+}
+
+def backendText(id: Int): String = {
+  val length = getWindowTextLength(guiHandles[id]) + 1
+  val wide = guiAllocate(long(length) * 2L)
+  getWindowText(guiHandles[id], wide, length)
+  val text = guiNarrow(wide)
+  guiFree(wide)
+  text
+}
+
+// BM_GETCHECK, BM_SETCHECK, TBM_GETPOS, TBM_SETPOS
+def backendChecked(id: Int): Boolean = sendMessage(guiHandles[id], 240, 0L, 0L) != 0L
+def backendSetChecked(id: Int, checked: Boolean): Unit = {
+  sendMessage(guiHandles[id], 241, if(checked) 1L else 0L, 0L)
+  ()
+}
+def backendValue(id: Int): Int = int(sendMessage(guiHandles[id], 1024, 0L, 0L))
+def backendSetValue(id: Int, value: Int): Unit = {
+  sendMessage(guiHandles[id], 1029, 1L, long(value))
+  ()
+}
+def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
+  enableWindow(guiHandles[id], if(enabled) 1 else 0)
+  ()
+}
+
+// BM_CLICK
+def backendClick(id: Int): Unit = {
+  sendMessage(guiHandles[id], 245, 0L, 0L)
+  ()
+}
+
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
+  moveWindow(guiHandles[id], x, y, width, height, 1)
+  ()
+}
+
+def backendShow(id: Int): Unit = {
+  guiLayout(id)
+  // SW_SHOWNORMAL
+  showWindow(guiHandles[id], 1)
+  ()
+}
+
+def backendClose(id: Int, handle: Long): Unit = {
+  val mark = guiMark()
+  destroyWindow(handle)
+  guiDropSince(mark)
+}
+
+def guiDispatch(message: Long): Unit = {
+  // GA_ROOT; dialog handling gives the Tab key its meaning.
+  val root = getAncestor(__peekWord(message), 2)
+  if(root == 0L || isDialogMessage(root, message) == 0) {
+    translateMessage(message)
+    dispatchMessage(message)
+  }
+}
+
+def backendStep(wait: Boolean): Unit = {
+  while(Array#size(guiStale) > 0) {
+    val id = Array#pop(guiStale)
+    if(guiAlive[id]) {
+      guiLayout(id)
+    }
+  }
+  if(wait) {
+    getMessage(guiScratch, 0L, 0, 0)
+    guiDispatch(guiScratch)
+  }
+  // PM_REMOVE
+  while(peekMessage(guiScratch, 0L, 0, 0, 1) != 0) {
+    guiDispatch(guiScratch)
+  }
+}

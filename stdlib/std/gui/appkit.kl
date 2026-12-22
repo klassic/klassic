@@ -1,0 +1,224 @@
+
+// ---- AppKit, through the Objective-C runtime. Controls are placed by the
+// program; a window keeps the size it was made with.
+
+extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def applicationLoad(): Int = "NSApplicationLoad"
+extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
+extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
+extern "/usr/lib/libobjc.A.dylib" def allocateClass(superclass: Long, name: String, extra: Long): Long = "objc_allocateClassPair"
+extern "/usr/lib/libobjc.A.dylib" def addMethod(cls: Long, name: Long, body: Long, types: String): Int = "class_addMethod"
+extern "/usr/lib/libobjc.A.dylib" def registerClass(cls: Long): Unit = "objc_registerClassPair"
+extern "/usr/lib/libobjc.A.dylib" def poolPush(): Long = "objc_autoreleasePoolPush"
+extern "/usr/lib/libobjc.A.dylib" def poolPop(pool: Long): Unit = "objc_autoreleasePoolPop"
+// One symbol, a declaration per signature it is called with.
+extern "/usr/lib/libobjc.A.dylib" def send(object: Long, name: Long): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendOne(object: Long, name: Long, first: Long): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendInt(object: Long, name: Long): Int = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendUtf8(object: Long, name: Long): String = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendText(object: Long, name: Long, text: String): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendThree(object: Long, name: Long, first: Long, second: Long, third: Long): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendFour(object: Long, name: Long, first: Long, second: Long, third: Long, fourth: Long): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendRectangle(object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendWindowInit(object: Long, name: Long, x: Double, y: Double, width: Double, height: Double, style: Long, backing: Long, defer: Long): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendSliderInit(object: Long, name: Long, value: Double, low: Double, high: Double, target: Long, action: Long): Long = "objc_msgSend"
+
+mutable guiApplication = 0L
+mutable guiTargetClass = 0L
+// The object that AppKit tells about each widget's events, or 0.
+val guiTargets: Array<Long> = Array#empty()
+// The size a window's inside was made with, by id. AppKit counts y from the
+// bottom.
+val guiHeights: Array<Int> = Array#empty()
+val guiWidths: Array<Int> = Array#empty()
+val guiStale: Array<Int> = Array#empty()
+
+def guiString(text: String): Long = sendText(objcClass("NSString"), selector("stringWithUTF8String:"), text)
+def guiUtf8(string: Long): String = sendUtf8(string, selector("UTF8String"))
+
+def backendStart(): Unit = {
+  applicationLoad()
+  poolPush()
+  guiApplication = send(objcClass("NSApplication"), selector("sharedApplication"))
+  // NSApplicationActivationPolicyRegular
+  sendOne(guiApplication, selector("setActivationPolicy:"), 0L)
+  send(guiApplication, selector("finishLaunching"))
+  guiTargetClass = allocateClass(objcClass("NSObject"), "KlassicTarget", 0L)
+  val note = __eventCallback(0)
+  addMethod(guiTargetClass, selector("act:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("controlTextDidChange:"), note, "v@:@")
+  // Answering NO keeps the window; the handler closes it.
+  addMethod(guiTargetClass, selector("windowShouldClose:"), note, "c@:@")
+  registerClass(guiTargetClass)
+}
+
+def guiRoom(id: Int): Unit = {
+  while(Array#size(guiTargets) <= id) {
+    guiTargets.push(0L)
+    guiHeights.push(0)
+    guiWidths.push(0)
+  }
+}
+
+def guiTarget(id: Int): Long = {
+  guiRoom(id)
+  val target = send(send(guiTargetClass, selector("alloc")), selector("init"))
+  guiTargets[id] = target
+  target
+}
+
+def backendWindow(title: String, width: Int, height: Int): Long = {
+  // Titled, closable and miniaturizable; NSBackingStoreBuffered.
+  val window = sendWindowInit(send(objcClass("NSWindow"), selector("alloc")),
+    selector("initWithContentRect:styleMask:backing:defer:"),
+    0.0, 0.0, double(width), double(height), 7L, 2L, 0L)
+  sendOne(window, selector("setReleasedWhenClosed:"), 0L)
+  sendOne(window, selector("setTitle:"), guiString(title))
+  send(window, selector("center"))
+  guiRoom(Array#size(guiKinds) - 1)
+  guiHeights[Array#size(guiKinds) - 1] = height
+  guiWidths[Array#size(guiKinds) - 1] = width
+  window
+}
+
+def backendWatchWindow(id: Int): Unit = {
+  sendOne(guiHandles[id], selector("setDelegate:"), guiTarget(id))
+  ()
+}
+
+def guiInsert(id: Int, view: Long): Long = {
+  val content = send(guiHandles[guiOwners[id]], selector("contentView"))
+  sendOne(content, selector("addSubview:"), view)
+  guiStale.push(guiOwners[id])
+  view
+}
+
+def backendContainer(id: Int, vertical: Boolean): Long = 0L
+
+def backendLabel(id: Int, text: String): Long =
+  guiInsert(id, sendOne(objcClass("NSTextField"), selector("labelWithString:"), guiString(text)))
+
+def backendButton(id: Int, text: String): Long =
+  guiInsert(id, sendThree(objcClass("NSButton"), selector("buttonWithTitle:target:action:"), guiString(text), 0L, 0L))
+
+def backendTextField(id: Int, text: String): Long =
+  guiInsert(id, sendOne(objcClass("NSTextField"), selector("textFieldWithString:"), guiString(text)))
+
+def backendCheckbox(id: Int, text: String, checked: Boolean): Long = {
+  val box = sendThree(objcClass("NSButton"), selector("checkboxWithTitle:target:action:"), guiString(text), 0L, 0L)
+  sendOne(box, selector("setState:"), if(checked) 1L else 0L)
+  guiInsert(id, box)
+}
+
+def backendSlider(id: Int, low: Int, high: Int, value: Int): Long =
+  guiInsert(id, sendSliderInit(objcClass("NSSlider"), selector("sliderWithValue:minValue:maxValue:target:action:"),
+    double(value), double(low), double(high), 0L, 0L))
+
+def backendWatch(id: Int): Unit = {
+  val control = guiHandles[id]
+  val target = guiTarget(id)
+  if(guiKinds[id] == guiTextFieldKind) {
+    sendOne(control, selector("setDelegate:"), target)
+  } else {
+    sendOne(control, selector("setTarget:"), target)
+    sendOne(control, selector("setAction:"), selector("act:"))
+  }
+  ()
+}
+
+// The arguments of a method: the target, the selector and the sender.
+def backendEvent(target: Long, name: Long, sender: Long, unused: Long): Int = {
+  mutable found = -1
+  mutable i = 0
+  while(i < Array#size(guiTargets)) {
+    if(guiTargets[i] == target) {
+      found = i
+    }
+    i += 1
+  }
+  found
+}
+
+def guiHasTitle(id: Int): Boolean = {
+  val kind = guiKinds[id]
+  kind == guiWindowKind || kind == guiButtonKind || kind == guiCheckboxKind
+}
+
+def backendSetText(id: Int, text: String): Unit = {
+  val name = if(guiHasTitle(id)) "setTitle:" else "setStringValue:"
+  sendOne(guiHandles[id], selector(name), guiString(text))
+  ()
+}
+
+def backendText(id: Int): String = {
+  val name = if(guiHasTitle(id)) "title" else "stringValue"
+  guiUtf8(send(guiHandles[id], selector(name)))
+}
+
+def backendChecked(id: Int): Boolean = sendInt(guiHandles[id], selector("state")) != 0
+def backendSetChecked(id: Int, checked: Boolean): Unit = {
+  sendOne(guiHandles[id], selector("setState:"), if(checked) 1L else 0L)
+  ()
+}
+def backendValue(id: Int): Int = sendInt(guiHandles[id], selector("intValue"))
+def backendSetValue(id: Int, value: Int): Unit = {
+  sendOne(guiHandles[id], selector("setIntValue:"), long(value))
+  ()
+}
+def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
+  sendOne(guiHandles[id], selector("setEnabled:"), if(enabled) 1L else 0L)
+  ()
+}
+def backendClick(id: Int): Unit = {
+  sendOne(guiHandles[id], selector("performClick:"), 0L)
+  ()
+}
+
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
+  val bottom = guiHeights[guiOwners[id]] - y - height
+  sendRectangle(guiHandles[id], selector("setFrame:"), double(x), double(bottom), double(width), double(height))
+}
+
+def guiLayout(id: Int): Unit = guiPlace(id, guiMargin, guiMargin, guiWidths[id] - 2 * guiMargin)
+
+def backendShow(id: Int): Unit = {
+  guiLayout(id)
+  sendOne(guiHandles[id], selector("makeKeyAndOrderFront:"), 0L)
+  sendOne(guiApplication, selector("activateIgnoringOtherApps:"), 1L)
+  ()
+}
+
+def backendClose(id: Int, handle: Long): Unit = {
+  send(handle, selector("close"))
+  send(handle, selector("release"))
+  ()
+}
+
+// Hand the next event on. `until` says how long to wait for one.
+def guiNextEvent(until: String): Boolean = {
+  val date = send(objcClass("NSDate"), selector(until))
+  // Every kind of event, in the default run loop mode, taken off the queue.
+  val event = sendFour(guiApplication, selector("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+    -1L, date, guiString("kCFRunLoopDefaultMode"), 1L)
+  if(event != 0L) {
+    sendOne(guiApplication, selector("sendEvent:"), event)
+    true
+  } else {
+    false
+  }
+}
+
+def backendStep(wait: Boolean): Unit = {
+  val pool = poolPush()
+  while(Array#size(guiStale) > 0) {
+    val id = Array#pop(guiStale)
+    if(guiAlive[id]) {
+      guiLayout(id)
+    }
+  }
+  if(wait) {
+    guiNextEvent("distantFuture")
+  }
+  while(guiNextEvent("distantPast")) {
+  }
+  poolPop(pool)
+}

@@ -3,7 +3,7 @@
 `extern` declares a function of a shared library of the system, and a program
 calls it like any other function:
 
-```klassic
+```klassic,norun
 extern "libc.so.6" def strlen(s: String): Long
 extern "libm.so.6" def power(a: Double, b: Double): Double = "pow"
 

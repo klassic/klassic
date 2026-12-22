@@ -1,0 +1,54 @@
+// Every widget, driven by the program in place of the user.
+import std.gui.{window, column, row, label, button, textField, checkbox, slider, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows}
+import std.result.{attempt}
+
+val win = window("Klassic", 360, 260)
+val col = column(win)
+val greeting = label(col, "Hello")
+mutable count = 0
+val counter = label(col, "0")
+val bar = row(col)
+val more = button(bar, "Add one", () => {
+  count += 1
+  setText(counter, "#{count}")
+})
+val name = textField(col, "world", (t) => setText(greeting, "Hello, #{t}"))
+val box = checkbox(col, "Enabled", true, (on) => {
+  setEnabled(more, on)
+  println("toggled #{on}")
+})
+val level = slider(col, 0, 10, 3, (v) => println("level #{v}"))
+val done = button(bar, "Close", () => close(win))
+show(win)
+step(false)
+
+click(more)
+click(more)
+step(false)
+println(text(counter))
+
+// The program's own changes are not reported to the handlers.
+setText(name, "Klassic ✓")
+step(false)
+println(text(greeting))
+println(text(name))
+
+click(box)
+step(false)
+println(isChecked(box))
+println(value(level))
+setValue(level, 7)
+println(value(level))
+println(text(more))
+
+val other = window("Other", 200, 100)
+button(other, "Nothing", () => println("clicked"))
+println(openWindows())
+
+click(done)
+step(false)
+println(isOpen(win))
+println(openWindows())
+println(attempt(() => text(counter)))
+close(other)
+println(openWindows())

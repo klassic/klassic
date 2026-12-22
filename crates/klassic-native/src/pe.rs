@@ -38,7 +38,6 @@ const COFF_HEADER_SIZE: u64 = 20;
 /// `build_target_windows_x86_64_emits_pe`).
 const OPTIONAL_HEADER_SIZE: u64 = 112 + 16 * 8;
 const SECTION_HEADER_SIZE: u64 = 40;
-const SECTION_COUNT: u16 = 3; // .text, .rdata, .data
 const NUMBER_OF_RVA_AND_SIZES: u32 = 16;
 
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
@@ -69,6 +68,45 @@ const SIZE_OF_STACK_COMMIT: u64 = 0x0001_0000;
 /// harmless linker-style defaults.
 const SIZE_OF_HEAP_RESERVE: u64 = 0x0010_0000;
 const SIZE_OF_HEAP_COMMIT: u64 = 0x0000_1000;
+
+/// Asks for version 6 of the common controls, the ones that follow the look of
+/// the system. Without it Windows gives a program the controls of Windows 95.
+const COMMON_CONTROLS_MANIFEST: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">"#,
+    r#"<dependency><dependentAssembly><assemblyIdentity type="win32" "#,
+    r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
+    r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
+    r#"</dependentAssembly></dependency></assembly>"#,
+);
+
+/// A `.rsrc` section whose only resource is `manifest`, loaded at `rva`: the
+/// directories by type, name and language, each with one entry, then the
+/// description of the data and the data.
+fn manifest_resource(manifest: &str, rva: u64) -> Vec<u8> {
+    const RT_MANIFEST: u32 = 24;
+    const SUBDIRECTORY: u32 = 0x8000_0000;
+    // A directory with one entry.
+    const DIRECTORY_SIZE: u32 = 16 + 8;
+    let mut out = Writer { bytes: Vec::new() };
+    // The id 1 is the manifest of the program itself; 0x409 is US English.
+    for (level, id) in [RT_MANIFEST, 1, 0x409].into_iter().enumerate() {
+        out.u32(0); // Characteristics
+        out.u32(0); // TimeDateStamp
+        out.u32(0); // version
+        out.u16(0); // named entries
+        out.u16(1); // entries by id
+        out.u32(id);
+        let next = DIRECTORY_SIZE * (level as u32 + 1);
+        out.u32(if level < 2 { next | SUBDIRECTORY } else { next });
+    }
+    out.u32(rva as u32 + 3 * DIRECTORY_SIZE + 16);
+    out.u32(manifest.len() as u32);
+    out.u32(0); // code page
+    out.u32(0); // reserved
+    out.push_bytes(manifest.as_bytes());
+    out.bytes
+}
 
 fn align_to(value: u64, alignment: u64) -> u64 {
     value.div_ceil(alignment) * alignment
@@ -111,7 +149,14 @@ impl Writer {
 /// unused: every field this function needs (machine type, subsystem,
 /// section layout) is fixed for this single supported Windows target.
 pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec) -> Vec<u8> {
-    let section_headers_size = SECTION_HEADER_SIZE * u64::from(SECTION_COUNT);
+    // .text, .rdata, .data and, for a program with controls, .rsrc.
+    let manifest = object
+        .foreign
+        .iter()
+        .any(|(library, _)| library.eq_ignore_ascii_case("comctl32.dll"))
+        .then_some(COMMON_CONTROLS_MANIFEST);
+    let section_count: u16 = 3 + u16::from(manifest.is_some());
+    let section_headers_size = SECTION_HEADER_SIZE * u64::from(section_count);
     let headers_end = DOS_HEADER_SIZE
         + PE_SIGNATURE_SIZE
         + COFF_HEADER_SIZE
@@ -199,7 +244,13 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     let data_virtual_size = object.data.len() as u64;
     let data_raw_size = align_to(data_virtual_size, FILE_ALIGNMENT);
 
-    let size_of_image = align_to(data_rva + data_virtual_size, SECTION_ALIGNMENT);
+    let rsrc_rva = align_to(data_rva + data_virtual_size, SECTION_ALIGNMENT);
+    let rsrc_file_offset = align_to(data_file_offset + data_raw_size, FILE_ALIGNMENT);
+    let rsrc = manifest.map_or_else(Vec::new, |manifest| manifest_resource(manifest, rsrc_rva));
+    let rsrc_virtual_size = rsrc.len() as u64;
+    let rsrc_raw_size = align_to(rsrc_virtual_size, FILE_ALIGNMENT);
+
+    let size_of_image = align_to(rsrc_rva + rsrc_virtual_size, SECTION_ALIGNMENT);
 
     // ---- patch relocations now that every section's VA is final ----
     let text_va = IMAGE_BASE + text_rva;
@@ -268,7 +319,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
 
     // COFF file header.
     out.u16(IMAGE_FILE_MACHINE_AMD64);
-    out.u16(SECTION_COUNT);
+    out.u16(section_count);
     out.u32(0); // TimeDateStamp
     out.u32(0); // PointerToSymbolTable
     out.u32(0); // NumberOfSymbols
@@ -282,7 +333,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     out.u8(14); // MajorLinkerVersion (arbitrary, unchecked by the loader)
     out.u8(0); // MinorLinkerVersion
     out.u32(text_raw_size as u32); // SizeOfCode
-    out.u32((rdata_raw_size + data_raw_size) as u32); // SizeOfInitializedData
+    out.u32((rdata_raw_size + data_raw_size + rsrc_raw_size) as u32); // SizeOfInitializedData
     out.u32(0); // SizeOfUninitializedData (no .bss; heap comes from VirtualAlloc)
     out.u32(text_rva as u32); // AddressOfEntryPoint
     out.u32(text_rva as u32); // BaseOfCode
@@ -307,14 +358,16 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     out.u64(SIZE_OF_HEAP_COMMIT);
     out.u32(0); // LoaderFlags (obsolete, must be zero)
     out.u32(NUMBER_OF_RVA_AND_SIZES);
-    // Data directories: only Export(0) and Import(1) are populated
+    // Data directories: only Import(1) and Resource(2) are ever populated
     // (IAT(12) is deliberately left {0,0} -- the loader resolves
     // imports from the Import Directory Table, not this entry).
     out.u32(0);
     out.u32(0); // 0: Export
     out.u32((rdata_rva + import_dir_off) as u32);
     out.u32(import_dir_size as u32); // 1: Import
-    for _ in 2..16 {
+    out.u32(if rsrc.is_empty() { 0 } else { rsrc_rva as u32 });
+    out.u32(rsrc_virtual_size as u32); // 2: Resource
+    for _ in 3..16 {
         out.u32(0);
         out.u32(0);
     }
@@ -350,6 +403,17 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
         data_file_offset,
         IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
     );
+    if !rsrc.is_empty() {
+        write_section_header(
+            &mut out,
+            b".rsrc",
+            rsrc_virtual_size,
+            rsrc_rva,
+            rsrc_raw_size,
+            rsrc_file_offset,
+            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+        );
+    }
     debug_assert_eq!(out.bytes.len() as u64, headers_end);
 
     out.pad_to(size_of_headers as usize);
@@ -364,6 +428,12 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     debug_assert_eq!(out.bytes.len() as u64, data_file_offset);
     out.push_bytes(&object.data);
     out.pad_to((data_file_offset + data_raw_size) as usize);
+
+    if !rsrc.is_empty() {
+        debug_assert_eq!(out.bytes.len() as u64, rsrc_file_offset);
+        out.push_bytes(&rsrc);
+        out.pad_to((rsrc_file_offset + rsrc_raw_size) as usize);
+    }
 
     out.bytes
 }

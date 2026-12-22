@@ -45,6 +45,7 @@
 
 - [Standard Prelude](./reference/stdlib-prelude.md)
 - [Standard Library Modules](./reference/stdlib-modules.md)
+- [Windows and Widgets](./reference/gui.md)
 - [Extension Methods](./reference/extension-methods.md)
 - [Deprecation](./reference/deprecation.md)
 - [Math and Processes](./reference/math-and-processes.md)
