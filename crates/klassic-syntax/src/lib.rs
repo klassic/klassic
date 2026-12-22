@@ -1,5 +1,7 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
+pub mod arguments;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
     /// `42BY`: `UInt8`.
@@ -408,6 +410,13 @@ pub enum Expr {
         arguments: Vec<Expr>,
         span: Span,
     },
+    /// `name = value` among the arguments of a call. None is left once the
+    /// arguments are in the order of the parameters.
+    NamedArgument {
+        name: String,
+        value: Box<Expr>,
+        span: Span,
+    },
     ListLiteral {
         elements: Vec<Expr>,
         span: Span,
@@ -507,7 +516,9 @@ impl Expr {
                     f(&mut arm.body);
                 }
             }
-            Self::VarDecl { value, .. } | Self::Assign { value, .. } => f(value),
+            Self::VarDecl { value, .. }
+            | Self::Assign { value, .. }
+            | Self::NamedArgument { value, .. } => f(value),
             Self::DefDecl { body, .. } | Self::Lambda { body, .. } => f(body),
             Self::Unary { expr, .. } => f(expr),
             Self::Binary { lhs, rhs, .. } => {
@@ -668,6 +679,7 @@ impl Expr {
             | Self::ExitTarget { span, .. }
             | Self::Exit { span, .. }
             | Self::RecordConstructor { span, .. }
+            | Self::NamedArgument { span, .. }
             | Self::ListLiteral { span, .. }
             | Self::MapLiteral { span, .. }
             | Self::SetLiteral { span, .. }
@@ -2198,6 +2210,7 @@ impl Parser {
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             if matches!(self.peek().kind, TokenKind::At) {
                 methods.push(self.parse_attributed_method()?);
+                methods.append(&mut self.default_values);
                 self.consume_separators();
                 continue;
             }
@@ -2207,7 +2220,8 @@ impl Parser {
                     "expected `def` inside extension declaration",
                 ));
             }
-            methods.push(self.parse_method_declaration()?);
+            methods.push(self.parse_function_declaration()?);
+            methods.append(&mut self.default_values);
             self.consume_separators();
         }
 
@@ -2924,13 +2938,13 @@ impl Parser {
         }
     }
 
-    /// A `def` of an instance or an extension.
+    /// A `def` of an instance.
     fn parse_method_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let method = self.parse_function_declaration()?;
         match self.default_values.first() {
             Some(value) => Err(Diagnostic::parse(
                 value.span(),
-                "a method cannot have default arguments",
+                "a method of an instance cannot have default arguments",
             )),
             None => Ok(method),
         }
@@ -3548,6 +3562,27 @@ impl Parser {
                 .is_some_and(|before| self.tokens[before].span.end == self.peek().span.start)
     }
 
+    /// A value, or `name = value`.
+    fn parse_argument(&mut self) -> Result<Expr, Diagnostic> {
+        let named = matches!(self.peek().kind, TokenKind::Identifier(_))
+            && matches!(
+                self.tokens.get(self.index + 1).map(|token| &token.kind),
+                Some(TokenKind::Assign)
+            );
+        if !named {
+            return self.parse_expression();
+        }
+        let (name, start) = self.expect_identifier()?;
+        self.bump();
+        self.consume_separators();
+        let value = self.parse_expression()?;
+        Ok(Expr::NamedArgument {
+            name,
+            span: start.merge(value.span()),
+            value: Box::new(value),
+        })
+    }
+
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
@@ -3558,7 +3593,7 @@ impl Parser {
                 self.consume_separators();
                 if !matches!(self.peek().kind, TokenKind::RParen) {
                     loop {
-                        arguments.push(self.parse_expression()?);
+                        arguments.push(self.parse_argument()?);
                         self.consume_separators();
                         if matches!(self.peek().kind, TokenKind::Comma) {
                             self.bump();
@@ -4054,7 +4089,7 @@ impl Parser {
         self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::RParen) {
             loop {
-                arguments.push(self.parse_expression()?);
+                arguments.push(self.parse_argument()?);
                 self.consume_separators();
                 if matches!(self.peek().kind, TokenKind::Comma) {
                     self.bump();
@@ -5578,6 +5613,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::Assign { name, value, .. } => Expr::Assign { name, value, span },
+        Expr::NamedArgument { name, value, .. } => Expr::NamedArgument { name, value, span },
         Expr::Unary { op, expr, .. } => Expr::Unary { op, expr, span },
         Expr::Binary { lhs, op, rhs, .. } => Expr::Binary { lhs, op, rhs, span },
         Expr::Call {

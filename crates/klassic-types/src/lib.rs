@@ -227,6 +227,8 @@ struct TypeChecker {
     /// What the `def` whose body comes next returns.
     return_type: Option<Type>,
     in_extension: bool,
+    /// What `arrange_method_calls` looks for, when it runs.
+    method_calls: Option<method_calls::MethodCalls>,
     installing_builtins: bool,
     /// What the numeric lowering needs to know about each expression.
     numeric: numeric::NodeInfo,
@@ -385,6 +387,8 @@ pub fn builtin_names() -> HashSet<String> {
 }
 
 mod isolated;
+mod method_calls;
+pub use method_calls::arrange_method_calls;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -2772,6 +2776,11 @@ impl TypeChecker {
                     return Ok(Type::Unit);
                 }
                 let callee_type = self.infer_expr(callee)?;
+                if let Some(result) =
+                    self.infer_arranged_call(expr, callee, &callee_type, arguments)?
+                {
+                    return Ok(result);
+                }
                 let result = self.infer_call(callee_type, arguments, *span, noun)?;
                 self.refine_numeric_call(callee, arguments, result, *span)
             }
@@ -2791,12 +2800,14 @@ impl TypeChecker {
                     return Ok(self.instantiate(&binding));
                 }
                 let target_type = self.infer_expr(target)?;
+                self.select_method(None);
                 if let Some(method_type) = self.builtin_value_method_type(&target_type, field) {
                     return Ok(method_type);
                 }
                 if let Some(method_type) =
                     self.user_extension_method_type(&target_type, field, *span)
                 {
+                    self.select_method(Some((&target_type, field)));
                     if self.function_uses.is_some()
                         && !self.in_extension
                         && let Type::Function(params, result) = &method_type
@@ -2925,6 +2936,13 @@ impl TypeChecker {
                 let _ = self.infer_expr(cleanup)?;
                 Ok(self.resolve(&body_type))
             }
+            Expr::NamedArgument { name, span, .. } => Err(type_error(
+                *span,
+                format!(
+                    "`{name} =` names a parameter, but what is called here has no \
+                     known parameter names; an assignment goes in braces: `{{ {name} = ... }}`"
+                ),
+            )),
             Expr::RecordConstructor {
                 name,
                 arguments,
@@ -2997,7 +3015,7 @@ impl TypeChecker {
             } => {
                 let iterable_type = self.infer_expr(iterable)?;
                 let element_type = match self.resolve(&iterable_type) {
-                    Type::List(inner) => *inner,
+                    Type::List(inner) | Type::Set(inner) => *inner,
                     Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
                     _ => Type::Dynamic,
                 };
@@ -3814,8 +3832,11 @@ impl TypeChecker {
             "map".to_string(),
             false,
             Type::Function(
-                vec![Type::Dynamic],
-                Box::new(Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic))),
+                vec![Type::List(Box::new(a.clone()))],
+                Box::new(Type::Function(
+                    vec![Type::Function(vec![a.clone()], Box::new(b.clone()))],
+                    Box::new(Type::List(Box::new(b.clone()))),
+                )),
             ),
         );
         self.declare_poly(
@@ -3877,133 +3898,12 @@ impl TypeChecker {
         excludes: &[String],
     ) {
         let arrays = array_module_types();
+        let map_types = map_module_types();
+        let set_types = set_module_types();
         let entries: &[(&str, Type)] = match path {
             "Array" => &arrays,
-            "Map" => &[
-                (
-                    "containsKey",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Bool)),
-                ),
-                (
-                    "containsValue",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Bool)),
-                ),
-                (
-                    "get",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                (
-                    "getOrElse",
-                    Type::Function(
-                        vec![Type::Dynamic, Type::Dynamic, Type::Dynamic],
-                        Box::new(Type::Dynamic),
-                    ),
-                ),
-                // Element-typed over fresh generalized variables (declared
-                // `declare_poly`, so each use instantiates fresh): the key /
-                // value type flows out instead of `Dynamic`.
-                (
-                    "keys",
-                    Type::Function(
-                        vec![Type::Map(Box::new(Type::Var(0)), Box::new(Type::Var(1)))],
-                        Box::new(Type::List(Box::new(Type::Var(0)))),
-                    ),
-                ),
-                (
-                    "values",
-                    Type::Function(
-                        vec![Type::Map(Box::new(Type::Var(0)), Box::new(Type::Var(1)))],
-                        Box::new(Type::List(Box::new(Type::Var(1)))),
-                    ),
-                ),
-                (
-                    "isEmpty",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Bool)),
-                ),
-                (
-                    "size",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Int)),
-                ),
-                (
-                    "put",
-                    Type::Function(
-                        vec![Type::Dynamic, Type::Dynamic, Type::Dynamic],
-                        Box::new(Type::Dynamic),
-                    ),
-                ),
-                (
-                    "remove",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                (
-                    "fromPairs",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                ("empty", Type::Function(vec![], Box::new(Type::Dynamic))),
-            ],
-            "Set" => &[
-                (
-                    "contains",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Bool)),
-                ),
-                (
-                    "isEmpty",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Bool)),
-                ),
-                (
-                    "size",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Int)),
-                ),
-                (
-                    "add",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                (
-                    "remove",
-                    Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                (
-                    "fromList",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                (
-                    "toList",
-                    Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
-                ),
-                ("empty", Type::Function(vec![], Box::new(Type::Dynamic))),
-                // Two sets of the same element type in, a set of that type
-                // out, over a fresh generalized variable.
-                (
-                    "union",
-                    Type::Function(
-                        vec![
-                            Type::Set(Box::new(Type::Var(0))),
-                            Type::Set(Box::new(Type::Var(0))),
-                        ],
-                        Box::new(Type::Set(Box::new(Type::Var(0)))),
-                    ),
-                ),
-                (
-                    "intersect",
-                    Type::Function(
-                        vec![
-                            Type::Set(Box::new(Type::Var(0))),
-                            Type::Set(Box::new(Type::Var(0))),
-                        ],
-                        Box::new(Type::Set(Box::new(Type::Var(0)))),
-                    ),
-                ),
-                (
-                    "subtract",
-                    Type::Function(
-                        vec![
-                            Type::Set(Box::new(Type::Var(0))),
-                            Type::Set(Box::new(Type::Var(0))),
-                        ],
-                        Box::new(Type::Set(Box::new(Type::Var(0)))),
-                    ),
-                ),
-            ],
+            "Map" => &map_types,
+            "Set" => &set_types,
             "FileInput" => &[
                 (
                     "open",
@@ -5608,6 +5508,54 @@ fn process_run_result_type() -> Type {
     Type::StructuralRecord(Box::new(row))
 }
 
+/// The functions of `Map`. Every use gets its own types in the place of the
+/// variables. `get` answers with `null` for a key that is not there, which no
+/// type of a value says.
+fn map_module_types() -> Vec<(&'static str, Type)> {
+    let key = || Type::Var(0);
+    let value = || Type::Var(1);
+    let map = || Type::Map(Box::new(key()), Box::new(value()));
+    let list = |element: Type| Type::List(Box::new(element));
+    [
+        ("containsKey", vec![map(), key()], Type::Bool),
+        ("containsValue", vec![map(), value()], Type::Bool),
+        ("get", vec![map(), key()], Type::Dynamic),
+        ("getOrElse", vec![map(), key(), value()], value()),
+        ("keys", vec![map()], list(key())),
+        ("values", vec![map()], list(value())),
+        ("isEmpty", vec![map()], Type::Bool),
+        ("size", vec![map()], Type::Int),
+        ("put", vec![map(), key(), value()], map()),
+        ("remove", vec![map(), key()], map()),
+        ("fromPairs", vec![Type::Dynamic], Type::Dynamic),
+        ("empty", vec![], map()),
+    ]
+    .map(|(name, params, result)| (name, Type::Function(params, Box::new(result))))
+    .to_vec()
+}
+
+/// The functions of `Set`, like `map_module_types`.
+fn set_module_types() -> Vec<(&'static str, Type)> {
+    let element = || Type::Var(0);
+    let set = || Type::Set(Box::new(element()));
+    let list = || Type::List(Box::new(element()));
+    [
+        ("contains", vec![set(), element()], Type::Bool),
+        ("isEmpty", vec![set()], Type::Bool),
+        ("size", vec![set()], Type::Int),
+        ("add", vec![set(), element()], set()),
+        ("remove", vec![set(), element()], set()),
+        ("fromList", vec![list()], set()),
+        ("toList", vec![set()], list()),
+        ("empty", vec![], set()),
+        ("union", vec![set(), set()], set()),
+        ("intersect", vec![set(), set()], set()),
+        ("subtract", vec![set(), set()], set()),
+    ]
+    .map(|(name, params, result)| (name, Type::Function(params, Box::new(result))))
+    .to_vec()
+}
+
 /// Arrays are the prelude's `enum Array<a>`, whose values only these make.
 fn array_module_types() -> Vec<(&'static str, Type)> {
     let element = || Type::Var(0);
@@ -5936,12 +5884,21 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
     )
 }
 
+/// The type of a module's function under its bare name. Lists, maps and sets
+/// share some of the names, which then say nothing about the collection.
 fn imported_module_member_type(path: &str, name: &str, ty: &Type) -> Type {
-    match (path, name, ty) {
-        ("Set", "contains", Type::Function(params, result)) if params.len() == 2 => Type::Function(
-            vec![params[0].clone()],
-            Box::new(Type::Function(vec![params[1].clone()], result.clone())),
+    let Type::Function(params, result) = ty else {
+        return ty.clone();
+    };
+    match (path, name) {
+        ("Set", "contains") => Type::Function(
+            vec![Type::Dynamic],
+            Box::new(Type::Function(vec![Type::Dynamic], result.clone())),
         ),
+        ("Map" | "Set", "isEmpty" | "size") => Type::Function(vec![Type::Dynamic], result.clone()),
+        ("Map" | "Set", "remove" | "empty") => {
+            Type::Function(vec![Type::Dynamic; params.len()], Box::new(Type::Dynamic))
+        }
         _ => ty.clone(),
     }
 }
@@ -7169,6 +7126,11 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             value: Box::new(substitute_expr_identifiers(value, substitutions)),
             span: *span,
         },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
+            name: name.clone(),
+            value: Box::new(substitute_expr_identifiers(value, substitutions)),
+            span: *span,
+        },
         Expr::Unary { op, expr, span } => Expr::Unary {
             op: *op,
             expr: Box::new(substitute_expr_identifiers(expr, substitutions)),
@@ -7512,6 +7474,18 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
                 ..
             },
             Expr::Assign {
+                name: rn,
+                value: rv,
+                ..
+            },
+        )
+        | (
+            Expr::NamedArgument {
+                name: ln,
+                value: lv,
+                ..
+            },
+            Expr::NamedArgument {
                 name: rn,
                 value: rv,
                 ..

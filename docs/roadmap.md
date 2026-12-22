@@ -9,7 +9,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Writing programs
 
-- Default arguments for the methods of extensions; named arguments.
 - Bytes: reading and writing files that are not text.
 - A generic function used before its definition with two different types is
   refused; only its definition's position should not matter.

@@ -132,7 +132,7 @@ pub(super) struct NodeInfo {
     literals: HashMap<usize, (i128, Span)>,
 }
 
-fn key(expr: &Expr) -> usize {
+pub(super) fn key(expr: &Expr) -> usize {
     std::ptr::from_ref(expr) as usize
 }
 

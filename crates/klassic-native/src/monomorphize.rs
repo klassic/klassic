@@ -1178,6 +1178,7 @@ fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &
             walk(value, locals, f);
         }
         Expr::Assign { value, .. }
+        | Expr::NamedArgument { value, .. }
         | Expr::ExitTarget { body: value, .. }
         | Expr::Exit { value, .. } => walk(value, locals, f),
         Expr::Cleanup { body, cleanup, .. } => {

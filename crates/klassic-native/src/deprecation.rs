@@ -252,7 +252,9 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             }
             out
         }
-        Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => vec![value],
+        Expr::VarDecl { value, .. }
+        | Expr::Assign { value, .. }
+        | Expr::NamedArgument { value, .. } => vec![value],
         Expr::DefDecl { body, .. }
         | Expr::Lambda { body, .. }
         | Expr::ExitTarget { body, .. }

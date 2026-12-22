@@ -1,0 +1,53 @@
+// Named arguments, and default arguments of methods.
+record Point { x: Int; y: Int }
+enum Shape { case Rect(width: Int, height: Int); case Dot }
+
+def say(text: String, value: Int): Int = { println(text + " " + value); value }
+def box(width: Int, height: Int = 2, mark: String = "#"): String = "#{width}x#{height}#{mark}"
+def sub(a: Long, b: Long): Long = a - b
+
+println(box(3))
+println(box(3, mark = "*"))
+println(box(mark = "!", width = 1))
+println(sub(b = 1, a = 10))
+println(sub(b = long(say("b", 1)), a = long(say("a", 5))))
+println(#Point(y = 1, x = 2).x)
+println(Rect(height = 4, width = 5))
+
+val noisy = "?"
+def late(a: Int, b: Int = say("default", 9)): Int = a * 10 + b
+println(late(a = say("a", 4)))
+println(late(b = say("b", 4), a = say("a", 3)))
+
+extension (this: Point) {
+  def show(sep: String = ",", wrap: Boolean = false): String =
+    if (wrap) "(" + this.x + sep + this.y + ")" else this.x + sep + this.y
+  def moved(dx: Int = 0, dy: Int = this.y): Point = #Point(this.x + dx, this.y + dy)
+}
+extension <a>(this: List<a>) {
+  def show(last: String = "end"): String = "list " + this.size() + last
+  def every(n: Int = 2, f: (a) => a = (x) => x): List<a> =
+    if (this.size() < n) [] else [f(this.head())]
+}
+val p = #Point(1, 2)
+println(p.show())
+println(p.show(wrap = true))
+println(p.show(wrap = true, sep = "; "))
+println(p.show("-", true))
+println([1 2 3].show())
+println([1 2 3].show(last = "!"))
+println(p.moved(dx = 5).moved().show(sep = "/"))
+println(p.moved(dy = say("dy", 1), dx = say("dx", 2)).show())
+println([1 2 3].every(f = (x) => x + 1))
+println(["a" "b"].every(f = (x) => x + "!", n = 1))
+def viaLambda(ps: List<Point>): List<String> = map(ps)((q: Point) => q.show(wrap = true))
+println(viaLambda([p]))
+println(map([1L 2L])(sub(b = 1L, a = _)))
+def nest(q: Point): String = {
+  val inner = q.moved(dx = q.moved(dy = 3).y)
+  inner.show(sep = p.show(sep = ":"))
+}
+println(nest(p))
+def unannotated(ps: List<Point>): List<String> = map(ps)((q) => q.show(sep = "+"))
+println(unannotated([p]))
+println([p].map((q) => q.show(sep = "&")))

@@ -295,7 +295,9 @@ fn collect_referenced_proof_names(
         Expr::AxiomDeclaration { proposition, .. } => {
             collect_referenced_proof_names(proposition, names, dependencies);
         }
-        Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => {
+        Expr::VarDecl { value, .. }
+        | Expr::Assign { value, .. }
+        | Expr::NamedArgument { value, .. } => {
             collect_referenced_proof_names(value, names, dependencies);
         }
         Expr::Unary { expr: value, .. } => {
