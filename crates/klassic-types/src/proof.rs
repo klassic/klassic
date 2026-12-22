@@ -301,7 +301,10 @@ fn collect_referenced_proof_names(
         Expr::Unary { expr: value, .. } => {
             collect_referenced_proof_names(value, names, dependencies);
         }
-        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => {
+        Expr::DefDecl { body, .. }
+        | Expr::Lambda { body, .. }
+        | Expr::ExitTarget { body, .. }
+        | Expr::Exit { value: body, .. } => {
             collect_referenced_proof_names(body, names, dependencies);
         }
         Expr::Binary { lhs, rhs, .. } => {

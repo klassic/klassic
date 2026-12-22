@@ -29,6 +29,8 @@ val content = {
 println(content)
 ```
 
+It also runs when `break`, `continue` or `return` leaves the expression.
+
 A runtime error normally ends the program on the spot. Inside
 [`attempt`](../reference/stdlib-modules.md#recovering-from-errors), the
 cleanup bodies between the error and the `attempt` run first.

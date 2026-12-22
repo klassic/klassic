@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
-    Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
+    ExitKind, Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
     TypeClassConstraint, TypeClassMethod,
 };
 
@@ -221,6 +221,11 @@ struct TypeChecker {
     mutable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
+    /// What can be left with `break`, `continue` or `return` around the
+    /// expression being inferred, with the type of the value it takes.
+    exits: Vec<(ExitKind, Type)>,
+    /// What the `def` whose body comes next returns.
+    return_type: Option<Type>,
     in_extension: bool,
     installing_builtins: bool,
     /// What the numeric lowering needs to know about each expression.
@@ -1800,6 +1805,8 @@ impl TypeChecker {
             self.pop_scope();
         }
         self.inferred_constraints.truncate(constraints);
+        self.exits.clear();
+        self.return_type = None;
         match failed {
             Expr::VarDecl { mutable, name, .. } => {
                 self.declare_mono(name.clone(), *mutable, Type::Dynamic);
@@ -2462,6 +2469,9 @@ impl TypeChecker {
                 }
                 self.declare_constraint_methods(&resolved_constraints, *span)?;
                 let constraints_before = self.inferred_constraints.len();
+                if matches!(body.as_ref(), Expr::ExitTarget { .. }) {
+                    self.return_type = Some(return_type.clone());
+                }
                 let body_type = self.infer_expr(body)?;
                 self.pop_scope();
 
@@ -2852,6 +2862,35 @@ impl TypeChecker {
                         },
                     )),
                 }
+            }
+            Expr::ExitTarget { kind, body, .. } => {
+                let target = match kind {
+                    ExitKind::Return => self.return_type.take().unwrap_or_else(|| self.fresh_var()),
+                    ExitKind::Break | ExitKind::Continue => Type::Unit,
+                };
+                self.exits.push((*kind, target.clone()));
+                let body_type = self.infer_expr(body);
+                self.exits.pop();
+                if *kind != ExitKind::Return {
+                    return Ok(Type::Unit);
+                }
+                let body_type = self.fit(body, body_type?, &target)?;
+                self.enforce_assignable(target, body_type, body.span())
+            }
+            // Nothing comes after it, so it can stand for a value of any type.
+            Expr::Exit { kind, value, .. } => {
+                let ty = self.infer_expr(value)?;
+                let target = self
+                    .exits
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| target == kind)
+                    .map(|(_, ty)| ty.clone());
+                if let Some(target) = target {
+                    let ty = self.fit(value, ty, &target)?;
+                    self.enforce_assignable(target, ty, value.span())?;
+                }
+                Ok(self.fresh_var())
             }
             Expr::Cleanup {
                 body,
@@ -7052,6 +7091,16 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             field: field.clone(),
             span: *span,
         },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind: *kind,
+            body: Box::new(substitute_expr_identifiers(body, substitutions)),
+            span: *span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind: *kind,
+            value: Box::new(substitute_expr_identifiers(value, substitutions)),
+            span: *span,
+        },
         Expr::Cleanup {
             body,
             cleanup,
@@ -7408,6 +7457,26 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
                 ..
             },
         ) => lf == rf && expr_equivalent_ignoring_spans(lt, rt),
+        (
+            Expr::ExitTarget {
+                kind: lk, body: lv, ..
+            },
+            Expr::ExitTarget {
+                kind: rk, body: rv, ..
+            },
+        )
+        | (
+            Expr::Exit {
+                kind: lk,
+                value: lv,
+                ..
+            },
+            Expr::Exit {
+                kind: rk,
+                value: rv,
+                ..
+            },
+        ) => lk == rk && expr_equivalent_ignoring_spans(lv, rv),
         (
             Expr::Cleanup {
                 body: lb,

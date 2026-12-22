@@ -92,6 +92,7 @@ external toolchain. One generator serves all targets
   run-time values), `generator_system.rs` (directories, processes),
   `generator_tables.rs` + `tables.kl` (maps and sets),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
+  `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -209,6 +210,8 @@ When adding syntax or semantics:
   calls (`long(x)`, `uint8(x)`) that fail when the value does not fit. `%` is the
   remainder, `<<` / `>>` shift; all three take integers only.
 - A call in tail position reuses the frame, so recursion can stand for a loop.
+- `break` and `continue` act on the innermost loop, `return` on the `def`; none
+  of them can leave a lambda. `cleanup` clauses in between run.
 - `def f(x) = ...` and `(x) => ...` lambdas; placeholders like `_ + 1`. Top-level
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.

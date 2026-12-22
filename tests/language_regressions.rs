@@ -1820,3 +1820,54 @@ fn percent_is_the_remainder_operator_and_opens_collection_literals() {
         );
     }
 }
+
+#[test]
+fn exits_are_checked() {
+    for (source, expected) in [
+        ("def f(n: Int): Int = return n + 1; f(1)", "2"),
+        (
+            "def f(n) = { if(n <= 0) return n; f(n - 1) }; f(1000000)",
+            "0",
+        ),
+        (
+            "def f(n: Int): Long = { if(n > 0) return 5000000000; 1 }; f(1)",
+            "5000000000",
+        ),
+        ("{ while(true) { break }; 3 }", "3"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("break", "`break` outside of a loop"),
+        ("continue", "`continue` outside of a loop"),
+        ("return 1", "`return` outside of a `def`"),
+        (
+            "while(true) { def f() = break; f() }",
+            "`break` outside of a loop",
+        ),
+        (
+            "while(true) { val f = () => { break; 1 } }",
+            "`break` cannot leave a lambda",
+        ),
+        (
+            "def f(xs) = map(xs)((x) => { return x })",
+            "`return` cannot leave a lambda",
+        ),
+        (
+            "def f(n: Int): Int = { if(n == 0) return \"a\"; n }",
+            "type mismatch",
+        ),
+        (
+            "def f(n: Int): Int = { if(n == 0) return; n }",
+            "type mismatch",
+        ),
+        ("val return = 1", "expected"),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}

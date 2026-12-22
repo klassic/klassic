@@ -5084,6 +5084,7 @@ fn native_programs_give_the_expected_output() {
         "list_module",
         "tables",
         "recover",
+        "exits",
         "recover_threads",
         "json",
     ] {

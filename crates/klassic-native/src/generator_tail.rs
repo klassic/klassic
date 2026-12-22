@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use klassic_syntax::Expr;
+use klassic_syntax::{ExitKind, Expr};
 
 use super::{ARG_REGS, Emitter, ValueType};
 use crate::machine::{BranchKind, Label, Machine};
@@ -52,10 +52,26 @@ fn collect(expr: &Expr, calls: &mut HashSet<*const Expr>) {
             calls.insert(expr);
         }
         Expr::Block { expressions, .. } => {
-            if let Some(last) = expressions.last() {
+            if let Some((last, before)) = expressions.split_last() {
+                before
+                    .iter()
+                    .for_each(|expression| collect_returned(expression, calls));
                 collect(last, calls);
             }
         }
+        Expr::ExitTarget {
+            kind: ExitKind::Return,
+            body,
+            ..
+        } => collect(body, calls),
+        Expr::Exit {
+            kind: ExitKind::Return,
+            value,
+            ..
+        } => collect(value, calls),
+        Expr::If {
+            else_branch: None, ..
+        } => collect_returned(expr, calls),
         Expr::If {
             then_branch,
             else_branch: Some(else_branch),
@@ -67,6 +83,34 @@ fn collect(expr: &Expr, calls: &mut HashSet<*const Expr>) {
         Expr::Match { arms, .. } => {
             for arm in arms {
                 collect(&arm.body, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The calls a statement returns. Only what runs with nothing on the stack
+/// but the frame counts: neither a part of a larger expression nor the body of
+/// a loop is looked into.
+fn collect_returned(expr: &Expr, calls: &mut HashSet<*const Expr>) {
+    match expr {
+        Expr::Exit { .. } => collect(expr, calls),
+        Expr::Block { expressions, .. } => expressions
+            .iter()
+            .for_each(|expression| collect_returned(expression, calls)),
+        Expr::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_returned(then_branch, calls);
+            if let Some(else_branch) = else_branch {
+                collect_returned(else_branch, calls);
+            }
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                collect_returned(&arm.body, calls);
             }
         }
         _ => {}

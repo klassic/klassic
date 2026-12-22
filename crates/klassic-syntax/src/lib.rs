@@ -203,6 +203,23 @@ impl BinaryOp {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitKind {
+    Break,
+    Continue,
+    Return,
+}
+
+impl ExitKind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Break => "break",
+            Self::Continue => "continue",
+            Self::Return => "return",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int {
@@ -409,6 +426,21 @@ pub enum Expr {
         else_branch: Option<Box<Expr>>,
         span: Span,
     },
+    /// Where a `Exit` of this kind inside `body` goes to: its end. The parser
+    /// puts one around a function's body for `return`, around a loop for
+    /// `break` and around a loop's body for `continue`, each only if used.
+    ExitTarget {
+        kind: ExitKind,
+        body: Box<Expr>,
+        span: Span,
+    },
+    /// Leave the innermost `ExitTarget` of this kind, which then has this
+    /// value; for a loop it is unit.
+    Exit {
+        kind: ExitKind,
+        value: Box<Expr>,
+        span: Span,
+    },
     While {
         condition: Box<Expr>,
         body: Box<Expr>,
@@ -489,6 +521,7 @@ impl Expr {
                 arguments.iter_mut().for_each(f);
             }
             Self::FieldAccess { target, .. } => f(target),
+            Self::ExitTarget { body: value, .. } | Self::Exit { value, .. } => f(value),
             Self::Cleanup { body, cleanup, .. } => {
                 f(body);
                 f(cleanup);
@@ -632,6 +665,8 @@ impl Expr {
             | Self::Call { span, .. }
             | Self::FieldAccess { span, .. }
             | Self::Cleanup { span, .. }
+            | Self::ExitTarget { span, .. }
+            | Self::Exit { span, .. }
             | Self::RecordConstructor { span, .. }
             | Self::ListLiteral { span, .. }
             | Self::MapLiteral { span, .. }
@@ -694,6 +729,9 @@ enum TokenKind {
     In,
     Then,
     While,
+    Break,
+    Continue,
+    Return,
     Newline,
     Semicolon,
     Comma,
@@ -1195,6 +1233,9 @@ impl<'a> Lexer<'a> {
             "in" => TokenKind::In,
             "then" => TokenKind::Then,
             "while" => TokenKind::While,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
+            "return" => TokenKind::Return,
             _ => TokenKind::Identifier(text.to_string()),
         };
         Ok(Token {
@@ -1445,6 +1486,33 @@ struct Parser {
     /// the set is complete by the time a `#Name` is reached.
     record_names: std::collections::HashSet<String>,
     enum_variant_names: std::collections::HashSet<String>,
+    /// The loops, functions and lambdas around the current place.
+    exits: Vec<ExitScope>,
+}
+
+/// Something `break`, `continue` or `return` can leave, or in the case of a
+/// lambda cannot, and which of them are used in it.
+struct ExitScope {
+    kind: ExitScopeKind,
+    used: Vec<ExitKind>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitScopeKind {
+    Loop,
+    Function,
+    Lambda,
+}
+
+fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
+    if !used.contains(&kind) {
+        return body;
+    }
+    Expr::ExitTarget {
+        kind,
+        span: body.span(),
+        body: Box::new(body),
+    }
 }
 
 impl Parser {
@@ -1454,6 +1522,7 @@ impl Parser {
             index: 0,
             record_names: std::collections::HashSet::new(),
             enum_variant_names: std::collections::HashSet::new(),
+            exits: Vec::new(),
         }
     }
 
@@ -1541,6 +1610,7 @@ impl Parser {
             TokenKind::If => self.parse_if_expression(),
             TokenKind::Foreach => self.parse_foreach_expression(),
             TokenKind::While => self.parse_while_expression(),
+            TokenKind::Break | TokenKind::Continue | TokenKind::Return => self.parse_exit(),
             _ => self.parse_assignment(),
         }?;
         self.parse_cleanup_suffix(expr)
@@ -2557,7 +2627,8 @@ impl Parser {
             constraints.push(c);
         }
         self.expect_assign()?;
-        let body = self.parse_expression()?;
+        let (body, used) = self.parse_body(ExitScopeKind::Function, Self::parse_expression)?;
+        let body = exit_target(ExitKind::Return, &used, body);
         Ok(Expr::DefDecl {
             name,
             type_params,
@@ -2700,12 +2771,13 @@ impl Parser {
         )?;
         let condition = self.parse_expression()?;
         self.expect_rparen()?;
-        let body = self.parse_branch_expression()?;
-        Ok(Expr::While {
+        let (body, used) = self.parse_body(ExitScopeKind::Loop, Self::parse_branch_expression)?;
+        let whole = Expr::While {
             span: start.merge(condition.span()).merge(body.span()),
             condition: Box::new(condition),
-            body: Box::new(body),
-        })
+            body: Box::new(exit_target(ExitKind::Continue, &used, body)),
+        };
+        Ok(exit_target(ExitKind::Break, &used, whole))
     }
 
     fn parse_foreach_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2722,16 +2794,17 @@ impl Parser {
         }
         let iterable = self.parse_expression()?;
         self.expect_rparen()?;
-        let body = self.parse_branch_expression()?;
-        Ok(Expr::Foreach {
+        let (body, used) = self.parse_body(ExitScopeKind::Loop, Self::parse_branch_expression)?;
+        let whole = Expr::Foreach {
             binding,
             span: start
                 .merge(binding_span)
                 .merge(iterable.span())
                 .merge(body.span()),
             iterable: Box::new(iterable),
-            body: Box::new(body),
-        })
+            body: Box::new(exit_target(ExitKind::Continue, &used, body)),
+        };
+        Ok(exit_target(ExitKind::Break, &used, whole))
     }
 
     fn parse_branch_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2802,6 +2875,86 @@ impl Parser {
             TokenKind::Foreach => self.parse_foreach_expression(),
             _ => self.parse_assignment(),
         }
+    }
+
+    /// The body of a loop, a function or a lambda, and which exits it uses.
+    fn parse_body(
+        &mut self,
+        kind: ExitScopeKind,
+        parse: impl FnOnce(&mut Self) -> Result<Expr, Diagnostic>,
+    ) -> Result<(Expr, Vec<ExitKind>), Diagnostic> {
+        let depth = self.exits.len();
+        self.exits.push(ExitScope {
+            kind,
+            used: Vec::new(),
+        });
+        let body = parse(self);
+        // An attempt that failed inside may be parsed in another way.
+        self.exits.truncate(depth + 1);
+        let used = self.exits.pop().map_or(Vec::new(), |scope| scope.used);
+        Ok((body?, used))
+    }
+
+    fn parse_lambda_body(&mut self) -> Result<Expr, Diagnostic> {
+        let (body, _) = self.parse_body(ExitScopeKind::Lambda, Self::parse_expression)?;
+        Ok(body)
+    }
+
+    /// `break`, `continue`, `return` or `return value`.
+    fn parse_exit(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.bump().clone();
+        let (kind, wanted, outside) = match token.kind {
+            TokenKind::Break => (ExitKind::Break, ExitScopeKind::Loop, "a loop"),
+            TokenKind::Continue => (ExitKind::Continue, ExitScopeKind::Loop, "a loop"),
+            _ => (ExitKind::Return, ExitScopeKind::Function, "a `def`"),
+        };
+        let keyword = kind.keyword();
+        // `return` passes the loops around it; nothing passes a lambda.
+        let around = self
+            .exits
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.kind != ExitScopeKind::Loop || wanted == ExitScopeKind::Loop);
+        match around {
+            Some(scope) if scope.kind == wanted => {
+                if !scope.used.contains(&kind) {
+                    scope.used.push(kind);
+                }
+            }
+            Some(scope) if scope.kind == ExitScopeKind::Lambda => {
+                return Err(Diagnostic::parse(
+                    token.span,
+                    format!("`{keyword}` cannot leave a lambda"),
+                ));
+            }
+            _ => {
+                return Err(Diagnostic::parse(
+                    token.span,
+                    format!("`{keyword}` outside of {outside}"),
+                ));
+            }
+        }
+        let alone = kind != ExitKind::Return
+            || matches!(
+                self.peek().kind,
+                TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::RBrace
+                    | TokenKind::RParen
+                    | TokenKind::Else
+                    | TokenKind::Cleanup
+                    | TokenKind::Eof
+            );
+        let value = if alone {
+            Expr::Unit { span: token.span }
+        } else {
+            self.parse_expression()?
+        };
+        Ok(Expr::Exit {
+            kind,
+            span: token.span.merge(value.span()),
+            value: Box::new(value),
+        })
     }
 
     fn parse_ternary(&mut self) -> Result<Expr, Diagnostic> {
@@ -3268,7 +3421,7 @@ impl Parser {
                 }
             }
         };
-        let body = self.parse_expression()?;
+        let body = self.parse_lambda_body()?;
         let param_count = params.len();
         Ok(Expr::Lambda {
             params,
@@ -3447,7 +3600,7 @@ impl Parser {
 
     fn parse_zero_arg_lambda(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
-        let body = self.parse_expression()?;
+        let body = self.parse_lambda_body()?;
         Ok(Expr::Lambda {
             params: Vec::new(),
             param_annotations: Vec::new(),
@@ -3642,7 +3795,7 @@ impl Parser {
         }
         self.expect_rparen()?;
         self.expect_fat_arrow()?;
-        let body = self.parse_expression()?;
+        let body = self.parse_lambda_body()?;
         Ok(Expr::Lambda {
             params,
             param_annotations,
@@ -4660,6 +4813,9 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::In => "in".to_string(),
         TokenKind::Then => "then".to_string(),
         TokenKind::While => "while".to_string(),
+        TokenKind::Break => "break".to_string(),
+        TokenKind::Continue => "continue".to_string(),
+        TokenKind::Return => "return".to_string(),
         TokenKind::Newline => "\n".to_string(),
         TokenKind::Semicolon => ";".to_string(),
         TokenKind::Comma => ",".to_string(),
@@ -4931,6 +5087,8 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             cleanup,
             span,
         },
+        Expr::ExitTarget { kind, body, .. } => Expr::ExitTarget { kind, body, span },
+        Expr::Exit { kind, value, .. } => Expr::Exit { kind, value, span },
         Expr::RecordConstructor {
             name, arguments, ..
         } => Expr::RecordConstructor {

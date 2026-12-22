@@ -9,7 +9,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Writing programs
 
-- `break`, `continue` and `return`.
 - Tuples, with patterns that take them apart in `val`.
 - Default arguments.
 - A growable array with constant-time access, and a string builder.

@@ -413,6 +413,8 @@ impl TypeChecker {
                 .last()
                 .is_some_and(|last| self.can_adapt(last, target)),
             Expr::Cleanup { body, .. } => self.can_adapt(body, target),
+            // Its own type is that of whatever comes instead of it.
+            Expr::Exit { .. } => true,
             Expr::If {
                 then_branch,
                 else_branch: Some(else_branch),
@@ -518,6 +520,7 @@ impl TypeChecker {
                 None => Ok(()),
             },
             Expr::Cleanup { body, .. } => self.adapt(body, target),
+            Expr::Exit { .. } => Ok(()),
             Expr::If {
                 then_branch,
                 else_branch,

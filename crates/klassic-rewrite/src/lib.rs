@@ -183,6 +183,16 @@ fn rewrite(expr: Expr) -> Expr {
             },
             span,
         ),
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(rewrite(*body)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
+            value: Box::new(rewrite(*value)),
+            span,
+        },
         Expr::Cleanup {
             body,
             cleanup,
@@ -441,6 +451,16 @@ fn replace_placeholders(expr: Expr, counter: &mut usize) -> Expr {
         } => Expr::FieldAccess {
             target: Box::new(replace_placeholders(*target, counter)),
             field,
+            span,
+        },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(replace_placeholders(*body, counter)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
+            value: Box::new(replace_placeholders(*value, counter)),
             span,
         },
         Expr::Cleanup {

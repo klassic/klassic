@@ -1,0 +1,179 @@
+// `break`, `continue` and `return`.
+import std.result
+
+mutable i = 0
+while (true) {
+  i += 1
+  if(i % 2 == 0) continue
+  if(i > 7) break
+  println(i)
+}
+println("left at " + i)
+
+// The innermost loop is meant.
+foreach(row in [1 2 3]) {
+  foreach(column in ["a" "b" "c"]) {
+    if(column == "b") continue
+    if(row == 2) break
+    println(column + row)
+  }
+}
+
+// `return` leaves the loops around it, with values of any type.
+def indexOf(xs: List<String>, wanted: String): Int = {
+  mutable at = 0
+  foreach(x in xs) {
+    if(x == wanted) return at
+    at += 1
+  }
+  -1
+}
+println([indexOf(["a" "b" "c"], "c") indexOf([], "c")])
+
+def firstLong(words) = {
+  foreach(word in words) {
+    val parts = split(word, "-")
+    if(size(parts) > 1) return "found " + word + " " + parts
+  }
+  "none"
+}
+println(firstLong(["x" "a-b" "c-d"]))
+println(firstLong(["x"]))
+
+def find(xs, p) = {
+  foreach(x in xs) { if(p(x)) return Some(x) }
+  None
+}
+println(find([1 2 3 4], (x) => x > 2))
+println(find(["a" "bb"], (x) => x == "zz"))
+
+def collect(limit: Int) = {
+  mutable out = []
+  mutable n = 0
+  while (true) {
+    if(n == limit) return out
+    out = cons("n" + n)(out)
+    n += 1
+  }
+  []
+}
+println(collect(3))
+
+def nothing(n: Int): Unit = {
+  if(n < 0) return
+  println("n is " + n)
+}
+nothing(-1)
+nothing(1)
+
+def wide(n: Int): Long = {
+  if(n == 0) return 1
+  if(n == 1) { return 5000000000L } else 7
+}
+println([wide(0) wide(1) wide(2)])
+
+def half(n: Int): Double = { if(n == 0) return 0.5; double(n) / 2.0 }
+println([half(0) half(3)])
+
+// From inside an expression, with values already waiting for the rest of it.
+def middle(n: Int): String = {
+  val text = "a" + n + (if(n > 1) return "early " + n else "b") + "c"
+  text + size([n, n match { case 0 => return "zero"; case k => k }])
+}
+println([middle(0) middle(1) middle(2)])
+
+// In every kind of nesting: a pattern's variable, a local function, a method.
+def describe(o: Option<Int>): String = {
+  o match {
+    case Some(n) => { if(n > 9) { return "many" }; println("few") }
+    case None => return "none"
+  }
+  def twice(k: Int): Int = { if(k == 0) return 100; k * 2 }
+  "" + twice(0) + twice(4)
+}
+println([describe(Some(10)) describe(None) describe(Some(1))])
+
+extension (this: Int) {
+  def clampTo(limit: Int): Int = { if(this > limit) return limit; this }
+}
+println([5.clampTo(3) 2.clampTo(3)])
+println([1 5 9].map((x) => x.clampTo(4)))
+
+// A function with a `return` is a value like any other.
+def sign(n: Int): String = { if(n < 0) return "-"; if(n == 0) return "0"; "+" }
+println([-5 0 5].map(sign))
+val signs = [sign, (n: Int) => "s" + n]
+println(signs.map((f) => f(-1)))
+
+// Cleanup clauses run on the way out, inner ones first.
+def guarded(n: Int): String = {
+  val label = "outer"
+  ({
+    val label = "inner"
+    ({
+      if(n == 0) return "returned " + label
+      println("working")
+    }) cleanup { println("close " + label) }
+    "end " + label
+  }) cleanup { println("close " + label) }
+}
+println(guarded(0))
+println(guarded(1))
+foreach(x in [1 2 3 4]) {
+  ({
+    if(x == 2) continue
+    if(x == 4) break
+    println("use " + x)
+  }) cleanup { println("done " + x) }
+}
+
+// Together with recovered errors.
+def risky(n: Int): Int = ({
+  if(n == 0) return 0
+  if(n == 1) fail("one")
+  n
+}) cleanup { println("risky " + n) }
+println([0 1 2].map((n) => attempt(() => risky(n))))
+println(attempt(() => { foreach(x in [1 2]) { if(x == 1) continue; fail("at " + x) } }))
+
+// Often, with values to forget each time.
+def search(limit: Int): Int = {
+  mutable total = 0
+  mutable k = 0
+  while (true) {
+    k += 1
+    if(k > limit) break
+    val names = ["n" + k "m" + k]
+    foreach(name in names) {
+      val copy = [name name + "x"]
+      if(k % 3 == 0) continue
+      if(k % 5 == 0) break
+      total += size(copy)
+    }
+  }
+  total
+}
+println(search(3000))
+
+// A returned call is a tail call, and so is one after a `return`.
+def even(n: Int): Boolean = { if(n == 0) return true; odd(n - 1) }
+def odd(n: Int): Boolean = {
+  if(n == 0) return false
+  val m = n - 1
+  if(m >= 0) { val note = "m" + m; return even(m) }
+  println("not reached")
+  false
+}
+println(even(1000001))
+def lastOf(xs: List<String>, seen: String): String = {
+  xs.size() match {
+    case 0 => return seen
+    case n => { val shown = head(xs) + n; return lastOf(tail(xs), shown) }
+  }
+}
+println(lastOf(["a" "b"], ""))
+// Not one: the value of the call is still needed, or a clause has to run.
+def depth(n: Int): Int = { if(n == 0) return 0; 1 + (if(n > 2) return depth(n - 1) else depth(n - 1)) }
+println(depth(5))
+def closing(n: Int): Int = ({ if(n == 0) return 0; return closing(n - 1) }) cleanup { println("closed " + n) }
+println(closing(2))

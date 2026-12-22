@@ -1417,6 +1417,16 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             value: Box::new(rename_scope_expr(*value, scope, locals)),
             span,
         },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(rename_scope_expr(*body, scope, locals)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
+            value: Box::new(rename_scope_expr(*value, scope, locals)),
+            span,
+        },
         Expr::Cleanup {
             body,
             cleanup,
@@ -2231,6 +2241,16 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             value: Box::new(desugar_extensions_with(*value, registry)),
             span,
         },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(desugar_extensions_with(*body, registry)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
+            value: Box::new(desugar_extensions_with(*value, registry)),
+            span,
+        },
         Expr::Cleanup {
             body,
             cleanup,
@@ -2410,6 +2430,9 @@ fn expr_references_any_name_with_shadowing(
         Expr::Assign { name, value, .. } => {
             (names.contains(name) && !shadowed.contains(name))
                 || expr_references_any_name_with_shadowing(value, names, shadowed)
+        }
+        Expr::ExitTarget { body: value, .. } | Expr::Exit { value, .. } => {
+            expr_references_any_name_with_shadowing(value, names, shadowed)
         }
         Expr::Cleanup { body, cleanup, .. } => {
             expr_references_any_name_with_shadowing(body, names, shadowed)

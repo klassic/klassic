@@ -739,7 +739,9 @@ fn contains_null(expr: &Expr) -> bool {
                 || else_branch.as_deref().is_some_and(contains_null)
         }
         Expr::Match { arms, .. } => arms.iter().any(|arm| contains_null(&arm.body)),
-        Expr::Cleanup { body, .. } => contains_null(body),
+        Expr::Cleanup { body, .. }
+        | Expr::ExitTarget { body, .. }
+        | Expr::Exit { value: body, .. } => contains_null(body),
         _ => false,
     }
 }
@@ -1082,7 +1084,9 @@ fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &
             );
             walk(value, locals, f);
         }
-        Expr::Assign { value, .. } => walk(value, locals, f),
+        Expr::Assign { value, .. }
+        | Expr::ExitTarget { body: value, .. }
+        | Expr::Exit { value, .. } => walk(value, locals, f),
         Expr::Cleanup { body, cleanup, .. } => {
             walk(body, locals, f);
             walk(cleanup, locals, f);

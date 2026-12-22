@@ -80,6 +80,11 @@ The generator's parts:
   exit drops the frame's roots and the frame, and is written after the
   function, when both are known. A call with more than eight arguments, or
   whose result is represented differently from the caller's, stays a call.
+- `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
+  an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
+  of the roots in the frame; an exit goes back to both and jumps to the
+  target's end. A `cleanup` clause in between is a target too: it runs, then
+  leaves again.
 - `generator_recover.rs`: `attempt` keeps a record in its frame of how to come
   back, and the thread points to the innermost one. A run-time error drops the
   frames and roots above it; a `cleanup` clause in between has a record of its

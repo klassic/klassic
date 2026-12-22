@@ -18,7 +18,8 @@ use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
-    ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart, UnaryOp,
+    ArithOp, BinaryOp, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart,
+    UnaryOp,
 };
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
@@ -37,6 +38,8 @@ mod gc_macos;
 mod generator_calls;
 #[path = "generator_closures.rs"]
 mod generator_closures;
+#[path = "generator_exits.rs"]
+mod generator_exits;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "generator_recover.rs"]
@@ -54,6 +57,7 @@ pub(crate) use asm::Assembler as Darwin;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
+use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, VALUES};
@@ -663,7 +667,8 @@ fn collect_assignments(expr: &Expr, name: &str, out: &mut Vec<Expr>) {
 /// A binding around an assignment.
 #[derive(Clone, Copy)]
 enum AssignmentScope<'a> {
-    Declared(&'a Expr),
+    /// The declaration and what follows it in its block.
+    Declared(&'a Expr, &'a [Expr]),
     Element(&'a str, &'a Expr),
     Arm(&'a Expr, &'a MatchArm),
 }
@@ -682,10 +687,23 @@ fn collect_scoped_assignments<'a>(
             ..
         } => {
             if target == name {
-                out.push(under_scope(value, scope));
+                out.push(under_scope(value, scope, name));
             }
             collect_scoped_assignments(value, name, scope, out);
         }
+        Expr::Exit {
+            kind: ExitKind::Return,
+            value,
+            ..
+        } if name == RETURNED => {
+            out.push(under_scope(value, scope, name));
+            collect_scoped_assignments(value, name, scope, out);
+        }
+        // Another function's.
+        Expr::ExitTarget {
+            kind: ExitKind::Return,
+            ..
+        } if name == RETURNED => {}
         Expr::Block { expressions, .. } => {
             collect_block_assignments(expressions, name, scope, out);
         }
@@ -728,19 +746,22 @@ fn collect_block_assignments<'a>(
     scope: &mut Vec<AssignmentScope<'a>>,
     out: &mut Vec<Expr>,
 ) {
-    for expression in expressions {
+    for (position, expression) in expressions.iter().enumerate() {
         collect_scoped_assignments(expression, name, scope, out);
         match expression {
             // From here on the name is another variable.
             Expr::VarDecl { name: declared, .. } if declared == name => break,
-            Expr::VarDecl { .. } => scope.push(AssignmentScope::Declared(expression)),
+            Expr::VarDecl { .. } => scope.push(AssignmentScope::Declared(
+                expression,
+                &expressions[position + 1..],
+            )),
             _ => {}
         }
     }
 }
 
 /// `value` inside those of the bindings that it mentions.
-fn under_scope(value: &Expr, scope: &[AssignmentScope]) -> Expr {
+fn under_scope(value: &Expr, scope: &[AssignmentScope], of: &str) -> Expr {
     let mut value = value.clone();
     for binding in scope.iter().rev() {
         let free = crate::expr_walk::free_names(&value);
@@ -749,10 +770,22 @@ fn under_scope(value: &Expr, scope: &[AssignmentScope]) -> Expr {
         }
         let span = value.span();
         value = match binding {
-            AssignmentScope::Declared(declaration @ Expr::VarDecl { name, .. })
+            AssignmentScope::Declared(declaration @ Expr::VarDecl { name, mutable, .. }, after)
                 if free.contains(name) =>
             {
-                crate::en_block(vec![(*declaration).clone(), value], span)
+                let mut block = vec![(*declaration).clone()];
+                // What is assigned to it can say more about its type.
+                if *mutable && of == RETURNED {
+                    let mut assigned = Vec::new();
+                    collect_block_assignments(after, name, &mut Vec::new(), &mut assigned);
+                    block.extend(assigned.into_iter().map(|value| Expr::Assign {
+                        name: name.clone(),
+                        value: Box::new(value),
+                        span,
+                    }));
+                }
+                block.push(value);
+                crate::en_block(block, span)
             }
             AssignmentScope::Element(name, iterable) if free.contains(*name) => {
                 let element = crate::en_call("head", vec![(*iterable).clone()], span);
@@ -1083,6 +1116,9 @@ struct Emitter<M: Machine> {
     recover: Option<RecoverRoutines>,
     /// `--gc=legacy`: the pointer to the innermost record to come back to.
     recover_cell: Option<Address<M>>,
+    /// What `break`, `continue` and `return` can leave from here, innermost
+    /// last.
+    exits: Vec<ExitFrame>,
     /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
@@ -2614,13 +2650,16 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
             }
+            Expr::ExitTarget { kind, body, span } => {
+                self.with_deferred_cells(|emitter| emitter.emit_exit_target(*kind, body, *span))
+            }
+            Expr::Exit { kind, value, span } => self.emit_exit(*kind, value, *span),
             // `expr cleanup { ... }`: the clause runs after the expression it
             // is attached to, and the expression's value is still the value.
             // A heap result is parked as a root, because the clause can
             // allocate.
             Expr::Cleanup { body, cleanup, .. } => {
-                let body_ty =
-                    self.emit_with_cleanup(cleanup, |emitter| emitter.expression(body))?;
+                let body_ty = self.emit_guarded(body, cleanup)?;
                 let rooted = is_heap_pointer(body_ty);
                 if rooted {
                     self.push_rooted(Reg::X0);
@@ -10072,6 +10111,13 @@ impl<M: Machine> Emitter<M> {
             | Expr::Foreach { .. }
             | Expr::VarDecl { .. }
             | Expr::DefDecl { .. } => Some(ValueType::Unit),
+            Expr::ExitTarget {
+                kind: ExitKind::Return,
+                body,
+                ..
+            } => self.returned_type(body, locals, depth),
+            Expr::ExitTarget { .. } => Some(ValueType::Unit),
+            Expr::Exit { .. } => Some(ValueType::Never),
             Expr::Cleanup { body, .. } => self.static_type_under(body, locals, depth + 1),
             // `#Name(a, b)`. A generic record's fields take their types from
             // the arguments, which is the same rule compiling one uses -- so
@@ -12489,6 +12535,7 @@ impl<M: Machine> Emitter<M> {
         self.next_frame_id += 1;
         let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
         let saved_captures = std::mem::take(&mut self.capture_slots);
+        let saved_exits = std::mem::take(&mut self.exits);
         self.asm.bind(label);
         self.asm.push_frame_record();
         self.asm.check_stack();
@@ -12553,6 +12600,7 @@ impl<M: Machine> Emitter<M> {
         self.temp_cells = saved_temps;
         self.frame_id = saved_frame;
         self.capture_slots = saved_captures;
+        self.exits = saved_exits;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -12741,7 +12789,10 @@ impl<M: Machine> Emitter<M> {
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
-        let result = if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
+        let result = if matches!(
+            expr,
+            Expr::If { .. } | Expr::While { .. } | Expr::ExitTarget { .. }
+        ) {
             self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
         } else {
             self.statement_inner(expr)

@@ -62,7 +62,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `X1` = the address of the word that says how many roots there are.
-    fn emit_roots_top_address(&mut self) {
+    pub(super) fn emit_roots_top_address(&mut self) {
         match &self.legacy_gc {
             Some(gc) => {
                 let top = gc.shadow_stack_top();
@@ -102,7 +102,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// What was inside the record is done. Clobbers x1 and x2.
-    fn emit_close_record(&mut self, record: u32) {
+    pub(super) fn emit_close_record(&mut self, record: u32) {
         self.emit_innermost_address(Reg::X1);
         self.load_slot(Reg::X2, record + OUTER);
         self.asm.str_imm(Reg::X2, Reg::X1, 0);
@@ -114,12 +114,19 @@ impl<M: Machine> Emitter<M> {
     /// This comes before the stack pointer moves: the roots are cells in the
     /// frames that are given up, and dropping them uses the stack.
     fn emit_unwind_roots(&mut self) {
+        self.emit_drop_roots_until(|emitter| {
+            emitter.emit_innermost_address(Reg::X1);
+            emitter.asm.ldr_imm(Reg::X2, Reg::X1, 0);
+            emitter.asm.ldr_imm(Reg::X2, Reg::X2, ROOTS);
+        });
+    }
+
+    /// Drop roots until their top is where `load_top` says, in x2. Keeps x0.
+    pub(super) fn emit_drop_roots_until(&mut self, load_top: impl Fn(&mut Self)) {
         let next = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(next);
-        self.emit_innermost_address(Reg::X1);
-        self.asm.ldr_imm(Reg::X2, Reg::X1, 0);
-        self.asm.ldr_imm(Reg::X2, Reg::X2, ROOTS);
+        load_top(self);
         self.emit_roots_top_address();
         if self.gc_gen.is_none() {
             self.asm.str_imm(Reg::X2, Reg::X1, 0);
@@ -158,14 +165,14 @@ impl<M: Machine> Emitter<M> {
 
     /// `body cleanup { ... }` where something may recover from a failure of
     /// `body`: the cleanup runs on the way there as well. A failure that ends
-    /// the program does not run it.
+    /// the program does not run it. Answers with the value and the record.
     pub(super) fn emit_with_cleanup<T>(
         &mut self,
         cleanup: &Expr,
         body: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
-    ) -> Result<T, Diagnostic> {
+    ) -> Result<(T, Option<u32>), Diagnostic> {
         if !self.uses_attempt {
-            return body(self);
+            return Ok((body(self)?, None));
         }
         let failed = self.asm.new_label();
         let start = self.asm.new_label();
@@ -187,7 +194,7 @@ impl<M: Machine> Emitter<M> {
         let raise = self.recover_routines().raise;
         self.asm.branch(raise, BranchKind::Unconditional);
         self.asm.bind(end);
-        Ok(value)
+        Ok((value, Some(record)))
     }
 
     /// Go to the innermost record, if there is one, with this message.
