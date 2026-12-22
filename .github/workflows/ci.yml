@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
   push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       gc_performance:
@@ -21,6 +22,11 @@ on:
         description: With gc_performance, measure live tree size and stack depth
         type: boolean
         default: false
+
+# A newer push to a pull request replaces its running checks.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gc-deterministic-model:
