@@ -10295,6 +10295,11 @@ impl<M: Machine> Emitter<M> {
             Expr::Call {
                 callee, arguments, ..
             } => {
+                if let Expr::Call { callee: inner, .. } = callee.as_ref()
+                    && matches!(inner.as_ref(), Expr::Identifier { name, .. } if name == "assertResult")
+                {
+                    return Some(ValueType::Unit);
+                }
                 if let Some(builtin) = self.builtin_behind_instance(expr, locals, depth) {
                     return self.static_type_under(&builtin, locals, depth + 1);
                 }

@@ -274,6 +274,9 @@ thread_local! {
     static ENUM_DECLARATION_ORDER: Cell<u64> = const { Cell::new(0) };
 }
 
+/// How many errors one run reports at most.
+const MAX_REPORTED_ERRORS: usize = 20;
+
 /// Hand out a fresh, process-thread-monotonic sequence number for an
 /// enum declaration, used to break ties deterministically when a
 /// constructor name (e.g. `None`) is shared by more than one visible
@@ -1749,14 +1752,32 @@ impl TypeChecker {
                 self.predeclare_proofs(expressions);
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
+                let mut errors = Vec::new();
                 for expression in expressions {
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    last = self.infer_expr(expression)?;
+                    let scopes = self.scopes.len();
+                    let constraints = self.inferred_constraints.len();
+                    match self.infer_expr(expression) {
+                        Ok(ty) => last = ty,
+                        Err(error) => {
+                            errors.push(error);
+                            if errors.len() == MAX_REPORTED_ERRORS
+                                || !self.forget_failed(expression, scopes, constraints)
+                            {
+                                break;
+                            }
+                        }
+                    }
                 }
                 self.current_top_level_def = None;
+                if !errors.is_empty() {
+                    let mut first = errors.remove(0);
+                    first.further = errors;
+                    return Err(first);
+                }
                 self.settle_inferred_constraints(*span)?;
                 self.check_pending_literals()?;
                 Ok(last)
@@ -1767,6 +1788,38 @@ impl TypeChecker {
                 self.check_pending_literals()?;
                 Ok(ty)
             }
+        }
+    }
+
+    /// Get ready to check what follows a top-level expression that failed,
+    /// so that one run reports the mistakes of a whole file. What it defines
+    /// gets a type that fits everywhere, or the same mistake would show up
+    /// again at each use. Answers false when what follows cannot be checked.
+    fn forget_failed(&mut self, failed: &Expr, scopes: usize, constraints: usize) -> bool {
+        while self.scopes.len() > scopes {
+            self.pop_scope();
+        }
+        self.inferred_constraints.truncate(constraints);
+        match failed {
+            Expr::VarDecl { mutable, name, .. } => {
+                self.declare_mono(name.clone(), *mutable, Type::Dynamic);
+                true
+            }
+            Expr::DefDecl { name, .. } => {
+                self.declare_mono(name.clone(), false, Type::Dynamic);
+                true
+            }
+            Expr::ModuleHeader { .. }
+            | Expr::Import { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::InstanceDeclaration { .. }
+            | Expr::TheoremDeclaration { .. }
+            | Expr::AxiomDeclaration { .. }
+            | Expr::ExtensionDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::PegRuleBlock { .. } => false,
+            _ => true,
         }
     }
 
@@ -2340,6 +2393,7 @@ impl TypeChecker {
             }
             Expr::DefDecl {
                 deprecated: _,
+                test: _,
                 name,
                 type_params,
                 constraints,
@@ -6929,6 +6983,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -6939,6 +6994,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span,
         } => Expr::DefDecl {
             deprecated: deprecated.clone(),
+            test: *test,
             name: name.clone(),
             type_params: type_params.clone(),
             constraints: constraints.clone(),
@@ -7469,6 +7525,7 @@ fn type_error(span: Span, message: impl Into<String>) -> Diagnostic {
         incomplete_input: false,
         source: None,
         call_name: None,
+        further: Vec::new(),
     }
 }
 

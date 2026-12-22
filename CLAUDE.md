@@ -30,6 +30,8 @@ cargo run -- -e "1 + 2"                              # compile + run an expressi
 cargo run -- path/to/program.kl                      # compile + run a file (also: -f path)
 cargo run                                            # REPL (`:history`, `:exit`), native per entry
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
+cargo run -- check path/to/dir                       # report the errors of files / directories
+cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -62,7 +64,8 @@ compiler: the C code is test-only.
 6. `klassic-native`: native code generation (one generator, three targets — see
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
-   executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`)
+   executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
+   `klassic check` / `klassic test` (`src/project.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -137,6 +140,7 @@ program.
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
+  - `tests/project_commands.rs` — `klassic check` and `klassic test`.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
@@ -211,6 +215,9 @@ When adding syntax or semantics:
 - Space- / comma- / newline-separated collection literals: `[1 2 3]`,
   `%["a":1 "b":2]`, `%(1 2 3)`.
 - String interpolation: `"Hello #{name}"`.
+- `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
+  at each use. `attempt(() => ...)` in `std.result` turns a run-time error into
+  an `Err(message)`.
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased.

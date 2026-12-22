@@ -530,18 +530,30 @@ impl NativeCompileError {
     }
 }
 
-impl fmt::Display for NativeCompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let (Some(view), Some(span)) = (&self.user_view, self.diagnostic.span)
+impl NativeCompileError {
+    fn write_one(&self, f: &mut fmt::Formatter<'_>, diagnostic: &Diagnostic) -> fmt::Result {
+        if let (Some(view), Some(span)) = (&self.user_view, diagnostic.span)
             && let Some(place) = view.locate(span)
         {
-            let severity = match self.diagnostic.severity {
+            let severity = match diagnostic.severity {
                 klassic_span::Severity::Error => "",
                 klassic_span::Severity::Warning => "warning: ",
             };
-            return write!(f, "{place}: {severity}{}", self.diagnostic.message);
+            return write!(f, "{place}: {severity}{}", diagnostic.message);
         }
-        write!(f, "{}", self.diagnostic.render(&self.source))
+        write!(f, "{}", diagnostic.render(&self.source))
+    }
+}
+
+/// One line for each error.
+impl fmt::Display for NativeCompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_one(f, &self.diagnostic)?;
+        for further in &self.diagnostic.further {
+            writeln!(f)?;
+            self.write_one(f, further)?;
+        }
+        Ok(())
     }
 }
 
@@ -1269,6 +1281,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         }
         Expr::DefDecl {
             deprecated: _,
+            test: _,
             name,
             type_params,
             constraints,
@@ -1289,6 +1302,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
             Expr::DefDecl {
                 deprecated: None,
+                test: false,
                 name: mangled,
                 type_params,
                 constraints,
@@ -1538,6 +1552,7 @@ fn rename_method(
     match method {
         Expr::DefDecl {
             deprecated: _,
+            test: _,
             name,
             type_params,
             constraints,
@@ -1556,6 +1571,7 @@ fn rename_method(
             }
             Expr::DefDecl {
                 deprecated: None,
+                test: false,
                 name,
                 type_params,
                 constraints,
@@ -2096,6 +2112,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -2106,6 +2123,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -2292,6 +2310,7 @@ fn desugar_extension_method(
 ) -> Option<Expr> {
     let Expr::DefDecl {
         deprecated: _,
+        test: _,
         name,
         type_params,
         constraints,
@@ -2313,6 +2332,7 @@ fn desugar_extension_method(
     new_annotations.extend(param_annotations);
     Some(Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: mangled,
         type_params,
         constraints,

@@ -124,6 +124,7 @@ pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
             return_annotation: None,
             body: proposition.clone(),
             deprecated: None,
+            test: false,
             span: *span,
         };
         pending.extend(free_names(&function));

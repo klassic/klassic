@@ -476,6 +476,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -486,6 +487,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             span,
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,

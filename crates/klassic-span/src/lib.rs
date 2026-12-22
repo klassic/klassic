@@ -98,6 +98,8 @@ pub struct Diagnostic {
     /// names what the user called instead of only the innermost
     /// builtin (issue #450, second half).
     pub call_name: Option<String>,
+    /// Other errors found in the same run, in source order.
+    pub further: Vec<Diagnostic>,
 }
 
 impl Diagnostic {
@@ -110,6 +112,7 @@ impl Diagnostic {
             incomplete_input: false,
             source: None,
             call_name: None,
+            further: Vec::new(),
         }
     }
 
@@ -122,6 +125,7 @@ impl Diagnostic {
             incomplete_input: false,
             source: None,
             call_name: None,
+            further: Vec::new(),
         }
     }
 
@@ -134,6 +138,7 @@ impl Diagnostic {
             incomplete_input: false,
             source: None,
             call_name: None,
+            further: Vec::new(),
         }
     }
 
@@ -146,6 +151,7 @@ impl Diagnostic {
             incomplete_input: false,
             source: None,
             call_name: None,
+            further: Vec::new(),
         }
     }
 

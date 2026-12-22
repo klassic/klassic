@@ -345,6 +345,8 @@ pub enum Expr {
         /// `Some(message)` when the def carries `@deprecated("message")`
         /// (an empty message for a bare `@deprecated`).
         deprecated: Option<String>,
+        /// Whether the def carries `@test`, so that `klassic test` runs it.
+        test: bool,
         span: Span,
     },
     Lambda {
@@ -1763,7 +1765,7 @@ impl Parser {
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             if matches!(self.peek().kind, TokenKind::At) {
-                methods.push(self.parse_attributed_declaration()?);
+                methods.push(self.parse_attributed_method()?);
                 self.consume_separators();
                 continue;
             }
@@ -1907,7 +1909,7 @@ impl Parser {
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             if matches!(self.peek().kind, TokenKind::At) {
-                methods.push(self.parse_attributed_declaration()?);
+                methods.push(self.parse_attributed_method()?);
                 self.consume_separators();
                 continue;
             }
@@ -2566,53 +2568,85 @@ impl Parser {
             span: start.merge(name_span).merge(body.span()),
             body: Box::new(body),
             deprecated: None,
+            test: false,
         })
     }
 
-    /// `@deprecated` or `@deprecated("message")` followed by a `def`.
+    /// Attributes, `@test` or `@deprecated` or `@deprecated("message")`,
+    /// followed by a `def`.
     fn parse_attributed_declaration(&mut self) -> Result<Expr, Diagnostic> {
-        let at = self.bump().span;
-        let (name, name_span) = self.expect_identifier()?;
-        if name != "deprecated" {
-            return Err(Diagnostic::parse(
-                at.merge(name_span),
-                format!("unknown attribute `@{name}` (only `@deprecated` is supported)"),
-            ));
-        }
-        let mut message = String::new();
-        if matches!(self.peek().kind, TokenKind::LParen) {
-            self.bump();
-            match self.peek().kind.clone() {
-                TokenKind::String(text) => {
-                    message = text;
-                    self.bump();
-                }
+        let mut message = None;
+        let mut test_at = None;
+        let mut last = String::new();
+        while matches!(self.peek().kind, TokenKind::At) {
+            let at = self.bump().span;
+            let (name, name_span) = self.expect_identifier()?;
+            match name.as_str() {
+                "test" => test_at = Some(at.merge(name_span)),
+                "deprecated" => message = Some(self.parse_deprecation_message()?),
                 _ => {
                     return Err(Diagnostic::parse(
-                        self.peek().span,
-                        "expected a string literal message in `@deprecated(...)`",
+                        at.merge(name_span),
+                        format!("unknown attribute `@{name}`: there are `@test` and `@deprecated`"),
                     ));
                 }
             }
-            match self.peek().kind {
-                TokenKind::RParen => {
-                    self.bump();
-                }
-                _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
-            }
+            self.consume_separators();
+            last = name;
         }
-        self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::Def) {
             return Err(Diagnostic::parse(
                 self.peek().span,
-                "expected `def` after `@deprecated`",
+                format!("expected `def` after `@{last}`"),
             ));
         }
         let mut decl = self.parse_function_declaration()?;
-        if let Expr::DefDecl { deprecated, .. } = &mut decl {
-            *deprecated = Some(message);
+        if let Expr::DefDecl {
+            deprecated,
+            test,
+            params,
+            ..
+        } = &mut decl
+        {
+            *deprecated = message;
+            *test = test_at.is_some();
+            if let Some(at) = test_at
+                && !params.is_empty()
+            {
+                return Err(Diagnostic::parse(at, "a `@test` takes no parameters"));
+            }
         }
         Ok(decl)
+    }
+
+    /// The `("message")` that may follow `@deprecated`.
+    fn parse_deprecation_message(&mut self) -> Result<String, Diagnostic> {
+        if !matches!(self.peek().kind, TokenKind::LParen) {
+            return Ok(String::new());
+        }
+        self.bump();
+        let TokenKind::String(message) = self.peek().kind.clone() else {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "expected a string literal message in `@deprecated(...)`",
+            ));
+        };
+        self.bump();
+        if !matches!(self.peek().kind, TokenKind::RParen) {
+            return Err(Diagnostic::parse(self.peek().span, "expected `)`"));
+        }
+        self.bump();
+        Ok(message)
+    }
+
+    /// The attributed `def` of an extension or an instance.
+    fn parse_attributed_method(&mut self) -> Result<Expr, Diagnostic> {
+        let at = self.peek().span;
+        let method = self.parse_attributed_declaration()?;
+        if matches!(method, Expr::DefDecl { test: true, .. }) {
+            return Err(Diagnostic::parse(at, "a method cannot be a `@test`"));
+        }
+        Ok(method)
     }
 
     fn parse_if_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -4845,6 +4879,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -4855,6 +4890,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             ..
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,

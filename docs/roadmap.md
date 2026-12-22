@@ -21,8 +21,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 2. Tools around the compiler
 
-- `klassic check`: report errors without building, and more than one at a time.
-- `klassic test`: find and run test functions.
 - A formatter and a language server.
 - Dependencies between projects.
 

@@ -184,6 +184,7 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     let body = std::mem::replace(innermost, call);
     let companion = Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: format!("{name}{UNCURRIED}"),
         type_params: type_params.clone(),
         constraints: constraints.clone(),
@@ -818,6 +819,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     drop_generic_annotations(&mut body, type_params);
     Some(Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: name.to_string(),
         type_params: Vec::new(),
         constraints: Vec::new(),

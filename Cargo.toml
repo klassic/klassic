@@ -28,6 +28,8 @@ resolver = "2"
 
 [dependencies]
 klassic-native = { path = "crates/klassic-native" }
+klassic-span = { path = "crates/klassic-span" }
+klassic-syntax = { path = "crates/klassic-syntax" }
 
 [[bin]]
 name = "klassic"
