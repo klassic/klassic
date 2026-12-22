@@ -82,7 +82,7 @@
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.0.0",
+    "@vscode/vsce": "^4.1.1",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.0.0"
   }
