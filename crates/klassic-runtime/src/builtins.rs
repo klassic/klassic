@@ -42,6 +42,16 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 1,
     },
     BuiltinDescriptor {
+        canonical: "print",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
+        canonical: "printError",
+        aliases: &[],
+        arity: 1,
+    },
+    BuiltinDescriptor {
         canonical: "printlnError",
         aliases: &[],
         arity: 1,

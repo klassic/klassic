@@ -2162,3 +2162,43 @@ fn very_large_and_very_small_doubles_have_an_exponent() {
         assert_eq!(value_of(source), expected, "{source}");
     }
 }
+
+#[test]
+fn local_functions_read_variables_at_their_own_type() {
+    for (source, expected) in [
+        (
+            "def bits(n: Int): List<Long> = { val wide = long(n) * 8L; def at(i: Int): Long = (wide >> i) & 1L; def low(i: Int) = wide >> i; [at(3) low(1)] }; bits(5)",
+            "[1, 20]",
+        ),
+        (
+            "def f(n: Int) = { val b = uint8(n); mutable c = b; def next() = { c = c + b; c }; next(); next() }; f(80)",
+            "240",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn printing_without_a_line_end() {
+    assert_eq!(
+        value_of("print(1); print([\"a\"]); print(\"\"); 2"),
+        "1[a]2"
+    );
+}
+
+#[test]
+fn a_chain_of_calls_goes_on_in_the_next_line() {
+    for (source, expected) in [
+        (
+            "[1 2 3]\n  .map((x) => x + 1)\n\n  // and\n  .map((x) => x * 2)",
+            "[4, 6, 8]",
+        ),
+        (
+            "record P { x: Int }\nval p = #P(3)\nval y = p\n  .x + 1\ny",
+            "4",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}

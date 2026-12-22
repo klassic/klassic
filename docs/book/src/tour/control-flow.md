@@ -6,14 +6,14 @@
 
 ```klassic
 val n = 7
-val parity = if (n > 0) "positive" else "non-positive"
+val parity = if(n > 0) "positive" else "non-positive"
 ```
 
 Without an `else`, the value is `Unit`:
 
 ```klassic
 val debug = true
-if (debug) println("hello")
+if(debug) println("hello")
 ```
 
 ## Inline ternary (`then`/`else`)
@@ -45,7 +45,7 @@ branches span multiple lines.
 
 ```klassic
 mutable i = 0
-while (i < 10) {
+while(i < 10) {
   println(i)
   i += 1
 }
@@ -56,11 +56,11 @@ while (i < 10) {
 ## `foreach`
 
 ```klassic
-foreach (x in [1, 2, 3]) {
+foreach(x in [1, 2, 3]) {
   println(x)
 }
 
-foreach (name in ["alice", "bob"]) {
+foreach(name in ["alice", "bob"]) {
   println(name)
 }
 ```
@@ -76,8 +76,8 @@ one when the function returns `Unit`:
 
 ```klassic
 def firstLong(words: List<String>, limit: Int): String = {
-  foreach (word in words) {
-    if (word.length() <= limit) continue
+  foreach(word in words) {
+    if(word.length() <= limit) continue
     return word
   }
   "none"
@@ -85,9 +85,9 @@ def firstLong(words: List<String>, limit: Int): String = {
 println(firstLong(["a", "to", "three", "seven"], 2))   // three
 
 mutable n = 0
-while (true) {
+while(true) {
   n += 1
-  if (n * n > 50) break
+  if(n * n > 50) break
 }
 println(n)   // 8
 ```
@@ -121,7 +121,7 @@ def compute() = 87
 
 val score = {
   val raw = compute()
-  val clamped = if (raw < 0) 0 else raw
+  val clamped = if(raw < 0) 0 else raw
   clamped
 }
 ```

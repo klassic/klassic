@@ -67,45 +67,24 @@ def klassicBuiltinSortNames(names: List<String>, n: Int): List<String> =
 def klassicBuiltinReplaceLiteral(s: String, from: String, to: String): String = s
 
 def klassicBuiltinReplaceDigits(s: String, to: String): String = {
-  val n = String#byteLength(s)
-  mutable out = ""
-  mutable from = 0
-  mutable i = 0
-  while (i < n) {
-    val c = String#byteAt(s, i)
-    i = i + 1
-    if (48 <= c && c <= 57) {
-      out = out + String#byteSlice(s, from, i - 1) + to
-      from = i
-    }
+  val parts: Array<String> = Array#empty()
+  foreach (c in split(s, "")) {
+    val byte = String#byteAt(c, 0)
+    parts.push(if (48 <= byte && byte <= 57) to else c)
   }
-  out + String#byteSlice(s, from, n)
+  join(parts.toList(), "")
 }
 
-def klassicBuiltinReplaceEmpty(s: String, to: String): String = {
-  mutable out = to
-  foreach (c in split(s, "")) {
-    out = out + c + to
-  }
-  out
-}
+def klassicBuiltinReplaceEmpty(s: String, to: String): String =
+  if (s == "") to else to + join(split(s, ""), to) + to
 
 def klassicBuiltinReplaceAll(s: String, pattern: String, to: String): String =
   if (pattern == "[0-9]") klassicBuiltinReplaceDigits(s, to)
   else if (pattern == "") klassicBuiltinReplaceEmpty(s, to)
   else klassicBuiltinReplaceLiteral(s, pattern, to)
 
-def klassicBuiltinPadding(width: Int, used: Int, pad: String): String = {
-  val p = length(pad)
-  mutable out = ""
-  mutable i = 0
-  while (used + i < width) {
-    val at = i - (i / p) * p
-    out = out + substring(pad, at, at + 1)
-    i = i + 1
-  }
-  out
-}
+def klassicBuiltinPadding(width: Int, used: Int, pad: String): String =
+  substring(repeat(pad, (width - used) / length(pad) + 1), 0, width - used)
 
 def klassicBuiltinPadStart(s: String, width: Int, pad: String): String =
   if ((length(s) >= width) || (length(pad) == 0)) s else klassicBuiltinPadding(width, length(s), pad) + s
@@ -222,10 +201,26 @@ const EMITTED: &[(&str, &str)] = &[
     ("klassicBuiltinReplaceLiteral", "__replaceLiteral"),
 ];
 
+/// `matches`, which takes the regular expressions of `std.regex`. Prepended
+/// only to programs [`uses_matches`] says mention it.
+pub const MATCHES_HELPER: &str = "
+import std.regex as KlassicBuiltinRegex
+def klassicBuiltinMatches(text: String, pattern: String): Boolean =
+  KlassicBuiltinRegex.matchesAll(text, pattern)
+";
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+}
+
 /// Whether `text` mentions a builtin that [`MATH_HELPERS`] implements.
 pub fn uses_math(text: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|word| MATH.iter().any(|(name, _)| *name == word))
+    words(text).any(|word| MATH.iter().any(|(name, _)| *name == word))
+}
+
+/// Whether `text` mentions `matches`.
+pub fn uses_matches(text: &str) -> bool {
+    words(text).any(|word| word == "matches")
 }
 
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.
@@ -235,6 +230,7 @@ const LOWERED: &[(&str, &str)] = &[
     ("String#parseIntOr", "klassicBuiltinParseIntOr"),
     ("String#parseDoubleOr", "klassicBuiltinParseDoubleOr"),
     ("format", "klassicBuiltinFormat"),
+    ("matches", "klassicBuiltinMatches"),
 ];
 
 /// String methods (`"7".padStart(3, "0")`) that are the same builtins called
@@ -245,6 +241,7 @@ const METHODS: &[(&str, usize, &str)] = &[
     ("padEnd", 2, "padEnd"),
     ("parseIntOr", 1, "String#parseIntOr"),
     ("parseDoubleOr", 1, "String#parseDoubleOr"),
+    ("matches", 1, "matches"),
 ];
 
 /// Rewrite every call of a builtin that [`HELPERS`] implements into a call of

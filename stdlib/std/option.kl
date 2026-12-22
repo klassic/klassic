@@ -70,7 +70,7 @@ def fold(o: Option<'a>, ifNone: 'b, f: ('a) => 'b): 'b = o match {
 
 // ifPresent(o, f): runs f(v) if Some(v), unit if None
 def ifPresent(o: Option<'a>, f: ('a) => Unit): Unit = o match {
-  case Some(v) => {f(v); ()}
+  case Some(v) => { f(v); () }
   case None => ()
 }
 
@@ -127,7 +127,7 @@ extension <a>(this: Option<a>) {
     case None => ifNone
   }
   def ifPresent(f) = this match {
-    case Some(v) => {f(v); ()}
+    case Some(v) => { f(v); () }
     case None => ()
   }
   def contains(x) = this match {

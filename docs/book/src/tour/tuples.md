@@ -23,7 +23,7 @@ takes one tuple, `(a, b) => ...` two values.
 ```klassic
 val prices = [("apple", 120) ("pear", 90)]
 
-foreach ((name, price) in prices) {
+foreach((name, price) in prices) {
   println("#{name}: #{price}")
 }
 println(prices.map(((_, price)) => price * 2))   // [240, 180]

@@ -116,7 +116,7 @@ println(describe(Rect(3.0, 4.0)))   // a 3.0x4.0 box
 val ages = %["alice": 30, "bob": 27]
 println(ages.get("alice"))          // 30
 
-foreach (name in ["alice", "bob"]) {
+foreach(name in ["alice", "bob"]) {
   println(name + " is here")
 }
 ```

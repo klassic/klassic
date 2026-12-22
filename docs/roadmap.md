@@ -7,19 +7,14 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
-## 1. Writing programs
+## 1. Tools around the compiler
 
-- Bytes: reading and writing files that are not text.
-
-## 2. Tools around the compiler
-
-- A formatter and a language server.
+- An extension for Visual Studio Code, with syntax highlighting.
 - Dependencies between projects.
 
-## 3. Reach
+## 2. Reach
 
-- Regular expressions beyond the few patterns `matches` knows.
-- Dates in local time; hashing and encoding helpers.
+- Dates in local time.
 - Sockets, then HTTP.
 - `aarch64-unknown-linux-gnu`, then the other planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).

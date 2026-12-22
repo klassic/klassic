@@ -1,0 +1,44 @@
+import std.result
+import std.option
+import std.regex.{regex, escapeRegex}
+
+val date = regex("(?<year>\\d{4})-(\\d\\d)-(\\d\\d)")
+println(date.matchesAll("2026-12-22"))
+println(date.matchesAll("on 2026-12-22"))
+println(date.isIn("on 2026-12-22"))
+date.find("あ on 2026-12-22!") match {
+  case Some(m) => {
+    println(m.text())
+    println(m.named("year"))
+    println(m.group(3))
+    println([m.start() m.end()])
+  }
+  case None => println("none")
+}
+println(regex("[a-c]+").findAll("abc xx cab").map((m) => m.text()))
+println(regex("\\s*,\\s*").split("a , b,c ,d"))
+println(regex("").split("あいう"))
+println(regex("(\\w)(\\w*)").replace("hello big world", (m) => m.group(2).getOrElse("") + m.group(1).getOrElse("")))
+println(regex("(?i)straSSe|あ+").matchesAll("STRASSE"))
+println(regex("a.*?b").find("xaabab").map((m) => m.text()))
+println(regex("(a*)*b").isIn("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"))
+println(escapeRegex("1+1=2?"))
+println(regex("(?m)^\\w+$").findAll("one\ntwo 2\nthree").map((m) => m.text()))
+println(regex("(?s:a.b)|c.d").findAll("a\nb c\nd").map((m) => m.text()))
+println(regex("()*x|(y)").find("zy").map((m) => [m.group(1) m.group(2)]))
+println(regex("(?:|a)*b").find("aab").map((m) => m.text()))
+println(regex("[^\\W\\d]{2,3}?").findAll("abcde1 f").map((m) => m.text()))
+println(regex("x*").replace("axb", (m) => "-"))
+println(regex("\\bあ|\\u{3044}").findAll("aあ い").map((m) => [m.start() m.end()]))
+println(regex(escapeRegex("a.b*[c]")).matchesAll("a.b*[c]"))
+println("abc".matches("[a-c]+"))
+println(matches("a+c", "a+c"))
+println(["1" "x"].map((s) => s.matches("\\d")))
+def problem(pattern: String): Unit = attempt(() => regex(pattern)) match {
+  case Ok(_) => println("fine")
+  case Err(message) => println(message)
+}
+foreach(pattern in ["(b" "a)" "*a" "[z-a]" "[a" "(a)\\1" "(?=a)" "\\q" "a{3,2}" "(?<n>a)(?<n>b)" "\\"]) problem(pattern)
+val long = repeat("the quick brown fox 2026-12-22 jumps; ", 200)
+println(size(date.findAll(long)))
+println(length(long))

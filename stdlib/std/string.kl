@@ -22,8 +22,8 @@ def collapseSpaceRuns(s: String): String = {
   mutable t = s
   mutable prev = ""
   mutable go = true
-  while (go) {
-    if (t == prev) { go = false; 0 } else { prev = t; t = replaceAll(t, "  ", " "); 0 }
+  while(go) {
+    if(t == prev) { go = false; 0 } else { prev = t; t = replaceAll(t, "  ", " "); 0 }
   }
   t
 }

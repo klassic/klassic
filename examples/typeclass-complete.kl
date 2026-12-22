@@ -5,7 +5,7 @@ typeclass Show<'a> where {
   show: ('a) => String;
 }
 
-// Define Eq type class  
+// Define Eq type class
 typeclass Eq<'a> where {
   equals: ('a, 'a) => Boolean;
 }

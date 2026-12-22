@@ -83,7 +83,7 @@ pub(crate) fn lift_local_functions(expr: Expr) -> Expr {
 }
 
 /// Whether a `def` is written somewhere inside `item`.
-fn has_local_functions(item: &mut Expr) -> bool {
+pub(crate) fn has_local_functions(item: &mut Expr) -> bool {
     let mut found = false;
     item.for_each_child_mut(&mut |child| {
         found = found || matches!(child, Expr::DefDecl { .. }) || has_local_functions(child);

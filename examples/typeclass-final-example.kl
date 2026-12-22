@@ -41,7 +41,7 @@ def display<'a>(x: 'a): Unit where Show<'a> = {
 }
 
 def displayPair<'a>(x: 'a, y: 'a): Unit where Show<'a>, Eq<'a> = {
-  if (equals(x, y)) {
+  if(equals(x, y)) {
     println(show(x) + " is equal to " + show(y))
   } else {
     println(show(x) + " is not equal to " + show(y))
@@ -84,7 +84,7 @@ def displayPair_impl<'a>(
   x: 'a,
   y: 'a
 ): Unit = {
-  if (Eq_dict.equals(x, y)) {
+  if(Eq_dict.equals(x, y)) {
     println(Show_dict.show(x) + " is equal to " + Show_dict.show(y))
   } else {
     println(Show_dict.show(x) + " is not equal to " + Show_dict.show(y))

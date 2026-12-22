@@ -1,0 +1,128 @@
+module std.hash
+
+import std.encoding.{toHex}
+
+// Digests of bytes. The 32-bit words are kept in `Long`s, which have room
+// for the sums before they are cut.
+
+def crc32Table(): Array<Long> = {
+  val table: Array<Long> = Array#empty()
+  mutable i = 0
+  while(i < 256) {
+    mutable c = long(i)
+    mutable k = 0
+    while(k < 8) {
+      c = if((c & 1L) == 1L) (c >> 1) ^ 3988292384L else c >> 1
+      k += 1
+    }
+    table.push(c)
+    i += 1
+  }
+  table
+}
+
+// The CRC-32 of zip and PNG files.
+def crc32(bytes: Array<Byte>): Long = {
+  val table = crc32Table()
+  val n = Array#size(bytes)
+  mutable c = 4294967295L
+  mutable i = 0
+  while(i < n) {
+    c = table[int((c ^ long(bytes[i])) & 255L)] ^ (c >> 8)
+    i += 1
+  }
+  c ^ 4294967295L
+}
+
+def sha256Constants(): Array<Long> = Array#fromList([
+  1116352408L 1899447441L 3049323471L 3921009573L 961987163L 1508970993L 2453635748L 2870763221L
+  3624381080L 310598401L 607225278L 1426881987L 1925078388L 2162078206L 2614888103L 3248222580L
+  3835390401L 4022224774L 264347078L 604807628L 770255983L 1249150122L 1555081692L 1996064986L
+  2554220882L 2821834349L 2952996808L 3210313671L 3336571891L 3584528711L 113926993L 338241895L
+  666307205L 773529912L 1294757372L 1396182291L 1695183700L 1986661051L 2177026350L 2456956037L
+  2730485921L 2820302411L 3259730800L 3345764771L 3516065817L 3600352804L 4094571909L 275423344L
+  430227734L 506948616L 659060556L 883997877L 958139571L 1322822218L 1537002063L 1747873779L
+  1955562222L 2024104815L 2227730452L 2361852424L 2428436474L 2756734187L 3204031479L 3329325298L
+])
+
+// The 32-byte SHA-256 digest.
+def sha256(bytes: Array<Byte>): Array<Byte> = {
+  val mask = 4294967295L
+  def turn(x: Long, by: Int): Long = (x >> by) | ((x << (32 - by)) & 4294967295L)
+  val k = sha256Constants()
+  val h: Array<Long> = Array#fromList([
+    1779033703L 3144134277L 1013904242L 2773480762L 1359893119L 2600822924L 528734635L 1541459225L
+  ])
+  val n = Array#size(bytes)
+  // The message, a 1 bit, zeros, and the length in bits.
+  val total = (n + 8) / 64 * 64 + 64
+  val bitLength = long(n) * 8L
+  def at(i: Int): Long =
+    if(i < n) long(bytes[i])
+    else if(i == n) 128L
+    else if(i >= total - 8) (bitLength >> ((total - 1 - i) * 8)) & 255L
+    else 0L
+  val w: Array<Long> = Array#new(64, 0L)
+  mutable block = 0
+  while(block < total) {
+    mutable i = 0
+    while(i < 16) {
+      val from = block + i * 4
+      w[i] = (at(from) << 24) | (at(from + 1) << 16) | (at(from + 2) << 8) | at(from + 3)
+      i += 1
+    }
+    while(i < 64) {
+      val x = w[i - 15]
+      val y = w[i - 2]
+      val s0 = turn(x, 7) ^ turn(x, 18) ^ (x >> 3)
+      val s1 = turn(y, 17) ^ turn(y, 19) ^ (y >> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & mask
+      i += 1
+    }
+    mutable a = h[0]
+    mutable b = h[1]
+    mutable c = h[2]
+    mutable d = h[3]
+    mutable e = h[4]
+    mutable f = h[5]
+    mutable g = h[6]
+    mutable last = h[7]
+    mutable round = 0
+    while(round < 64) {
+      val s1 = turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)
+      val choice = (e & f) ^ ((e ^ mask) & g)
+      val t1 = last + s1 + choice + k[round] + w[round]
+      val s0 = turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)
+      val majority = (a & b) ^ (a & c) ^ (b & c)
+      last = g
+      g = f
+      f = e
+      e = (d + t1) & mask
+      d = c
+      c = b
+      b = a
+      a = (t1 + s0 + majority) & mask
+      round += 1
+    }
+    h[0] = (h[0] + a) & mask
+    h[1] = (h[1] + b) & mask
+    h[2] = (h[2] + c) & mask
+    h[3] = (h[3] + d) & mask
+    h[4] = (h[4] + e) & mask
+    h[5] = (h[5] + f) & mask
+    h[6] = (h[6] + g) & mask
+    h[7] = (h[7] + last) & mask
+    block += 64
+  }
+  val digest: Array<Byte> = Array#empty()
+  foreach(word in h) {
+    digest.push(uint8((word >> 24) & 255L))
+    digest.push(uint8((word >> 16) & 255L))
+    digest.push(uint8((word >> 8) & 255L))
+    digest.push(uint8(word & 255L))
+  }
+  digest
+}
+
+// The same in hexadecimal.
+def sha256Hex(bytes: Array<Byte>): String = toHex(sha256(bytes))

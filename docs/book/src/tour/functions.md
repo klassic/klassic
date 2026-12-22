@@ -8,7 +8,7 @@ Klassic has two function syntaxes that differ mostly in style.
 def add(x, y) = x + y
 
 def fact(n) =
-  if (n < 2) 1
+  if(n < 2) 1
   else n * fact(n - 1)
 
 println(add(1, 2))     // 3
@@ -20,7 +20,7 @@ parameter and return types when it can, and you can still annotate:
 
 ```klassic
 def repeat(s: String, n: Int): String =
-  if (n == 0) ""
+  if(n == 0) ""
   else s + repeat(s, n - 1)
 ```
 
@@ -30,7 +30,7 @@ like a loop, however many steps it takes:
 
 ```klassic
 def sumTo(n: Int, total: Long): Long =
-  if (n == 0) total
+  if(n == 0) total
   else sumTo(n - 1, total + long(n))
 
 println(sumTo(1000000, 0))   // 500000500000
@@ -46,7 +46,7 @@ arguments that have one, and may name arguments, in any order:
 
 ```klassic
 def pad(text: String, width: Int = 6, fill: String = "."): String =
-  if (length(text) >= width) text
+  if(length(text) >= width) text
   else pad(fill + text, width, fill)
 
 println(pad("ab"))                       // ....ab
