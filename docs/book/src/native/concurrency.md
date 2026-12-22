@@ -43,7 +43,8 @@ println("main #{count}")    // main 11
 - A runtime error on a thread ends the program.
 
 With `--gc=legacy` there are no OS threads: each body is queued and runs
-after the main program finishes.
+after the main program finishes. Start threads only at the top level of the
+program there, not inside an `if`, a loop or a function.
 
 You can also pass a saved lambda value:
 

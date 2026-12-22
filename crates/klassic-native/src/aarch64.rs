@@ -13981,8 +13981,6 @@ mod tests {
                 let expr = crate::en_call(name, vec![crate::en_int(count, span)], span);
                 let image = emit_program::<Assembler>(
                     &expr,
-                    Default::default(),
-                    Default::default(),
                     crate::NativeCompilerConfig::default(),
                     Default::default(),
                 )

@@ -523,7 +523,6 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
         Case {
             source: "enum Step { case St(a: Int) }\nenum R<e> { case Good(s: Step); case Bad(m: e) }\ndef f(r: R<String>): Int = r match { case Good(St(a)) => a; case Bad(m) => 0 }\nf(Good(St(9)))",
             expect: Expect::Value("9"),
-            aarch64_gap: true,
             ..Case::DEFAULT
         },
         Case {
@@ -558,7 +557,6 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
 fn embedded_macro_peg_block_spec_is_supported() {
     check(&[Case {
         source: "rule {\n  S = \"a\";\n}\n1",
-        aarch64_gap: true,
         expect: Expect::Value("1"),
         ..Case::DEFAULT
     }]);
@@ -630,7 +628,6 @@ fn expression_specs_are_covered() {
         },
         Case {
             source: "def none() = 24 cleanup \"none\"\nnone()",
-            aarch64_gap: true,
             expect: Expect::Value("24"),
             ..Case::DEFAULT
         },
@@ -1026,7 +1023,6 @@ fn list_function_specs_are_covered_more_fully() {
         },
         Case {
             source: "contains([1 2 3])(2)",
-            aarch64_gap: true,
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
@@ -1165,7 +1161,6 @@ fn module_import_specs_are_covered_more_directly() {
         },
         Case {
             source: "import Set\ncontains(%(1, 2, 3))(2)",
-            aarch64_gap: true,
             expect: Expect::Value("true"),
             ..Case::DEFAULT
         },
@@ -1176,7 +1171,6 @@ fn module_import_specs_are_covered_more_directly() {
         },
         Case {
             source: "import Map as M\nM#size(%[\"A\": 1])",
-            aarch64_gap: true,
             expect: Expect::Value("1"),
             ..Case::DEFAULT
         },
@@ -1188,7 +1182,6 @@ fn match_resolves_constructors_against_the_scrutinee_enum() {
     check(&[
         Case {
             source: "enum Outcome<a, b> { case Ok(value: a); case Err(msg: b) }\ndef unwrap(r: Outcome<Int, String>): Int = r match { case Ok(v) => v; case Err(e) => 0 }\nunwrap(Ok(42))",
-            aarch64_gap: true,
             expect: Expect::Value("42"),
             ..Case::DEFAULT
         },
@@ -1281,13 +1274,11 @@ fn record_specs_are_covered_more_directly() {
         },
         Case {
             source: "def name_of(o: { name: String }): String = o.name\nname_of(record { name: \"Klassic\"; age: 7 })",
-            aarch64_gap: true,
             expect: Expect::Value("Klassic"),
             ..Case::DEFAULT
         },
         Case {
             source: "def add(r: { a: Int; b: Int }): Int = r.a + r.b\nadd(record { a: 1; b: 2; c: 3; d: 4 })",
-            aarch64_gap: true,
             expect: Expect::Value("3"),
             ..Case::DEFAULT
         },
@@ -1486,7 +1477,6 @@ fn tostring_method_works_on_collections() {
         },
         Case {
             source: "%[\"a\":1 \"b\":2].toString()",
-            aarch64_gap: true,
             expect: Expect::Value("%[a: 1, b: 2]"),
             ..Case::DEFAULT
         },

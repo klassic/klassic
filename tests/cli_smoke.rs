@@ -4916,7 +4916,17 @@ fn shared_generator_programs_give_the_expected_output() {
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
-        for flags in [&[][..], &["--gc-stress"], &["--gc-verify"]] {
+        for flags in [
+            &[][..],
+            &["--gc-stress"],
+            &["--gc-verify"],
+            &["--gc=legacy", "--gc-stress"],
+        ] {
+            // The legacy collector starts a thread only when the main program
+            // is done, and this one waits for its thread.
+            if name == "system" && flags.contains(&"--gc=legacy") {
+                continue;
+            }
             let run = run_through_shared_generator(
                 &source_path,
                 flags,

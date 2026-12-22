@@ -30,3 +30,30 @@ val key = "k"
 println(%[key: 1, key + key: 2])
 val make = cons
 println(make(0)([1]))
+
+enum Shape { case Dot(n: Int); case Pair(left: Shape, right: Shape) }
+
+// Lookups compare keys by content, whatever they are.
+val byList = %[[1, 2]: "one two", [3]: "three"]
+println([byList.get([1, 2]), byList.get([4])])
+println(Map#containsKey(byList, [3]))
+println(%[Dot(1): "dot", Pair(Dot(1), Dot(2)): "pair"].get(Pair(Dot(1), Dot(2))))
+
+// A match on any value, with literals and guards.
+def describe(shape: Shape): String = shape match {
+  case Dot(0) => "nothing"
+  case Dot(n) if n > 100 => "big " + n
+  case Dot(n) => "dot " + n
+  case Pair(Dot(a), Dot(b)) if a == b => "twins of " + a
+  case Pair(left, right) => describe(left) + " and " + describe(right)
+}
+foreach (shape in [Dot(0), Dot(101), Pair(Dot(5), Dot(5)), Pair(Dot(5), Pair(Dot(1), Dot(0)))]) {
+  println(describe(shape))
+}
+def colour(name: String, dark: Boolean): Int = name match {
+  case "red" if dark => 1
+  case "red" => 2
+  case other if other.length() > 4 => 3
+  case _ => 4
+}
+println([colour("red", true), colour("red", false), colour("green", true), colour("blue", true)])
