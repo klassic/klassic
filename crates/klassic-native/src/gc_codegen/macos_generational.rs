@@ -17,7 +17,7 @@
 //! proportional to stack depth.
 //! Heap fields use the shared load and store barriers.
 use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
-use crate::gc_codegen::production::{self, Backend, Data, Labels, WorkerHooks};
+use crate::gc_codegen::production::{self, Data, Labels, WorkerHooks};
 use crate::macho::ImportSymbol;
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 
@@ -42,77 +42,27 @@ impl Emitter {
     /// Create the labels and data. `alloc`, `field_store`, `deep_equal` are
     /// the legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
-        use production::{
-            FAIL_TEXT, INVALID_FIELD_TEXT, MISSING_HEAP_TARGET_TEXT, OLD_FULL_TEXT, OOM_TEXT,
-            RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
-        };
-        let map = self.asm.new_label();
         let legacy = [
             self.gc_alloc_entry_label(),
             self.gc_store_pointer_entry(),
             self.gc_deep_equal_label(),
         ];
-        let inner = [
-            self.asm.new_label(),
-            self.asm.new_label(),
-            self.asm.new_label(),
-        ];
-        let alloc = inner[0];
-        let backend = Backend {
-            field_store: inner[1],
-            deep_equal: inner[2],
-            literals: self.asm.new_label(),
-        };
-        let gc_log = self.gc_log;
+        let options = self.gc_options;
         let asm = &mut self.asm;
-        let park = asm.new_label();
-        let hooks = WorkerHooks {
-            spawn: asm.new_label(),
-            spawn_reclaimer: asm.new_label(),
-            spawn_scanner: Some(asm.new_label()),
-            spawn_mark_extra: Some(asm.new_label()),
-            park,
-            park_reclaimer: park,
-            park_scanner: park,
-            park_mark_extra: park,
-            relax: asm.new_label(),
-            lock_wait: asm.new_label(),
-            lock_wake: asm.new_label(),
-        };
-        let mut labels = Labels::new(|| asm.new_label(), map, alloc, backend)
-            .with_timing(gc_log)
-            .with_worker(hooks, || asm.new_label());
-        labels.verify_heap = self.gc_verify;
-        labels.poison = self.gc_poison;
-        labels.epoch_stress = self.gc_epoch_stress;
-        labels.pause_samples = self.gc_pause_samples;
-        labels.cycle_events = self.gc_log_json;
-        labels.geo = self.gc_geometry;
-        if labels.geo.uncommit.is_some() {
-            labels.uncommit = Some(production::UncommitLabels::new(|| asm.new_label(), true));
-        }
+        let inner = [asm.new_label(), asm.new_label(), asm.new_label()];
         let mutators = self
             .box_mutable_captures
             .then(|| mutators::Mutators::new(asm));
-        if let Some(threads) = mutators {
-            labels.mutators = Some(threads.hooks);
-        }
-        let runtime = PortDataAddr::Bss(self.asm.reserve_data_cells(1));
-        let mut text = |bytes: &[u8]| PortDataAddr::Rodata(self.asm.intern_rodata(bytes));
-        let data = Data {
-            runtime,
-            fail_text: text(FAIL_TEXT),
-            invalid_field_text: text(INVALID_FIELD_TEXT),
-            missing_heap_target_text: text(MISSING_HEAP_TARGET_TEXT),
-            oom_text: text(OOM_TEXT),
-            too_large_text: text(TOO_LARGE_TEXT),
-            old_full_text: text(OLD_FULL_TEXT),
-            remset_full_text: text(REMSET_FULL_TEXT),
-            recommit_text: labels
-                .uncommit
-                .and_then(|u| u.recommit)
-                .map(|_| text(RECOMMIT_TEXT)),
+        let host = production::Host {
+            alloc: inner[0],
+            field_store: inner[1],
+            deep_equal: inner[2],
+            mutators: mutators.map(|threads| threads.hooks),
+            separate_parks: false,
+            recommit: true,
         };
+        let runtime = PortDataAddr::Bss(asm.reserve_data_cells(1));
+        let (labels, data) = production::prepare(asm, &options, host, runtime);
         let wrapped = [0, 1, 2].map(|i| (legacy[i], inner[i]));
         self.gc_gen = Some(GenRuntime {
             labels,
@@ -367,134 +317,15 @@ impl Emitter {
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
-    /// `--gc-log`: publish/verify, then one line of runtime statistics.
-    pub(super) fn emit_generational_log_report(&mut self) {
-        let PortDataAddr::Bss(cell) = self.gc_gen.as_ref().expect("prepared").data.runtime else {
-            unreachable!("the runtime cell lives in __bss");
-        };
-        self.emit_generational_verify();
-        if self.gc_log_json {
-            let seal = self.gen_labels().seal_cycle_events;
-            PortableAsm::call_label(&mut self.asm, seal);
-        }
-        let summarize = self.gen_labels().summarize_old_mark;
-        PortableAsm::call_label(&mut self.asm, summarize);
-        let (start, end) = production::log_delimiters(self.gc_log_json);
-        self.emit_generational_log_fields(
-            cell,
-            start,
-            end,
-            production::log_fields(self.gc_log_json),
+    /// Verification and statistics before a normal exit, as the flags ask.
+    pub(super) fn emit_generational_exit_report(&mut self) {
+        let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
+        production::emit_exit_report(
+            &mut self.asm,
+            &runtime.labels,
+            &runtime.data,
+            &self.gc_options,
         );
-        if self.gc_log_json && self.gc_geometry.has_assumptions() {
-            let done = self.asm.new_label();
-            self.asm.load_data_address(Reg::X0, cell);
-            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-            PortableAsm::load_ptr_disp32(
-                &mut self.asm,
-                P::V0,
-                P::V0,
-                production::ASSUMPTION_COUNT_OFFSET,
-            );
-            self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-            self.emit_generational_log_fields(
-                cell,
-                production::ASSUMPTION_EVENT_START,
-                end,
-                production::assumption_log_fields(),
-            );
-            self.asm.bind(done);
-        }
-        if self.gc_pause_samples {
-            use production::{
-                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                park_sample_offsets, pause_sample_offsets,
-            };
-            let geometry = self.gc_geometry;
-            self.emit_generational_timing_samples(
-                cell,
-                pause_sample_offsets(&geometry),
-                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
-            );
-            self.emit_generational_timing_samples(
-                cell,
-                park_sample_offsets(&geometry),
-                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
-            );
-        }
-        if self.gc_log_json {
-            self.emit_generational_timing_samples(
-                cell,
-                production::cycle_event_offsets(&self.gc_geometry),
-                production::CYCLE_EVENT_FIELDS,
-            );
-        }
-    }
-
-    fn emit_generational_log_fields(
-        &mut self,
-        cell: super::DataLabel,
-        start: &[u8],
-        end: &[u8],
-        fields: impl Iterator<Item = (String, i32, bool)>,
-    ) {
-        self.asm.emit_write_rodata(super::STDERR_FD, start);
-        for (name, offset, invert) in fields {
-            self.asm
-                .emit_write_rodata(super::STDERR_FD, name.as_bytes());
-            self.asm.load_data_address(Reg::X0, cell);
-            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-            PortableAsm::load_ptr_disp32(&mut self.asm, P::V0, P::V0, offset);
-            if invert {
-                let none = self.asm.new_label();
-                self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
-                self.asm.mov_imm64(Reg::X1, u64::MAX);
-                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
-                self.asm.bind(none);
-            }
-            self.asm.plat_report_number();
-        }
-        self.asm.emit_write_rodata(super::STDERR_FD, end);
-    }
-
-    fn emit_generational_timing_samples<const N: usize>(
-        &mut self,
-        cell: super::DataLabel,
-        (samples, len): (i32, i32),
-        fields: [&[u8]; N],
-    ) {
-        use production::PAUSE_SAMPLE_END;
-        let fd = super::STDERR_FD;
-        let next = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.asm.push(Reg::X19);
-        self.asm.push(Reg::X20);
-        self.asm.load_data_address(Reg::X19, cell);
-        self.asm.ldr_imm(Reg::X19, Reg::X19, 0);
-        self.asm.mov_imm64(Reg::X1, len as u64);
-        self.asm.add_reg(Reg::X1, Reg::X19, Reg::X1);
-        self.asm.ldr_imm(Reg::X20, Reg::X1, 0);
-        self.asm.mov_imm64(Reg::X1, samples as u64);
-        self.asm.add_reg(Reg::X19, Reg::X19, Reg::X1);
-        self.asm.bind(next);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X20));
-        for (index, prefix) in fields.into_iter().enumerate() {
-            self.asm.emit_write_rodata(fd, prefix);
-            self.asm.ldr_imm(Reg::X0, Reg::X19, (index * 8) as u32);
-            self.asm.plat_report_number();
-        }
-        self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
-        self.asm.add_reg_imm(Reg::X19, Reg::X19, (N * 8) as u32);
-        self.asm.sub_reg_imm(Reg::X20, Reg::X20, 1);
-        self.asm.branch(next, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.asm.pop(Reg::X20);
-        self.asm.pop(Reg::X19);
-    }
-
-    pub(super) fn emit_generational_verify(&mut self) {
-        let verify = self.gen_labels().verify;
-        PortableAsm::call_label(&mut self.asm, verify);
     }
 
     /// Emit the runtime, the Darwin mapping leaf and the root hook.
@@ -509,18 +340,13 @@ impl Emitter {
             }
         }
         if let Some(hooks) = l.worker_hooks() {
-            emit_worker_spawn(&mut self.asm, hooks.spawn, l.worker_entry().unwrap(), 0);
-            emit_worker_spawn(
-                &mut self.asm,
-                hooks.spawn_reclaimer,
-                l.reclaim_worker_entry().unwrap(),
-                0,
-            );
-            if let Some(spawn) = hooks.spawn_scanner {
-                emit_worker_spawn(&mut self.asm, spawn, l.scanner_entry().unwrap(), 4);
-            }
-            if let Some(spawn) = hooks.spawn_mark_extra {
-                emit_worker_spawn(&mut self.asm, spawn, l.mark_extra_entry().unwrap(), 5);
+            for spawn in l.worker_spawns() {
+                emit_worker_spawn(
+                    &mut self.asm,
+                    spawn.leaf,
+                    spawn.entry,
+                    spawn.minimum_cpus.into(),
+                );
             }
             emit_worker_wait(&mut self.asm, hooks);
         }
@@ -534,14 +360,7 @@ impl Emitter {
         }
         emit_root_hook(&mut self.asm, l);
         let mut flags = FlagAsm(&mut self.asm);
-        production::emit(
-            &mut flags,
-            l,
-            &runtime.data,
-            super::STDERR_FD,
-            self.gc_stress,
-            self.gc_pre_touch,
-        );
+        production::emit(&mut flags, l, &runtime.data, &self.gc_options);
         self.gc_gen = Some(runtime);
     }
 }

@@ -8,20 +8,10 @@
 //! file only.
 
 use crate::gc_layout as layout;
+use crate::gc_options::GcOptions;
 use crate::portable_asm::{self as pa, PortableAsm, Reg};
 
 const STDERR_FD: u64 = 2;
-
-/// Codegen flags the routines and the startup sequence depend on.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct LegacyGcOptions {
-    /// `--gc-log`: count allocations and time pauses.
-    pub log: bool,
-    /// `--gc-stress`: collect before every allocation.
-    pub stress: bool,
-    /// `--gc-poison`: treat every colour except the current one as bad.
-    pub poison: bool,
-}
 
 /// Whether the collector stays non-moving. A bisection switch: `true` never
 /// enters the Relocate phase and keeps the last mark colour good while idle.
@@ -114,14 +104,14 @@ cells! {
 pub(crate) struct LegacyGc<T: Copy, D: Copy> {
     cells: Cells<D>,
     entries: MutatorEntries<T>,
-    options: LegacyGcOptions,
+    options: GcOptions,
 }
 
 impl<T: Copy, D: Copy> LegacyGc<T, D> {
     /// `reserve(n)` returns `n` consecutive zero-initialized qwords.
     pub(crate) fn new(
         entries: MutatorEntries<T>,
-        options: LegacyGcOptions,
+        options: GcOptions,
         reserve: impl FnMut(usize) -> D,
     ) -> Self {
         Self {
@@ -189,10 +179,11 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
     {
         let c = &self.cells;
         let e = &self.entries;
-        let LegacyGcOptions {
+        let GcOptions {
             log,
             stress,
             poison,
+            ..
         } = self.options;
         let scan = pa::MarkScanCells {
             top: c.mark_worklist_top,
@@ -505,10 +496,13 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
     }
 
     /// `--gc-log`: the statistics line, written to stderr before a normal exit.
-    pub(crate) fn emit_log_report<E>(&self, out: &mut E)
+    pub(crate) fn emit_exit_report<E>(&self, out: &mut E)
     where
         E: PortableAsm<TextLabel = T, DataLabel = D>,
     {
+        if !self.options.log {
+            return;
+        }
         let c = &self.cells;
         for (name, cell) in [
             (b"gc: collections=".as_slice(), c.collect_counter),

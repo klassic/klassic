@@ -497,7 +497,7 @@ fn gc_windows_gc_clock_uses_native_shim() {
             .windows(2)
             .any(|bytes| bytes == [0x0f, 0x05])
     );
-    g.gc_log = true;
+    g.gc_options.log = true;
     let clock = RelocTarget::Text(g.windows_runtime().win_monotonic_ns);
     g.prepare_legacy_gc();
     let gc = g.legacy_gc.expect("legacy collector prepared");
