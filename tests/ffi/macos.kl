@@ -21,7 +21,8 @@ println(__stringAt(buf))
 println(__peekByte(buf + 2L))
 free(buf)
 println(objcClass("NSObject") != 0L)
-thread(() => println("thread"))
+// Another thread exists while the calls below are made.
+thread(() => assert(size([1 2 3]) == 3))
 mutable i = 0
 mutable t = 0L
 while(i < 2000) { t += strlen("abcdefgh #{i}"); i += 1 }

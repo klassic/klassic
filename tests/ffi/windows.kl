@@ -14,7 +14,8 @@ val buf = HeapAlloc(GetProcessHeap(), 0, 128L)
 sprintf(buf, "%d %d %d %d %d", 1, 2, 3, 4, 5)
 println(__stringAt(buf))
 println(GetSystemMetrics(0) >= 0)
-thread(() => println("thread"))
+// Another thread exists while the calls below are made.
+thread(() => assert(size([1 2 3]) == 3))
 mutable i = 0
 mutable t = 0
 while(i < 2000) { t += lstrlenA("abcdefgh #{i}"); i += 1 }
