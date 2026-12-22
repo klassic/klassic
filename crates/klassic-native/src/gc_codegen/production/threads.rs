@@ -25,9 +25,9 @@
 //! `thread_offsets` (`lib.rs`, Linux x86-64).
 use super::{
     RT_ADOPT_SLOT, RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_BIND_PAGE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
-    RT_COPY_TOP, RT_CTX, RT_FORWARD_CELL, RT_GATE_NEXT, RT_GATE_SERVING, RT_LARGE_RETRY,
-    RT_LAST_REF, RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD,
-    RT_THREAD_HIGH, RT_THREADS, d,
+    RT_COPY_TOP, RT_CTX, RT_GATE_NEXT, RT_GATE_SERVING, RT_LARGE_RETRY, RT_LAST_REF,
+    RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD, RT_THREAD_HIGH,
+    RT_THREADS, d,
 };
 use crate::gc_abi::{
     ABI_VERSION, AllocationPage, AllocationRequest, BufferCursor, MutatorContext, RootCell,
@@ -62,8 +62,7 @@ const TH_STACK: i32 = 48;
 const TH_NATIVE_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
-/// Its private data base, used by managed code through FS.
-const TH_DATA: i32 = 72;
+// 72 is unused.
 /// Self pointer, so the Linux mutator can obtain the address of its record.
 pub(super) const TH_SELF: i32 = 80;
 /// Zero when blocked or awaiting entry, one when executing managed code.
@@ -80,7 +79,6 @@ struct Scratch {
     large_retry: u64,
     bind_page: u64,
     adopt_slot: u64,
-    forward_cell: u64,
     copy_source: u64,
     copy_target: u64,
     copy_top: u64,
@@ -177,8 +175,6 @@ pub(super) const LAST_REF: Word = Word::local(RT_LAST_REF, offset_of!(Scratch, l
 pub(super) const LARGE_RETRY: Word = Word::local(RT_LARGE_RETRY, offset_of!(Scratch, large_retry));
 pub(super) const BIND_PAGE: Word = Word::local(RT_BIND_PAGE, offset_of!(Scratch, bind_page));
 pub(super) const ADOPT_SLOT: Word = Word::local(RT_ADOPT_SLOT, offset_of!(Scratch, adopt_slot));
-pub(super) const FORWARD_CELL: Word =
-    Word::local(RT_FORWARD_CELL, offset_of!(Scratch, forward_cell));
 pub(super) const COPY_SOURCE: Word = Word::local(RT_SCAN_OLD, offset_of!(Scratch, copy_source));
 pub(super) const COPY_TARGET: Word = Word::local(RT_SCAN_NEW, offset_of!(Scratch, copy_target));
 pub(super) const COPY_TOP: Word = Word::local(RT_COPY_TOP, offset_of!(Scratch, copy_top));
@@ -328,7 +324,6 @@ pub(crate) struct ThreadOffsets {
     pub arm_argv: i32,
     pub arm_envp: i32,
     pub floor: i32,
-    pub data: i32,
     pub self_ptr: i32,
     pub running: i32,
     pub random: i32,
@@ -374,7 +369,6 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         arm_argv: TH_ARM_ARGV,
         arm_envp: TH_ARM_ENVP,
         floor: TH_FLOOR,
-        data: TH_DATA,
         self_ptr: TH_SELF,
         running: TH_RUNNING,
         random: TH_RANDOM,

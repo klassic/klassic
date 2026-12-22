@@ -28,10 +28,6 @@ struct Case {
     source: &'static str,
     expect: Expect,
     deny_trust: bool,
-    /// The AArch64 (Mach-O) backend cannot run this case yet although the
-    /// x86_64 one can. On an AArch64 host the case must still fail, so the
-    /// mark is dropped as soon as it starts working.
-    aarch64_gap: bool,
 }
 
 impl Case {
@@ -39,7 +35,6 @@ impl Case {
         source: "",
         expect: Expect::Value(""),
         deny_trust: false,
-        aarch64_gap: false,
     };
 }
 
@@ -85,18 +80,7 @@ fn mismatch(case: &Case, output: &Output) -> Option<String> {
 fn check(cases: &[Case]) {
     let failures = cases
         .iter()
-        .filter_map(|case| {
-            let differs = mismatch(case, &run_expression(case.source, case.deny_trust));
-            if cfg!(target_arch = "aarch64") && case.aarch64_gap {
-                return differs.is_none().then(|| {
-                    format!(
-                        "source:\n{}\nruns on AArch64 now; drop its `aarch64_gap` mark\n",
-                        case.source
-                    )
-                });
-            }
-            differs
-        })
+        .filter_map(|case| mismatch(case, &run_expression(case.source, case.deny_trust)))
         .collect::<Vec<_>>();
     assert!(
         failures.is_empty(),

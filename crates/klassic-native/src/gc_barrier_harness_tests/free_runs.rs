@@ -4,7 +4,7 @@
 //! and Young flips, under the exit verifier. Scalars are odd so the
 //! verifier does not read them as references.
 use super::{H, Src};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{Counter, emit_collection, emit_scan_budget};
 use crate::portable_asm::PortableAsm;
@@ -85,7 +85,7 @@ fn mark_and_age(h: &mut H) {
 #[test]
 fn a_record_and_a_list_promoted_into_a_free_run_keep_their_young_referents() {
     const LARGE: u64 = HEAP_PAGE_BYTES * 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, LARGE, DEAD);
         h.report("hole", |h| h.value(Src::Raw(DEAD)));
@@ -138,7 +138,7 @@ fn a_record_and_a_list_promoted_into_a_free_run_keep_their_young_referents() {
 #[test]
 fn a_large_record_and_list_reuse_exact_extents_and_remember_their_fields() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, DEAD);
         h.report("first_hole", |h| h.value(Src::Raw(DEAD)));
@@ -201,7 +201,7 @@ fn a_large_record_and_list_reuse_exact_extents_and_remember_their_fields() {
 #[test]
 fn a_dead_large_record_in_a_reused_extent_is_not_offered_again() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, DEAD);
         h.alloc(1, BYTES, GUARD);

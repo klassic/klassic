@@ -2,11 +2,9 @@
 //! not evidence of Windows kernel/loader behavior.
 use crate::gc_codegen::windows;
 use crate::portable_asm::{PortableAsm, Reg as P};
-use crate::{
-    Condition, ImportSymbol as I, NativeCodeGenerator, ObjectFile, Reg, RelocTarget, TextLabel,
-};
+use crate::{Condition, ImportSymbol as I, ObjectFile, Reg, RelocTarget, TextLabel, X64Runtime};
 
-fn emit_fixture_entry(g: &mut NativeCodeGenerator) {
+fn emit_fixture_entry(g: &mut X64Runtime) {
     let a = &mut g.asm;
     a.store_ptr_disp32(Reg::Rcx, 48, Reg::Rsp);
     for reg in [Reg::Rbx, Reg::Rsi, Reg::Rdi] {
@@ -47,7 +45,7 @@ fn emit_fixture_entry(g: &mut NativeCodeGenerator) {
     a.ret();
 }
 
-fn emit_native_lock_call(g: &mut NativeCodeGenerator) {
+fn emit_native_lock_call(g: &mut X64Runtime) {
     for reg in [Reg::Rbp, Reg::Rdi, Reg::Rsi] {
         g.asm.push_reg(reg);
     }
@@ -75,10 +73,7 @@ fn object() -> (ObjectFile, Vec<(&'static str, TextLabel)>) {
     g.asm.bind_text_label(thunk);
     windows::emit_worker_thunk(&mut g);
     for (name, emit) in [
-        (
-            "join",
-            windows::emit_worker_join as fn(&mut NativeCodeGenerator),
-        ),
+        ("join", windows::emit_worker_join as fn(&mut X64Runtime)),
         (
             "metadata_map",
             crate::gc_codegen::native_metadata::emit_windows_map,
@@ -304,9 +299,9 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
         emit_weak_chunk_boundary, harness_labels,
     };
-    use crate::{GcTestProgram, NativeTarget, NativeTargetContext, SourceFile};
+    use crate::{GcTestProgram, NativeTarget, NativeTargetContext};
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let runtime = g.gc_gen.as_ref().unwrap();
         let threads = runtime.threads.unwrap();
         let (attach, detach) = threads.foreign.unwrap();
@@ -453,21 +448,12 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
     }
 
     let target = NativeTargetContext::for_target(NativeTarget::WindowsX86_64);
-    let source = "thread(() => ())";
-    let expr = klassic_syntax::parse_inline_expression("<win-attach>", source).unwrap();
-    let mut generator = NativeCodeGenerator::new(
-        SourceFile::new("<win-attach>", source).into(),
-        target.platform,
-    );
-    generator.gc_generational = true;
-    generator.gc_test = Some(GcTestProgram {
+    let program = GcTestProgram {
         body: probe,
         arg: 0,
         no_worker_thread: false,
-    });
-    let object = generator
-        .compile(&expr)
-        .expect("compile Win64 attach probe");
+    };
+    let object = X64Runtime::new(target.platform).assemble_test_program(program, true);
     let image = crate::write_executable_for_target(target, object);
     assert_eq!(&image[..2], b"MZ");
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
@@ -483,10 +469,9 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
 
 #[test]
 fn gc_windows_gc_clock_uses_native_shim() {
-    let mut g = NativeCodeGenerator::new(
-        crate::SourceFile::new("<gc-windows-clock>", "").into(),
-        crate::TargetPlatform::for_target(crate::NativeTarget::WindowsX86_64),
-    );
+    let mut g = X64Runtime::new(crate::TargetPlatform::for_target(
+        crate::NativeTarget::WindowsX86_64,
+    ));
     let before = g.asm.text.len();
     g.emit_read_monotonic_ns_to_rax();
     assert!(g.asm.text.len() > before);
@@ -497,8 +482,17 @@ fn gc_windows_gc_clock_uses_native_shim() {
     );
     g.gc_options.log = true;
     let clock = RelocTarget::Text(g.windows_runtime().win_monotonic_ns);
-    g.prepare_legacy_gc();
-    let gc = g.legacy_gc.expect("legacy collector prepared");
+    let entries = crate::legacy_gc::MutatorEntries {
+        alloc: g.asm.create_text_label(),
+        store_pointer: g.asm.create_text_label(),
+        deep_equal: g.asm.create_text_label(),
+        load_barrier_slow: g.asm.create_text_label(),
+        shadow_push: g.asm.create_text_label(),
+        shadow_pop: g.asm.create_text_label(),
+    };
+    let gc = crate::legacy_gc::LegacyGc::new(entries, g.gc_options, |words| {
+        g.asm.data_label_with_i64s(&vec![0; words])
+    });
     let before = g.asm.relocs.len();
     gc.emit_routines(&mut g);
     assert_eq!(

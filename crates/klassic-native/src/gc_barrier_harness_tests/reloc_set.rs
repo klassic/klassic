@@ -1,7 +1,7 @@
 //! G04 / completion plan step 3.3: a multi-page Old relocation set,
 //! observed on the real emitted runtime.
 use super::{H, Src};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_object_identity, emit_old_pin_count, emit_scan_budget,
@@ -29,7 +29,7 @@ fn collect(h: &mut H) {
 /// Old holder keeps the sources through one inbound slot per page. One
 /// sparse phase must move all three, heal the slots through the pages'
 /// rows, and then offer the cleared pages, in order, to page-sized RawBytes.
-fn probe(g: &mut NativeCodeGenerator, pin_timing: u64) {
+fn probe(g: &mut X64Runtime, pin_timing: u64) {
     let mut h = H::begin(g);
     // An integral two-page block aligns the sources' pages.
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
@@ -210,7 +210,7 @@ fn three_old_pages_move_in_one_phase_and_are_reused() {
 fn thirty_two_old_pages_can_move_in_one_phase() {
     const PAGES: u32 = 32;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 2 * PAGE - HEADER, HOLDER);
         h.root(HOLDER);

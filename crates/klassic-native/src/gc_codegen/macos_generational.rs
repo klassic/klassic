@@ -233,9 +233,6 @@ fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
     asm.ret();
 }
 
-/// `literals`: the Mach-O backend has no literal root cells and no raw
-/// shadow slots (every root is a RootCell, scanned concurrently), so the
-/// pause hook returns at once.
 /// `PortableAsm` with x86 flag semantics after arithmetic, for the
 /// generational routines (see the module comment). `sub` is preceded by the
 /// equivalent `cmp`, so every condition matches x86; `add`, logic ops and

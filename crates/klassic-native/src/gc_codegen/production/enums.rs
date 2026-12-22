@@ -7,9 +7,9 @@
 //! roots, collection-literal cells and structural equality. Copying is in
 //! `copy.rs`, the scan in `scan.rs`, marking in `mark.rs`.
 use super::{
-    Labels, RT_LIT_MARK,
+    Labels,
     copy::{DESCRIPTOR, PAYLOAD, forward_target, unless_forwarded},
-    d, decode, encode, load_runtime,
+    decode, load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 
@@ -23,52 +23,7 @@ pub(super) fn emit_enums<E: PortableAsm>(
     super::fields::emit_field_load(a, l, runtime);
     super::fields::emit_field_store(a, l, runtime);
     super::store_fast::emit_check(a, l, runtime);
-    emit_forward_cell(a, l, runtime);
     emit_deep_equal(a, l, runtime);
-}
-
-/// forward_cell_entry: one collection-literal cell, relocated in a pause
-/// or (with `lit_mark`) marked as a snapshot root.
-fn emit_forward_cell<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime: E::DataLabel) {
-    let g = &l.geo;
-    // forward_cell_entry: V0 = native cell holding a payload address.
-    // Called (by the backend's `literals` routine) from inside `collect`;
-    // preserves V3 for that caller.
-    let empty = a.create_text_label();
-    a.bind_text_label(l.forward_cell_entry);
-    a.push_reg(R::V3);
-    load_runtime(a, runtime);
-    if let Some(w) = &l.worker {
-        // Mark start: the cell is a root of the snapshot, not relocated.
-        let relocate = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_LIT_MARK));
-        a.test_reg_reg(R::V1, R::V1);
-        a.jcc_label(C::Equal, relocate);
-        a.load_ptr_disp32(R::V0, R::V0, 0);
-        heap_offset(a, g, R::V0, R::V2, empty);
-        // `lit_mark` names the lane whose snapshot is being taken.
-        let young = a.create_text_label();
-        a.cmp_reg_imm8(R::V1, super::young_lane::LITERALS_TO_YOUNG as i8);
-        a.jcc_label(C::Equal, young);
-        a.call_label(w.mark_ref);
-        a.jmp_label(empty);
-        a.bind_text_label(young);
-        a.call_label(w.young_mark_ref);
-        a.jmp_label(empty);
-        a.bind_text_label(relocate);
-    }
-    super::threads::FORWARD_CELL.store(a, R::V0);
-    a.load_ptr_disp32(R::V0, R::V0, 0);
-    encode(a, g, R::V0, R::V1);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, empty);
-    a.call_label(l.forward);
-    decode(a, R::V0, R::V1);
-    super::threads::FORWARD_CELL.load(a, R::V1);
-    a.store_ptr_disp32(R::V1, 0, R::V0);
-    a.bind_text_label(empty);
-    a.pop_reg(R::V3);
-    a.ret();
 }
 
 /// Structural equality over payload addresses (V7, V6 -> V0). Compares the

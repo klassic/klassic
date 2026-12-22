@@ -4,7 +4,7 @@
 use super::{finish_code, generator};
 use crate::gc_abi::{HandshakeState, ThreadRegistration};
 use crate::gc_codegen::{context, handshake, threads};
-use crate::{Condition as C, NativeCodeGenerator, Reg as R, TextLabel};
+use crate::{Condition as C, Reg as R, TextLabel, X64Runtime};
 use std::mem::offset_of;
 
 // C fixture NativeOwnerControl has nine u64 fields, with static offset checks.
@@ -18,16 +18,16 @@ const PROGRESS: i32 = 48;
 const TLS_OBSERVED: i32 = 56;
 const ENTRY_SP: i32 = 64;
 
-fn call_checked(g: &mut NativeCodeGenerator, target: TextLabel, fail: TextLabel) {
+fn call_checked(g: &mut X64Runtime, target: TextLabel, fail: TextLabel) {
     g.asm.call_label(target);
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::NotEqual, fail);
 }
-fn control_call(g: &mut NativeCodeGenerator, field: i32, target: TextLabel, fail: TextLabel) {
+fn control_call(g: &mut X64Runtime, field: i32, target: TextLabel, fail: TextLabel) {
     g.asm.load_ptr_disp32(R::Rdi, R::Rbx, field);
     call_checked(g, target, fail);
 }
-fn step(g: &mut NativeCodeGenerator, operation: u64, target: TextLabel) {
+fn step(g: &mut X64Runtime, operation: u64, target: TextLabel) {
     g.asm.load_ptr_disp32(R::Rdi, R::Rbx, HANDSHAKE);
     g.asm.load_ptr_disp32(R::Rsi, R::Rbx, REGISTRATION);
     g.asm.mov_imm64(R::Rdx, operation);

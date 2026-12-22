@@ -2,7 +2,7 @@
 //! `x86_64-pc-windows-msvc` direct backend. Unlike the Mach-O arm64
 //! backend, Windows does not get its own codegen module: it reuses
 //! the *entire* `DirectX86_64` (Linux) code generator (see
-//! `NativeCodeGenerator`), which threads an `is_windows` flag through
+//! `X64Runtime`), which threads an `is_windows` flag through
 //! every OS-boundary site (writing to stdout/stderr, growing the GC
 //! heap via `mmap`, and process exit) so those sites call a small set
 //! of Win64 import-call shims (`__win_write`, `__win_mmap`,

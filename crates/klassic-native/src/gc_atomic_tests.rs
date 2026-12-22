@@ -1,7 +1,7 @@
 //! Native execution tests for emitted atomics. This uses C only as an external
 //! conformance driver; the direct compiler's build path never invokes it.
 use crate::portable_asm::{PortableAsm, Reg as P};
-use crate::{NativeCodeGenerator, SourceFile, TargetPlatform};
+use crate::{TargetPlatform, X64Runtime};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_native_contract_tests.rs"]
@@ -10,11 +10,9 @@ mod native_contract;
 #[path = "gc_native_frame_tests.rs"]
 mod native_frames;
 
-pub(super) fn generator() -> NativeCodeGenerator {
-    let mut generator = NativeCodeGenerator::new(
-        SourceFile::new("<gc-atomics>", "").into(),
-        TargetPlatform::for_target(crate::NativeTarget::LinuxX86_64),
-    );
+pub(super) fn generator() -> X64Runtime {
+    let mut generator =
+        X64Runtime::new(TargetPlatform::for_target(crate::NativeTarget::LinuxX86_64));
     // No startup/runtime code is needed for these leaf functions.
     generator.asm = crate::Assembler::new();
     generator
@@ -643,7 +641,7 @@ fn gc_atomic_windows_nested_returns_restore_entry_registers() {
     assert!(output.contains("Win64 nested returns restore entry registers PASS"));
 }
 
-fn finish_code(g: NativeCodeGenerator) -> Vec<u8> {
+fn finish_code(g: X64Runtime) -> Vec<u8> {
     let mut object = g.asm.finish();
     for relocation in &object.relocs {
         assert_eq!(relocation.kind, crate::RelocKind::Rel32);
@@ -733,7 +731,7 @@ pub(crate) fn append_windows_metadata_header(header: &mut String) {
 
 fn append_darwin_metadata_header(header: &mut String) {
     use std::fmt::Write;
-    let (bytes, offsets) = crate::aarch64::gc_metadata_test_payload();
+    let (bytes, offsets) = crate::generator::gc_metadata_test_payload();
     header.push_str("#if defined(__APPLE__) && defined(__aarch64__)\nstatic const unsigned char gc_darwin_metadata_code[] = {");
     for byte in bytes {
         write!(header, "{byte},").unwrap();
@@ -764,7 +762,7 @@ fn linux_worker_code() -> Vec<(&'static str, Vec<u8>)> {
     for (name, emit) in [
         (
             "worker_start",
-            threads::emit_linux_worker_start as fn(&mut NativeCodeGenerator),
+            threads::emit_linux_worker_start as fn(&mut X64Runtime),
         ),
         (
             "metadata_map",
@@ -1076,7 +1074,7 @@ fn gc_atomic_all_operations_lower_for_both_isas() {
     ] {
         assert!(!x86_code(operation, false).is_empty());
         assert!(!x86_code(operation, true).is_empty());
-        let arm = crate::aarch64::gc_atomic_test_code(operation);
+        let arm = crate::generator::gc_atomic_test_code(operation);
         assert_eq!(arm.len() % 4, 0);
     }
 }
@@ -1268,7 +1266,7 @@ fn atomic_header(windows: bool, aarch64: bool, linux_workers: bool) -> String {
         ("forward_incoming", Operation::ForwardIncoming),
     ] {
         let bytes = if aarch64 {
-            crate::aarch64::gc_atomic_test_code(operation)
+            crate::generator::gc_atomic_test_code(operation)
         } else {
             x86_code(operation, windows)
         };
@@ -2148,8 +2146,3 @@ pub(super) fn run_with_deadline(executable: &std::path::Path) -> std::process::O
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "gc_legacy_heal_tests.rs"]
 mod legacy_heal;
-
-// This fixture executes the ELF/PE x86-64 emitter, not AArch64 code.
-#[cfg(target_arch = "x86_64")]
-#[path = "gc_scope_lifetime_tests.rs"]
-mod scope_lifetime;

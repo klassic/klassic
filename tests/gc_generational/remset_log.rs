@@ -8,24 +8,35 @@
 use super::linux_x86_64::build_and_run;
 use super::*;
 
-const PROGRAM: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
-    def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
-    def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
-    def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
-    val keep = build(200)\n\
-    mutable i = 0\n\
-    mutable acc = 0\n\
-    while(i < 40000) {\n\
-      acc += length(describe(\"abcdefghij\", i / 60000 + 20))\n\
-      i += 1\n\
-    }\n\
-    println(acc)\n\
-    println(total(keep))\n";
+/// `last` lives in a cell that `note` shares with the main program. The cell
+/// grows old while every value stored into it is new, which is what the sets
+/// remember.
+fn program(iterations: u32) -> String {
+    format!(
+        "enum Tree {{ case Leaf(v: Int); case Branch(l: Tree, r: Tree) }}\n\
+         def total(t: Tree): Int = t match {{ case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }}\n\
+         def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
+         def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
+         mutable last = Leaf(0)\n\
+         def note(n: Int): Unit = {{ last = Branch(Leaf(n), Leaf(1)); () }}\n\
+         val keep = build(200)\n\
+         mutable i = 0\n\
+         mutable acc = 0\n\
+         while(i < {iterations}) {{\n\
+           acc += length(describe(\"abcdefghij\", 20))\n\
+           note(i)\n\
+           i += 1\n\
+         }}\n\
+         println(acc)\n\
+         println(total(keep) + total(last))\n"
+    )
+}
 
 #[test]
 fn remembered_sets_flip_once_per_young_or_old_only_collection() {
-    let expected = evaluate("remset_eval", PROGRAM);
-    let run = build_and_run("remset", &["--gc=generational", "--gc-log"], PROGRAM);
+    let source = program(200_000);
+    let expected = evaluate("remset_eval", &source);
+    let run = build_and_run("remset", &["--gc=generational", "--gc-log"], &source);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "stderr:\n{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
@@ -45,11 +56,12 @@ fn remembered_sets_flip_once_per_young_or_old_only_collection() {
 
 #[test]
 fn remembered_sets_stay_bounded_under_stress() {
-    let expected = evaluate("remset_stress_eval", PROGRAM);
+    let source = program(20_000);
+    let expected = evaluate("remset_stress_eval", &source);
     let run = build_and_run(
         "remset_stress",
         &["--gc=generational", "--gc-log", "--gc-stress"],
-        PROGRAM,
+        &source,
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "stderr:\n{stderr}");

@@ -4,7 +4,7 @@
 //! remap-good old word in an Old holder, a null or Young value, the slot
 //! remembered when no phase is open), and `slow_stores` counts the misses.
 use super::{H, Observed, Src};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, REMEMBERED_MASK};
 use crate::gc_codegen::production::test_support::{Counter, counter_offset, emit_collection};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -36,13 +36,13 @@ fn slow(h: &mut H, name: &str) {
     h.report_counter(name, Counter::SlowStores);
 }
 
-fn run_verified(probe: fn(&mut NativeCodeGenerator, u64), worker: bool) -> Observed {
+fn run_verified(probe: fn(&mut X64Runtime, u64), worker: bool) -> Observed {
     run_race(probe, worker, false)
 }
 
 /// `hold_marks`: the probe raises the mark trigger out of reach, so no
 /// lane starts and stores can hit between flips.
-fn run_race(probe: fn(&mut NativeCodeGenerator, u64), worker: bool, hold_marks: bool) -> Observed {
+fn run_race(probe: fn(&mut X64Runtime, u64), worker: bool, hold_marks: bool) -> Observed {
     super::observe(super::run_output(
         probe,
         u64::from(hold_marks),
@@ -65,7 +65,7 @@ fn remembered(word: i64) -> u64 {
 /// alive through the remembered set across the flips.
 #[test]
 fn a_certified_slot_skips_reregistration_until_the_next_flip() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.root(A);
@@ -183,7 +183,7 @@ fn a_certified_slot_skips_reregistration_until_the_next_flip() {
 /// again by the marking-time store, same epoch) hits again.
 #[test]
 fn marking_sends_every_store_to_the_slow_path() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.root(A);
@@ -309,7 +309,7 @@ fn an_only_old_to_young_reference_races_promotion_and_the_remset_flip() {
     const ROUNDS: u64 = 800;
     const RESTORES: u64 = 4;
 
-    fn probe(g: &mut NativeCodeGenerator, hold_marks: u64) {
+    fn probe(g: &mut X64Runtime, hold_marks: u64) {
         let mut h = H::begin(g);
         old_holder(&mut h, hold_marks);
         h.repeat(ROUNDS, |h| {
@@ -344,7 +344,7 @@ fn an_only_old_to_young_reference_races_promotion_and_the_remset_flip() {
 fn self_heal_races_a_real_update_of_the_same_slot() {
     const ROUNDS: u64 = 1500;
 
-    fn probe(g: &mut NativeCodeGenerator, hold_marks: u64) {
+    fn probe(g: &mut X64Runtime, hold_marks: u64) {
         let mut h = H::begin(g);
         old_holder(&mut h, hold_marks);
         h.repeat(ROUNDS, |h| {

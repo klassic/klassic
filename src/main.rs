@@ -153,7 +153,6 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         warn_trust: command.config.warn_trust,
         gc_log: command.config.gc_log,
         gc_log_json: command.config.gc_log_json,
-        shared_generator: command.config.shared_generator,
         gc_verify: command.config.gc_verify,
         gc_pause_samples: command.config.gc_pause_samples,
         gc_discard_retired: discards_retired_pages,

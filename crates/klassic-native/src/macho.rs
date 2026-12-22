@@ -738,7 +738,7 @@ mod tests {
     }
     #[test]
     fn gc_macho_clock_fixture_has_real_import() {
-        let image = crate::aarch64::gc_clock_test_image();
+        let image = crate::generator::gc_clock_test_image();
         let symbol = b"_clock_gettime\0";
         assert!(image.windows(symbol.len()).any(|s| s == symbol));
         // Optional artifact export for external LLVM/dyld inspection. Tests do
@@ -760,7 +760,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::write(&path, crate::aarch64::gc_clock_test_image()).unwrap();
+        std::fs::write(&path, crate::generator::gc_clock_test_image()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let output = crate::gc_atomic_tests::run_with_deadline(&path);
         std::fs::remove_file(path).unwrap();

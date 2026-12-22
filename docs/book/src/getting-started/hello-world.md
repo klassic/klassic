@@ -61,6 +61,6 @@ ls -lh hello
 
 The native compiler does not support every construct yet — see
 [Native Compiler Coverage](../reference/native-coverage.md) for the
-full matrix. If you reach for a feature it doesn't handle, the build
+known gaps. If you reach for a feature it doesn't handle, the build
 emits a source-located diagnostic and exits non-zero, whichever
 command you used.

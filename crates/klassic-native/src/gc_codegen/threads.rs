@@ -1,6 +1,6 @@
 //! Linux x86-64 worker bootstrap, custom TLS and kernel-clear-tid join.
 //! No libc or external linker. These leaf entry points use the SysV ABI.
-use crate::{Condition, NativeCodeGenerator, Reg};
+use crate::{Condition, Reg, X64Runtime};
 
 // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS |
 // PARENT_SETTID | CHILD_CLEARTID. Kernel clear-tid uses a shared futex wake.
@@ -12,11 +12,11 @@ const GC_CLONE_FLAGS: u64 = 0x003d_0f00;
 /// stack/TLS/context/clear-tid memory through successful join. Stack is writable
 /// with room for bootstrap words and call frames; caller supplies guard pages.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_worker_start(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_worker_start(out: &mut X64Runtime) {
     emit_start(out, GC_CLONE_FLAGS);
 }
 
-fn emit_start(out: &mut NativeCodeGenerator, flags: u64) {
+fn emit_start(out: &mut X64Runtime, flags: u64) {
     let a = &mut out.asm;
     let parent = a.create_text_label();
     // The new stack contains the entry and rooted worker context. Parent and
@@ -49,7 +49,7 @@ fn emit_start(out: &mut NativeCodeGenerator, flags: u64) {
 /// Wait for Linux's clear-tid publication; tolerate EAGAIN and EINTR. This
 /// function belongs in a blocked-native/worker state, not a heap-access guard.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_worker_join(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_worker_join(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let retry = a.create_text_label();
     let done = a.create_text_label();
@@ -75,7 +75,7 @@ pub(crate) fn emit_linux_worker_join(out: &mut NativeCodeGenerator) {
 
 /// Load this native worker's context without a safepoint or foreign TLS lookup.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_thread_context(out: &mut NativeCodeGenerator, dst: Reg) {
+pub(crate) fn emit_linux_thread_context(out: &mut X64Runtime, dst: Reg) {
     out.asm.load_fs_u64(dst, 8);
 }
 
@@ -84,11 +84,11 @@ pub(crate) fn emit_linux_thread_context(out: &mut NativeCodeGenerator, dst: Reg)
 /// guard pages and make only the interior writable. Stack end is base + 4096 +
 /// usable_bytes. Release base/usable_bytes+8192 only after successful join.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_stack_alloc(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_stack_alloc(out: &mut X64Runtime) {
     emit_stack_alloc(out, 0x20022, 3);
 }
 
-fn emit_stack_alloc(out: &mut NativeCodeGenerator, map_flags: u64, protect: u64) {
+fn emit_stack_alloc(out: &mut X64Runtime, map_flags: u64, protect: u64) {
     let a = &mut out.asm;
     let invalid = a.create_text_label();
     let overflow = a.create_text_label();
@@ -149,7 +149,7 @@ fn emit_stack_alloc(out: &mut NativeCodeGenerator, map_flags: u64, protect: u64)
 
 /// `(mapping_base, mapping_bytes) -> 0_or_negative_errno`.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_stack_free(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_stack_free(out: &mut X64Runtime) {
     out.asm.mov_imm64(Reg::Rax, 11);
     out.asm.syscall();
     out.asm.ret();
@@ -161,12 +161,12 @@ pub(crate) fn emit_linux_stack_free(out: &mut NativeCodeGenerator) {
 /// Never park while holding a heap-access guard. Private futexes are suitable
 /// here; kernel clear-tid join above deliberately uses the shared operation.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_worker_park(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_worker_park(out: &mut X64Runtime) {
     emit_linux_park_body(out);
     out.asm.ret();
 }
 
-pub(crate) fn emit_linux_park_body(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_park_body(out: &mut X64Runtime) {
     out.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
     out.asm.mov_imm64(Reg::Rsi, 128); // FUTEX_WAIT_PRIVATE
     out.asm.mov_imm64(Reg::R10, 0);
@@ -178,7 +178,7 @@ pub(crate) fn emit_linux_park_body(out: &mut NativeCodeGenerator) {
 /// Publish the predicate with release semantics before waking. A zero result
 /// is valid: a waiter racing with publication must observe the changed word.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_worker_wake(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_worker_wake(out: &mut X64Runtime) {
     out.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
     out.asm.mov_imm64(Reg::Rsi, 129); // FUTEX_WAKE_PRIVATE
     out.asm.mov_imm64(Reg::Rax, 202);
@@ -191,7 +191,7 @@ pub(crate) fn emit_linux_worker_wake(out: &mut NativeCodeGenerator) {
 /// This is for registry metadata, never an object-access or barrier fast path.
 /// The caller owns lock storage until all possible users have joined.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_registry_lock(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_registry_lock(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let retry = a.create_text_label();
     let done = a.create_text_label();
@@ -218,7 +218,7 @@ pub(crate) fn emit_linux_registry_lock(out: &mut NativeCodeGenerator) {
 /// Ownership has ended even if the wake syscall fails. Callers must diagnose
 /// such errors; silently continuing could leave a waiter asleep indefinitely.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_registry_unlock(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_registry_unlock(out: &mut X64Runtime) {
     emit_linux_word_signal(out, 0);
 }
 
@@ -229,11 +229,11 @@ pub(crate) fn emit_linux_registry_unlock(out: &mut NativeCodeGenerator) {
 /// Each owner and the coordinator need separate events: sharing an event among
 /// predicate waiters permits one waiter to consume another's notification.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_registry_notify(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_registry_notify(out: &mut X64Runtime) {
     emit_linux_word_signal(out, 1);
 }
 
-fn emit_linux_word_signal(out: &mut NativeCodeGenerator, value: u64) {
+fn emit_linux_word_signal(out: &mut X64Runtime, value: u64) {
     let a = &mut out.asm;
     let done = a.create_text_label();
     a.mov_imm64(Reg::Rax, value);
@@ -250,17 +250,17 @@ fn emit_linux_word_signal(out: &mut NativeCodeGenerator, value: u64) {
 }
 
 #[cfg(test)]
-pub(crate) fn emit_linux_worker_start_failure(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_worker_start_failure(out: &mut X64Runtime) {
     // CLONE_THREAD without CLONE_SIGHAND is an intentional EINVAL injection.
     emit_start(out, 0x0001_0000);
 }
 
 #[cfg(test)]
-pub(crate) fn emit_linux_stack_map_failure(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_stack_map_failure(out: &mut X64Runtime) {
     emit_stack_alloc(out, 2, 3); // no anonymous flag and fd = -1: EBADF
 }
 
 #[cfg(test)]
-pub(crate) fn emit_linux_stack_protect_failure(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_stack_protect_failure(out: &mut X64Runtime) {
     emit_stack_alloc(out, 0x20022, 0x8000_0003); // invalid protection: EINVAL
 }

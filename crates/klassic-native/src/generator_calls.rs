@@ -1,4 +1,4 @@
-//! How the shared generator passes values a function reads besides its
+//! How the generator passes values a function reads besides its
 //! arguments: the program's own bindings, and what a lambda argument closed
 //! over. Both travel as hidden trailing arguments, so a function's frame holds
 //! everything it reads and a thread's copy of a frame is complete.

@@ -405,7 +405,7 @@ pub(super) fn emit_startup_prepare(a: &mut Assembler) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aarch64::DataLabel;
+    use crate::generator::DataLabel;
     use crate::machine::{Machine, OsCall};
     use crate::portable_asm::{PortableAsm, Reg as P};
 
@@ -893,7 +893,7 @@ mod tests {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join("worker.macho"), image).unwrap();
-            let (metadata, positions) = crate::aarch64::gc_metadata_test_payload();
+            let (metadata, positions) = crate::generator::gc_metadata_test_payload();
             std::fs::write(directory.join("metadata.bin"), metadata).unwrap();
             let layout = [
                 "map",

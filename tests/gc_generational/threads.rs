@@ -613,21 +613,18 @@ fn a_string_variable_of_the_main_program_stays_shared() {
         "%[b: 2]\n%[b: 2, c: 3]\n"
     );
 
-    // A record is still a fixed aggregate, which cannot be shared.
+    // And a mutable record.
     let source = "record P { x: Int }\n\
                   mutable m = #P(1)\n\
-                  thread(() => { sleep(100); println(m) })\n\
+                  thread(() => { sleep(800); println(m.x); m = #P(3) })\n\
                   m = #P(2)\n\
-                  sleep(300)\n";
-    let stderr = build_failure_stderr("thr_frozen", &["--gc=generational"], source);
-    assert!(
-        stderr.contains("assigning `m` once a native thread shares it"),
-        "stderr: {stderr}"
-    );
+                  sleep(1600)\n\
+                  println(m.x)\n";
+    assert_eq!(matches_evaluator("thr_shared_record", source), "2\n3\n");
 }
 
 #[test]
-fn native_spawn_rejects_indirect_captures_of_dynamic_loop_locals() {
+fn a_thread_reaches_loop_locals_through_a_callable() {
     let source = "
         enum Item { case Box(value: Int) }
         def value(x: Item): Int = x match { case Box(n) => n }
@@ -641,12 +638,9 @@ fn native_spawn_rejects_indirect_captures_of_dynamic_loop_locals() {
           }
           i += 1
         }
+        sleep(400)
     ";
-    let stderr = build_failure_stderr("thr_indirect_capture", &["--gc=generational"], source);
-    assert!(
-        stderr.contains("native thread capturing loop locals through a callable"),
-        "{stderr}"
-    );
+    assert_eq!(matches_evaluator("thr_indirect_capture", source), "0\n1\n");
 }
 
 #[test]

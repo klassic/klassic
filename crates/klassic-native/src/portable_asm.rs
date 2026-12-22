@@ -350,7 +350,7 @@ impl From<Condition> for crate::Condition {
     }
 }
 
-// The x86-64 backend implements `PortableAsm` on `NativeCodeGenerator`
+// The x86-64 backend implements `PortableAsm` on `X64Runtime`
 // (not the bare `Assembler`) because the platform primitives need the
 // generator's `is_windows`/`platform`/`windows` state: `plat_write_data`
 // / `plat_exit` reuse the generator's existing, tested `emit_write_data`
@@ -359,7 +359,7 @@ impl From<Condition> for crate::Condition {
 // wrappers over the inherent `Assembler` methods, so a migrated GC
 // function emits byte-identical code. A future AArch64 backend would
 // impl this same trait on its own generator type.
-impl PortableAsm for crate::NativeCodeGenerator {
+impl PortableAsm for crate::X64Runtime {
     type TextLabel = crate::TextLabel;
     type DataLabel = crate::DataLabel;
 

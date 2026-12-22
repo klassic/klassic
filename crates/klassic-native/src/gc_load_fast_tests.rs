@@ -241,7 +241,7 @@ fn load_fast_path_has_no_call_or_lock_on_hit() {
 /// Check the AArch64 sequence's hit path.
 fn check_arm(load_bad: u32, heap_base: u32, verify: bool) {
     let (code, hit, slow_at, check_at) =
-        crate::aarch64::gc_load_fast_test_code(load_bad, heap_base, verify);
+        crate::generator::gc_load_fast_test_code(load_bad, heap_base, verify);
     let (loads, stores) = check_arm_hit(&code, hit, slow_at, check_at, verify);
     // The field, the mask and the heap base.
     assert_eq!(loads, 3, "{verify}");

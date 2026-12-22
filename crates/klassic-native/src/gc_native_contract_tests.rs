@@ -1,8 +1,8 @@
 //! Contract tests for finite leaves, before the direct owner dispatcher lands.
 use super::{finish_code, generator, run_c_driver};
-use crate::{NativeCodeGenerator, Reg};
+use crate::{Reg, X64Runtime};
 
-fn wrapped(body: impl FnOnce(&mut NativeCodeGenerator)) -> Vec<u8> {
+fn wrapped(body: impl FnOnce(&mut X64Runtime)) -> Vec<u8> {
     let mut g = generator();
     let entry = g.asm.create_text_label();
     for r in [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15] {
@@ -21,7 +21,7 @@ fn wrapped(body: impl FnOnce(&mut NativeCodeGenerator)) -> Vec<u8> {
     finish_code(g)
 }
 
-fn count(g: &mut NativeCodeGenerator, offset: i32) {
+fn count(g: &mut X64Runtime, offset: i32) {
     g.asm.push_reg(Reg::Rax);
     g.asm.load_ptr_disp32(Reg::Rax, Reg::R12, offset);
     g.asm.add_reg_imm32(Reg::Rax, 1);

@@ -1,20 +1,20 @@
 //! Linux/Windows x86-64 native metadata backing without a C runtime or external linker.
 //! The owner reserves/commits the charge separately and calls outside locks and
 //! source guards, in the appropriate blocked-native state. ABI: NativeMetadataOps.
-use crate::{Condition, NativeCodeGenerator, Reg};
+use crate::{Condition, Reg, X64Runtime};
 
 /// `(bytes) -> zeroed_page_aligned_pointer_or_null`; bytes is a page multiple.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_map(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_map(out: &mut X64Runtime) {
     emit_linux_anonymous_map(out, 0);
 }
 
-pub(crate) fn emit_linux_hugetlb_map(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_hugetlb_map(out: &mut X64Runtime) {
     // MAP_HUGETLB | MAP_HUGE_2MB. The caller rounds length to 2 MiB.
     emit_linux_anonymous_map(out, 0x40000 | (21 << 26));
 }
 
-fn emit_linux_anonymous_map(out: &mut NativeCodeGenerator, flags: u64) {
+fn emit_linux_anonymous_map(out: &mut X64Runtime, flags: u64) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     a.test_reg_reg(Reg::Rdi, Reg::Rdi);
@@ -43,7 +43,7 @@ fn emit_linux_anonymous_map(out: &mut NativeCodeGenerator, flags: u64) {
 /// whole OS pages and zero the two unaligned edges. V7 = address, V1 =
 /// qwords. Return the discarded byte count, or zero if the caller needs to
 /// zero the whole range itself.
-pub(crate) fn emit_linux_discard_payload(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_discard_payload(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     let done = a.create_text_label();
@@ -101,7 +101,7 @@ pub(crate) fn emit_linux_discard_payload(out: &mut NativeCodeGenerator) {
 /// address, rcx = bytes) -> rax = 1` when `madvise(MADV_DONTNEED)` dropped
 /// the pages (they read as zero again on the next touch), else 0.
 /// Preserves every other register.
-pub(crate) fn emit_linux_heap_uncommit(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_heap_uncommit(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     let done = a.create_text_label();
@@ -129,18 +129,18 @@ pub(crate) fn emit_linux_heap_uncommit(out: &mut NativeCodeGenerator) {
 /// Win64 delayed heap uncommit: `(rdi = address, rcx = bytes) -> rax = 1`
 /// when `VirtualFree(MEM_DECOMMIT)` returned the pages (the reservation
 /// stays), else 0. Preserves every other register.
-pub(crate) fn emit_windows_heap_uncommit(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_heap_uncommit(out: &mut X64Runtime) {
     emit_windows_heap_commit_call(out, false);
 }
 
 /// Win64: `(rdi = address, rcx = bytes) -> rax = 1` when
 /// `VirtualAlloc(MEM_COMMIT)` made decommitted pages usable (and zero)
 /// again, else 0. Preserves every other register.
-pub(crate) fn emit_windows_heap_recommit(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_heap_recommit(out: &mut X64Runtime) {
     emit_windows_heap_commit_call(out, true);
 }
 
-fn emit_windows_heap_commit_call(out: &mut NativeCodeGenerator, commit: bool) {
+fn emit_windows_heap_commit_call(out: &mut X64Runtime, commit: bool) {
     const SAVED: [Reg; 6] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9, Reg::R10, Reg::R11];
     let a = &mut out.asm;
     let fail = a.create_text_label();
@@ -181,7 +181,7 @@ fn emit_windows_heap_commit_call(out: &mut NativeCodeGenerator, commit: bool) {
 
 /// `(base, bytes) -> bool`; failed release preserves the owner's charge.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_unmap(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_unmap(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     for reg in [Reg::Rdi, Reg::Rsi] {
@@ -204,7 +204,7 @@ pub(crate) fn emit_linux_unmap(out: &mut NativeCodeGenerator) {
 
 /// Win64 `(bytes) -> pointer_or_null`, reserving and committing zeroed storage.
 #[allow(dead_code)]
-pub(crate) fn emit_windows_map(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_map(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     a.test_reg_reg(Reg::Rcx, Reg::Rcx);
@@ -227,7 +227,7 @@ pub(crate) fn emit_windows_map(out: &mut NativeCodeGenerator) {
 
 /// Win64 `(base, bytes) -> bool`; MEM_RELEASE requires a zero OS size argument.
 #[allow(dead_code)]
-pub(crate) fn emit_windows_unmap(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_unmap(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     for reg in [Reg::Rcx, Reg::Rdx] {
@@ -257,7 +257,7 @@ pub(crate) fn emit_windows_unmap(out: &mut NativeCodeGenerator) {
 /// attached. Maps and initializes without C callbacks; never commits/registers.
 /// Store mapping ownership before initialization so any failure remains cleanable.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_roots_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_roots_prepare(out: &mut X64Runtime) {
     let map = out.asm.create_text_label();
     super::native_roots::emit_prepare(out, 4096, map);
     out.asm.bind_text_label(map);
@@ -267,7 +267,7 @@ pub(crate) fn emit_linux_roots_prepare(out: &mut NativeCodeGenerator) {
 /// Win64 `(reserved_charge, RootStorageSpec) -> OK/INVALID/OS_ERROR`.
 /// The portable core uses rdi/rsi, which Win64 callers require preserved.
 #[allow(dead_code)]
-pub(crate) fn emit_windows_roots_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_roots_prepare(out: &mut X64Runtime) {
     let core = out.asm.create_text_label();
     let map = out.asm.create_text_label();
     out.asm.push_reg(Reg::Rdi);
@@ -289,7 +289,7 @@ pub(crate) fn emit_windows_roots_prepare(out: &mut NativeCodeGenerator) {
 
 /// Linux SysV `(owned_charge) -> OK/INVALID/OS_ERROR`.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_roots_dispose(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_roots_dispose(out: &mut X64Runtime) {
     let unmap = out.asm.create_text_label();
     super::native_roots::emit_dispose(out, 4096, unmap);
     out.asm.bind_text_label(unmap);
@@ -298,7 +298,7 @@ pub(crate) fn emit_linux_roots_dispose(out: &mut NativeCodeGenerator) {
 
 /// Win64 counterpart, preserving the portable core's rdi/rsi arguments.
 #[allow(dead_code)]
-pub(crate) fn emit_windows_roots_dispose(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_roots_dispose(out: &mut X64Runtime) {
     let core = out.asm.create_text_label();
     let unmap = out.asm.create_text_label();
     out.asm.push_reg(Reg::Rdi);
@@ -320,7 +320,7 @@ pub(crate) fn emit_windows_roots_dispose(out: &mut NativeCodeGenerator) {
 
 /// SysV private descriptor bootstrap `(reserved charge, capacity) -> status`.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_builtin_registry_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_builtin_registry_prepare(out: &mut X64Runtime) {
     let map = out.asm.create_text_label();
     super::native_builtin_registry::emit_prepare(out, 4096, map);
     out.asm.bind_text_label(map);
@@ -328,7 +328,7 @@ pub(crate) fn emit_linux_builtin_registry_prepare(out: &mut NativeCodeGenerator)
 }
 
 #[allow(dead_code)]
-pub(crate) fn emit_windows_builtin_registry_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_builtin_registry_prepare(out: &mut X64Runtime) {
     let core = out.asm.create_text_label();
     let map = out.asm.create_text_label();
     out.asm.push_reg(Reg::Rdi);
@@ -350,7 +350,7 @@ pub(crate) fn emit_windows_builtin_registry_prepare(out: &mut NativeCodeGenerato
 
 /// SysV private startup preparation `(request, owner) -> status`.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_startup_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_startup_prepare(out: &mut X64Runtime) {
     let map = out.asm.create_text_label();
     super::root_lifetime::native_startup::emit_prepare(out, 4096, map);
     out.asm.bind_text_label(map);
@@ -358,7 +358,7 @@ pub(crate) fn emit_linux_startup_prepare(out: &mut NativeCodeGenerator) {
 }
 
 #[allow(dead_code)]
-pub(crate) fn emit_windows_startup_prepare(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_startup_prepare(out: &mut X64Runtime) {
     let core = out.asm.create_text_label();
     let map = out.asm.create_text_label();
     out.asm.push_reg(Reg::Rdi);
@@ -381,7 +381,7 @@ pub(crate) fn emit_windows_startup_prepare(out: &mut NativeCodeGenerator) {
 /// SysV `(base, bytes) -> bool`, retaining the exclusively owned reservation.
 /// Partial protection failure retains the caller's receipt for retry.
 #[allow(dead_code)]
-pub(crate) fn emit_linux_decommit(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_linux_decommit(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     for reg in [Reg::Rdi, Reg::Rsi] {
@@ -414,7 +414,7 @@ pub(crate) fn emit_linux_decommit(out: &mut NativeCodeGenerator) {
 
 /// Win64 `(base, bytes) -> bool`; MEM_DECOMMIT retains the virtual reservation.
 #[allow(dead_code)]
-pub(crate) fn emit_windows_decommit(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_windows_decommit(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
     for reg in [Reg::Rcx, Reg::Rdx] {

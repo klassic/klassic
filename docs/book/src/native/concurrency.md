@@ -130,9 +130,7 @@ println(String#parseInt("" + 5)) // 5
 `String#parseInt(s)` reads a decimal integer (leading `+`/`-`
 optional, no surrounding whitespace). Malformed input, or a number
 that does not fit `Int`, is a runtime error; `String#parseLong` reads the
-`Long` range. Native build folds literal/static-string arguments at compile
-time and emits a strict parser for fixed-buffer runtime strings such
-as concatenation or input-derived values.
+`Long` range.
 
 ## Pseudo-random numbers
 

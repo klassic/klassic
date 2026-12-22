@@ -1616,8 +1616,6 @@ impl Machine for Assembler {
         fn fcmp_d(dn: u32, dm: u32);
         fn ldr_imm(dst: Reg, base: Reg, imm: u32);
         fn str_imm(src: Reg, base: Reg, imm: u32);
-        fn ldr_reg_offset(dst: Reg, base: Reg, offset: Reg);
-        fn str_reg_offset(src: Reg, base: Reg, offset: Reg);
         fn ldr_post_increment(dst: Reg, base: Reg);
         fn str_post_increment(src: Reg, base: Reg);
         fn ldrb(dst: Reg, base: Reg);

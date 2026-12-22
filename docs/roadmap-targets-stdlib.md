@@ -159,8 +159,7 @@ in sync by hand. The manifest unifies this. A `BuiltinDescriptor`
 captures canonical name, module path, aliases, arity, signature,
 purity, effects, error model, native support level, and short doc. The
 type checker installs signatures from it; the native
-compiler reads `NativeSupport` to choose between direct lowering,
-compile-time folding, runtime call, or a source-located unsupported
+compiler reads `NativeSupport` to choose between direct lowering, a runtime call, or a source-located unsupported
 diagnostic; the docs generator (eventually) produces the coverage
 tables from it.
 

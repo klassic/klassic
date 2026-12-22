@@ -73,6 +73,4 @@ println(tick())       // 3
 ## Currying
 
 Multi-parameter `def`s can be partially applied through curried
-helpers like `assertResult`, `cons`, `map`, and `foldLeft`. See
-[Native Compiler Coverage](../reference/native-coverage.md) for
-which curried shapes the native compiler folds.
+helpers like `assertResult`, `cons`, `map`, and `foldLeft`.

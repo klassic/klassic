@@ -471,8 +471,6 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(super::RT_RS_INDEX), R::V0);
     super::remset::open_scan(a);
-    // Legacy shadow-stack targets still have raw slots to repair here.
-    a.call_label(l.literals);
     // The pause ends here: to-space and promoted objects are scanned by the
     // open relocation phase (allocation quanta, load barriers), and
     // from-space is recycled when that phase finishes.

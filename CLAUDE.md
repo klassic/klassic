@@ -41,7 +41,7 @@ cargo run -- --gc-stress build program.kl -o program # collect before every allo
 cargo run -- --gc-poison build program.kl -o program # slow/poisoned barriers; selects legacy unless --gc= is given
 ```
 
-The direct backends share GC emission through `portable_asm.rs`; consult the
+The targets share GC emission through `portable_asm.rs`; consult the
 current target tests for flag coverage and timing support. The GC conformance
 tests inside `klassic-native` compile small C drivers (`crates/klassic-native/tests/*.c`)
 that call the emitted machine code and check it against the C reference cases in
@@ -59,16 +59,14 @@ compiler: the C code is test-only.
 3. `klassic-syntax`: lexer, parser, untyped AST
 4. `klassic-rewrite`: placeholder desugaring and syntax normalization
 5. `klassic-types`: HM inference, record typing, typeclass constraints, proof checks
-6. `klassic-native`: native code generation (multiple backends — see below)
+6. `klassic-native`: native code generation (one generator, three targets — see
+   below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`)
 
-Every native backend reuses parse → rewrite → typecheck → proof analysis and
-lowers a *subset* of programs. When a construct is not yet supported by a
-backend, it fails at build time with a source-located `Diagnostic` — never wrong
-code. There is no interpreter to fall back to (the former evaluator,
-`klassic-eval`, was removed). Tests pin expected output directly; differential
-checks compare the backends with each other (x86_64 vs AArch64).
+Every target takes the same path. When a construct is not yet supported, the
+build fails with a source-located `Diagnostic` — never wrong code. There is no
+interpreter to fall back to. Tests pin expected output directly.
 
 ### Crates
 
@@ -76,39 +74,34 @@ checks compare the backends with each other (x86_64 vs AArch64).
 - `crates/klassic-syntax` — parser + AST
 - `crates/klassic-rewrite` — rewrite passes
 - `crates/klassic-types` — static checking
-- `crates/klassic-native` — all native code generation (see backends below)
+- `crates/klassic-native` — all native code generation (see below)
 - `crates/klassic-runtime` — shared runtime crate scaffold
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
 
-### Native backends (`crates/klassic-native/src/`)
+### Native code generation (`crates/klassic-native/src/`)
 
-Klassic writes every executable with its own backends; there is no C or LLVM
-backend and no external toolchain. The backends are separate files, not one
-monolith:
+Klassic writes every executable itself; there is no C or LLVM backend and no
+external toolchain. One generator serves all targets
+(`docs/architecture-rust.md` has the details):
 
-- `lib.rs` — the **default** backend: a hand-emitted x86_64 direct-ELF code
-  generator (~48k lines, intentionally one large file). Contains the by-pointer
-  enum ABI and the legacy single-generation collector emission.
-- `heap_values.rs`, `heap_collections.rs`, `callable_params.rs` — lists, records,
-  maps and sets on the managed heap, and recursive functions that take functions,
-  for the x86_64 generator.
-- `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs`,
-  `generational_*.rs` — the **default generational collector** for direct
-  ELF/PE/Mach-O builds (see "The garbage collectors" below).
-- `portable_asm.rs` — `PortableAsm`, the instruction and OS interface both code
-  generators implement. New run-time routines are written once on top of it.
-- `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
-- `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
-  The generator is generic over the `Machine` trait (`machine.rs`), which
-  `arm64_asm.rs`, the instruction encoder, implements. `generator_gc.rs` is
-  the generator's side of the generational collector.
-  `generator_calls.rs` passes what a function reads besides its arguments, and
-  `generator_closures.rs` holds functions as run-time values.
-  Its codegen is separate, but it uses the shared moving GC emitter.
-  `os_darwin.rs` holds every Darwin system-call detail the generator needs.
-- `x64_machine.rs` — the same generator writing x86-64 Linux and Windows code, behind
-  `--shared-generator` until it covers what `lib.rs` does. New language
-  coverage belongs in `aarch64.rs`, which every target will use.
+- `generator.rs` — the code generator, `Emitter<M: Machine>`. Parts of it: `generator_calls.rs` (what a
+  function reads besides its arguments), `generator_closures.rs` (functions as
+  run-time values), `generator_system.rs` (directories, processes),
+  `generator_gc.rs` (its side of the generational collector).
+- `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
+  and collector operation the generator uses.
+- `arm64_asm.rs` + `os_darwin.rs` — `Machine` for Apple Silicon.
+- `x64_machine.rs` — `Machine` for x86-64, `X64<WINDOWS>`.
+- `windows_system.rs` — Windows versions of the directory and process
+  primitives.
+- `x64_asm.rs`, `x64_runtime.rs` — the x86-64 assembler, and `X64Runtime`: the
+  run-time routines an x86-64 executable carries, `win_*` shims included.
+- `lib.rs` — targets, the driver (`compile_internal`), module inlining.
+- `elf.rs`, `pe.rs`, `macho.rs` — the ELF64, PE64 and Mach-O writers.
+- `portable_asm.rs` — `PortableAsm`, the instruction interface that run-time
+  routines shared by all targets are written on.
+- `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs` — the
+  default generational collector; `legacy_gc.rs` — the `--gc=legacy` one.
 
 ### The garbage collectors
 
@@ -121,7 +114,7 @@ Do not confuse these implementations:
   the live path). Status per capability (G01-G15) is in
   `docs/gc/g01-g15-status.md`; start from `docs/gc/README.md`.
 - **Legacy hand-emitted ZGC-style collector** (`--gc=legacy`; routines in
-  `portable_asm.rs`, wiring shared by all backends in `legacy_gc.rs`; emitted
+  `portable_asm.rs`, wiring in `legacy_gc.rs`; emitted
   only under the flag). Object header is 16
   bytes `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits
   1/2 are alternating mark bits. Pointers are *colored* (bits 60-62) and
@@ -135,15 +128,15 @@ program.
 
 - Rust unit tests live inside each crate.
 - Integration tests under `tests/`:
-  - `tests/cli_smoke.rs` — CLI + hand-emitted native build behavior (largest; one
+  - `tests/cli_smoke.rs` — CLI + native build behavior (largest; one
     test per scenario, usually a temp `.kl` source compiled to an executable whose
     stdout/stderr/exit code is asserted). Use temp paths keyed on `SystemTime`.
   - `tests/sample_programs.rs` — builds and runs every program in
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
-    `klassic -e`, with the expected value or diagnostic pinned. `aarch64_gap:
-    true` marks a case AArch64 does not build yet; it has to fail there, so the
-    mark goes when the case starts working.
+    `klassic -e`, with the expected value or diagnostic pinned.
+  - `tests/native-programs/`, `tests/native-collections/` — programs with their
+    expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
 - Klassic sample programs live under `test-programs/` and `examples/`.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os
@@ -152,8 +145,8 @@ program.
 
 ### Docs
 
-- `docs/architecture-rust.md` — running log of the hand-emitted backend's covered
-  paths (append one or two sentences per native change).
+- `docs/architecture-rust.md` — how the compiler is put together today. Change
+  the description when the design changes; it is not a log.
 - `docs/native-coverage.md`, `docs/native-backend-strategy.md` — native scope.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
 - `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
@@ -161,24 +154,20 @@ program.
   module layout, or the builtin registry.
 - `docs/book/` — the user-facing Klassic Book.
 
-## Native Compiler Development Pattern (hand-emitted `lib.rs`)
-
-The commit history is largely small, focused additions to `lib.rs`, each with one
-new integration test in `tests/cli_smoke.rs` and a one-paragraph addendum to
-`docs/architecture-rust.md`. When extending native coverage:
+## Native Compiler Development Pattern
 
 1. Probe with a small `.kl` snippet through `cargo run -- build` to find a gap.
-2. Add the minimal codegen change in `crates/klassic-native/src/lib.rs`.
-3. Add a focused test in `tests/cli_smoke.rs` asserting the executable's output.
-4. Update `docs/architecture-rust.md` with a sentence or two.
+2. Extend the generator (`generator.rs` or a `generator_*.rs` file), or add a
+   rewrite before it. Never add a language feature for one target only. Touch a
+   `Machine` implementation only for a new instruction or system call, and then
+   all of them.
+3. Add a focused test in `tests/cli_smoke.rs`, or a program with its expected
+   output in `tests/native-programs/`.
+4. If a known gap closes, remove it from `docs/native-coverage.md`.
 5. `cargo fmt --check && cargo test`.
 
-`lib.rs` is intentionally a single very large file — stay consistent with that
-organization rather than splitting existing instruction-emission function bodies.
-(New, genuinely separable files alongside it — `aarch64.rs`, `macho.rs`,
-`pe.rs` — are the normal way to add a separable concern.) Prefer
-`unsupported(span, "<feature>")` returning a `Diagnostic` for paths that remain
-unimplemented.
+Prefer `unsupported(span, "<feature>")` returning a `Diagnostic` for paths that
+remain unimplemented.
 
 ## Workflow For Language Changes
 
@@ -187,7 +176,7 @@ When adding syntax or semantics:
 1. Update `klassic-syntax` for parsing and AST shape.
 2. Add or adjust rewrite behavior in `klassic-rewrite` when needed.
 3. Extend `klassic-types` for static behavior.
-4. Extend the native backends for codegen (or leave unsupported with a clear
+4. Extend the generator for codegen (or leave unsupported with a clear
    diagnostic).
 5. Add focused tests in the relevant crate plus integration tests where the
    user-visible surface changes, with expected output written out.
@@ -227,9 +216,8 @@ When adding syntax or semantics:
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Enums are real nominal types in the checker (match exhaustiveness and
-  unreachable arms are diagnosed); native builds compile monomorphic and
-  shape-tracked generic enums — including recursion — through a per-frame
-  by-pointer ABI.
+  unreachable arms are diagnosed); native builds compile
+  monomorphic and generic enums, recursive ones included.
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.math`, `std.option`, `std.result`, `std.map`,

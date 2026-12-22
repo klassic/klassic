@@ -46,8 +46,7 @@
 //! and moves Old holders), and every flip ends it. So it never meets a
 //! from-space reference.
 use super::{
-    Labels, RT_BUDGET, RT_COLLECTIONS, RT_LIT_MARK, RT_PHASE_OPEN, RT_REMSET_BASE, RT_REMSET_LEN,
-    Runtime,
+    Labels, RT_BUDGET, RT_COLLECTIONS, RT_PHASE_OPEN, RT_REMSET_BASE, RT_REMSET_LEN, Runtime,
     copy::bump,
     d,
     lane::{self, YOUNG},
@@ -67,8 +66,6 @@ pub(super) const CUT_AGE_BYTES: usize = offset_of!(Runtime, young_cut_age_bytes)
 const MARK_START_BYTES: usize = offset_of!(Runtime, young_mark_start_bytes);
 pub(super) const CUT_ALLOCATED_BYTES: usize = offset_of!(Runtime, young_cut_allocated_bytes);
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
-/// `lit_mark` value that sends the literal cells to the Young lane.
-pub(super) const LITERALS_TO_YOUNG: u64 = 2;
 
 /// In `mark::trigger` (allocation slow path, worker alive): start the
 /// Young lane at the Young watermark, once per Young allocation interval.
@@ -155,9 +152,6 @@ pub(super) fn emit_start<E: PortableAsm>(
     // and the root SATB barrier covers a cell it has not reached yet.
     lane::set_roots_pending(a, &YOUNG, 1);
     super::threads::snapshot(a, YOUNG.snap, YOUNG.root_rec, YOUNG.root_scan);
-    store_rt_imm(a, RT_LIT_MARK, LITERALS_TO_YOUNG);
-    a.call_label(l.literals);
-    store_rt_imm(a, RT_LIT_MARK, 0);
     super::worker::request_work(a);
     a.bind_text_label(release);
     super::worker::unlock(a, l);

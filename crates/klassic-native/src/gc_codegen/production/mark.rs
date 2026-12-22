@@ -14,9 +14,8 @@
 //! can keep tracing the Old queue while those objects move. A full flip
 //! ends the mark.
 use super::{
-    HeapGeometry, Labels, RT_COLLECTIONS, RT_LIT_MARK, RT_MARK_CYCLES, RT_MARK_DRAINS,
-    RT_MARK_FINISHED_PAGES, RT_MARK_TRIGGER_PAGES, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE,
-    RT_WORKER_ALIVE,
+    HeapGeometry, Labels, RT_COLLECTIONS, RT_MARK_CYCLES, RT_MARK_DRAINS, RT_MARK_FINISHED_PAGES,
+    RT_MARK_TRIGGER_PAGES, RT_NEXT_PAGE, RT_PHASE_OPEN, RT_SPACE_BASE, RT_WORKER_ALIVE,
     copy::bump,
     d,
     lane::{self, Lane},
@@ -758,11 +757,6 @@ fn emit_mark_start<E: PortableAsm>(
     if lane.boundary_pending.is_some() {
         super::old_boundary::start(a);
     }
-    a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
-    a.call_label(l.literals);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_LIT_MARK), R::V0);
     super::worker::request_work(a);
     a.bind_text_label(release);
     super::worker::unlock(a, l);

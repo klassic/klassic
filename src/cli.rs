@@ -33,7 +33,6 @@ pub struct ExecutionConfig {
     /// load-barrier slow path runs on every load.
     pub gc_poison: bool,
     /// Whether the selected build uses the generational collector.
-    pub shared_generator: bool,
     pub gc_generational: bool,
     /// Whether the user requires the generational collector.
     pub gc_generational_explicit: bool,
@@ -60,7 +59,6 @@ impl ExecutionConfig {
             gc_large_pages: GcLargePages::Off,
             gc_poison: false,
             gc_generational: false,
-            shared_generator: false,
             gc_generational_explicit: false,
             gc_live_limit: 0,
             gc_young_rate_limit: 0,
@@ -132,7 +130,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut explicit_target = false;
     let mut gc_log = false;
     let mut gc_log_json = false;
-    let mut shared_generator = false;
     let mut gc_verify = false;
     let mut gc_pause_samples = false;
     let mut gc_stress = false;
@@ -189,10 +186,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
             "--gc-stress" => {
                 gc_stress = true;
-                index += 1;
-            }
-            "--shared-generator" => {
-                shared_generator = true;
                 index += 1;
             }
             "--gc-verify" => {
@@ -327,7 +320,6 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         _ => return Err(CommandLineError::Usage),
     };
-    config.shared_generator = shared_generator;
     config.gc_generational = gc_mode.unwrap_or(
         action.compiles_natively()
             && !gc_poison

@@ -1,8 +1,6 @@
 //! Win64 worker leaf entry points and OS-owned TLS/events. These are exercised
 //! separately before connection to the default collector. No CRT is required.
-use crate::{
-    Condition, ImportSymbol as I, NativeCodeGenerator, Reg, TextLabel, WindowsMutatorTls, XmmReg,
-};
+use crate::{Condition, ImportSymbol as I, Reg, TextLabel, WindowsMutatorTls, X64Runtime, XmmReg};
 
 /// Immutable launch metadata, owned by the parent through join. `context` points
 /// to a worker payload (or the common MutatorContext), not a second context ABI.
@@ -22,7 +20,7 @@ pub(crate) struct WorkerLaunch {
 /// Thread startup may precede this function's return. The caller must join even
 /// if child TLS initialization fails, and inspect the child's exit code.
 #[allow(dead_code)]
-pub(crate) fn emit_worker_start(out: &mut NativeCodeGenerator, thunk: TextLabel) {
+pub(crate) fn emit_worker_start(out: &mut X64Runtime, thunk: TextLabel) {
     let a = &mut out.asm;
     a.sub_reg_imm32(Reg::Rsp, 56); // aligned shadow space + two stack arguments
     a.mov_reg_reg(Reg::R9, Reg::Rcx);
@@ -41,7 +39,7 @@ pub(crate) fn emit_worker_start(out: &mut NativeCodeGenerator, thunk: TextLabel)
 /// the DWORD result to Windows' thread wrapper (which exits this thread only).
 /// TLS failure bypasses the entry and returns GetLastError as the exit code.
 #[allow(dead_code)]
-pub(crate) fn emit_worker_thunk(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_worker_thunk(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let error = a.create_text_label();
     let done = a.create_text_label();
@@ -79,7 +77,7 @@ pub(crate) fn emit_worker_thunk(out: &mut NativeCodeGenerator) {
 /// only after successful wait and exit-code retrieval. On failure the caller
 /// retains ownership and may retry. Call outside heap-access guards.
 #[allow(dead_code)]
-pub(crate) fn emit_worker_join(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_worker_join(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let error = a.create_text_label();
     let waited = a.create_text_label();
@@ -128,7 +126,7 @@ pub(crate) fn emit_worker_join(out: &mut NativeCodeGenerator) {
 /// recheck its acquire predicate before/after waiting. Do not share one event
 /// among workers needing a broadcast; signal each worker's event instead.
 #[allow(dead_code)]
-pub(crate) fn emit_event_create(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_event_create(out: &mut X64Runtime) {
     for reg in [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9] {
         out.asm.mov_imm64(reg, 0);
     }
@@ -139,7 +137,7 @@ pub(crate) fn emit_event_create(out: &mut NativeCodeGenerator) {
 /// DWORD/BOOL are explicitly zero-extended; their upper RAX bits are unspecified.
 /// TlsGetValue changes last-error state; capture API errors before TLS lookup.
 #[allow(dead_code)]
-pub(crate) fn emit_import_leaf(out: &mut NativeCodeGenerator, api: I, result_u32: bool) {
+pub(crate) fn emit_import_leaf(out: &mut X64Runtime, api: I, result_u32: bool) {
     assert!(matches!(
         api,
         I::TlsAlloc
@@ -163,7 +161,7 @@ pub(crate) fn emit_import_leaf(out: &mut NativeCodeGenerator, api: I, result_u32
 /// `(nanoseconds_u64*) -> Windows_error_or_0`. QPC/QPF scratch lives on this
 /// thread's stack. Compute floor(counter * 1e9 / frequency) with a 128-bit
 /// product, checking division overflow; publish output only on success.
-pub(crate) fn emit_monotonic_ns(out: &mut NativeCodeGenerator) {
+pub(crate) fn emit_monotonic_ns(out: &mut X64Runtime) {
     let a = &mut out.asm;
     let unsupported = a.create_text_label();
     let invalid = a.create_text_label();
@@ -212,7 +210,7 @@ pub(crate) fn emit_monotonic_ns(out: &mut NativeCodeGenerator) {
     a.ret();
 }
 
-impl NativeCodeGenerator {
+impl X64Runtime {
     pub(crate) fn emit_windows_mutator_tls_startup(&mut self, tls: WindowsMutatorTls) {
         let allocated = self.asm.create_text_label();
         self.asm.push_reg(Reg::Rbp);
@@ -267,12 +265,6 @@ impl NativeCodeGenerator {
         self.emit_win_shim_restore_registers();
         self.asm.leave();
         self.asm.byte(0x9d); // popfq
-        self.asm.ret();
-
-        self.asm.bind_text_label(tls.data);
-        self.asm.call_label(tls.current);
-        self.asm
-            .load_ptr_disp32(Reg::Rax, Reg::Rax, super::production::thread_offsets().data);
         self.asm.ret();
 
         self.asm.bind_text_label(tls.bind);

@@ -41,36 +41,15 @@ result immediately.
 
 ## What gets compiled
 
-On Linux x86_64, the direct backend lowers a wide slice of the
-language:
+One code generator serves Linux, Windows and macOS, so a program that builds
+for one of them builds for all: the whole language of this book, the standard
+library, and access to files, processes, the environment and standard input.
+On Windows the operating system is reached through the ANSI functions of
+`kernel32.dll`, so paths and environment variables outside ASCII are not
+supported there.
 
-- Arithmetic, boolean, and string-concatenation expressions.
-- `if` (static and dynamic), `while`, `foreach`.
-- `val` / `mutable` bindings, including reassignment.
-- `def` functions, including recursive ones.
-- Static and runtime collections (lists, maps, sets, records).
-- Monomorphic and shape-tracked generic enums with `match`.
-- `println`, `printlnError`, `assert`, `assertResult`.
-- File I/O, environment variables, command-line args, stdin / stdout.
-
-On macOS arm64, the younger direct backend covers Int/Bool/String
-expressions, locals, `if` / `while`, annotated functions with
-recursion, the string builtins, monomorphic enums and `match`, cons
-lists, and records. A construct outside that subset is reported at
-build time.
-
-On Windows x86_64, the direct PE64 backend reuses the entire Linux
-x86_64 codegen (the generated machine code is already Win64-ABI
-compatible) and swaps in Win64 `kernel32.dll` import calls at the OS
-boundary, so it covers the same core language plus the full OS-builtin
-surface: file and directory I/O, environment variables, command-line
-arguments, stdin, `sleep`, `stopwatch`, and `Time#nowMillis`. The one
-Windows-specific limitation is that those OS calls go through the
-ANSI (`A`-suffixed) Win32 functions, so non-ASCII paths and
-environment values/keys are unsupported.
-
-See [Native Compiler Coverage](../reference/native-coverage.md) for
-the exhaustive matrix.
+See [Native Compiler Coverage](../reference/native-coverage.md) for the known
+gaps.
 
 ## Unsupported constructs
 

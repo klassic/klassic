@@ -9,10 +9,6 @@
 //! ```klassic,norun or ```kl,norun is extracted but not run --
 //! for programs that need arguments or stdin to mean anything. Every other
 //! block must build natively and exit zero.
-//!
-//! The `*_NATIVE_GAPS` lists name blocks the native compiler cannot build yet
-//! (they ran under the former evaluator). Those must still fail, so the list
-//! shrinks as soon as one starts working.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,14 +88,6 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
     blocks
 }
 
-/// Book blocks (`page#index`) the x86_64 backend (ELF and PE) does not handle yet but
-/// the separate AArch64 backend does.
-const X86_64_ONLY_NATIVE_GAPS: &[&str] = &["reference/stdlib-modules.md#31"];
-
-fn is_known_native_gap(id: &str) -> bool {
-    cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id)
-}
-
 #[test]
 fn every_book_example_runs() {
     let root = book_src();
@@ -128,7 +116,6 @@ fn every_book_example_runs() {
     std::fs::create_dir_all(&dir).expect("temp directory should be creatable");
 
     let mut failures = Vec::new();
-    let mut fixed = Vec::new();
     for block in &blocks {
         if !block.run {
             continue;
@@ -141,13 +128,6 @@ fn every_book_example_runs() {
             .current_dir(&dir)
             .output()
             .expect("klassic should run");
-        let id = format!("{}#{}", block.file.replace('\\', "/"), block.index);
-        if is_known_native_gap(&id) {
-            if output.status.success() {
-                fixed.push(id);
-            }
-            continue;
-        }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -166,11 +146,6 @@ fn every_book_example_runs() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        fixed.is_empty(),
-        "these Book examples run now; remove them from the gap lists:\n{}",
-        fixed.join("\n")
-    );
     assert!(
         failures.is_empty(),
         "Book examples that do not run as printed:\n{}",

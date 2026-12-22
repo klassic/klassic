@@ -283,14 +283,7 @@ fn top_level_sample_programs_succeed() {
 #[test]
 fn native_top_level_sample_programs_match_expected_outputs() {
     check_native_samples(&[]);
-}
-
-/// The generator AArch64 uses, writing x86-64 code.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn shared_generator_samples_match_expected_outputs() {
-    check_native_samples(&["--shared-generator"]);
-    check_native_samples(&["--shared-generator", "--gc-stress", "--gc-verify"]);
+    check_native_samples(&["--gc-stress", "--gc-verify"]);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

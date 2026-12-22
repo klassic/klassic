@@ -2,7 +2,7 @@
 //! (`production/remset_remap.rs`), and every 32-bit collector epoch
 //! survives its wrap (`production/epoch_wrap.rs`).
 use super::{H, Src, observe, run_configured, run_epoch_stressed};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_epoch, emit_permute_young_slots,
@@ -24,7 +24,7 @@ fn collect(h: &mut H) {
 
 #[test]
 fn mark_epoch_wrap_clears_pages_by_domain_membership() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.report("wrapped", |h| emit_reassigned_mark_page_wrap(h.g));
     }
@@ -34,7 +34,7 @@ fn mark_epoch_wrap_clears_pages_by_domain_membership() {
 
 #[test]
 fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         // Leave the tested source beyond the first pages of the half
         // so the fixture can revisit its granule without rebinding it.
@@ -106,7 +106,7 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
 
 #[test]
 fn young_flip_can_bind_a_free_page_in_the_previous_physical_half() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, 0);
         h.report("source", |h| h.value(Src::Raw(0)));
@@ -127,7 +127,7 @@ fn young_flip_can_bind_a_free_page_in_the_previous_physical_half() {
 
 #[test]
 fn noncontiguous_young_slots_are_scanned_and_reclaimed_by_physical_page() {
-    fn probe(g: &mut NativeCodeGenerator, cross_halves: u64) {
+    fn probe(g: &mut X64Runtime, cross_halves: u64) {
         let mut h = H::begin(g);
         emit_permute_young_slots(h.g, cross_halves != 0);
         h.alloc(1, PAGE - HEADER, 0);
@@ -191,7 +191,7 @@ fn a_remembered_slot_in_a_moving_old_page_is_remapped_to_the_forwarded_holder() 
     const CHILD: u32 = 9;
     const BEFORE: u32 = 10;
 
-    fn probe(g: &mut NativeCodeGenerator, stressed: u64) {
+    fn probe(g: &mut X64Runtime, stressed: u64) {
         let mut h = H::begin(g);
         if stressed == 1 {
             // Advance the other stressed epochs before this layout.
@@ -310,7 +310,7 @@ fn colors_and_epochs_survive_wrap_harness() {
         }
     }
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         epochs(&mut h, "start");
         h.alloc(2, 16, X);
