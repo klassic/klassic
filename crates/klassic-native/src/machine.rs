@@ -217,6 +217,9 @@ pub(crate) enum FileKind {
 pub(crate) enum NativeCall {
     /// (buffer, length) -> the buffer, or null
     CurrentDirectory,
+    /// (buffer, length) -> the buffer, or null; only where
+    /// `TEMPORARY_VARIABLE` is missing
+    TemporaryDirectory,
     /// (microseconds)
     Sleep,
 }
@@ -260,10 +263,24 @@ pub(crate) trait Machine: Sized {
     /// written for.
     type Shared: PortableAsm<TextLabel = Label>;
 
+    /// Whether three registers are set aside for the legacy collector's
+    /// colours. Otherwise `PortableAsm`'s owner register is free as a scratch.
+    const HAS_COLOR_REGISTERS: bool;
+
+    /// Generator registers the shared interface's atomic operations use as
+    /// temporaries. A call to a collector routine keeps every other one.
+    const ATOMIC_TEMPORARIES: &'static [Reg];
     /// Bytes `OsCall::Stat` fills in.
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
+    /// Whether `Path` and `PATH` name the same environment variable.
+    const ENVIRONMENT_IGNORES_CASE: bool = false;
+    /// The environment variable that names the user's directory.
+    const HOME_VARIABLE: &'static str = "HOME";
+    /// The one that names the directory for temporary files, `/tmp` if unset.
+    /// `None` when the system has a call for it.
+    const TEMPORARY_VARIABLE: Option<&'static str> = Some("TMPDIR");
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -366,6 +383,15 @@ pub(crate) trait Machine: Sized {
 
     fn push(&mut self, reg: Reg);
     fn pop(&mut self, reg: Reg);
+    /// The end of the code so far, for `undo_to`.
+    fn code_end(&mut self) -> usize;
+    /// Drop the code after `end`, unless a label points into it or to its
+    /// end. Answers whether it did.
+    fn undo_to(&mut self, end: usize) -> bool;
+    /// Save several registers around a call. Only `pop_group` with the same
+    /// list reads them back, so a machine lays them out as it likes.
+    fn push_group(&mut self, regs: &[Reg]);
+    fn pop_group(&mut self, regs: &[Reg]);
     fn sub_sp_imm(&mut self, imm: u32);
     fn add_sp_imm(&mut self, imm: u32);
     /// `dst = sp + imm`
@@ -443,7 +469,10 @@ pub(crate) trait Machine: Sized {
     /// Resolve every branch and wrap the program in an executable file.
     fn into_executable(self) -> Vec<u8>;
 
-    // ---- the generational collector
+    // ---- the collectors
+
+    /// Under `--gc=legacy`: what the machine sets up besides the collector.
+    fn start_legacy(&mut self) {}
 
     /// Create the collector's labels and diagnostics around the entry points
     /// in `host`, and the thread routines when `can_spawn`.

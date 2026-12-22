@@ -1,0 +1,27 @@
+<function>
+3
+1
+13
+12
+11
+[2, 4, 6]
+[2, 3, 4]
+4
+#(<function>, 3)
+2
+6
+4
+50
+[<function>, <function>, <function>]
+%[a: [1, 2], b: [3]]
+m=%[a: [1, 2], b: [3]] u=()
+7
+[3, 0]
+11
+10
+20
+11
+1
+0
+AB<builtin:toUpperCase>
+got 7

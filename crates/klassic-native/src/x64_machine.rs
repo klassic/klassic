@@ -1,15 +1,21 @@
-//! `Machine` for x86-64 Linux: the shared code generator's operations written
-//! over the x86-64 assembler, system-call helpers and collector leaves in
-//! `lib.rs`.
+//! `Machine` for x86-64 Linux and Windows: the shared code generator's
+//! operations written over the x86-64 assembler, system-call helpers and
+//! collector leaves in `lib.rs`.
 //!
 //! Registers map as `x0-x3` = rax rcx rdx rbx, `x4 x5` = rsi rdi, `x6-x9` =
 //! r8-r11, `x10-x12` = r13-r15 and `x29` = rbp, which is what the portable
 //! collector routines expect of `V0`-`V11`. r12 is this file's scratch: no
 //! generator register maps to it and nothing keeps a value in it between two
-//! operations. The current thread's record is reached through FS.
+//! operations. The current thread's record is reached through FS on Linux and
+//! through a TLS slot, or at its fixed place, on Windows.
 //!
-//! Only the generational collector is available: the legacy one reserves
-//! r13-r15 for its colours.
+//! On Windows a system call is a call to one of the `win_*` routines in
+//! `lib.rs`. They take their arguments where Linux takes a system call's, keep
+//! every register but rax and answer a failure with a negated Linux error
+//! number, so what follows a call is the same on both systems.
+//!
+//! The legacy collector wants r13-r15 for its colours. Here they are ordinary
+//! registers, loaded with the colours around each of its routines.
 
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
@@ -57,7 +63,10 @@ enum Flags {
     Doubles(u32, u32),
 }
 
-pub(crate) struct X64Linux {
+pub(crate) type X64Linux = X64<false>;
+pub(crate) type X64Windows = X64<true>;
+
+pub(crate) struct X64<const WINDOWS: bool> {
     generator: NativeCodeGenerator,
     flags: Flags,
     call: Option<OsCall>,
@@ -68,11 +77,21 @@ pub(crate) struct X64Linux {
     wrappers: Option<[Label; 3]>,
 }
 
-impl Default for X64Linux {
+impl<const WINDOWS: bool> X64<WINDOWS> {
+    fn target() -> NativeTargetContext {
+        NativeTargetContext::for_target(if WINDOWS {
+            NativeTarget::WindowsX86_64
+        } else {
+            NativeTarget::LinuxX86_64
+        })
+    }
+}
+
+impl<const WINDOWS: bool> Default for X64<WINDOWS> {
     fn default() -> Self {
-        let platform = NativeTargetContext::for_target(NativeTarget::LinuxX86_64).platform;
+        let platform = Self::target().platform;
         let mut generator = NativeCodeGenerator::new(ProgramSource::default(), platform);
-        generator.gc_generational = true;
+        generator.gc_generational = false;
         Self {
             generator,
             flags: Flags::Compared,
@@ -104,7 +123,7 @@ fn r(reg: Reg) -> R {
     }
 }
 
-impl X64Linux {
+impl<const WINDOWS: bool> X64<WINDOWS> {
     fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
     }
@@ -335,9 +354,41 @@ impl X64Linux {
         }
     }
 
+    /// The routine that stands for a system call on Windows, and how many
+    /// arguments it takes.
+    fn windows_routine(&self, call: OsCall) -> (Label, usize) {
+        let windows = self.generator.windows_runtime();
+        match call {
+            OsCall::Exit => (windows.win_exit, 1),
+            OsCall::Read => (windows.win_read, 3),
+            OsCall::Write => (windows.win_write, 3),
+            OsCall::Open => (windows.win_create_file, 3),
+            OsCall::Close => (windows.win_close_handle, 1),
+            // Both ask for the attributes; a missing path has none.
+            OsCall::Access | OsCall::Stat => (windows.win_get_file_attributes, 1),
+            OsCall::Unmap => (windows.win_unmap, 1),
+            OsCall::Rename => (windows.win_move, 2),
+            OsCall::Mkdir => (windows.win_mkdir, 1),
+            OsCall::Rmdir => (windows.win_rmdir, 1),
+            OsCall::Unlink => (windows.win_delete_file, 1),
+            OsCall::StatDescriptor | OsCall::Map | OsCall::Advise | OsCall::TimeOfDay => {
+                unreachable!("{call:?} is not made on Windows")
+            }
+        }
+    }
+
     /// Enter the kernel with arguments from x0.., keeping every register but
     /// x0.
     fn system_call(&mut self, number: u64, arguments: usize) {
+        self.with_system_arguments(arguments, |machine| {
+            machine.constant(R::Rax, number);
+            machine.asm().syscall();
+        });
+    }
+
+    /// Run `call` with the arguments in x0.. moved to where a Linux system
+    /// call takes them, keeping every register but x0.
+    fn with_system_arguments(&mut self, arguments: usize, call: impl FnOnce(&mut Self)) {
         const FROM: [R; 6] = [R::Rax, R::Rcx, R::Rdx, R::Rbx, R::Rsi, R::Rdi];
         const TO: [R; 6] = [R::Rdi, R::Rsi, R::Rdx, R::R10, R::R8, R::R9];
         // The `syscall` instruction itself overwrites rcx and r11.
@@ -353,8 +404,7 @@ impl X64Linux {
         for &reg in TO.iter().take(arguments).rev() {
             asm.pop_reg(reg);
         }
-        self.constant(R::Rax, number);
-        self.asm().syscall();
+        call(self);
         for &reg in kept.iter().rev() {
             self.asm().pop_reg(reg);
         }
@@ -375,12 +425,17 @@ impl X64Linux {
     }
 }
 
-impl Machine for X64Linux {
+impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     type Shared = NativeCodeGenerator;
 
+    const HAS_COLOR_REGISTERS: bool = false;
+    const ATOMIC_TEMPORARIES: &'static [Reg] = &[];
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
+    const ENVIRONMENT_IGNORES_CASE: bool = WINDOWS;
+    const HOME_VARIABLE: &'static str = if WINDOWS { "USERPROFILE" } else { "HOME" };
+    const TEMPORARY_VARIABLE: Option<&'static str> = if WINDOWS { None } else { Some("TMPDIR") };
 
     fn shared(&mut self) -> &mut NativeCodeGenerator {
         &mut self.generator
@@ -708,8 +763,37 @@ impl Machine for X64Linux {
         self.asm().pop_reg(r(reg));
         self.lea(R::Rsp, R::Rsp, 8);
     }
+    fn code_end(&mut self) -> usize {
+        self.asm().text.len()
+    }
+    fn undo_to(&mut self, end: usize) -> bool {
+        let asm = self.asm();
+        if asm.last_bound > end {
+            return false;
+        }
+        asm.text.truncate(end);
+        while asm.relocs.last().is_some_and(|reloc| reloc.pos >= end) {
+            asm.relocs.pop();
+        }
+        true
+    }
+    fn push_group(&mut self, regs: &[Reg]) {
+        for &reg in regs {
+            self.asm().push_reg(r(reg));
+        }
+    }
+    fn pop_group(&mut self, regs: &[Reg]) {
+        for &reg in regs.iter().rev() {
+            self.asm().pop_reg(r(reg));
+        }
+    }
     fn sub_sp_imm(&mut self, imm: u32) {
         self.lea(R::Rsp, R::Rsp, -(imm as i32));
+        if WINDOWS && imm >= 1024 {
+            // The stack only grows when the page below the lowest one in use
+            // is touched, so no step may skip one.
+            self.asm().store_ptr_disp32(R::Rsp, 0, SCRATCH);
+        }
     }
     fn add_sp_imm(&mut self, imm: u32) {
         self.lea(R::Rsp, R::Rsp, imm as i32);
@@ -775,8 +859,17 @@ impl Machine for X64Linux {
     }
     fn os_trap(&mut self) {
         let call = self.call.take().expect("a selected system call");
-        let (number, arguments) = self.os_number(call);
-        self.system_call(number, arguments);
+        if WINDOWS {
+            let (routine, arguments) = self.windows_routine(call);
+            self.with_system_arguments(arguments, |machine| machine.asm().call_label(routine));
+            if matches!(call, OsCall::Stat) {
+                // The "stat buffer" holds the attributes.
+                self.asm().store_ptr_disp32(R::Rcx, 0, R::Rax);
+            }
+        } else {
+            let (number, arguments) = self.os_number(call);
+            self.system_call(number, arguments);
+        }
         self.compare_os_result();
     }
     fn os_branch_if_ok(&mut self, ok: Label) {
@@ -812,6 +905,11 @@ impl Machine for X64Linux {
         self.mov_imm64(Reg::X1, 0o755);
     }
     fn os_stat_arguments(&mut self, path: Reg, buffer: Reg) -> Reg {
+        if WINDOWS {
+            self.mov_reg(Reg::X0, path);
+            self.mov_reg(Reg::X1, buffer);
+            return Reg::X0;
+        }
         const AT_FDCWD: i64 = -100;
         self.mov_imm64(Reg::X0, AT_FDCWD as u64);
         self.mov_reg(Reg::X1, path);
@@ -820,6 +918,14 @@ impl Machine for X64Linux {
         Reg::X1
     }
     fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind) {
+        if WINDOWS {
+            const DIRECTORY_SHIFT: u8 = 4; // FILE_ATTRIBUTE_DIRECTORY
+            self.ldr_imm(Reg::X0, buffer, 0);
+            self.asm().shr_reg_imm8(R::Rax, DIRECTORY_SHIFT);
+            self.asm().and_reg_imm32(R::Rax, 1);
+            self.cmp_imm(Reg::X0, u32::from(matches!(kind, FileKind::Directory)));
+            return;
+        }
         const ST_MODE: i32 = 24;
         let bits = match kind {
             FileKind::Directory => 0o4, // S_IFDIR >> 12
@@ -830,6 +936,11 @@ impl Machine for X64Linux {
         self.cmp_imm(Reg::X0, bits);
     }
     fn os_wall_clock_millis(&mut self, message: &[u8]) {
+        if WINDOWS {
+            let clock = self.generator.windows_runtime().win_time_now_millis;
+            self.with_system_arguments(0, |machine| machine.asm().call_label(clock));
+            return;
+        }
         self.sub_sp_imm(16);
         self.add_reg_sp_imm(Reg::X0, 0);
         self.mov_imm64(Reg::X1, 0); // time zone
@@ -847,10 +958,15 @@ impl Machine for X64Linux {
     fn native_call(&mut self, call: NativeCall) {
         match call {
             NativeCall::CurrentDirectory => {
-                // The kernel answers with a length; the caller wants the
-                // buffer, or null.
+                // The answer is a length; the caller wants the buffer, or
+                // null.
                 self.mov(SCRATCH, R::Rax);
-                self.system_call(79, 2); // getcwd
+                if WINDOWS {
+                    let routine = self.generator.windows_runtime().win_getcwd;
+                    self.with_system_arguments(2, |machine| machine.asm().call_label(routine));
+                } else {
+                    self.system_call(79, 2); // getcwd
+                }
                 let failed = self.asm().create_text_label();
                 let done = self.asm().create_text_label();
                 self.asm().test_reg_reg(R::Rax, R::Rax);
@@ -860,6 +976,28 @@ impl Machine for X64Linux {
                 self.asm().bind_text_label(failed);
                 self.constant(R::Rax, 0);
                 self.asm().bind_text_label(done);
+            }
+            NativeCall::TemporaryDirectory => {
+                assert!(WINDOWS, "TMPDIR names it elsewhere");
+                let routine = self.generator.windows_runtime().win_get_temp_path;
+                self.mov(SCRATCH, R::Rax);
+                self.with_system_arguments(2, |machine| machine.asm().call_label(routine));
+                let done = self.asm().create_text_label();
+                self.asm().test_reg_reg(R::Rax, R::Rax);
+                self.asm().jcc_label(Condition::Less, done);
+                // The length leaves out a final separator; the text ends there.
+                self.asm().add_reg_reg(R::Rax, SCRATCH);
+                self.constant(R::Rcx, 0);
+                self.strb_reg_offset(Reg::X1, Reg::X0, Reg::X1);
+                self.mov(R::Rax, SCRATCH);
+                self.asm().bind_text_label(done);
+            }
+            NativeCall::Sleep if WINDOWS => {
+                let sleep = self.generator.windows_runtime().win_sleep;
+                self.add_reg_imm(Reg::X0, Reg::X0, 999);
+                self.mov_imm64(Reg::X1, 1000);
+                self.udiv_reg(Reg::X0, Reg::X0, Reg::X1); // milliseconds
+                self.with_system_arguments(1, |machine| machine.asm().call_label(sleep));
             }
             NativeCall::Sleep => {
                 // nanosleep(&{0, microseconds * 1000}, NULL)
@@ -881,8 +1019,15 @@ impl Machine for X64Linux {
         // state` reads it above a frame pointer.
         self.asm().push_reg(R::Rbp);
         self.asm().mov_reg_reg(R::Rbp, R::Rsp);
+        if WINDOWS {
+            // Everything that prints needs the standard handles.
+            let init = self.generator.windows_runtime().win_init;
+            self.asm().call_label(init);
+        }
         self.generator.emit_store_command_line_state();
-        self.lea(R::Rsp, R::Rsp, -8); // back to a multiple of 16
+        if !WINDOWS {
+            self.lea(R::Rsp, R::Rsp, -8); // back to a multiple of 16
+        }
     }
     fn argument_count(&mut self, scratch: Reg) -> Reg {
         let cell = self.generator.command_line_argc;
@@ -911,6 +1056,7 @@ impl Machine for X64Linux {
     fn into_executable(mut self) -> Vec<u8> {
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
+        self.generator.emit_windows_runtime();
         let asm = &mut self.generator.asm;
         let base = asm.data.len().next_multiple_of(16);
         asm.data.resize(base, 0);
@@ -919,8 +1065,7 @@ impl Machine for X64Linux {
             asm.data_labels[label.0] = base + offset;
         }
         asm.resolve_thread_data(&self.generator.thread_shared_data);
-        let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
-        crate::write_executable_for_target(target, self.generator.asm.finish())
+        crate::write_executable_for_target(Self::target(), self.generator.asm.finish())
     }
 
     fn prepare_collector(
@@ -930,6 +1075,7 @@ impl Machine for X64Linux {
         options: &GcOptions,
     ) -> Collector<Self> {
         let generator = &mut self.generator;
+        generator.gc_generational = true;
         generator.gc_options = *options;
         generator.can_spawn_mutators = can_spawn;
         generator.gc_alloc = host.alloc;
@@ -939,19 +1085,24 @@ impl Machine for X64Linux {
         let wrappers = can_spawn.then(|| [(); 3].map(|()| generator.asm.create_text_label()));
         self.wrappers = wrappers;
         let runtime = self.generator.gc_gen.as_ref().expect("just prepared");
-        let native = runtime.threads.expect("Linux thread leaves");
         Collector {
             labels: runtime.labels.clone(),
             data: runtime.data.clone(),
-            threads: wrappers.map(|[block, unblock, heap_write]| ThreadRoutines {
-                spawn: native.spawn,
-                join: native.join,
-                block,
-                unblock,
-                heap_write,
-                hooks: runtime.labels.mutators.expect("mutator hooks"),
+            threads: wrappers.map(|[block, unblock, heap_write]| {
+                let native = runtime.threads.expect("thread leaves");
+                ThreadRoutines {
+                    spawn: native.spawn,
+                    join: native.join,
+                    block,
+                    unblock,
+                    heap_write,
+                    hooks: runtime.labels.mutators.expect("mutator hooks"),
+                }
             }),
         }
+    }
+    fn start_legacy(&mut self) {
+        self.generator.emit_initialize_stack_floor();
     }
     fn start_collector(&mut self, _collector: &Collector<Self>) {
         self.generator.emit_start_generational_runtime();
@@ -982,7 +1133,7 @@ impl Machine for X64Linux {
         const FRAME_LIMIT: i32 = 4096;
         let copied = frame_bytes.next_multiple_of(16);
         let exit = self.generator.gc_gen.as_ref().expect("prepared").threads;
-        let exit = exit.expect("Linux thread leaves").exit;
+        let exit = exit.expect("thread leaves").exit;
         let body = self.new_label();
         self.lea(R::Rsi, R::Rbp, -(copied as i32));
         self.lea(R::Rbp, R::Rsi, -FRAME_LIMIT);
@@ -996,12 +1147,32 @@ impl Machine for X64Linux {
     }
     fn check_stack(&mut self) {
         let abort = self.generator.stack_overflow_abort;
-        self.asm()
-            .load_local_mutator_word(SCRATCH, thread_offsets().floor);
+        if WINDOWS {
+            /// Room for the message, the collector and a routine's frame.
+            const MARGIN: i32 = 256 * 1024;
+            self.asm().load_windows_stack_bottom(SCRATCH);
+            self.lea(SCRATCH, SCRATCH, MARGIN);
+        } else if self.generator.gc_generational {
+            self.asm()
+                .load_local_mutator_word(SCRATCH, thread_offsets().floor);
+        } else {
+            let floor = self.generator.stack_floor;
+            self.asm().mov_data_addr(SCRATCH, floor);
+            self.asm().load_ptr_disp32(SCRATCH, SCRATCH, 0);
+        }
         self.compare(R::Rsp, SCRATCH);
         self.asm().jcc_label(Condition::Below, abort);
     }
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
+        let runtime = self.generator.gc_gen.as_ref().expect("prepared");
+        if WINDOWS && runtime.windows_tls.is_none() {
+            // The only thread's record is part of the collector's data.
+            let cell = runtime.data.runtime;
+            self.asm().mov_data_addr(r(dst), cell);
+            self.ldr_imm(dst, dst, 0);
+            self.add_reg_imm(dst, dst, thread_offsets().threads as u32 + offset);
+            return;
+        }
         self.asm()
             .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
         self.add_reg_imm(dst, dst, offset);
@@ -1026,7 +1197,7 @@ impl Machine for X64Linux {
                 write_heap_string,
                 ..
             } = self.generator.gc_gen.as_ref().expect("prepared");
-            let threads = threads.expect("Linux thread leaves");
+            let threads = threads.expect("thread leaves");
             let write_heap_string = *write_heap_string;
             for (entry, target) in [(block, threads.block), (unblock, threads.unblock)] {
                 self.emit_keeping_call(entry, target, |_| {});

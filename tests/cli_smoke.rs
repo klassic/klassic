@@ -609,10 +609,6 @@ fn runtime_error_names_the_function_the_user_called() {
 /// spurious call-name prefix — there is no user-level call to
 /// attribute the error to.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: head of an empty list error"
-)]
 fn runtime_error_bare_builtin_call_has_no_call_name_prefix() {
     let output = Command::new(klassic_bin())
         .args(["-e", "head([])"])
@@ -1336,10 +1332,6 @@ fn type_errors_use_readable_type_var_names() {
 /// arithmetic names the type, and a field access on a non-record names
 /// the field and hints at the method call.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: field access on a method value"
-)]
 fn clearer_diagnostic_messages() {
     let cases = [
         (
@@ -4858,6 +4850,126 @@ println(twice(record { n: n }))
     }
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&output_path);
+}
+
+/// Build `source` with the shared generator, which AArch64 always uses, and
+/// run it with a file on standard input, inside a directory of its own.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn run_through_shared_generator(
+    source_path: &std::path::Path,
+    flags: &[&str],
+    arguments: &[&str],
+    input: &str,
+) -> std::process::Output {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("klassic-shared-{unique}"));
+    fs::create_dir(&directory).expect("directory should be new");
+    let output_path = directory.join("program.exe");
+    let mut build = Command::new(klassic_bin());
+    if cfg!(target_arch = "x86_64") {
+        build.arg("--shared-generator");
+    }
+    let build = build
+        .args(flags)
+        .arg("build")
+        .arg(source_path)
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "{} {flags:?}\n{}",
+        source_path.display(),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let input_path = directory.join("input");
+    fs::write(&input_path, input).expect("input should be writable");
+    let run = Command::new(&output_path)
+        .args(arguments)
+        .current_dir(&directory)
+        .stdin(fs::File::open(&input_path).expect("input should open"))
+        .output()
+        .expect("program should run");
+    let _ = fs::remove_dir_all(&directory);
+    run
+}
+
+/// The programs in `tests/shared-generator`: functions kept in variables,
+/// lists, maps and records, values of types put together at run time, and
+/// calls to the operating system.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn shared_generator_programs_give_the_expected_output() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
+    for name in ["function_values", "types", "system"] {
+        let source_path = directory.join(format!("{name}.kl"));
+        let expected = fs::read_to_string(directory.join(format!("{name}.out")))
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
+        for flags in [
+            &[][..],
+            &["--gc-stress"],
+            &["--gc-verify"],
+            &["--gc=legacy", "--gc-stress"],
+        ] {
+            // The legacy collector starts a thread only when the main program
+            // is done, and this one waits for its thread.
+            if name == "system" && flags.contains(&"--gc=legacy") {
+                continue;
+            }
+            let run = run_through_shared_generator(
+                &source_path,
+                flags,
+                &["first", "second one"],
+                "typed",
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                expected,
+                "{name} {flags:?}\n{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(run.status.success(), "{name} {flags:?}");
+        }
+    }
+}
+
+/// Recursion without an end stops with a message, on the main thread and on
+/// one the program started.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn shared_generator_reports_stack_overflow() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-shared-overflow-{unique}.kl"));
+    let down = "def down(n: Int): Int = if (n == 0) 0 else 1 + down(n - 1)\n";
+    for call in [
+        "println(down(100000000))",
+        "thread(() => println(down(100000000)))",
+    ] {
+        fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
+        let run = run_through_shared_generator(&source_path, &[], &[], "");
+        assert_eq!(run.status.code(), Some(1), "{call}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            "klassic: stack overflow\n",
+            "{call}"
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{call}");
+    }
+    let _ = fs::remove_file(&source_path);
 }
 
 /// A nominal record type annotation (`p: Point`) accepts the corresponding
@@ -18108,10 +18220,6 @@ fn evaluates_module_imports_via_cli() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: placeholder and cleanup program"
-)]
 fn evaluates_placeholder_and_cleanup_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
@@ -18175,10 +18283,6 @@ fn evaluates_fresh_constrained_instantiation_via_cli() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: higher-kinded typeclass programs"
-)]
 fn evaluates_higher_kinded_constrained_functions_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
@@ -18399,10 +18503,6 @@ fn repl_buffers_multiline_input_until_complete() {
 /// runtime errors. Before the fix, `assert(false)` on user line 2
 /// would surface as `:52:1:` (offset by the ~50-line prelude).
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn evaluator_runtime_error_reports_user_line_numbers() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -1,0 +1,47 @@
+def inc(x: Int): Int = x + 1
+def dec(x: Int): Int = x - 1
+mutable f = inc
+println(f)
+println(f(2))
+f = dec
+println(f(2))
+val y = 10
+mutable fns = []
+foreach (x in [1, 2, 3]) { fns = cons(() => y + x, fns) }
+foreach (g in fns) { println(g()) }
+val pick = if (size(fns) > 2) ((x) => x * 2) else ((x) => x * 3)
+println([1 2 3].map(pick))
+println([1 2 3].map(if (y > 3) inc else dec))
+val r = record { f: inc, n: 3 }
+println(r.f(r.n))
+println(r)
+def counter() = { mutable k = 0; () => { k = k + 1; k } }
+val c = counter()
+c()
+println(c())
+val ops = [inc, dec, (x: Int) => x * y]
+ops.map((op) => op(5)).map((v) => println(v))
+println(ops)
+val m = %["a": [1 2] "b": [3]]
+println(m)
+println("m=" + m + " u=" + ())
+def compose(a, b) = (x) => a(b(x))
+println(compose(inc, dec)(7))
+println([compose(inc, inc), dec].map((h) => h(1)))
+println({ mutable z = 1; val add = (n) => { z = z + n; z }; val fs = [add, add]; fs.map((q) => q(5)); z })
+val nums = [1 2 3]
+val tens = nums.map((x) => (() => x * 10))
+println(head(tens)())
+val ten = head(tens)()
+println(ten * 2)
+println(1 + head(tens)())
+mutable late = []
+mutable i = 0
+while (i < 2) { val seen = i; late = cons(() => seen, late); i = i + 1 }
+foreach (each in late) { println(each()) }
+val table = %["up": toUpperCase, "low": toLowerCase]
+println(table.get("up")("aB") + table.get("up"))
+
+// A function whose every branch is `()`.
+def each(o: List<Int>, f) = if (o == []) () else { f(head(o)); () }
+each([7], (x) => println("got " + x))
