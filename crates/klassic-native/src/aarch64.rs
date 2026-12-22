@@ -864,6 +864,34 @@ struct CapturedEnv {
     frame: usize,
 }
 
+/// The spans of the calls among the program's own statements.
+fn statement_calls(expr: &Expr) -> Vec<Span> {
+    let statements = match expr {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Expr::Call { span, .. } => Some(*span),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `null` is written anywhere in `expr`.
+fn mentions_null(expr: &Expr) -> bool {
+    fn visit(expr: &mut Expr, found: &mut bool) {
+        *found |= matches!(expr, Expr::Null { .. });
+        if !*found {
+            expr.for_each_child_mut(&mut |child| visit(child, found));
+        }
+    }
+    let mut found = false;
+    visit(&mut expr.clone(), &mut found);
+    found
+}
+
 #[derive(Default)]
 struct Emitter<M: Machine> {
     asm: M,
@@ -892,6 +920,9 @@ struct Emitter<M: Machine> {
     double_format: Option<(Label, usize)>,
     /// The shared run-time text-to-Double routine (`double_parse.rs`).
     double_parse: Option<Label>,
+    /// Whether the program says `null` anywhere, so that a `String` may be
+    /// the null pointer. Only then do strings pay for the test.
+    mentions_null: bool,
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
@@ -1029,6 +1060,9 @@ struct Emitter<M: Machine> {
     enum_shapes: Vec<(usize, Vec<Vec<ValueType>>)>,
     /// Deferred thread bodies on the legacy backend.
     queued_threads: Vec<(usize, Span)>,
+    /// The calls that are statements of the program itself, which run exactly
+    /// once and in order.
+    statement_calls: Vec<Span>,
     spawned_threads: Vec<SpawnedThread>,
     /// Values assigned to a `mutable` binding later in the block it is
     /// declared in, collected before the block is compiled so the binding's
@@ -3349,8 +3383,17 @@ impl<M: Machine> Emitter<M> {
                     self.asm.bind(end_label);
                     rhs_ty = ValueType::Str;
                 }
-                _ => return Err(unsupported(rhs.span(), "appending a value of this type")),
+                _ => {
+                    self.emit_value_to_str(rhs_ty, "appending", rhs.span())?;
+                    rhs_ty = ValueType::Str;
+                }
             }
+        }
+        if op == BinaryOp::Add
+            && rhs_ty == ValueType::Str
+            && !matches!(rhs, Expr::String { .. } | Expr::StringInterpolation { .. })
+        {
+            self.emit_null_string_as_text();
         }
         self.asm.mov_reg(Reg::X1, Reg::X0);
         if root_lhs {
@@ -3380,6 +3423,16 @@ impl<M: Machine> Emitter<M> {
                 rhs_ty = elem_value_type(elem);
             }
         }
+        // An Int beside a Double takes part as the Double it equals.
+        if (lhs_ty, rhs_ty) == (ValueType::Int, ValueType::Double) {
+            self.asm.scvtf_d_from_x(0, Reg::X0);
+            self.asm.fmov_x_from_d(Reg::X0, 0);
+            lhs_ty = ValueType::Double;
+        } else if (lhs_ty, rhs_ty) == (ValueType::Double, ValueType::Int) {
+            self.asm.scvtf_d_from_x(0, Reg::X1);
+            self.asm.fmov_x_from_d(Reg::X1, 0);
+            rhs_ty = ValueType::Double;
+        }
         // Asking whether a heap reference is `null` compares a pointer with
         // nothing, so the two sides are different types by construction.
         let comparing_with_null = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
@@ -3407,11 +3460,11 @@ impl<M: Machine> Emitter<M> {
                     Ok(ValueType::Str)
                 }
                 BinaryOp::Equal => {
-                    self.emit_str_eq();
+                    self.emit_nullable_str_eq();
                     Ok(ValueType::Bool)
                 }
                 BinaryOp::NotEqual => {
-                    self.emit_str_eq();
+                    self.emit_nullable_str_eq();
                     self.asm.cmp_imm(Reg::X0, 0);
                     self.asm.cset(Reg::X0, Cond::Eq);
                     Ok(ValueType::Bool)
@@ -4246,6 +4299,41 @@ impl<M: Machine> Emitter<M> {
         }
         self.emit_cstring_copy();
         Ok(())
+    }
+
+    /// Replace a string in x0 that is `null` with the text it shows as.
+    fn emit_null_string_as_text(&mut self) {
+        if !self.mentions_null {
+            return;
+        }
+        let present = self.asm.new_label();
+        self.asm
+            .branch(present, BranchKind::CompareNonZero(Reg::X0));
+        let text = self.asm.intern_string_object("null");
+        self.asm.load_rodata_address(Reg::X0, text);
+        self.emit_heap_string_copy();
+        self.asm.bind(present);
+    }
+
+    /// `emit_str_eq` of two strings either of which may be `null`, which
+    /// equals only itself.
+    fn emit_nullable_str_eq(&mut self) {
+        if !self.mentions_null {
+            self.emit_str_eq();
+            return;
+        }
+        let by_address = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm
+            .branch(by_address, BranchKind::CompareZero(Reg::X0));
+        self.asm
+            .branch(by_address, BranchKind::CompareZero(Reg::X1));
+        self.emit_str_eq();
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(by_address);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.cset(Reg::X0, Cond::Eq);
+        self.asm.bind(done);
     }
 
     fn emit_heap_string_copy(&mut self) {
@@ -5560,7 +5648,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         match ty {
-            ValueType::Str => {}
+            ValueType::Str => self.emit_null_string_as_text(),
             ValueType::Int => self.emit_int_to_str(),
             ValueType::Double => self.emit_double_to_str(),
             ValueType::Bool => self.emit_bool_to_str(),
@@ -6559,6 +6647,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn emit_print_str_to(&mut self, fd: u64) {
+        self.emit_null_string_as_text();
         self.asm.mov_imm64(Reg::X1, fd);
         if !self.emit_gen_string_write(Reg::X1) {
             self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
@@ -6917,9 +7006,8 @@ impl<M: Machine> Emitter<M> {
                 self.emit_str_index_of(name == "lastIndexOf");
                 Ok(Some(ValueType::Int))
             }
-            // `repeat(s, n)`: n copies of s, built by appending. A count that
-            // is not positive answers with the empty string, which is what
-            // `substring`'s clamping already does with an out-of-range index.
+            // `repeat(s, n)`: n copies of s, built by appending. A negative
+            // count stops the program.
             ("repeat", 2) => {
                 let mark = self.open_temp_roots();
                 if self.expression(&arguments[0])? != ValueType::Str {
@@ -6938,6 +7026,11 @@ impl<M: Machine> Emitter<M> {
                 if self.expression(&arguments[1])? != ValueType::Int {
                     return Err(unsupported(span, "repeat with a non-Int count"));
                 }
+                let valid = self.asm.new_label();
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.asm.branch(valid, BranchKind::Conditional(Cond::Ge));
+                self.emit_fatal_output(b"klassic: repeat expects a non-negative integer index\n");
+                self.asm.bind(valid);
                 self.store_slot(Reg::X0, count);
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
@@ -7220,7 +7313,22 @@ impl<M: Machine> Emitter<M> {
                 self.emit_str_join();
                 Ok(Some(ValueType::Str))
             }
-            ("replaceAll", 3) => {
+            ("replaceAll", 3)
+                if self
+                    .literal_string(&arguments[1])
+                    .is_none_or(|pattern| pattern == "[0-9]") =>
+            {
+                let helper = Expr::Call {
+                    callee: Box::new(Expr::Identifier {
+                        name: "klassicBuiltinReplaceAll".to_string(),
+                        span,
+                    }),
+                    arguments: arguments.to_vec(),
+                    span,
+                };
+                self.expression(&helper).map(Some)
+            }
+            ("replaceAll" | "__replaceLiteral", 3) => {
                 if self.expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "replaceAll of a non-string"));
                 }
@@ -8014,8 +8122,15 @@ impl<M: Machine> Emitter<M> {
                         cell_slots: copied,
                         span,
                     });
-                } else {
+                } else if self.statement_calls.contains(&span) {
                     self.queued_threads.push((index, span));
+                } else {
+                    // The queue is drawn up while compiling, so it holds a
+                    // thread once, whether or not control gets there.
+                    return Err(unsupported(
+                        span,
+                        "a thread started inside another construct under --gc=legacy",
+                    ));
                 }
                 self.asm.mov_imm64(Reg::X0, 0); // Unit
                 Ok(Some(ValueType::Unit))
@@ -8432,34 +8547,31 @@ impl<M: Machine> Emitter<M> {
                 self.emit_double_to_int(name);
                 Ok(Some(ValueType::Int))
             }
-            // The transcendental functions, `pow` and `atan2` are folded when
-            // their operands are known while compiling. `String#parseDouble` of
-            // any other text is parsed at run time.
-            (
-                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "log10" | "log2"
-                | "String#parseDouble",
-                1,
-            )
-            | ("pow" | "atan2", 2) => {
-                if name == "String#parseDouble" && self.literal_string(&arguments[0]).is_none() {
-                    if self.expression(&arguments[0])? != ValueType::Str {
-                        return Err(unsupported(arguments[0].span(), "parsing a non-string"));
-                    }
-                    let parsed = self.asm.new_label();
-                    self.emit_str_to_double();
-                    self.asm.cmp_imm(Reg::X1, 0);
-                    self.asm.branch(parsed, BranchKind::Conditional(Cond::Ne));
-                    self.emit_fatal_output(
-                        b"klassic: String#parseDouble failed to parse a number\n",
-                    );
-                    self.asm.bind(parsed);
+            // Folded when the text is known while compiling, parsed at run
+            // time when it is not.
+            ("String#parseDouble", 1) => {
+                if let Some(value) = self.literal_parsed_double(&arguments[0]) {
+                    self.asm.mov_imm64(Reg::X0, value.to_bits());
                     return Ok(Some(ValueType::Double));
                 }
-                let Some(value) = self.static_math_call(name, arguments) else {
-                    return Err(unsupported(span, &format!("{name} of a run-time value")));
-                };
-                self.asm.mov_imm64(Reg::X0, value.to_bits());
+                if self.expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(arguments[0].span(), "parsing a non-string"));
+                }
+                let parsed = self.asm.new_label();
+                self.emit_str_to_double();
+                self.asm.cmp_imm(Reg::X1, 0);
+                self.asm.branch(parsed, BranchKind::Conditional(Cond::Ne));
+                self.emit_fatal_output(b"klassic: String#parseDouble failed to parse a number\n");
+                self.asm.bind(parsed);
                 Ok(Some(ValueType::Double))
+            }
+            // Either way the bits are already where they belong, in x0.
+            ("__doubleBits" | "__doubleFromBits", 1) => {
+                match (name, self.expression(&arguments[0])?) {
+                    ("__doubleBits", ValueType::Double) => Ok(Some(ValueType::Int)),
+                    ("__doubleFromBits", ValueType::Int) => Ok(Some(ValueType::Double)),
+                    _ => Err(unsupported(span, "the bits of this value")),
+                }
             }
             ("sqrt", 1) => {
                 let ty = self.expression(&arguments[0])?;
@@ -9815,7 +9927,12 @@ impl<M: Machine> Emitter<M> {
                 _ => {
                     let lhs_ty = self.static_type_under(lhs, locals, depth + 1);
                     match lhs_ty {
-                        Some(ValueType::Str) => Some(ValueType::Str),
+                        Some(ValueType::Int)
+                            if self.static_type_under(rhs, locals, depth + 1)
+                                == Some(ValueType::Double) =>
+                        {
+                            Some(ValueType::Double)
+                        }
                         Some(ty) => Some(ty),
                         None => self.static_type_under(rhs, locals, depth + 1),
                     }
@@ -10060,8 +10177,9 @@ impl<M: Machine> Emitter<M> {
                             .filter(|ty| matches!(ty, ValueType::List(_) | ValueType::EmptyList));
                     }
                     "println" | "print" | "assert" => return Some(ValueType::Unit),
-                    "double" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
-                    | "exp" | "log" | "log10" | "log2" | "pow" | "atan2" | "String#parseDouble" => {
+                    "double" | "sqrt" | "__doubleFromBits" | "sin" | "cos" | "tan" | "asin"
+                    | "acos" | "atan" | "exp" | "log" | "log10" | "log2" | "pow" | "atan2"
+                    | "String#parseDouble" => {
                         return Some(ValueType::Double);
                     }
                     "round" => return Some(ValueType::Int),
@@ -10080,7 +10198,7 @@ impl<M: Machine> Emitter<M> {
                     | "String#isInt" | "__isInt64" | "String#isDouble" => {
                         return Some(ValueType::Bool);
                     }
-                    "String#parseInt" | "__parseInt64" | "__float64ToInt64" => {
+                    "String#parseInt" | "__parseInt64" | "__float64ToInt64" | "__doubleBits" => {
                         return Some(ValueType::Int);
                     }
                     "__float32ToString" => return Some(ValueType::Str),
@@ -10234,8 +10352,9 @@ impl<M: Machine> Emitter<M> {
                     "__runtime_double" => return Some(ValueType::Double),
                     "__match_fail" => return Some(ValueType::Never),
                     "toString" | "substring" | "trim" | "toUpperCase" | "toLowerCase"
-                    | "reverse" | "join" | "replaceAll" | "replace" | "repeat" | "at"
-                    | "capitalize" | "stripPrefix" | "stripSuffix" | "trimLeft" | "trimRight" => {
+                    | "reverse" | "join" | "replaceAll" | "__replaceLiteral" | "replace"
+                    | "repeat" | "at" | "capitalize" | "stripPrefix" | "stripSuffix"
+                    | "trimLeft" | "trimRight" => {
                         return Some(ValueType::Str);
                     }
                     _ => {}
@@ -10872,40 +10991,16 @@ impl<M: Machine> Emitter<M> {
         self.literal_doubles.pop();
     }
 
+    /// The `Double` that `text` spells, when it is a string known while
+    /// compiling and does spell one.
+    fn literal_parsed_double(&self, text: &Expr) -> Option<f64> {
+        self.literal_string(text)?.trim().parse().ok()
+    }
+
     /// The value of a `Double` expression, when it is one this backend can work
     /// out while compiling. Only pure shapes are folded -- literals, arithmetic
     /// on them, and names bound to one by a `val` -- so folding an expression
     /// away can never skip an effect.
-    /// The value of a math builtin whose operands are known while compiling,
-    /// computed with Rust's `f64` like the evaluator was.
-    fn static_math_call(&self, name: &str, arguments: &[Expr]) -> Option<f64> {
-        match (name, arguments) {
-            ("String#parseDouble", [text]) => self.literal_string(text)?.trim().parse().ok(),
-            ("pow", [base, exponent]) => Some(
-                self.static_double_of(base)?
-                    .powf(self.static_double_of(exponent)?),
-            ),
-            ("atan2", [y, x]) => Some(self.static_double_of(y)?.atan2(self.static_double_of(x)?)),
-            (_, [argument]) => {
-                let x = self.static_double_of(argument)?;
-                Some(match name {
-                    "sin" => x.sin(),
-                    "cos" => x.cos(),
-                    "tan" => x.tan(),
-                    "asin" => x.asin(),
-                    "acos" => x.acos(),
-                    "atan" => x.atan(),
-                    "exp" => x.exp(),
-                    "log" => x.ln(),
-                    "log10" => x.log10(),
-                    "log2" => x.log2(),
-                    _ => return None,
-                })
-            }
-            _ => None,
-        }
-    }
-
     fn static_double_of(&self, expr: &Expr) -> Option<f64> {
         match expr {
             Expr::Double { value, .. } => Some(*value),
@@ -10940,13 +11035,11 @@ impl<M: Machine> Emitter<M> {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return None;
                 };
-                if let Some(value) = self.static_math_call(name, arguments) {
-                    return Some(value);
-                }
                 if arguments.len() != 1 {
                     return None;
                 }
                 match name.as_str() {
+                    "String#parseDouble" => self.literal_parsed_double(&arguments[0]),
                     "sqrt" => Some(self.static_double_of(&arguments[0])?.sqrt()),
                     "abs" => Some(self.static_double_of(&arguments[0])?.abs()),
                     // `double(n)` widens an Int, so its argument is one.
@@ -12661,6 +12754,8 @@ pub(crate) fn emit_macho_program(
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
+        mentions_null: mentions_null(expr),
+        statement_calls: statement_calls(expr),
         ..Emitter::default()
     };
     emitter.scopes.push(HashMap::new());

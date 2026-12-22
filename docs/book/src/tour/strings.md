@@ -111,6 +111,8 @@ Each has a method twin so you can chain off a `String` value:
 `.withoutPrefix(p)`, and `.withoutSuffix(s)`.
 
 ```klassic
+import std.string
+
 println("banana".count("a"))               // 3
 println("hello".capitalized())             // Hello
 println("foobar".withoutPrefix("foo"))     // bar
@@ -125,6 +127,8 @@ report whether a parse would succeed. `String#parseLong`,
 `toLongOr(d)` and `isLong()` do the same for the `Long` range.
 
 ```klassic
+import std.string
+
 println(String#parseInt("42"))      // 42
 println(String#parseDouble("3.14")) // 3.14
 

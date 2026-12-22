@@ -261,6 +261,11 @@ native constants, with Float values preserving f32 rounding and display.
 Helper arguments with mutable block prefixes are evaluated before recovering
 the final static numeric value.
 
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log2`,
+`log10` and `pow` take static and run-time operands. They are Klassic code
+(`math_helpers.kl`) compiled into the program, so their results do not depend
+on the platform.
+
 ## Static Lists, Maps, And Sets
 
 Static integer list literals, including simple constant arithmetic elements,
@@ -442,6 +447,14 @@ variable is refused.
 List literal `foldLeft` reduces runtime native values into native scalar,
 string, line-list, runtime-list, or record accumulators on the same
 evaluated-elements path.
+
+## Maps And Sets Built At Run Time
+
+A map or set may be built from run-time keys, values and elements, grown in a
+loop or a recursive function, passed to and returned from functions, and held
+in lists, records, enum payloads and other maps. All `Map#` and `Set#`
+builtins, their method forms, equality, display and `foreach` over the
+entries accept them. A lookup of a missing key is `null`.
 
 ## Static Maps With Runtime Keys
 

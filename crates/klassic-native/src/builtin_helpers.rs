@@ -12,20 +12,39 @@
 //! so it compiles on every target. The names avoid a leading `__`, which a
 //! user program cannot spell, by using a `klassicBuiltin` prefix instead.
 
-use klassic_syntax::Expr;
+use klassic_span::Span;
+use klassic_syntax::{Expr, MatchArm, Pattern};
 
-use crate::map_chain::map_children;
+use crate::expr_walk::map_children;
 
 /// The helper definitions, prepended to the prelude of every native build.
 /// The `klassicNumeric` functions are what `klassic_types::numeric::lower`
 /// calls for operations on the types the backends do not know.
 /// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
 /// AArch64 backend's own desugaring of `StandardInput#lines` and
-/// `FileInput#lines` calls them.
+/// `FileInput#lines` calls them. It calls `klassicBuiltinReplaceAll` for a
+/// `replaceAll` whose pattern is, or may be, the one that is not literal.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTake(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(klassicBuiltinTake(tail(xs), n - 1))
 
 def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
+
+def klassicBuiltinReplaceLiteral(s: String, from: String, to: String): String = s
+
+def klassicBuiltinReplaceDigits(s: String, to: String): String = {
+  val n = length(s)
+  mutable out = ""
+  mutable i = 0
+  while (i < n) {
+    val c = substring(s, i, i + 1)
+    out = out + (if (matches(c, "[0-9]")) to else c)
+    i = i + 1
+  }
+  out
+}
+
+def klassicBuiltinReplaceAll(s: String, pattern: String, to: String): String =
+  if (pattern == "[0-9]") klassicBuiltinReplaceDigits(s, to) else klassicBuiltinReplaceLiteral(s, pattern, to)
 
 def klassicBuiltinPadding(width: Int, used: Int, pad: String): String = {
   val p = length(pad)
@@ -122,6 +141,42 @@ def klassicNumericDoubleToUInt64(x: Double): UInt64 =
   if (x < 9223372036854775808.0) uint64(int64(x)) else uint64(int64(x - 9223372036854775808.0)) + 9223372036854775808UL
 "#;
 
+/// `sin`, `log`, `pow` and the like, after FreeBSD's msun. Written in Klassic
+/// rather than folded with the build machine's own library, so that a program
+/// prints the same digits whatever compiled it and whether or not an operand
+/// was known while compiling. Prepended only to programs [`uses_math`] says
+/// mention one of them.
+pub const MATH_HELPERS: &str = include_str!("math_helpers.kl");
+
+/// The builtins [`MATH_HELPERS`] implements.
+const MATH: &[(&str, &str)] = &[
+    ("sin", "klassicMathSin"),
+    ("cos", "klassicMathCos"),
+    ("tan", "klassicMathTan"),
+    ("asin", "klassicMathAsin"),
+    ("acos", "klassicMathAcos"),
+    ("atan", "klassicMathAtan"),
+    ("atan2", "klassicMathAtan2"),
+    ("exp", "klassicMathExp"),
+    ("log", "klassicMathLog"),
+    ("log2", "klassicMathLog2"),
+    ("log10", "klassicMathLog10"),
+    ("pow", "klassicMathPow"),
+];
+/// Placeholders the helpers define for what each backend emits itself, and
+/// the names the backends know it by.
+const EMITTED: &[(&str, &str)] = &[
+    ("klassicMathBits", "__doubleBits"),
+    ("klassicMathFromBits", "__doubleFromBits"),
+    ("klassicBuiltinReplaceLiteral", "__replaceLiteral"),
+];
+
+/// Whether `text` mentions a builtin that [`MATH_HELPERS`] implements.
+pub fn uses_math(text: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| MATH.iter().any(|(name, _)| *name == word))
+}
+
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.
 const LOWERED: &[(&str, &str)] = &[
     ("padStart", "klassicBuiltinPadStart"),
@@ -156,6 +211,7 @@ pub fn lower_builtin_helpers(expr: Expr) -> Expr {
     }
     let active: Vec<(&str, &str)> = LOWERED
         .iter()
+        .chain(MATH)
         .copied()
         .filter(|(builtin, helper)| {
             defined.iter().any(|name| name == helper) && !defined.iter().any(|name| name == builtin)
@@ -182,11 +238,12 @@ pub fn lower_builtin_helpers(expr: Expr) -> Expr {
             (method, arity, helper)
         })
         .collect();
-    let cx = Context {
+    let mut cx = Context {
         active: &active,
         methods: &methods,
+        shadowed: Vec::new(),
     };
-    rewrite(expr, &cx)
+    rewrite(expr, &mut cx)
 }
 
 struct Context<'a> {
@@ -194,6 +251,8 @@ struct Context<'a> {
     active: &'a [(&'a str, &'a str)],
     /// Method name, argument count, helper name.
     methods: &'a [(&'a str, usize, &'a str)],
+    /// The local names in scope, innermost last.
+    shadowed: Vec<String>,
 }
 
 fn collect_extension_methods(expr: &Expr, out: &mut Vec<String>) {
@@ -210,7 +269,68 @@ fn collect_extension_methods(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
-fn rewrite(expr: Expr, cx: &Context<'_>) -> Expr {
+/// The variables a pattern binds.
+fn pattern_names(pattern: &Pattern, out: &mut Vec<String>) {
+    match pattern {
+        Pattern::Variable { name, .. } => out.push(name.clone()),
+        Pattern::Constructor { args, .. } => {
+            for arg in args {
+                pattern_names(arg, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Context<'_> {
+    /// What to call instead of the builtin `name`, unless a local variable
+    /// has taken the name.
+    fn helper(&self, name: &str) -> Option<&str> {
+        if self.shadowed.iter().any(|local| local == name) {
+            return None;
+        }
+        self.active
+            .iter()
+            .find(|(builtin, _)| *builtin == name)
+            .map(|(_, helper)| *helper)
+    }
+
+    /// `rewrite` where the names in `locals` are variables.
+    fn rewrite_under(&mut self, locals: Vec<String>, expr: Expr) -> Expr {
+        let outer = self.shadowed.len();
+        self.shadowed.extend(locals);
+        let expr = rewrite(expr, self);
+        self.shadowed.truncate(outer);
+        expr
+    }
+}
+
+fn call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Identifier {
+            name: name.to_string(),
+            span,
+        }),
+        arguments,
+        span,
+    }
+}
+
+fn is_math(name: &str) -> bool {
+    MATH.iter().any(|(builtin, _)| *builtin == name)
+}
+
+/// A call of one of [`MATH_HELPERS`]. The builtins take an `Int` as well, and
+/// the helpers do not.
+fn math_call(helper: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+    let arguments = arguments
+        .into_iter()
+        .map(|argument| call("double", vec![argument], span))
+        .collect();
+    call(helper, arguments, span)
+}
+
+fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
     match expr {
         Expr::Call {
             callee,
@@ -221,53 +341,91 @@ fn rewrite(expr: Expr, cx: &Context<'_>) -> Expr {
                 .into_iter()
                 .map(|argument| rewrite(argument, cx))
                 .collect();
-            if let Expr::FieldAccess {
-                target,
-                field,
-                span: field_span,
-            } = *callee
-            {
-                if let Some((_, _, helper)) = cx
-                    .methods
-                    .iter()
-                    .find(|(method, arity, _)| *method == field && *arity == arguments.len())
-                {
-                    arguments.insert(0, rewrite(*target, cx));
-                    return Expr::Call {
-                        callee: Box::new(Expr::Identifier {
-                            name: (*helper).to_string(),
+            match *callee {
+                Expr::FieldAccess {
+                    target,
+                    field,
+                    span: field_span,
+                } => {
+                    let helper = cx
+                        .methods
+                        .iter()
+                        .find(|(method, arity, _)| *method == field && *arity == arguments.len())
+                        .map(|(_, _, helper)| *helper);
+                    let target = rewrite(*target, cx);
+                    if let Some(helper) = helper {
+                        arguments.insert(0, target);
+                        return call(helper, arguments, span);
+                    }
+                    Expr::Call {
+                        callee: Box::new(Expr::FieldAccess {
+                            target: Box::new(target),
+                            field,
                             span: field_span,
                         }),
                         arguments,
                         span,
-                    };
+                    }
                 }
-                return Expr::Call {
-                    callee: Box::new(Expr::FieldAccess {
-                        target: Box::new(rewrite(*target, cx)),
-                        field,
-                        span: field_span,
-                    }),
+                Expr::Identifier { name, span: at } => {
+                    if let Some((_, conversion)) = EMITTED.iter().find(|(stub, _)| *stub == name) {
+                        return call(conversion, arguments, span);
+                    }
+                    match cx.helper(&name) {
+                        Some(helper) if is_math(&name) => math_call(helper, arguments, span),
+                        helper => {
+                            let name = helper.map_or(name.clone(), str::to_string);
+                            Expr::Call {
+                                callee: Box::new(Expr::Identifier { name, span: at }),
+                                arguments,
+                                span,
+                            }
+                        }
+                    }
+                }
+                other => Expr::Call {
+                    callee: Box::new(rewrite(other, cx)),
                     arguments,
                     span,
-                };
-            }
-            let callee = match *callee {
-                Expr::Identifier { name, span } => {
-                    let name = match cx.active.iter().find(|(builtin, _)| *builtin == name) {
-                        Some((_, helper)) => (*helper).to_string(),
-                        None => name,
-                    };
-                    Expr::Identifier { name, span }
-                }
-                other => rewrite(other, cx),
-            };
-            Expr::Call {
-                callee: Box::new(callee),
-                arguments,
-                span,
+                },
             }
         }
+        // `map(xs)(sin)`: a function that calls the helper.
+        Expr::Identifier { name, span } => match cx.helper(&name) {
+            Some(helper) if is_math(&name) => {
+                let arity = if matches!(name.as_str(), "pow" | "atan2") {
+                    2
+                } else {
+                    1
+                };
+                let params: Vec<String> = (0..arity).map(|i| format!("{helper}{i}")).collect();
+                let arguments = params
+                    .iter()
+                    .map(|param| Expr::Identifier {
+                        name: param.clone(),
+                        span,
+                    })
+                    .collect();
+                Expr::Lambda {
+                    param_annotations: vec![None; arity],
+                    params,
+                    body: Box::new(math_call(helper, arguments, span)),
+                    span,
+                }
+            }
+            _ => Expr::Identifier { name, span },
+        },
+        Expr::Lambda {
+            params,
+            param_annotations,
+            body,
+            span,
+        } => Expr::Lambda {
+            body: Box::new(cx.rewrite_under(params.clone(), *body)),
+            params,
+            param_annotations,
+            span,
+        },
         Expr::DefDecl {
             deprecated,
             name,
@@ -283,12 +441,71 @@ fn rewrite(expr: Expr, cx: &Context<'_>) -> Expr {
             name,
             type_params,
             constraints,
+            body: Box::new(cx.rewrite_under(params.clone(), *body)),
             params,
             param_annotations,
             return_annotation,
-            body: Box::new(rewrite(*body, cx)),
             span,
         },
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
+            span,
+        } => Expr::Foreach {
+            iterable: Box::new(rewrite(*iterable, cx)),
+            body: Box::new(cx.rewrite_under(vec![binding.clone()], *body)),
+            binding,
+            span,
+        },
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => Expr::Match {
+            scrutinee: Box::new(rewrite(*scrutinee, cx)),
+            arms: arms
+                .into_iter()
+                .map(|arm| {
+                    let mut locals = Vec::new();
+                    pattern_names(&arm.pattern, &mut locals);
+                    MatchArm {
+                        guard: arm
+                            .guard
+                            .map(|guard| cx.rewrite_under(locals.clone(), guard)),
+                        body: cx.rewrite_under(locals, arm.body),
+                        pattern: arm.pattern,
+                        span: arm.span,
+                    }
+                })
+                .collect(),
+            span,
+        },
+        Expr::Block { expressions, span } => {
+            let outer = cx.shadowed.len();
+            cx.shadowed
+                .extend(expressions.iter().filter_map(|expression| {
+                    if let Expr::DefDecl { name, .. } = expression {
+                        Some(name.clone())
+                    } else {
+                        None
+                    }
+                }));
+            let expressions = expressions
+                .into_iter()
+                .map(|expression| {
+                    let bound = match &expression {
+                        Expr::VarDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    };
+                    let expression = rewrite(expression, cx);
+                    cx.shadowed.extend(bound);
+                    expression
+                })
+                .collect();
+            cx.shadowed.truncate(outer);
+            Expr::Block { expressions, span }
+        }
         mut decl @ (Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }) => {
             if let Expr::ExtensionDeclaration { methods, .. }
             | Expr::InstanceDeclaration { methods, .. } = &mut decl

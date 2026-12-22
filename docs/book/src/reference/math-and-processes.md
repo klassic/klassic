@@ -1,22 +1,12 @@
-# Pending Builtins
-
-A handful of builtins type-check but are not implemented by the native
-backend yet. They worked under the former evaluator; today any program
-that uses them (through `klassic build`, `klassic file.kl`, `klassic -e`,
-or the REPL) fails with the source-located `native call target is not
-supported by the native compiler yet` diagnostic. They are listed here
-with their intended behaviour until the native compiler supports them.
+# Math and Processes
 
 ## Floating-point math
 
 These take and return `Double` (except `round`, which returns an
-`Int`). They complement the native-friendly integer helpers
-(`Math#powInt`, `Math#sqrtInt`, `Math#gcd`). `sqrt`, `floor`, `ceil`,
-`abs` and `double` already build natively and are not listed here.
-
-When every operand is known at compile time, the native compiler folds
-these calls to their result, so the example below builds today. They are
-still pending for operands that are only known while the program runs.
+`Int`). They complement the integer helpers (`Math#powInt`,
+`Math#sqrtInt`, `Math#gcd`) and `sqrt`, `floor`, `ceil` and `abs`.
+Their results are the same on every platform: Klassic computes them
+itself instead of calling the system's math library.
 
 | Builtin | Example | Result |
 |---|---|---|
@@ -35,29 +25,24 @@ println(log2(8.0))          // 3.0
 println(atan2(1.0, 1.0))    // 0.7853981633974483
 ```
 
-`String#parseDouble(s)` parses a floating-point literal, mirroring the
-native-supported `String#parseInt`. Like the math builtins, it builds
-when its argument is a compile-time constant string.
+## Parsing numbers
 
-## Formatting and padding
-
-`format`, `padStart`, and `padEnd` are covered on the
-[Strings](../tour/strings.md) tour page; they are pending too.
-
-## Recoverable parsing
-
-The non-aborting parse builtins are pending as well:
+`String#parseDouble(s)` parses a floating-point literal, like
+`String#parseInt` for integers. The forms that do not stop the program
+are in `std.string`:
 
 ```klassic
+import std.string
+
 println("42".toIntOr(0))      // 42
 println("oops".toIntOr(-1))   // -1
 println("4.2".isFloat())      // true
 println("x".isInteger())      // false
 ```
 
-See [Strings → Parsing numbers](../tour/strings.md) for the full
-surface, including the `String#parseIntOr` / `String#parseDoubleOr`
-builtin forms and the `std.string` free functions.
+See [Strings](../tour/strings.md) for the full surface, including the
+`String#parseIntOr` / `String#parseDoubleOr` builtin forms, `format`,
+`padStart` and `padEnd`.
 
 ## Running a subprocess
 
@@ -65,8 +50,8 @@ builtin forms and the `std.string` free functions.
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
-It builds natively for Linux x86-64. It is still pending on Windows and
-on Apple Silicon. A program name without a `/` is looked up in each
+It builds natively for Linux x86-64. Windows and Apple Silicon do not
+support it yet. A program name without a `/` is looked up in each
 `PATH` directory. A program that cannot be started reports
 `exitCode = -1` with the error text in `stderr`, and so does a program
 killed by a signal. Each of `stdout` and `stderr` holds at most 64 KiB.

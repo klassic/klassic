@@ -1,0 +1,18 @@
+val m = %["a": 1]
+val s = StandardInput#all()
+val n = length(s) + 5
+println(m.put("b", n))
+println(m.get("a") + n)
+println(m.get(s))
+val ks = %(1, 2)
+println(ks.add(n))
+println(ks.union(%(n)))
+println(%[n: "x"].get(5))
+println([1, 2].map((x) => %[x: n]))
+def lookup(m: Map<String, Int>, k: String): Int = m.get(k)
+println(lookup(m.put("q", n), "q"))
+val g = if (n > 3) %["z": n] else m
+println(g)
+println(g.keys().map((k) => k + "!"))
+println(Set#fromList(["b", "a", s, "b"]))
+println(m.put("b", n) == %["a": 1, "b": 5])

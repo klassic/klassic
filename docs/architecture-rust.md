@@ -1701,23 +1701,12 @@ seen.
 #### A map grown while the program runs, on every target
 
 `Map#empty()` followed by `Map#put` in a loop -- the word counter as anyone
-would write it -- builds on all three targets now. A map created that way is
-lowered onto a chain of GC cells and the helpers in
-`crates/klassic-native/src/map_chain.rs`, which are Klassic source prepended
-to the prelude and compiled like any other definition: a generic
-self-referential enum and `while`-loop helpers, so nothing recurses and every
-backend can compile them (`tests/cross-exec/32-map-chain-helpers.kl` runs
-them on their own, `33-builtin-map-grown-in-a-loop.kl` runs the counter).
-
-The pass is all-or-nothing per program. A map is lowered only when it is
-created by `Map#empty()` and *every* use of it is one of put, `getOrElse`,
-`containsKey`, size, emptiness or printing -- in either the function or the
-method spelling. A map that is handed to a function, asked for its keys or
-walked as entries leaves the whole program alone, so what compiled before
-still compiles the way it did. The walk that decides this enumerates every
-kind of expression rather than falling back to a wildcard: an unlisted one
-would report "no children" and let a use slip past, which is exactly how the
-first version of it half-lowered a program that used `toPairs`.
+would write it -- builds on all three targets. AArch64 keeps every map as a
+chain of cells; x86-64 does so when the contents are known only at run time
+(`heap_collections.rs`, see the end of this document). A key/value store
+written in Klassic itself, as a generic self-referential enum with
+`while`-loop helpers, also compiles everywhere
+(`tests/cross-exec/32-map-chain-helpers.kl`).
 
 Three backend holes had to be closed to make the helpers compilable at all,
 one per concern:
@@ -1972,11 +1961,9 @@ side of a branch.
   either keyword, which is why a whole target refusing them went unnoticed for
   a release (issue #625).
 - An assignment is typed `Unit` and evaluates to unit, on every path: the
-  checker, the evaluator, and both native backends. It used to take the
+  checker and both native backends. It used to take the
   assigned value's type, so two `match` arms that both ended in an assignment
-  disagreed unless the values happened to share a type -- which is why every
-  loop-shaped helper in `map_chain.rs` ended its arms with a throwaway `0`.
-  Those eight are gone. aarch64 also gained an expression-position assignment
+  disagreed unless the values happened to share a type. aarch64 also gained an expression-position assignment
   and printing of unit as `()` (issue #610).
 - Floating-point division by zero follows IEEE 754 -- `1.0 / 0.0` is infinity
   and `0.0 / 0.0` is NaN -- in the evaluator and in the static fold both
@@ -3308,7 +3295,7 @@ The prelude's `stdlib*` list and number helpers are removed; the prelude now dec
 
 New `std.csv` module (RFC 4180): `fieldCount` / `field` read one record using only Int and String, and `escapeField` / `formatLine` / `format` write CSV with `foreach` and a mutable string, so all of them build on x86-64 with run-time text. `parse` / `parseLine` build lists of strings, which only the AArch64 backend handles inside a function today.
 
-The math builtins `round`, `sin`/`cos`/`tan`/`asin`/`acos`/`atan`, `exp`/`log`/`log10`/`log2`, `pow` and `atan2` now build when their operands are known while compiling: both backends fold them with Rust's `f64` (the evaluator's own arithmetic). AArch64 also rounds a run-time Double with `frinta` (ties away from zero). Run-time operands of the others are still reported as unsupported.
+The math builtins `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`, `exp`/`log`/`log10`/`log2` and `pow` are written in Klassic (`math_helpers.kl`, a port of the fdlibm/msun algorithms) and are prepended to a program that uses one of them, so every backend and host prints the same digits, for run-time operands too; nothing is folded with the build host's math library. A program that binds one of those names itself keeps its own. `round` is emitted by each backend.
 
 Recursive functions the x86_64 backend used to reject because they would need call-site expansion (generic, or an unannotated parameter or result) are now specialized before codegen: `klassic_types::typecheck_program_function_uses` reports the concrete function type at every reference, and `monomorphize.rs` gives each distinct concrete use its own copy with those types as annotations and its recursion renamed (a few rounds, so copies that call other such functions are covered too). Bodies that can yield `null` are skipped, and a specialization that does not type-check falls back to the original program. Lists and closures still cannot be passed to a real function on x86_64, so this does not yet cover `List<'a>` recursion over run-time data.
 
@@ -3421,6 +3408,18 @@ The `klassic` executable runs the compiler on a thread with a 64 MiB stack: the 
 On x86-64 an enum slot can hold any heap value: `EnumFieldRepr::HeapField` carries the type read off a generic enum's argument, and `DeclaredField` names a monomorphic enum's declared payload type, which is resolved only where it is used so that an enum can contain a list of itself. A monomorphic enum that can reach itself is rendered by a function the lowering declares (`__enum_show_<Name>`) instead of by expanding its display in place. A record with an enum field is kept on the heap.
 
 `String#parseDouble` and `String#isDouble` of run-time text share one routine on both backends (`double_parse.rs`, emitted through `PortableAsm`): an exact decimal conversion, correctly rounded for any number of digits, that accepts what the compile-time fold accepts. `String#parseDoubleOr` is a Klassic helper over the two. An `if` ends each branch that yields a constant Double by loading its bits, so joining it with another Double cannot read a stale register.
+
+A call that is expanded where it is written binds its arguments to fresh names first (`name_arguments`), so `f(x, y)` for `def f(y, x)` reads the caller's variables and not the parameters already bound.
+
+On x86-64 the string builtins (`repeat`, `matches`, `replace`, `replaceAll`, `join`, `contains`) take heap strings, which is what a `String` parameter holds, in every operand. `replace` and the display of a constant with a run-time part start from an empty buffer on each execution; before, a second execution appended to the first one's result.
+
+AArch64 compares, prints and concatenates strings that may be `null`, mixes `Int` and `Double` operands, and appends any printable value to a string. Under `--gc=legacy` it refuses a `thread` that is not a statement of the program itself, because its queue is drawn up while compiling and cannot follow control flow.
+
+On x86-64 maps and sets whose contents are known only at run time live on the managed heap as `HeapType::Map` and `HeapType::Set` (`heap_collections.rs`): insertion-ordered chains with a linear search, copied by `put`, `add` and `remove`. Every `Map#...`/`Set#...` builtin and method is compiled over the constant forms first and rolled back onto the heap when those refuse. `Map#get` there yields `HeapType::Nullable`, a boxed value or a zero pointer, which prints as `null`, compares with `null`, and stops with "null was used where a value is needed" where a plain value is required. Looking up a run-time key in a constant map takes the same path for scalar and string values; for list, record and unit values a missing key still stops the program. This replaced the whole-program rewrite of `Map#empty()` onto a generated enum.
+
+Which top-level names a function refers to is now computed from its free names (`expr_walk::free_names`), so a parameter or lambda argument that shares a function's name no longer makes unrelated functions recursive.
+
+A closure captures the innermost binding of a name: a parameter known as a constant hides a run-time variable of the same name further out.
 
 The legacy collector (`--gc=legacy`) is described once, in `legacy_gc.rs`: its cells, its startup, how its routines call each other and its `--gc-log` line. Each backend only creates the entry labels its call sites use (`MutatorEntries`) and says how to reserve writable cells. Startup and reports go through four `PortableAsm` operations (`const_bytes`, `plat_map_zeroed`, `plat_report_text`, `plat_report_number`). Generational builds no longer carry the legacy routines and their cells, about 21 KB per executable.
 

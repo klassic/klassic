@@ -116,6 +116,8 @@ function, while `.takeWhile(p)`, `.dropWhile(p)`, `.chunk(n)`,
 so the folding function comes second:
 
 ```klassic
+import std.list
+
 println([1, 2, 3, 4, 5].chunk(2))              // [[1, 2], [3, 4], [5]]
 println([10, 20, 30, 40].slice(1, 3))           // [20, 30]
 println([1, 2, 3].scanLeft(0)((a, b) => a + b))   // [0, 1, 3, 6]
@@ -159,6 +161,8 @@ mutating the receiver. `mapValues` rewrites every value, and `merge`
 overlays another map (the right-hand entries win on a key clash).
 
 ```klassic
+import std.map
+
 val prices = %["apple": 100, "pear": 150]
 val withKiwi = prices.put("kiwi", 80)
 println(withKiwi.getOrElse("kiwi", 0))            // 80
