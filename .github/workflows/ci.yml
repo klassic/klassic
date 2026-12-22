@@ -193,6 +193,18 @@ jobs:
   # are cfg-gated to macOS + aarch64, so the generated machine code is
   # crash-checked here on every push. A guard test fails the job if the
   # runner ever stops being arm64 (which would silently skip them).
+  vscode-extension:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+
   test-macos:
     if: ${{ !inputs.gc_performance }}
     runs-on: macos-latest
@@ -226,6 +238,28 @@ jobs:
         run: |
           cargo build --release
           KLASSIC=target/release/klassic bash docs/gc/repro/pause-report.sh 3
+
+      - name: Verify native mutators execute in parallel
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          KLASSIC_REQUIRE_PARALLEL: '1'
+        run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
+
+  # Linux arm64 job: the tests for Linux, with the compiler built for arm64
+  # and its executables run on the hardware they are for.
+  test-linux-arm64:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --no-fail-fast
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() }}
@@ -285,7 +319,9 @@ jobs:
   # `cross-exec-windows` / `cross-exec-macos` download those binaries and
   # actually execute them on the target OS, diffing stdout against the
   # Linux output.
-  # Every program there is required to build for all three targets.
+  # Every program there is required to build for every target. The one for
+  # Linux on arm64 runs in an emulator here, and `test-linux-arm64` runs
+  # programs built there on the hardware.
   cross-build:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
@@ -298,6 +334,9 @@ jobs:
 
       - name: Build klassic
         run: cargo build
+
+      - name: Install the arm64 emulator
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
 
       - name: Build and verify cross-exec fixtures
         run: |
@@ -364,6 +403,23 @@ jobs:
               continue
             fi
             echo "  linux: --gc-stress --gc-poison matches too"
+
+            if ! "$bin" --target aarch64-unknown-linux-gnu build "$src" -o "/tmp/$name.arm64"; then
+              echo "FAIL: Linux arm64 cross-build failed for $name"
+              status=1
+              continue
+            fi
+            if ! (cd /tmp && qemu-aarch64 "/tmp/$name.arm64" >"/tmp/$name.arm64.out"); then
+              echo "FAIL: Linux arm64 run failed for $name"
+              status=1
+              continue
+            fi
+            if ! diff -u "cross-exec-out/windows/$name.expected" "/tmp/$name.arm64.out"; then
+              echo "FAIL: Linux arm64 output mismatch for $name"
+              status=1
+              continue
+            fi
+            echo "  linux arm64: cross-build + emulated run matches"
 
             if ! "$bin" --target x86_64-pc-windows-msvc build "$src" -o "cross-exec-out/windows/$name.exe"; then
               echo "FAIL: Windows cross-build failed for $name"

@@ -2,7 +2,7 @@
 
 ## One command (recommended)
 
-On Linux x86_64 or macOS (Apple Silicon / Intel):
+On Linux (x86_64 or arm64) or macOS (Apple Silicon / Intel):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
@@ -27,8 +27,8 @@ Two environment variables tune the installer:
 | `KLASSIC_VERSION=v0.10.0` | Pin a specific release instead of the latest |
 | `KLASSIC_HOME=/opt/klassic` | Change the install root (binaries go to `$KLASSIC_HOME/bin`) |
 
-The Linux build is statically linked (musl) and runs on any x86_64
-Linux. The macOS builds run on macOS 11+.
+The Linux build is statically linked (musl) and runs on any Linux
+of the same architecture. The macOS builds run on macOS 11+.
 
 ## Windows
 
@@ -67,7 +67,8 @@ run the result, so they work wherever a host backend exists.
 
 | | Run / `-e` / REPL | `klassic build` |
 | --- | --- | --- |
-| Linux x86_64 | ✅ | ✅ direct ELF64 (most complete) |
+| Linux x86_64 | ✅ | ✅ direct ELF64 |
+| Linux arm64 | ✅ | ✅ direct ELF64 |
 | macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O |
 | macOS x86_64 | — | cross-build only (`--target`; no Intel Mach-O backend yet) |
 | Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage; ANSI-only paths/env) |

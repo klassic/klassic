@@ -6,7 +6,7 @@ use super::*;
 
 const HARD_MAX_32M: &str = "--gc-hard-max=33554432";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn build_32m(tag: &str, flags: &[&str], source: &str) -> PathBuf {
     let input = write_source(tag, source);
     let executable = temp_path(tag, if cfg!(windows) { "exe" } else { "bin" });
@@ -65,7 +65,7 @@ fn the_reserve_size_follows_the_hard_max() {
 /// Linux only: the split is calibrated for its worker timing. A PE build of
 /// the same fixture runs every flip as a full collection that keeps more of
 /// the tree in Young and stays below the capacity (same output).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_relocation_past_old_capacity_finishes_in_the_reserve() {
     const ATTEMPTS: usize = 40;
@@ -167,11 +167,11 @@ fn a_full_relocation_past_old_capacity_finishes_in_the_reserve() {
 }
 
 /// The tree size `reserve_spill.kl` declares.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 const SPILL_LEAVES: u64 = 15_300;
 
 /// `reserve_spill.kl` with a tree of `leaves` leaves.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn spill_source(source: &str, leaves: u64) -> String {
     let line = format!("val leaves = {SPILL_LEAVES}\n");
     assert!(source.contains(&line), "the fixture declares {line}");
@@ -181,7 +181,7 @@ fn spill_source(source: &str, leaves: u64) -> String {
 /// What `reserve_spill.kl` prints with a tree of `leaves` leaves: the
 /// chain's forty 256 KiB strings with the suffixes 0 to 39, then the
 /// leaves `"s#{lo}"` doubled four times.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn spill_output(leaves: u64) -> String {
     let digits = |n: u64| n.to_string().len() as u64;
     let chain: u64 = (0..40).map(|i| (256 << 10) + digits(i)).sum();

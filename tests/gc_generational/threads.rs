@@ -6,7 +6,7 @@
 //! more) are far wider than anything the threads compute in between, so
 //! the evaluator -- whose threads run in parallel -- and the native binary
 //! print the same lines in the same order.
-use super::linux_x86_64::build_and_run;
+use super::linux::build_and_run;
 use super::*;
 
 const MODES: [&[&str]; 3] = [
@@ -326,7 +326,7 @@ while (!leftDone || !rightDone) { () }
 println(leftBad + rightBad)
 "#;
     for flags in MODES {
-        let run = super::linux_x86_64::build_and_run_with_timeout(
+        let run = super::linux::build_and_run_with_timeout(
             "thr_heap_stores",
             flags,
             source,
@@ -361,7 +361,7 @@ while (i < 50) { i = number(Reading(i)) + 1 }
 println(number(sample))
 leave = true
 "#;
-    let run = super::linux_x86_64::build_and_run_with_timeout(
+    let run = super::linux::build_and_run_with_timeout(
         "thr_remembered_publish",
         &["--gc=generational", "--gc-stress", "--gc-log"],
         source,
@@ -404,7 +404,7 @@ fn collections_see_the_roots_of_every_thread() {
             } else {
                 "thr_collect_default"
             };
-            let run = super::linux_x86_64::build_and_run_with_timeout(
+            let run = super::linux::build_and_run_with_timeout(
                 tag,
                 flags,
                 source,
@@ -431,7 +431,7 @@ fn a_live_old_tree_is_traced_during_parallel_young_relocation() {
     // A busy runner can schedule the helper after the primary has already
     // completed a phase. Give it several runs to show actual overlap.
     for attempt in 1..=4 {
-        let run = super::linux_x86_64::build_and_run_with_timeout(
+        let run = super::linux::build_and_run_with_timeout(
             "thr_old_mark",
             &["--gc=generational", "--gc-log-format=json", "--gc-verify"],
             source,
@@ -736,7 +736,7 @@ fn literal_cells_of_parked_threads_follow_their_referents() {
         let source = program(rounds);
         let expected = evaluate("thr_cells", &source);
         assert_eq!(expected.lines().count(), 10);
-        let run = super::linux_x86_64::build_and_run_with_timeout(
+        let run = super::linux::build_and_run_with_timeout(
             "thr_cells",
             flags,
             &source,

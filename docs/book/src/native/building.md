@@ -15,16 +15,18 @@ A target-less `build` compiles for the **detected host**:
 
 | Host | Backend | Output |
 | --- | --- | --- |
-| Linux x86_64 | direct ELF writer (most complete) | ELF64 talking to the kernel via raw syscalls |
+| Linux x86_64 | direct ELF writer | ELF64 talking to the kernel via raw syscalls |
+| Linux arm64 | direct ELF writer | ELF64 talking to the kernel via raw syscalls |
 | macOS arm64 | direct Mach-O writer | ad-hoc-signed Mach-O arm64 via `svc #0x80` |
 | Windows x86_64 | direct PE64 writer | PE64 talking to the kernel via Win64 `kernel32.dll` import calls |
 
 To pick a target explicitly, pass `--target` with a canonical name or
 triple — `linux-x86_64` / `x86_64-unknown-linux-gnu`,
+`linux-aarch64` / `aarch64-unknown-linux-gnu`,
 `macos-aarch64` / `aarch64-apple-darwin`, and `windows-x86_64` /
 `x86_64-pc-windows-msvc` are the implemented direct targets, and
-`--target native` selects the host's. The Mach-O and PE64 targets both
-cross-build from any host (the Mach-O writer embeds the code signature
+`--target native` selects the host's. Every target
+cross-builds from any host (the Mach-O writer embeds the code signature
 itself; the PE64 writer needs no signature at all).
 `klassic targets` prints the full matrix alongside planned targets.
 

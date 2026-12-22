@@ -1,4 +1,4 @@
-//! `klassic check`, `klassic test` and `klassic fmt`.
+//! `klassic check`, `klassic test`, `klassic fmt` and `klassic fetch`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,9 +22,13 @@ impl Project {
 
     /// The exit code, standard output and standard error of `klassic args`.
     fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.run_in("", args)
+    }
+
+    fn run_in(&self, directory: &str, args: &[&str]) -> (Option<i32>, String, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
             .args(args)
-            .current_dir(&self.0)
+            .current_dir(self.0.join(directory))
             .output()
             .expect("klassic should run");
         let text = |bytes: &[u8]| {
@@ -257,4 +261,140 @@ fn the_standard_library_and_the_examples_are_laid_out() {
             project.run(&["fmt", "--check", directory.to_str().expect("UTF-8 path")]);
         assert_eq!((code, out.as_str(), errors.as_str()), (Some(0), "", ""));
     }
+}
+
+/// Commit everything in `directory` and call the commit `tag`.
+fn commit(directory: &Path, tag: &str) {
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "change"],
+        &["tag", "--force", tag],
+    ] {
+        let output = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(directory)
+            .output()
+            .expect("git should run");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn modules_come_from_packages() {
+    let project = Project::new(
+        "packages",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\n\
+                 shapes = { path = \"../shapes\" }\n\
+                 text = { git = \"../text\", rev = \"v1\", directory = \"src\" }\n",
+            ),
+            (
+                "app/bin/main.kl",
+                "import shapes.square.{area}\nimport shout\n\
+                 println(area(4))\nprintln(shout(\"hi\"))\n",
+            ),
+            (
+                "shapes/shapes/square.kl",
+                "module shapes.square\nimport shapes.util\ndef area(x: Int): Int = times(x, x)\n",
+            ),
+            (
+                "shapes/shapes/util.kl",
+                "module shapes.util\ndef times(a: Int, b: Int): Int = a * b\n",
+            ),
+            (
+                "text/klassic.toml",
+                "[dependencies]\nbasics = { git = \"../basics\", rev = \"v1\" }\n",
+            ),
+            (
+                "text/src/shout.kl",
+                "module shout\nimport basics.{mark}\ndef shout(s: String): String = s + mark()\n",
+            ),
+            (
+                "basics/basics.kl",
+                "module basics\ndef mark(): String = \"!\"\n",
+            ),
+        ],
+    );
+    let basics = project.path().join("basics");
+    commit(&basics, "v1");
+    commit(&project.path().join("text"), "v1");
+    let run = || project.run_in("app/bin", &["main.kl"]);
+    let fetch = |args: &[&str]| {
+        let (status, _, stderr) = project.run_in("app", args);
+        assert_eq!((status, stderr.as_str()), (Some(0), ""));
+    };
+
+    // Nothing is fetched behind one's back.
+    let (status, _, stderr) = run();
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        stderr,
+        "package `text` is not here yet; run `klassic fetch`\n"
+    );
+    fetch(&["fetch"]);
+    assert_eq!(run().1, "16\nhi!\n");
+
+    // The lock holds on to a commit, though the tag has moved.
+    fs::write(
+        basics.join("basics.kl"),
+        "module basics\ndef mark(): String = \"?\"\n",
+    )
+    .expect("source should write");
+    commit(&basics, "v1");
+    fs::remove_dir_all(project.path().join("app/.klassic")).expect("store should be removed");
+    fetch(&["fetch"]);
+    assert_eq!(run().1, "16\nhi!\n");
+    fetch(&["fetch", "--update"]);
+    assert_eq!(run().1, "16\nhi?\n");
+
+    // A file next to the program goes first, two packages are at odds.
+    fs::write(
+        project.path().join("shapes/shout.kl"),
+        "module shout\ndef shout(s: String): String = s\n",
+    )
+    .expect("source should write");
+    let (status, _, stderr) = run();
+    assert_eq!(status, Some(1));
+    assert!(
+        stderr.starts_with("two modules are called `shout`: "),
+        "{stderr}"
+    );
+    fs::copy(
+        project.path().join("shapes/shout.kl"),
+        project.path().join("app/bin/shout.kl"),
+    )
+    .expect("source should be copied");
+    assert_eq!(run().1, "16\nhi\n");
+}
+
+#[test]
+fn mistakes_in_a_manifest_have_a_place() {
+    let project = Project::new(
+        "manifest",
+        &[
+            (
+                "klassic.toml",
+                "[dependencies]\n\nx = { git = \"https://example.com/x.git\" }\n",
+            ),
+            ("main.kl", "import x\nprintln(1)\n"),
+            ("alone.kl", "import std.list\nprintln(size([1 2]))\n"),
+        ],
+    );
+    let (status, _, stderr) = project.run(&["check", "main.kl"]);
+    assert_eq!(status, Some(1));
+    assert!(
+        stderr.ends_with("klassic.toml:3: `git` needs a `rev`: a tag, a branch or a commit\n"),
+        "{stderr}"
+    );
+    // A program that needs no package does not care.
+    assert_eq!(project.run(&["alone.kl"]).1, "2\n");
 }

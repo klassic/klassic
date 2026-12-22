@@ -1,0 +1,43 @@
+import std.zone
+import std.time.{parseIso, weekday, formatIso, millisOf}
+
+val pattern = "%a %Y-%m-%d %H:%M:%S.%L %z"
+
+// New York, Berlin, Sydney; a day of the year instead of a week; no change.
+val newYork = ruleZone("EST5EDT,M3.2.0,M11.1.0")
+val berlin = ruleZone("CET-1CEST,M3.5.0,M10.5.0/3")
+val sydney = ruleZone("AEST-10AEDT,M10.1.0,M4.1.0/3")
+val byDay = ruleZone("<+03>-3<+0330>-3:30,J60/0,299/12")
+val tokyo = ruleZone("JST-9")
+foreach(zone in [newYork berlin sydney byDay tokyo ruleZone("EST5EDT") fixedZone(-34200) utcZone()]) {
+  println("--")
+  foreach(text in ["2026-01-15T12:34:56.789Z" "2026-07-15T12:00:00Z" "1969-12-31T23:59:59.999Z"]) {
+    println(zone.format(parseIso(text), pattern))
+  }
+}
+
+println("-- the second before and after a change")
+val spring = parseIso("2026-03-08T07:00:00Z")
+println([newYork.format(spring - 1, pattern) newYork.format(spring, pattern)])
+val autumn = parseIso("2026-11-01T06:00:00Z")
+println([newYork.format(autumn - 1, pattern) newYork.format(autumn, pattern)])
+println([byDay.offsetAt(parseIso("2024-02-29T20:59:59Z")) byDay.offsetAt(parseIso("2024-02-29T21:00:00Z"))])
+
+println("-- back to milliseconds")
+println(newYork.formatIso(newYork.millisOf(2026, 7, 4, 9, 30)))
+println("left out: " + newYork.formatIso(newYork.millisOf(2026, 3, 8, 2, 30)))
+println("twice: " + newYork.formatIso(newYork.millisOf(2026, 11, 1, 1, 30)))
+println(tokyo.millisOf(1970, 1, 1, 9))
+
+println("-- dates")
+val date = tokyo.date(parseIso("2026-12-31T15:00:00Z"))
+println("#{date.year}/#{date.month}/#{date.day} #{date.hour}:#{date.minute} day #{date.weekday} offset #{date.offset}")
+println(tokyo.format(0L, "%A, %e %B %y%%".replace("%y", "%Y")))
+println([tokyo.format(0L, "%I%p") tokyo.format(10800000L, "%I%p") tokyo.format(54000000L, "%I%p %b")])
+
+println("-- parseIso")
+foreach(text in ["2026-07-01T09:00:00+09:00" "2026-07-01 09:00-0330" "2026-07-01T09:00:00.5+09" "2026-07-01" "1969-07-20T20:17:40"]) {
+  println(formatIso(parseIso(text)))
+}
+println(weekday(millisOf(1969, 12, 31)))
+println(weekday(millisOf(2000, 2, 29, 23, 59, 59)))

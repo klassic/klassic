@@ -1,0 +1,89 @@
+{
+  "name": "klassic",
+  "displayName": "Klassic",
+  "description": "Highlighting, errors, completion and formatting for Klassic programs",
+  "version": "0.10.0",
+  "publisher": "klassic",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/klassic/klassic.git",
+    "directory": "editors/vscode"
+  },
+  "private": true,
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:klassic"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "klassic",
+        "aliases": [
+          "Klassic"
+        ],
+        "extensions": [
+          ".kl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "klassic",
+        "scopeName": "source.klassic",
+        "path": "./syntaxes/klassic.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Klassic",
+      "properties": {
+        "klassic.path": {
+          "type": "string",
+          "default": "klassic",
+          "scope": "machine",
+          "description": "The klassic program: a name to look up in PATH, or where it is."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "klassic.restart",
+        "title": "Restart Language Server",
+        "category": "Klassic"
+      },
+      {
+        "command": "klassic.run",
+        "title": "Run File",
+        "category": "Klassic",
+        "enablement": "editorLangId == klassic"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "klassic.run",
+          "when": "resourceLangId == klassic"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "package": "vsce package --skip-license",
+    "test": "node test/grammar.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.0.0"
+  }
+}

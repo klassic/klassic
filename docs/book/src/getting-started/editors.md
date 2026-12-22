@@ -37,8 +37,17 @@ comment-token = "//"
 language-servers = ["klassic"]
 ```
 
-Visual Studio Code only starts language servers through an extension, and
-there is none for Klassic yet.
+For Visual Studio Code there is an extension, which also colors the source and
+adds a button that runs the file. Each
+[release](https://github.com/klassic/klassic/releases) after v0.10.0 has it as
+`klassic-vscode.vsix`:
+
+```sh
+code --install-extension klassic-vscode.vsix
+```
+
+To make it from the source, run `npm ci && npm run package` in
+`editors/vscode`. If `klassic` is not in your `PATH`, set `klassic.path`.
 
 Modules are read from disk, so a change to one shows up in the files that
 import it once it is saved.

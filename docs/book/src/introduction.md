@@ -37,10 +37,10 @@ fib.exe: PE32+ executable (console) x86-64, for MS Windows</span></code></pre>
 </div>
 
 The same `build` command targets the detected host — a direct ELF64
-writer on Linux x86_64, a direct Mach-O arm64 writer (including the
+writer on Linux, a direct Mach-O arm64 writer (including the
 embedded ad-hoc code signature Apple Silicon requires) on macOS, a
 direct PE64 writer on Windows x86_64 — and `--target` cross-builds any
-of the three from any machine, as the transcript above shows, with no
+of them from any machine, as the transcript above shows, with no
 C compiler, assembler, or linker involved. `klassic file.kl`,
 `klassic -e`, and the REPL use the same compiler and run the result
 right away.
@@ -136,11 +136,9 @@ foreach(name in ["alice", "bob"]) {
 
 ## Status
 
-Klassic is alive and shipping features in small commits. Three direct
-native backends are implemented — Linux x86_64 (the most complete),
-Windows x86_64 (sharing the same codegen, down to file, directory,
-environment, and stdin support), and Apple Silicon macOS (growing
-fast) — and anything the native compilers cannot lower fails with a
+Klassic is alive and shipping features in small commits. One native code
+generator serves Linux on x86_64 and arm64, Windows on x86_64, and
+Apple Silicon macOS, and anything it cannot lower fails with a
 source-located diagnostic instead of producing wrong code. Releases ship as static
 binaries for Linux, both macOS architectures, and Windows; the
 installer verifies itself by running a Klassic program on your

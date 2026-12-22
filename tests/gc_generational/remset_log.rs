@@ -5,7 +5,7 @@
 //! the machine-code harness tests in `klassic-native`
 //! (`gc_barrier_harness_tests::remset`, and `remset_lease` for batches
 //! held past their epoch).
-use super::linux_x86_64::build_and_run;
+use super::linux::build_and_run;
 use super::*;
 
 /// `last` lives in a cell that `note` shares with the main program. The cell

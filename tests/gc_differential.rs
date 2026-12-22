@@ -1,11 +1,5 @@
 //! Compare the observable behavior of the evaluator and both direct collectors.
-#![cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#![cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 
 use std::fs;
 use std::path::PathBuf;
@@ -42,13 +36,6 @@ fn compare(tag: &str, source: &str, expected_error: Option<&str>) {
     let compiler = env!("CARGO_BIN_EXE_klassic");
     let evaluator = Command::new(compiler).arg(&input).output().unwrap();
     check_outcome(&evaluator, expected_error);
-    let target = if cfg!(target_os = "windows") {
-        "windows-x86_64"
-    } else if cfg!(target_os = "macos") {
-        "macos-aarch64"
-    } else {
-        "linux-x86_64"
-    };
     let binary = scratch.0.join(if cfg!(windows) {
         "program.exe"
     } else {
@@ -60,7 +47,7 @@ fn compare(tag: &str, source: &str, expected_error: Option<&str>) {
         &["--gc=generational", "--gc-stress", "--gc-verify"][..],
     ] {
         let build = Command::new(compiler)
-            .args(["--target", target, "build"])
+            .arg("build")
             .args(flags)
             .arg(&input)
             .arg("-o")

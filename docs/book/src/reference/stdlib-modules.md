@@ -731,7 +731,10 @@ The same civil-date conversion powers the component accessors
 `toDate(millis)` record (with `year`, `month`, `day`, `hour`,
 `minute`, `second` fields), the `formatHuman(millis)` renderer
 (`YYYY-MM-DD HH:MM:SS`), and `parseIso(s)` which turns an ISO-8601
-string back into epoch milliseconds:
+string back into epoch milliseconds. An offset (`+09:00`) may stand for
+the `Z`, and the time may be left out. `millisOf(2026, 7, 1, 9, 30)` gives the
+milliseconds of a date in UTC and `weekday(millis)` its day of the week, from 0
+for Sunday. For local time see [std.zone](#stdzone).
 
 ```klassic
 import std.time.{year, month, day, toDate, formatHuman, parseIso}
@@ -870,3 +873,46 @@ Patterns know:
 In a string literal of Klassic, `\` has to be written twice. A pattern never
 takes more time than the length of the text times its own; the price is that it
 cannot refer back to a group (`\1`) or look ahead (`(?=...)`).
+
+## std.zone
+
+Dates in local time. A point in time stays a `Long` count of milliseconds; a
+zone says what calendar and clock show then.
+
+```kl
+import std.zone
+import std.time.{nowMillis, parseIso}
+
+val here = localZone()
+println(here.format(nowMillis(), "%Y-%m-%d %H:%M"))   // the time on the wall
+
+val berlin = ruleZone("CET-1CEST,M3.5.0,M10.5.0/3")
+val start = parseIso("2026-07-01T09:00:00+09:00")
+println(berlin.formatIso(start))                // 2026-07-01T02:00:00.000+02:00
+println(berlin.date(start).hour)                // 2
+println(berlin.millisOf(2026, 7, 1, 2) == start) // true
+```
+
+| Zone | |
+|--------|--------|
+| `localZone()` | what the computer is set to; on Linux and macOS the variable `TZ` can name another (`TZ=Asia/Tokyo`) |
+| `utcZone()`, `fixedZone(seconds)` | always the same offset |
+| `ruleZone(rule)` | a rule as POSIX writes them |
+| `zoneFromFile(path)` | a file of the time zone database, such as those in `/usr/share/zoneinfo` |
+
+| Method | Result |
+|--------|--------|
+| `z.date(millis)` | a record with `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`, `weekday` (0 is Sunday) and `offset` (seconds ahead of UTC) |
+| `z.millisOf(year, month, day, hour, minute, second)` | the reverse; the time may be left out |
+| `z.offsetAt(millis)` | seconds ahead of UTC |
+| `z.format(millis, pattern)` | text; see below |
+| `z.formatIso(millis)` | `2026-01-31T12:00:00.000+09:00` |
+
+A pattern may hold `%Y` `%m` `%d` `%H` `%M` `%S`, `%L` (milliseconds), `%z`
+(offset), `%a` `%A` (day of the week, short and long), `%b` `%B` (name of the
+month), `%e` (day without a leading zero), `%I` `%p` (hour of 12 and AM or PM)
+and `%%`.
+
+When clocks are put forward, `millisOf` of a time that is left out counts on
+from before the gap; when they are put back, a time that occurs twice is the
+first of the two. Windows knows no rules from before about 1990.

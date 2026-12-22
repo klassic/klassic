@@ -86,7 +86,7 @@ fn hard_max_outside_the_supported_range_is_a_build_error() {
 /// strings pass through Old, so the run collects Old (in practice with a
 /// full collection into the upper half) under `--gc-verify`. Run on Linux
 /// only: Windows commits the whole heap and its metadata at startup.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn direct_build_runs_at_the_2g_hard_max() {
     let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
@@ -121,6 +121,7 @@ println(total)\n";
 fn every_direct_target_builds_at_the_2g_hard_max() {
     for target in [
         "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
         "aarch64-apple-darwin",
     ] {

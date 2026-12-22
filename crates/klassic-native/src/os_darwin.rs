@@ -3,8 +3,8 @@
 //!
 //! The generator names an operation (`OsCall`), a purpose (`OpenFor`) or a
 //! condition (`OsError`); the numbers behind them, the register that selects a
-//! call and the way a failure is reported stay in this file. Another target
-//! supplies its own version of these methods.
+//! call and the way a failure is reported stay in this file. For Linux the
+//! methods that differ hand over to `os_linux.rs`.
 //!
 //! Darwin's convention: number in `x16`, arguments in `x0..`, trap via
 //! `svc #0x80`. A failed call sets the carry flag and leaves the error number
@@ -47,8 +47,10 @@ impl OsCall {
 pub(super) const STAT_BUFFER_BYTES: u32 = 144;
 
 /// `struct dirent`'s `d_name`, after a file number and a position of 8 bytes
-/// each, two lengths of 2 and a type of 1.
-pub(super) const DIRECTORY_NAME_OFFSET: u32 = 21;
+/// each, two lengths of 2 (Linux has only the record's) and a type of 1.
+pub(super) fn directory_name_offset(linux: bool) -> u32 {
+    if linux { 19 } else { 21 }
+}
 
 /// Longest path the kernel accepts, final NUL included (XNU's
 /// `MAXLONGPATHLEN`).
@@ -57,11 +59,17 @@ pub(super) const PATH_BYTES: u32 = 8192;
 impl Assembler {
     /// Name the call the next `os_trap` makes.
     pub(super) fn os_select(&mut self, call: OsCall) {
+        if self.linux {
+            return self.linux_select(call);
+        }
         self.mov_imm64(Reg::X16, call.number());
     }
 
     /// Enter the kernel.
     pub(super) fn os_trap(&mut self) {
+        if self.linux {
+            return self.linux_trap();
+        }
         self.svc_0x80();
     }
 
@@ -88,6 +96,9 @@ impl Assembler {
     /// Darwin tells the two processes apart in x1, which is 1 in the copy;
     /// x0 is the other one's number in both.
     pub(super) fn os_fork(&mut self) {
+        if self.linux {
+            return self.linux_fork();
+        }
         const FORK: u64 = 2;
         let done = self.new_label();
         self.mov_imm64(Reg::X16, FORK);
@@ -105,6 +116,9 @@ impl Assembler {
     /// them in a new program, so each is marked after the fact; a process
     /// another thread starts in between keeps them open until it ends.
     pub(super) fn os_pipe(&mut self) {
+        if self.linux {
+            return self.linux_pipe();
+        }
         const PIPE: u64 = 42;
         const FCNTL: u64 = 92;
         const F_SETFD: u64 = 2;
@@ -134,6 +148,23 @@ impl Assembler {
         self.bind(done);
     }
 
+    /// Write how large the main thread's stack may become to the 16 bytes at
+    /// the stack pointer.
+    pub(super) fn os_stack_limit(&mut self) {
+        const RLIMIT_STACK: u64 = 3;
+        const GETRLIMIT: u64 = 194;
+        const LINUX_GETRLIMIT: u64 = 163;
+        self.mov_imm64(Reg::X0, RLIMIT_STACK);
+        self.add_reg_sp_imm(Reg::X1, 0);
+        let number = if self.linux {
+            LINUX_GETRLIMIT
+        } else {
+            GETRLIMIT
+        };
+        self.mov_imm64(Reg::X16, number);
+        self.os_trap();
+    }
+
     /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
     pub(super) fn cset_syscall_succeeded(&mut self) {
         self.cset(Reg::X0, Cond::Cc);
@@ -149,6 +180,9 @@ impl Assembler {
     /// The arguments of `OsCall::Open` after the path in x0. A new file is
     /// `rw-r--r--`.
     pub(super) fn os_open_arguments(&mut self, purpose: OpenFor) {
+        if self.linux {
+            return self.linux_open_arguments(purpose);
+        }
         // Darwin's values (bsd/sys/fcntl.h), which are not Linux's.
         const O_RDONLY: u64 = 0;
         const O_WRONLY: u64 = 1;
@@ -174,6 +208,9 @@ impl Assembler {
     /// The arguments of `OsCall::Stat`: fill the `STAT_BUFFER_BYTES` at
     /// `buffer` in for `path`. Returns the register the path ends up in.
     pub(super) fn os_stat_arguments(&mut self, path: Reg, buffer: Reg) -> Reg {
+        if self.linux {
+            return self.linux_stat_arguments(path, buffer);
+        }
         const AT_FDCWD: i64 = -2; // Linux's is -100
         self.mov_imm64(Reg::X0, AT_FDCWD as u64);
         self.mov_reg(Reg::X1, path);
@@ -185,14 +222,16 @@ impl Assembler {
     /// Compare the type in the stat result at `buffer` with `kind`; `Cond::Eq`
     /// holds when they match. Clobbers x0.
     ///
-    /// `stat64` keeps `st_mode` as a halfword at offset 4. Its top four bits
+    /// Darwin's `stat64` keeps `st_mode` as a halfword at offset 4, Linux's
+    /// `stat` as a word at 16. Its top four bits
     /// are the file type, so a shift isolates them without a mask.
     pub(super) fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind) {
         let bits = match kind {
             FileKind::Directory => 0o4, // S_IFDIR >> 12
             FileKind::Regular => 0o10,  // S_IFREG >> 12
         };
-        self.ldrh_imm(Reg::X0, buffer, 4);
+        let mode = if self.linux { 16 } else { 4 };
+        self.ldrh_imm(Reg::X0, buffer, mode);
         self.lsr_imm(Reg::X0, Reg::X0, 12);
         self.cmp_imm(Reg::X0, bits);
     }
@@ -202,7 +241,7 @@ impl Assembler {
     /// The kernel's `gettimeofday` takes a third argument, a
     /// `mach_absolute_time` out-pointer, which must be null rather than
     /// whatever x2 held. `struct timeval` is a 64-bit `tv_sec` and a 32-bit
-    /// `tv_usec` followed by padding. It lives on the machine stack, because
+    /// `tv_usec` followed by padding, or by its upper half on Linux. It lives on the machine stack, because
     /// the collector could not walk a header-less block in its heap.
     pub(super) fn os_wall_clock_millis(&mut self, message: &[u8]) {
         self.sub_sp_imm(16);
@@ -221,5 +260,9 @@ impl Assembler {
         self.sdiv_reg(Reg::X1, Reg::X1, Reg::X2);
         self.add_reg(Reg::X0, Reg::X0, Reg::X1);
         self.add_sp_imm(16);
+    }
+
+    pub(super) fn os_zone_offset(&mut self) {
+        self.mov_imm64(Reg::X0, u64::MAX);
     }
 }
