@@ -78,6 +78,9 @@ pub struct NativeCompilerConfig {
     pub gc_poison: bool,
     /// `--gc=generational`: select the opt-in generational collector.
     pub gc_generational: bool,
+    /// Generate x86-64 Linux code with the generator the other targets are
+    /// moving to (`--shared-generator`, for comparing the two).
+    pub shared_generator: bool,
     /// Print the value of the user's final top-level expression, the way
     /// `klassic -e` and the REPL show a result. A final declaration prints
     /// `()`.
@@ -468,6 +471,45 @@ impl NativeEndianness {
     }
 }
 
+/// The text a run-time error's position refers to.
+#[derive(Clone, Debug)]
+struct ProgramSource {
+    source: SourceFile,
+    user_view: Option<UserSourceView>,
+}
+
+impl From<SourceFile> for ProgramSource {
+    fn from(source: SourceFile) -> Self {
+        Self {
+            source,
+            user_view: None,
+        }
+    }
+}
+
+impl Default for ProgramSource {
+    fn default() -> Self {
+        SourceFile::new("", "").into()
+    }
+}
+
+impl ProgramSource {
+    /// `file:line:column: ` of the start of `span`, followed by the innermost
+    /// function it is written in.
+    fn error_prefix(&self, span: Span) -> String {
+        if let Some(view) = &self.user_view
+            && let Some(place) = view.locate(span)
+        {
+            return match view.function_at(span) {
+                Some(function) => format!("{place}: {function}: "),
+                None => format!("{place}: "),
+            };
+        }
+        let (line, column) = self.source.line_col(span.start);
+        format!("{}:{line}:{column}: ", self.source.name())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeCompileError {
     source: SourceFile,
@@ -543,11 +585,13 @@ mod numeric_fold;
 
 #[allow(clippy::result_large_err)]
 mod aarch64;
+mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
 mod source_view;
 use source_view::UserSourceView;
+mod x64_machine;
 
 /// Heap bounds for a direct generational build
 /// (`--gc-hard-max`, `--gc-soft-max`, `--gc-min-heap`,
@@ -883,11 +927,36 @@ fn compile_internal(
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
     let expr = function_values::declare_proofs_used_as_values(expr);
+    let program = ProgramSource {
+        source: source.clone(),
+        user_view: user_view.clone(),
+    };
+    if config.shared_generator && config.target == NativeTarget::LinuxX86_64 {
+        if !config.gc_generational {
+            return Err(NativeCompileError::with_view(
+                source,
+                user_view,
+                unsupported(Span::new(0, 0), "--shared-generator with --gc=legacy"),
+            ));
+        }
+        let bytes = aarch64::emit_program::<x64_machine::X64Linux>(
+            &expr,
+            lowered_enum_names,
+            aarch64::LoweredEnumTable::from_shapes(
+                &mono_enum_variants,
+                &mono_enum_field_annotations,
+                &variant_owner_enum,
+            ),
+            config,
+            program,
+        )
+        .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
+        return Ok((bytes, final_type));
+    }
     let bytes = match config.target.backend() {
         NativeBackend::DirectX86_64 => {
             let target = NativeTargetContext::for_target(config.target);
-            let mut generator =
-                NativeCodeGenerator::new(source.clone(), user_view.clone(), target.platform);
+            let mut generator = NativeCodeGenerator::new(program, target.platform);
             generator.lowered_enum_names = lowered_enum_names;
             generator.mono_enum_shapes = mono_enum_shapes;
             generator.mono_enum_variants = mono_enum_variants;
@@ -903,7 +972,7 @@ fn compile_internal(
             })?;
             write_executable_for_target(target, object)
         }
-        NativeBackend::DirectAarch64 => aarch64::emit_macho_program(
+        NativeBackend::DirectAarch64 => aarch64::emit_program::<aarch64::Darwin>(
             &expr,
             lowered_enum_names,
             aarch64::LoweredEnumTable::from_shapes(
@@ -912,6 +981,7 @@ fn compile_internal(
                 &variant_owner_enum,
             ),
             config,
+            program,
         )
         .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?,
     };
@@ -2192,6 +2262,15 @@ fn collect_enum_decls(expr: &Expr, out: &mut Vec<(String, Vec<String>, Vec<EnumV
         }
         Expr::VarDecl { value, .. } => collect_enum_decls(value, out),
         _ => {}
+    }
+}
+
+/// The name a program calls a builtin by, for messages. Expressing the sized
+/// numeric types through `Int` and `Double` renames some calls.
+fn written_builtin_name(name: &str) -> &str {
+    match name {
+        "__parseInt64" => "String#parseLong",
+        other => other,
     }
 }
 
@@ -3962,7 +4041,7 @@ fn write_executable_for_target(target: NativeTargetContext, object: ObjectFile) 
     match target.spec.executable_format {
         NativeExecutableFormat::Elf64 => elf::write_executable(object, target.spec),
         // Mach-O images are laid out and signed by the aarch64 backend
-        // itself (`aarch64::emit_macho_program`); the ObjectFile path
+        // itself (`Machine::into_executable`); the ObjectFile path
         // is ELF-only for Mach-O.
         NativeExecutableFormat::MachO64 => {
             unreachable!("Mach-O executables are written by the aarch64 backend")
@@ -4836,8 +4915,7 @@ struct SpawnedThread {
 }
 
 struct NativeCodeGenerator {
-    source: SourceFile,
-    user_view: Option<UserSourceView>,
+    program: ProgramSource,
     platform: TargetPlatform,
     /// True when `platform.target`'s operating system is Windows.
     /// Cached at construction so OS-boundary call sites can branch
@@ -5105,11 +5183,7 @@ struct NativeCodeGenerator {
 }
 
 impl NativeCodeGenerator {
-    fn new(
-        source: SourceFile,
-        user_view: Option<UserSourceView>,
-        platform: TargetPlatform,
-    ) -> Self {
+    fn new(program: ProgramSource, platform: TargetPlatform) -> Self {
         let mut asm = Assembler::new();
         let newline = asm.data_label_with_bytes(b"\n");
         let true_text = asm.data_label_with_bytes(b"true");
@@ -5202,8 +5276,7 @@ impl NativeCodeGenerator {
             ],
         );
         Self {
-            source,
-            user_view,
+            program,
             platform,
             is_windows,
             windows,
@@ -6088,32 +6161,7 @@ impl NativeCodeGenerator {
         } else {
             self.prepare_legacy_gc();
         }
-        if let Some(runtime) = &self.gc_gen {
-            let startup = runtime.labels.startup;
-            self.asm.call_label(startup);
-            if runtime.threads.is_some() {
-                let o = gc_codegen::production::thread_offsets();
-                let windows_tls = runtime.windows_tls;
-                self.asm.mov_data_addr(Reg::Rsi, runtime.data.runtime);
-                self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsi, 0);
-                self.asm.add_reg_imm32(Reg::Rsi, o.threads);
-                if let Some(tls) = windows_tls {
-                    self.emit_windows_mutator_tls_startup(tls);
-                } else {
-                    let ready = self.asm.create_text_label();
-                    self.asm.mov_imm64(Reg::Rdi, 0x1002); // ARCH_SET_FS
-                    self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
-                    self.asm.syscall();
-                    self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-                    self.asm.jcc_label(Condition::Equal, ready);
-                    self.emit_exit_code(1);
-                    self.asm.bind_text_label(ready);
-                }
-                let base = self.asm.begin_thread_data(windows_tls.map(|tls| tls.data));
-                self.asm.mov_data_addr(Reg::Rax, base);
-                self.asm.store_local_mutator_word(o.data, Reg::Rax);
-            }
-        }
+        self.emit_start_generational_runtime();
         self.emit_initialize_stack_floor();
         if let Some(gc) = self.legacy_gc {
             gc.emit_startup(&mut self);
@@ -6198,6 +6246,38 @@ impl NativeCodeGenerator {
         }
         self.asm.resolve_thread_data(&self.thread_shared_data);
         Ok(self.asm.finish())
+    }
+
+    /// Start the generational collector, if the program has it, and make the
+    /// main thread's record the current one. Data created from here on
+    /// belongs to the thread that runs, until `end_thread_data`.
+    fn emit_start_generational_runtime(&mut self) {
+        if let Some(runtime) = &self.gc_gen {
+            let startup = runtime.labels.startup;
+            self.asm.call_label(startup);
+            if runtime.threads.is_some() {
+                let o = gc_codegen::production::thread_offsets();
+                let windows_tls = runtime.windows_tls;
+                self.asm.mov_data_addr(Reg::Rsi, runtime.data.runtime);
+                self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsi, 0);
+                self.asm.add_reg_imm32(Reg::Rsi, o.threads);
+                if let Some(tls) = windows_tls {
+                    self.emit_windows_mutator_tls_startup(tls);
+                } else {
+                    let ready = self.asm.create_text_label();
+                    self.asm.mov_imm64(Reg::Rdi, 0x1002); // ARCH_SET_FS
+                    self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
+                    self.asm.syscall();
+                    self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+                    self.asm.jcc_label(Condition::Equal, ready);
+                    self.emit_exit_code(1);
+                    self.asm.bind_text_label(ready);
+                }
+                let base = self.asm.begin_thread_data(windows_tls.map(|tls| tls.data));
+                self.asm.mov_data_addr(Reg::Rax, base);
+                self.asm.store_local_mutator_word(o.data, Reg::Rax);
+            }
+        }
     }
 
     fn emit_syscall_number(&mut self, syscall: PlatformSyscall) {
@@ -7176,9 +7256,9 @@ impl NativeCodeGenerator {
                     return self
                         .builtin_aliases
                         .get(label.0)
-                        .and_then(|name| Self::builtin_callable_arity(name));
+                        .and_then(|name| builtin_callable_arity(name));
                 }
-                Self::builtin_callable_arity(&self.builtin_name_for_identifier(name))
+                builtin_callable_arity(&self.builtin_name_for_identifier(name))
             }
             Expr::Lambda { params, .. } => Some(params.len()),
             Expr::Block { expressions, .. } if expressions.len() == 1 => expressions
@@ -7193,116 +7273,9 @@ impl NativeCodeGenerator {
                 StaticValue::BuiltinFunction { label } => self
                     .builtin_aliases
                     .get(label.0)
-                    .and_then(|name| Self::builtin_callable_arity(name)),
+                    .and_then(|name| builtin_callable_arity(name)),
                 _ => None,
             },
-        }
-    }
-
-    fn builtin_callable_arity(name: &str) -> Option<usize> {
-        match name {
-            "ToDo"
-            | "StandardInput#all"
-            | "StandardInput#lines"
-            | "Environment#vars"
-            | "CommandLine#args"
-            | "Dir#current"
-            | "Dir#home"
-            | "Dir#temp"
-            | "Time#nowMillis"
-            | "Map#empty"
-            | "Set#empty" => Some(0),
-            "println"
-            | "printlnError"
-            | "sleep"
-            | "thread"
-            | "stopwatch"
-            | "assert"
-            | "toString"
-            | "trim"
-            | "trimLeft"
-            | "trimRight"
-            | "toLowerCase"
-            | "toUpperCase"
-            | "isEmptyString"
-            | "length"
-            | "reverse"
-            | "double"
-            | "sqrt"
-            | "int"
-            | "floor"
-            | "ceil"
-            | "abs"
-            | "size"
-            | "Map#size"
-            | "Map#keys"
-            | "Map#values"
-            | "Set#toList"
-            | "Set#fromList"
-            | "Set#size"
-            | "isEmpty"
-            | "Map#isEmpty"
-            | "Set#isEmpty"
-            | "head"
-            | "tail"
-            | "FileOutput#exists"
-            | "FileOutput#delete"
-            | "Environment#get"
-            | "Environment#exists"
-            | "Process#exit"
-            | "FileInput#all"
-            | "FileInput#lines"
-            | "FileInput#readAll"
-            | "FileInput#readLines"
-            | "Dir#exists"
-            | "Dir#mkdir"
-            | "Dir#mkdirs"
-            | "Dir#isDirectory"
-            | "Dir#isFile"
-            | "Dir#list"
-            | "Dir#listFull"
-            | "Dir#delete"
-            | "Math#sqrtInt"
-            | "String#parseInt"
-            | "__parseInt64"
-            | "__isInt64"
-            | "__float32ToString"
-            | "__float64ToInt64"
-            | "__doubleBits"
-            | "__doubleFromBits"
-            | "Random#seed"
-            | "String#isInt"
-            | "String#isDouble"
-            | "String#parseDouble"
-            | "Random#nextInt" => Some(1),
-            "at"
-            | "matches"
-            | "split"
-            | "startsWith"
-            | "endsWith"
-            | "indexOf"
-            | "lastIndexOf"
-            | "repeat"
-            | "join"
-            | "contains"
-            | "Set#contains"
-            | "Set#add"
-            | "Map#containsKey"
-            | "containsKey"
-            | "Map#containsValue"
-            | "containsValue"
-            | "Map#get"
-            | "get"
-            | "FileOutput#write"
-            | "FileOutput#append"
-            | "FileOutput#writeLines"
-            | "FileInput#open"
-            | "Dir#copy"
-            | "Dir#move"
-            | "Math#powInt"
-            | "Math#gcd" => Some(2),
-            "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" => Some(3),
-            _ => None,
         }
     }
 
@@ -17215,10 +17188,7 @@ impl NativeCodeGenerator {
         arguments: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
-        let name = match builtin {
-            "__parseInt64" => "String#parseLong",
-            _ => "String#parseInt",
-        };
+        let name = written_builtin_name(builtin);
         if arguments.len() != 1 {
             return Err(Diagnostic::compile(
                 span,
@@ -40085,16 +40055,7 @@ impl NativeCodeGenerator {
     }
 
     fn runtime_error_prefix(&self, span: Span) -> String {
-        if let Some(view) = &self.user_view
-            && let Some(place) = view.locate(span)
-        {
-            return match view.function_at(span) {
-                Some(function) => format!("{place}: {function}: "),
-                None => format!("{place}: "),
-            };
-        }
-        let (line, column) = self.source.line_col(span.start);
-        format!("{}:{line}:{column}: ", self.source.name())
+        self.program.error_prefix(span)
     }
 
     fn emit_runtime_error(&mut self, span: Span, message: &str) {
@@ -42627,7 +42588,7 @@ impl NativeCodeGenerator {
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::NotEqual, have_data);
         self.asm
-            .mov_imm64(Reg::Rdi, (data_bytes as u64).next_multiple_of(4096));
+            .mov_imm64(Reg::Rdi, (data_bytes as u64).max(1).next_multiple_of(4096));
         self.asm.call_label(map);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
@@ -46492,6 +46453,114 @@ fn lines_list_content<S: AsRef<str>>(lines: &[S]) -> Option<String> {
     Some(content)
 }
 
+/// How many arguments a builtin takes when it is called as a function value.
+fn builtin_callable_arity(name: &str) -> Option<usize> {
+    match name {
+        "ToDo"
+        | "StandardInput#all"
+        | "StandardInput#lines"
+        | "Environment#vars"
+        | "CommandLine#args"
+        | "Dir#current"
+        | "Dir#home"
+        | "Dir#temp"
+        | "Time#nowMillis"
+        | "Map#empty"
+        | "Set#empty" => Some(0),
+        "println"
+        | "printlnError"
+        | "sleep"
+        | "thread"
+        | "stopwatch"
+        | "assert"
+        | "toString"
+        | "trim"
+        | "trimLeft"
+        | "trimRight"
+        | "toLowerCase"
+        | "toUpperCase"
+        | "isEmptyString"
+        | "length"
+        | "reverse"
+        | "double"
+        | "sqrt"
+        | "int"
+        | "floor"
+        | "ceil"
+        | "abs"
+        | "size"
+        | "Map#size"
+        | "Map#keys"
+        | "Map#values"
+        | "Set#toList"
+        | "Set#fromList"
+        | "Set#size"
+        | "isEmpty"
+        | "Map#isEmpty"
+        | "Set#isEmpty"
+        | "head"
+        | "tail"
+        | "FileOutput#exists"
+        | "FileOutput#delete"
+        | "Environment#get"
+        | "Environment#exists"
+        | "Process#exit"
+        | "FileInput#all"
+        | "FileInput#lines"
+        | "FileInput#readAll"
+        | "FileInput#readLines"
+        | "Dir#exists"
+        | "Dir#mkdir"
+        | "Dir#mkdirs"
+        | "Dir#isDirectory"
+        | "Dir#isFile"
+        | "Dir#list"
+        | "Dir#listFull"
+        | "Dir#delete"
+        | "Math#sqrtInt"
+        | "String#parseInt"
+        | "__parseInt64"
+        | "__isInt64"
+        | "__float32ToString"
+        | "__float64ToInt64"
+        | "__doubleBits"
+        | "__doubleFromBits"
+        | "Random#seed"
+        | "String#isInt"
+        | "String#isDouble"
+        | "String#parseDouble"
+        | "Random#nextInt" => Some(1),
+        "at"
+        | "matches"
+        | "split"
+        | "startsWith"
+        | "endsWith"
+        | "indexOf"
+        | "lastIndexOf"
+        | "repeat"
+        | "join"
+        | "contains"
+        | "Set#contains"
+        | "Set#add"
+        | "Map#containsKey"
+        | "containsKey"
+        | "Map#containsValue"
+        | "containsValue"
+        | "Map#get"
+        | "get"
+        | "FileOutput#write"
+        | "FileOutput#append"
+        | "FileOutput#writeLines"
+        | "FileInput#open"
+        | "Dir#copy"
+        | "Dir#move"
+        | "Math#powInt"
+        | "Math#gcd" => Some(2),
+        "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" => Some(3),
+        _ => None,
+    }
+}
+
 fn unsupported(span: Span, feature: &str) -> Diagnostic {
     Diagnostic::compile(
         span,
@@ -46534,8 +46603,7 @@ fn native_feature_name(expr: &Expr) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct TextLabel(usize);
+use machine::Label as TextLabel;
 
 /// Whether a call is what the program wrote or one this backend synthesized
 /// while lowering something else. Only the first is held to the language's
@@ -46817,6 +46885,7 @@ enum Condition {
     Equal,
     NotEqual,
     Below,
+    BelowOrEqual,
     Above,
     AboveOrEqual,
     Less,
@@ -46838,6 +46907,7 @@ impl Condition {
             Self::Equal => 0x94,
             Self::NotEqual => 0x95,
             Self::Below => 0x92,
+            Self::BelowOrEqual => 0x96,
             Self::Above => 0x97,
             Self::AboveOrEqual => 0x93,
             Self::Less => 0x9c,
@@ -46854,6 +46924,7 @@ impl Condition {
             Self::Equal => 0x84,
             Self::NotEqual => 0x85,
             Self::Below => 0x82,
+            Self::BelowOrEqual => 0x86,
             Self::Above => 0x87,
             Self::AboveOrEqual => 0x83,
             Self::Less => 0x8c,

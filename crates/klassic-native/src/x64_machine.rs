@@ -1,0 +1,1044 @@
+//! `Machine` for x86-64 Linux: the shared code generator's operations written
+//! over the x86-64 assembler, system-call helpers and collector leaves in
+//! `lib.rs`.
+//!
+//! Registers map as `x0-x3` = rax rcx rdx rbx, `x4 x5` = rsi rdi, `x6-x9` =
+//! r8-r11, `x10-x12` = r13-r15 and `x29` = rbp, which is what the portable
+//! collector routines expect of `V0`-`V11`. r12 is this file's scratch: no
+//! generator register maps to it and nothing keeps a value in it between two
+//! operations. The current thread's record is reached through FS.
+//!
+//! Only the generational collector is available: the legacy one reserves
+//! r13-r15 for its colours.
+
+use crate::gc_codegen::production::thread_offsets;
+use crate::gc_options::GcOptions;
+use crate::machine::{
+    BranchKind, Collector, CollectorEntries, Cond, FileKind, Label, Machine, NativeCall, OpenFor,
+    OsCall, OsError, Reg, ThreadRoutines,
+};
+use crate::{
+    Condition, DataLabel, GenerationalRuntime, NativeCodeGenerator, NativeTarget,
+    NativeTargetContext, ProgramSource, Reg as R, Reloc, RelocKind, RelocTarget,
+};
+
+const SCRATCH: R = R::R12;
+/// Scratch SSE register; the generator numbers its own from 0.
+const SCRATCH_D: u32 = 15;
+
+/// The generator's registers, for routines that keep them all.
+const ALL: [R; 13] = [
+    R::Rax,
+    R::Rcx,
+    R::Rdx,
+    R::Rbx,
+    R::Rsi,
+    R::Rdi,
+    R::R8,
+    R::R9,
+    R::R10,
+    R::R11,
+    R::R13,
+    R::R14,
+    R::R15,
+];
+
+/// What set the condition flags last, where that changes how a condition
+/// reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flags {
+    Compared,
+    /// AArch64 sets the carry when an addition overflows and x86 does too,
+    /// but AArch64's "carry clear" is x86's "above or equal" only here:
+    /// after a subtraction the two carries are opposite.
+    Added,
+    /// A comparison of two doubles not yet emitted. The operand order that
+    /// makes a NaN fail depends on the condition.
+    Doubles(u32, u32),
+}
+
+pub(crate) struct X64Linux {
+    generator: NativeCodeGenerator,
+    flags: Flags,
+    call: Option<OsCall>,
+    /// Constant data, laid out by `into_executable`, and the labels into it.
+    rodata: Vec<u8>,
+    rodata_labels: Vec<(DataLabel, usize)>,
+    /// Register-keeping wrappers: (block, unblock, heap write).
+    wrappers: Option<[Label; 3]>,
+}
+
+impl Default for X64Linux {
+    fn default() -> Self {
+        let platform = NativeTargetContext::for_target(NativeTarget::LinuxX86_64).platform;
+        let mut generator = NativeCodeGenerator::new(ProgramSource::default(), platform);
+        generator.gc_generational = true;
+        Self {
+            generator,
+            flags: Flags::Compared,
+            call: None,
+            rodata: Vec::new(),
+            rodata_labels: Vec::new(),
+            wrappers: None,
+        }
+    }
+}
+
+fn r(reg: Reg) -> R {
+    match reg {
+        Reg::X0 => R::Rax,
+        Reg::X1 => R::Rcx,
+        Reg::X2 => R::Rdx,
+        Reg::X3 => R::Rbx,
+        Reg::X4 => R::Rsi,
+        Reg::X5 => R::Rdi,
+        Reg::X6 => R::R8,
+        Reg::X7 => R::R9,
+        Reg::X8 => R::R10,
+        Reg::X9 => R::R11,
+        Reg::X10 => R::R13,
+        Reg::X11 => R::R14,
+        Reg::X12 => R::R15,
+        Reg::X29 => R::Rbp,
+        other => unreachable!("{other:?} has no x86-64 counterpart"),
+    }
+}
+
+impl X64Linux {
+    fn asm(&mut self) -> &mut crate::Assembler {
+        &mut self.generator.asm
+    }
+
+    /// `[base + index + disp]` operand of a one-byte or `0f`-prefixed opcode.
+    fn indexed(&mut self, rex: u8, opcode: &[u8], reg: u8, base: R, index: R) {
+        let (b, x) = (base as u8, index as u8);
+        assert_ne!(index, R::Rsp);
+        let asm = self.asm();
+        asm.byte(rex | ((reg >> 3) << 2) | ((x >> 3) << 1) | (b >> 3));
+        asm.bytes(opcode);
+        asm.byte(0x44 | ((reg & 7) << 3)); // disp8, SIB
+        asm.byte(((x & 7) << 3) | (b & 7));
+        asm.byte(0);
+    }
+
+    fn lea(&mut self, dst: R, base: R, disp: i32) {
+        if disp == 0 {
+            if dst != base {
+                self.asm().mov_reg_reg(dst, base);
+            }
+        } else {
+            self.asm().lea_disp32(dst, base, disp);
+        }
+    }
+
+    fn mov(&mut self, dst: R, src: R) {
+        if dst != src {
+            self.asm().mov_reg_reg(dst, src);
+        }
+    }
+
+    /// The shortest load of a constant that leaves the flags alone.
+    fn constant(&mut self, dst: R, value: u64) {
+        let d = dst as u8;
+        if let Ok(low) = u32::try_from(value) {
+            if d >= 8 {
+                self.asm().byte(0x41);
+            }
+            self.asm().byte(0xb8 | (d & 7));
+            self.asm().imm32(low as i32);
+        } else if let Ok(low) = i32::try_from(value as i64) {
+            self.asm().byte(0x48 | (d >> 3));
+            self.asm().bytes(&[0xc7, 0xc0 | (d & 7)]);
+            self.asm().imm32(low);
+        } else {
+            self.asm().mov_imm64(dst, value);
+        }
+    }
+
+    /// `dst = lhs op rhs` for a commutative two-operand instruction.
+    fn commutative(&mut self, dst: Reg, lhs: Reg, rhs: Reg, op: fn(&mut crate::Assembler, R, R)) {
+        let (dst, lhs, rhs) = (r(dst), r(lhs), r(rhs));
+        if dst == rhs {
+            op(self.asm(), dst, lhs);
+        } else {
+            self.mov(dst, lhs);
+            op(self.asm(), dst, rhs);
+        }
+    }
+
+    fn subtract(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        let (dst, lhs, mut rhs) = (r(dst), r(lhs), r(rhs));
+        if dst == rhs && dst != lhs {
+            self.mov(SCRATCH, rhs);
+            rhs = SCRATCH;
+        }
+        self.mov(dst, lhs);
+        self.asm().sub_reg_reg(dst, rhs);
+    }
+
+    /// Run a one-operand multiply or divide, which works on rdx:rax. The
+    /// operand is in the scratch register, `lhs` in rax. The answer comes
+    /// from `result`.
+    fn wide(&mut self, dst: Reg, lhs: Reg, rhs: Reg, result: R, op: impl FnOnce(&mut Self)) {
+        let (dst, lhs, rhs) = (r(dst), r(lhs), r(rhs));
+        self.mov(SCRATCH, rhs);
+        let kept: Vec<R> = [R::Rax, R::Rdx].into_iter().filter(|&x| x != dst).collect();
+        for &reg in &kept {
+            self.asm().push_reg(reg);
+        }
+        self.mov(R::Rax, lhs);
+        op(self);
+        self.mov(dst, result);
+        for &reg in kept.iter().rev() {
+            self.asm().pop_reg(reg);
+        }
+    }
+
+    /// `prefix [REX] 0f opcode` between two SSE registers, or an SSE and a
+    /// general one when `wide` asks for a 64-bit operand.
+    fn sse(&mut self, prefix: u8, wide: bool, opcode: u8, reg: u32, rm: u32) {
+        let rex = (u8::from(wide) << 3) | (((reg >> 3) << 2) as u8) | ((rm >> 3) as u8);
+        let asm = self.asm();
+        asm.byte(prefix);
+        if rex != 0 {
+            asm.byte(0x40 | rex);
+        }
+        asm.bytes(&[0x0f, opcode]);
+        asm.modrm((reg & 7) as u8, (rm & 7) as u8);
+    }
+
+    fn move_double(&mut self, dst: u32, src: u32) {
+        if dst != src {
+            self.sse(0xf2, false, 0x10, dst, src); // movsd
+        }
+    }
+
+    fn double_op(&mut self, opcode: u8, dst: u32, lhs: u32, rhs: u32) {
+        if dst == rhs && dst != lhs {
+            self.move_double(SCRATCH_D, rhs);
+            self.move_double(dst, lhs);
+            self.sse(0xf2, false, opcode, dst, SCRATCH_D);
+        } else {
+            self.move_double(dst, lhs);
+            self.sse(0xf2, false, opcode, dst, rhs);
+        }
+    }
+
+    /// `op r12, 63` on the bits of a double: `btr` clears the sign (6),
+    /// `btc` flips it (7).
+    fn sign_op(&mut self, extension: u8, dst: u32, src: u32) {
+        self.sse(0x66, true, 0x7e, src, SCRATCH as u32); // movq r12, src
+        self.asm()
+            .bytes(&[0x49, 0x0f, 0xba, 0xc0 | (extension << 3) | 4, 63]);
+        self.sse(0x66, true, 0x6e, dst, SCRATCH as u32); // movq dst, r12
+    }
+
+    /// `roundsd dst, src, mode` (SSE4.1).
+    fn round_double(&mut self, dst: u32, src: u32, mode: u8) {
+        let rex = 0x40 | (((dst >> 3) << 2) as u8) | ((src >> 3) as u8);
+        let asm = self.asm();
+        asm.byte(0x66);
+        if rex != 0x40 {
+            asm.byte(rex);
+        }
+        asm.bytes(&[0x0f, 0x3a, 0x0b]);
+        asm.modrm((dst & 7) as u8, (src & 7) as u8);
+        asm.byte(mode);
+    }
+
+    /// The x86 condition for `cond` and, for an equality of doubles, whether
+    /// the parity flag has to agree. Emits a pending comparison of doubles.
+    fn condition(&mut self, cond: Cond) -> (Condition, bool) {
+        match self.flags {
+            Flags::Doubles(n, m) => {
+                let (lhs, rhs, condition) = match cond {
+                    // An unordered comparison sets ZF, PF and CF, so "above"
+                    // fails for it and "below" does not: swap to use the first.
+                    Cond::Mi => (m, n, Condition::Above),
+                    Cond::Ls => (m, n, Condition::AboveOrEqual),
+                    Cond::Gt => (n, m, Condition::Above),
+                    Cond::Ge => (n, m, Condition::AboveOrEqual),
+                    Cond::Eq => (n, m, Condition::Equal),
+                    Cond::Ne => (n, m, Condition::NotEqual),
+                    other => unreachable!("{other:?} after a comparison of doubles"),
+                };
+                self.sse(0x66, false, 0x2e, lhs, rhs); // ucomisd
+                (condition, matches!(cond, Cond::Eq | Cond::Ne))
+            }
+            flags => {
+                let condition = match cond {
+                    Cond::Eq => Condition::Equal,
+                    Cond::Ne => Condition::NotEqual,
+                    Cond::Hs if flags == Flags::Added => Condition::Below,
+                    Cond::Hs => Condition::AboveOrEqual,
+                    Cond::Cc if flags == Flags::Added => Condition::AboveOrEqual,
+                    Cond::Cc => Condition::Below,
+                    Cond::Vc => Condition::NoOverflow,
+                    Cond::Hi => Condition::Above,
+                    Cond::Ls => Condition::BelowOrEqual,
+                    Cond::Ge => Condition::GreaterEqual,
+                    Cond::Lt => Condition::Less,
+                    Cond::Gt => Condition::Greater,
+                    Cond::Le => Condition::LessEqual,
+                    Cond::Mi => unreachable!("a sign test after an integer operation"),
+                };
+                (condition, false)
+            }
+        }
+    }
+
+    fn set_byte(&mut self, dst: R, opcode: u8) {
+        let d = dst as u8;
+        self.asm()
+            .bytes(&[0x40 | (d >> 3), 0x0f, opcode, 0xc0 | (d & 7)]);
+        // movzx dst32, dst8
+        self.asm().bytes(&[
+            0x40 | ((d >> 3) << 2) | (d >> 3),
+            0x0f,
+            0xb6,
+            0xc0 | ((d & 7) << 3) | (d & 7),
+        ]);
+    }
+
+    fn compare(&mut self, lhs: R, rhs: R) {
+        self.asm().cmp_reg_reg(lhs, rhs);
+        self.flags = Flags::Compared;
+    }
+
+    /// Set the flags `os_branch_if_ok` reads from the answer in rax: a
+    /// failure is a negated error number, `-4095..=-1`.
+    fn compare_os_result(&mut self) {
+        self.asm().cmp_reg_imm32(R::Rax, -4095);
+        self.flags = Flags::Compared;
+    }
+
+    /// Number of the call and how many arguments it takes.
+    fn os_number(&self, call: OsCall) -> (u64, usize) {
+        match call {
+            OsCall::Exit if self.generator.gc_worker_thread => (231, 1), // exit_group
+            OsCall::Exit => (60, 1),
+            OsCall::Read => (0, 3),
+            OsCall::Write => (1, 3),
+            OsCall::Open => (2, 3),
+            OsCall::Close => (3, 1),
+            OsCall::StatDescriptor => (5, 2),
+            OsCall::Map => (9, 6),
+            OsCall::Unmap => (11, 2),
+            OsCall::Access => (21, 2),
+            OsCall::Advise => (28, 3),
+            OsCall::Rename => (82, 2),
+            OsCall::Mkdir => (83, 2),
+            OsCall::Rmdir => (84, 1),
+            OsCall::Unlink => (87, 1),
+            OsCall::TimeOfDay => (96, 2),
+            OsCall::Stat => (262, 4), // newfstatat
+        }
+    }
+
+    /// Enter the kernel with arguments from x0.., keeping every register but
+    /// x0.
+    fn system_call(&mut self, number: u64, arguments: usize) {
+        const FROM: [R; 6] = [R::Rax, R::Rcx, R::Rdx, R::Rbx, R::Rsi, R::Rdi];
+        const TO: [R; 6] = [R::Rdi, R::Rsi, R::Rdx, R::R10, R::R8, R::R9];
+        // The `syscall` instruction itself overwrites rcx and r11.
+        let mut kept = vec![R::Rcx, R::R11];
+        kept.extend(TO.iter().take(arguments));
+        let asm = self.asm();
+        for &reg in &kept {
+            asm.push_reg(reg);
+        }
+        for &reg in FROM.iter().take(arguments) {
+            asm.push_reg(reg);
+        }
+        for &reg in TO.iter().take(arguments).rev() {
+            asm.pop_reg(reg);
+        }
+        self.constant(R::Rax, number);
+        self.asm().syscall();
+        for &reg in kept.iter().rev() {
+            self.asm().pop_reg(reg);
+        }
+    }
+
+    /// `entry`: call `target`, keeping every generator register. `before`
+    /// moves the arguments into place.
+    fn emit_keeping_call(&mut self, entry: Label, target: Label, before: impl FnOnce(&mut Self)) {
+        self.asm().bind_text_label(entry);
+        for reg in ALL {
+            self.asm().push_reg(reg);
+        }
+        before(self);
+        self.asm().call_label(target);
+        for reg in ALL.into_iter().rev() {
+            self.asm().pop_reg(reg);
+        }
+    }
+}
+
+impl Machine for X64Linux {
+    type Shared = NativeCodeGenerator;
+
+    /// `struct stat` is 144 bytes.
+    const STAT_BUFFER_BYTES: u32 = 144;
+    const PATH_BYTES: u32 = 4096;
+
+    fn shared(&mut self) -> &mut NativeCodeGenerator {
+        &mut self.generator
+    }
+
+    fn new_label(&mut self) -> Label {
+        self.asm().create_text_label()
+    }
+    fn bind(&mut self, label: Label) {
+        self.asm().bind_text_label(label);
+    }
+    fn branch(&mut self, label: Label, kind: BranchKind) {
+        match kind {
+            BranchKind::Address(reg) | BranchKind::FarAddress(reg) => {
+                self.asm().lea_text_addr(r(reg), label);
+            }
+            BranchKind::Unconditional => self.asm().jmp_label(label),
+            BranchKind::Link => self.asm().call_label(label),
+            BranchKind::Conditional(cond) => {
+                let (condition, ordered) = self.condition(cond);
+                if ordered && cond == Cond::Eq {
+                    let unequal = self.asm().create_text_label();
+                    self.asm().jcc_label(Condition::Parity, unequal);
+                    self.asm().jcc_label(condition, label);
+                    self.asm().bind_text_label(unequal);
+                } else {
+                    if ordered {
+                        self.asm().jcc_label(Condition::Parity, label);
+                    }
+                    self.asm().jcc_label(condition, label);
+                }
+            }
+            BranchKind::CompareZero(reg) => {
+                self.asm().test_reg_reg(r(reg), r(reg));
+                self.asm().jcc_label(Condition::Equal, label);
+            }
+            BranchKind::CompareNonZero(reg) => {
+                self.asm().test_reg_reg(r(reg), r(reg));
+                self.asm().jcc_label(Condition::NotEqual, label);
+            }
+        }
+    }
+    fn jump_placeholder(&mut self) -> usize {
+        let at = self.asm().text.len();
+        self.asm().bytes(&[0x0f, 0x1f, 0x44, 0x00, 0x00]); // 5-byte nop
+        at
+    }
+    fn patch_jump(&mut self, at: usize, label: Label) {
+        let asm = self.asm();
+        asm.text[at..at + 5].copy_from_slice(&[0xe9, 0, 0, 0, 0]);
+        asm.relocs.push(Reloc {
+            pos: at + 1,
+            kind: RelocKind::Rel32,
+            target: RelocTarget::Text(label),
+        });
+    }
+    fn ret(&mut self) {
+        self.asm().ret();
+    }
+
+    fn mov_imm64(&mut self, reg: Reg, value: u64) {
+        self.constant(r(reg), value);
+    }
+    fn mov_reg(&mut self, dst: Reg, src: Reg) {
+        self.mov(r(dst), r(src));
+    }
+    fn add_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.indexed(0x48, &[0x8d], r(dst) as u8, r(lhs), r(rhs)); // lea
+    }
+    fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
+        self.lea(r(dst), r(src), imm as i32);
+    }
+    fn sub_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.subtract(dst, lhs, rhs);
+    }
+    fn sub_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
+        self.lea(r(dst), r(src), -(imm as i32));
+    }
+    fn mul_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.commutative(dst, lhs, rhs, crate::Assembler::imul_reg_reg);
+    }
+    fn sdiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.wide(dst, lhs, rhs, R::Rax, |machine| {
+            // `idiv` traps on `i64::MIN / -1`, so negate instead.
+            let asm = machine.asm();
+            let negate = asm.create_text_label();
+            let done = asm.create_text_label();
+            asm.cmp_reg_imm8(SCRATCH, -1);
+            asm.jcc_label(Condition::Equal, negate);
+            asm.cqo();
+            asm.idiv_reg(SCRATCH);
+            asm.jmp_label(done);
+            asm.bind_text_label(negate);
+            asm.neg_reg(R::Rax);
+            asm.bind_text_label(done);
+        });
+    }
+    fn udiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.wide(dst, lhs, rhs, R::Rax, |machine| {
+            machine.constant(R::Rdx, 0);
+            machine.asm().div_reg(SCRATCH);
+        });
+    }
+    fn msub_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg, acc: Reg) {
+        self.mov(SCRATCH, r(lhs));
+        self.asm().imul_reg_reg(SCRATCH, r(rhs));
+        self.asm().neg_reg(SCRATCH);
+        self.indexed(0x48, &[0x8d], r(dst) as u8, r(acc), SCRATCH);
+    }
+    fn adds_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.commutative(dst, lhs, rhs, crate::Assembler::add_reg_reg);
+        self.flags = Flags::Added;
+    }
+    fn subs_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.subtract(dst, lhs, rhs);
+        self.flags = Flags::Compared;
+    }
+    fn smulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.wide(dst, lhs, rhs, R::Rdx, |machine| {
+            machine.asm().bytes(&[0x49, 0xf7, 0xec]); // imul r12
+        });
+    }
+    fn umulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.wide(dst, lhs, rhs, R::Rdx, |machine| {
+            machine.asm().mul_reg(SCRATCH);
+        });
+    }
+    fn sxtw_reg(&mut self, dst: Reg, src: Reg) {
+        self.asm().movsxd_reg_reg(r(dst), r(src));
+    }
+    fn neg_x0(&mut self) {
+        self.asm().neg_reg(R::Rax);
+    }
+    fn and_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.commutative(dst, lhs, rhs, crate::Assembler::and_reg_reg);
+    }
+    fn orr_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.commutative(dst, lhs, rhs, crate::Assembler::or_reg_reg);
+    }
+    fn eor_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
+        self.commutative(dst, lhs, rhs, crate::Assembler::xor_reg_reg);
+    }
+    fn lsl_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
+        self.mov(r(dst), r(src));
+        self.asm().shl_reg_imm8(r(dst), shift as u8);
+    }
+    fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
+        self.mov(r(dst), r(src));
+        self.asm().shr_reg_imm8(r(dst), shift as u8);
+    }
+    fn cmp_reg(&mut self, lhs: Reg, rhs: Reg) {
+        self.compare(r(lhs), r(rhs));
+    }
+    fn cmp_imm(&mut self, reg: Reg, imm: u32) {
+        self.asm().cmp_reg_imm32(r(reg), imm as i32);
+        self.flags = Flags::Compared;
+    }
+    fn cmp_x0_zero(&mut self) {
+        self.cmp_imm(Reg::X0, 0);
+    }
+    fn cmp_reg_sign_of(&mut self, lhs: Reg, rhs: Reg) {
+        self.mov(SCRATCH, r(rhs));
+        self.asm().bytes(&[0x49, 0xc1, 0xfc, 63]); // sar r12, 63
+        self.compare(r(lhs), SCRATCH);
+    }
+    fn tst_reg(&mut self, lhs: Reg, rhs: Reg) {
+        self.asm().test_reg_reg(r(lhs), r(rhs));
+        self.flags = Flags::Compared;
+    }
+    fn cset(&mut self, dst: Reg, cond: Cond) {
+        let (condition, ordered) = self.condition(cond);
+        self.set_byte(r(dst), condition.setcc_opcode());
+        if ordered {
+            // Equal only if ordered as well; unequal also if unordered.
+            let (parity, combine) = if cond == Cond::Eq {
+                (0x9b, 0x21) // setnp, and
+            } else {
+                (0x9a, 0x09) // setp, or
+            };
+            self.set_byte(SCRATCH, parity);
+            let d = r(dst) as u8;
+            self.asm()
+                .bytes(&[0x4c | (d >> 3), combine, 0xe0 | (d & 7)]);
+        }
+    }
+
+    fn fmov_d_from_x(&mut self, d: u32, x: Reg) {
+        self.sse(0x66, true, 0x6e, d, r(x) as u32);
+    }
+    fn fmov_x_from_d(&mut self, x: Reg, d: u32) {
+        self.sse(0x66, true, 0x7e, d, r(x) as u32);
+    }
+    fn fadd_d(&mut self, dd: u32, dn: u32, dm: u32) {
+        self.double_op(0x58, dd, dn, dm);
+    }
+    fn fsub_d(&mut self, dd: u32, dn: u32, dm: u32) {
+        self.double_op(0x5c, dd, dn, dm);
+    }
+    fn fmul_d(&mut self, dd: u32, dn: u32, dm: u32) {
+        self.double_op(0x59, dd, dn, dm);
+    }
+    fn fdiv_d(&mut self, dd: u32, dn: u32, dm: u32) {
+        self.double_op(0x5e, dd, dn, dm);
+    }
+    fn fsqrt_d(&mut self, dd: u32, dn: u32) {
+        self.sse(0xf2, false, 0x51, dd, dn);
+    }
+    fn fneg_d(&mut self, dd: u32, dn: u32) {
+        self.sign_op(7, dd, dn);
+    }
+    fn fabs_d(&mut self, dd: u32, dn: u32) {
+        self.sign_op(6, dd, dn);
+    }
+    fn scvtf_d_from_x(&mut self, dd: u32, x: Reg) {
+        self.sse(0xf2, true, 0x2a, dd, r(x) as u32);
+    }
+    fn fcvtzs_x_from_d(&mut self, x: Reg, dn: u32) {
+        let dst = r(x);
+        self.sse(0xf2, true, 0x2c, dst as u32, dn); // cvttsd2si
+        // An answer of `i64::MIN` stands for every value out of range.
+        let done = self.asm().create_text_label();
+        let positive = self.asm().create_text_label();
+        self.constant(SCRATCH, i64::MIN as u64);
+        self.asm().cmp_reg_reg(dst, SCRATCH);
+        self.asm().jcc_label(Condition::NotEqual, done);
+        self.sse(0x66, false, 0x2e, dn, dn); // ucomisd: unordered for a NaN
+        let number = self.asm().create_text_label();
+        let nan = self.asm().create_text_label();
+        self.asm().jcc_label(Condition::Parity, nan);
+        self.asm().jmp_label(number);
+        self.asm().bind_text_label(nan);
+        self.constant(dst, 0);
+        self.asm().jmp_label(done);
+        self.asm().bind_text_label(number);
+        self.sse(0x66, true, 0x7e, dn, SCRATCH as u32); // movq r12, dn
+        self.asm().test_reg_reg(SCRATCH, SCRATCH);
+        self.asm().jcc_label(Condition::GreaterEqual, positive);
+        self.asm().jmp_label(done);
+        self.asm().bind_text_label(positive);
+        self.constant(dst, i64::MAX as u64);
+        self.asm().bind_text_label(done);
+    }
+    fn frintp_d(&mut self, dd: u32, dn: u32) {
+        self.round_double(dd, dn, 0x0a);
+    }
+    fn frinta_d(&mut self, dd: u32, dn: u32) {
+        // Truncate after moving away from zero by the largest double below a
+        // half: adding a half itself would round 0.49999999999999994 up.
+        self.sse(0x66, true, 0x7e, dn, SCRATCH as u32); // movq r12, dn
+        self.asm().bytes(&[0x49, 0xc1, 0xec, 63]); // shr r12, 63
+        self.asm().bytes(&[0x49, 0xc1, 0xe4, 63]); // shl r12, 63
+        self.asm().push_reg(R::Rax);
+        self.constant(R::Rax, 0.499_999_999_999_999_94_f64.to_bits());
+        self.asm().or_reg_reg(SCRATCH, R::Rax);
+        self.asm().pop_reg(R::Rax);
+        self.sse(0x66, true, 0x6e, SCRATCH_D, SCRATCH as u32);
+        self.sse(0xf2, false, 0x58, SCRATCH_D, dn);
+        self.round_double(dd, SCRATCH_D, 0x0b);
+    }
+    fn frintz_d(&mut self, dd: u32, dn: u32) {
+        self.round_double(dd, dn, 0x0b);
+    }
+    fn fcvt_s_from_d(&mut self, sd: u32, dn: u32) {
+        self.sse(0xf2, false, 0x5a, sd, dn);
+    }
+    fn fcvt_d_from_s(&mut self, dd: u32, sn: u32) {
+        self.sse(0xf3, false, 0x5a, dd, sn);
+    }
+    fn fcmp_d(&mut self, dn: u32, dm: u32) {
+        self.flags = Flags::Doubles(dn, dm);
+    }
+
+    fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32) {
+        self.asm().load_ptr_disp32(r(dst), r(base), imm as i32);
+    }
+    fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
+        self.asm().store_ptr_disp32(r(base), imm as i32, r(src));
+    }
+    fn ldr_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg) {
+        self.indexed(0x48, &[0x8b], r(dst) as u8, r(base), r(offset));
+    }
+    fn str_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg) {
+        self.indexed(0x48, &[0x89], r(src) as u8, r(base), r(offset));
+    }
+    fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
+        self.ldr_imm(dst, base, 0);
+        self.add_reg_imm(base, base, 8);
+    }
+    fn str_post_increment(&mut self, src: Reg, base: Reg) {
+        self.str_imm(src, base, 0);
+        self.add_reg_imm(base, base, 8);
+    }
+    fn ldrb(&mut self, dst: Reg, base: Reg) {
+        self.asm().movzx_byte_disp32(r(dst), r(base), 0);
+    }
+    fn ldrb_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg) {
+        self.indexed(0x48, &[0x0f, 0xb6], r(dst) as u8, r(base), r(offset));
+    }
+    fn strb_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg) {
+        self.indexed(0x40, &[0x88], r(src) as u8, r(base), r(offset));
+    }
+    fn ldrb_post_increment(&mut self, dst: Reg, base: Reg) {
+        self.ldrb(dst, base);
+        self.add_reg_imm(base, base, 1);
+    }
+    fn strb_post_increment(&mut self, src: Reg, base: Reg) {
+        let (s, b) = (r(src) as u8, r(base) as u8);
+        self.asm().byte(0x40 | ((s >> 3) << 2) | (b >> 3));
+        self.asm().bytes(&[0x88, 0x40 | ((s & 7) << 3) | (b & 7)]);
+        self.asm().byte(0);
+        self.add_reg_imm(base, base, 1);
+    }
+    fn store_byte_pre_decrement(&mut self, src: Reg, base: Reg) {
+        self.sub_reg_imm(base, base, 1);
+        self.strb_post_increment(src, base);
+        self.sub_reg_imm(base, base, 1);
+    }
+
+    fn push(&mut self, reg: Reg) {
+        // Two slots, so `sp` moves by 16.
+        self.asm().push_reg(r(reg));
+        self.asm().push_reg(r(reg));
+    }
+    fn pop(&mut self, reg: Reg) {
+        self.asm().pop_reg(r(reg));
+        self.lea(R::Rsp, R::Rsp, 8);
+    }
+    fn sub_sp_imm(&mut self, imm: u32) {
+        self.lea(R::Rsp, R::Rsp, -(imm as i32));
+    }
+    fn add_sp_imm(&mut self, imm: u32) {
+        self.lea(R::Rsp, R::Rsp, imm as i32);
+    }
+    fn add_reg_sp_imm(&mut self, dst: Reg, imm: u32) {
+        self.lea(r(dst), R::Rsp, imm as i32);
+    }
+    fn sub_sp_placeholder(&mut self) -> usize {
+        self.asm().lea_disp32(R::Rsp, R::Rsp, 0);
+        self.asm().text.len() - 4
+    }
+    fn patch_sub_sp(&mut self, at: usize, imm: u32) {
+        let bytes = (-(imm as i32)).to_le_bytes();
+        self.asm().text[at..at + 4].copy_from_slice(&bytes);
+    }
+    fn mov_fp_sp(&mut self) {
+        self.asm().mov_reg_reg(R::Rbp, R::Rsp);
+    }
+    fn push_frame_record(&mut self) {
+        // The call already pushed the return address.
+        self.asm().push_reg(R::Rbp);
+    }
+    fn pop_frame_record(&mut self) {
+        self.asm().pop_reg(R::Rbp);
+    }
+    fn save_link(&mut self) {
+        // The return address is on the stack; only the slot count matters.
+        self.sub_sp_imm(16);
+    }
+    fn restore_link(&mut self) {
+        self.add_sp_imm(16);
+    }
+    fn load_local(&mut self, reg: Reg, offset: u32) {
+        self.ldr_imm(reg, Reg::X29, offset);
+    }
+    fn store_local(&mut self, reg: Reg, offset: u32) {
+        self.str_imm(reg, Reg::X29, offset);
+    }
+    fn push_flags(&mut self) {
+        self.lea(R::Rsp, R::Rsp, -8);
+        self.asm().byte(0x9c); // pushfq
+    }
+    fn pop_flags(&mut self) {
+        self.asm().byte(0x9d); // popfq
+        self.lea(R::Rsp, R::Rsp, 8);
+    }
+
+    fn load_rodata_address(&mut self, reg: Reg, data_offset: usize) {
+        let label = self.rodata_address(data_offset);
+        self.asm().mov_data_addr(r(reg), label);
+    }
+    fn rodata_address(&mut self, data_offset: usize) -> DataLabel {
+        let label = self.asm().data_label_with_bytes(&[]);
+        self.rodata_labels.push((label, data_offset));
+        label
+    }
+    fn reserve_cells(&mut self, count: usize) -> DataLabel {
+        self.asm().data_label_with_i64s(&vec![0; count])
+    }
+
+    fn os_select(&mut self, call: OsCall) {
+        self.call = Some(call);
+    }
+    fn os_trap(&mut self) {
+        let call = self.call.take().expect("a selected system call");
+        let (number, arguments) = self.os_number(call);
+        self.system_call(number, arguments);
+        self.compare_os_result();
+    }
+    fn os_branch_if_ok(&mut self, ok: Label) {
+        self.asm().jcc_label(Condition::Below, ok);
+    }
+    fn os_branch_if_error(&mut self, error: OsError, target: Label) {
+        let number = match error {
+            OsError::NotFound => 2,       // ENOENT
+            OsError::AlreadyExists => 17, // EEXIST
+        };
+        self.asm().cmp_reg_imm8(R::Rax, -number);
+        self.asm().jcc_label(Condition::Equal, target);
+    }
+    fn cset_syscall_succeeded(&mut self) {
+        self.set_byte(R::Rax, Condition::Below.setcc_opcode());
+    }
+    fn os_fail_path_too_long(&mut self) {
+        const ENAMETOOLONG: i64 = 36;
+        self.constant(R::Rax, -ENAMETOOLONG as u64);
+        self.compare_os_result();
+    }
+    fn os_open_arguments(&mut self, purpose: OpenFor) {
+        let platform = self.generator.platform;
+        let (flags, mode) = match purpose {
+            OpenFor::Reading => (platform.open_read_flags(), 0),
+            OpenFor::Writing => (platform.open_write_flags(false), 0o644),
+            OpenFor::Appending => (platform.open_write_flags(true), 0o644),
+        };
+        self.mov_imm64(Reg::X1, flags);
+        self.mov_imm64(Reg::X2, mode);
+    }
+    fn os_mkdir_arguments(&mut self) {
+        self.mov_imm64(Reg::X1, 0o755);
+    }
+    fn os_stat_arguments(&mut self, path: Reg, buffer: Reg) -> Reg {
+        const AT_FDCWD: i64 = -100;
+        self.mov_imm64(Reg::X0, AT_FDCWD as u64);
+        self.mov_reg(Reg::X1, path);
+        self.mov_reg(Reg::X2, buffer);
+        self.mov_imm64(Reg::X3, 0);
+        Reg::X1
+    }
+    fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind) {
+        const ST_MODE: i32 = 24;
+        let bits = match kind {
+            FileKind::Directory => 0o4, // S_IFDIR >> 12
+            FileKind::Regular => 0o10,  // S_IFREG >> 12
+        };
+        self.asm().load_u32_ptr_disp32(R::Rax, r(buffer), ST_MODE);
+        self.asm().shr_reg_imm8(R::Rax, 12);
+        self.cmp_imm(Reg::X0, bits);
+    }
+    fn os_wall_clock_millis(&mut self, message: &[u8]) {
+        self.sub_sp_imm(16);
+        self.add_reg_sp_imm(Reg::X0, 0);
+        self.mov_imm64(Reg::X1, 0); // time zone
+        self.os_call(OsCall::TimeOfDay);
+        self.emit_abort_if_syscall_failed(message);
+        self.asm().load_ptr_disp32(R::Rax, R::Rsp, 0); // tv_sec
+        self.asm().load_ptr_disp32(R::Rcx, R::Rsp, 8); // tv_usec
+        self.mov_imm64(Reg::X2, 1000);
+        self.mul_reg(Reg::X0, Reg::X0, Reg::X2);
+        self.udiv_reg(Reg::X1, Reg::X1, Reg::X2);
+        self.add_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.add_sp_imm(16);
+    }
+
+    fn native_call(&mut self, call: NativeCall) {
+        match call {
+            NativeCall::CurrentDirectory => {
+                // The kernel answers with a length; the caller wants the
+                // buffer, or null.
+                self.mov(SCRATCH, R::Rax);
+                self.system_call(79, 2); // getcwd
+                let failed = self.asm().create_text_label();
+                let done = self.asm().create_text_label();
+                self.asm().test_reg_reg(R::Rax, R::Rax);
+                self.asm().jcc_label(Condition::LessEqual, failed);
+                self.mov(R::Rax, SCRATCH);
+                self.asm().jmp_label(done);
+                self.asm().bind_text_label(failed);
+                self.constant(R::Rax, 0);
+                self.asm().bind_text_label(done);
+            }
+            NativeCall::Sleep => {
+                // nanosleep(&{0, microseconds * 1000}, NULL)
+                self.constant(SCRATCH, 1000);
+                self.asm().imul_reg_reg(R::Rax, SCRATCH);
+                self.asm().push_reg(R::Rax);
+                self.constant(R::Rax, 0);
+                self.asm().push_reg(R::Rax);
+                self.lea(R::Rax, R::Rsp, 0);
+                self.constant(R::Rcx, 0);
+                self.system_call(35, 2);
+                self.lea(R::Rsp, R::Rsp, 16);
+            }
+        }
+    }
+
+    fn capture_entry_arguments(&mut self) {
+        // The kernel leaves argc at the stack top; `emit_store_command_line_
+        // state` reads it above a frame pointer.
+        self.asm().push_reg(R::Rbp);
+        self.asm().mov_reg_reg(R::Rbp, R::Rsp);
+        self.generator.emit_store_command_line_state();
+        self.lea(R::Rsp, R::Rsp, -8); // back to a multiple of 16
+    }
+    fn argument_count(&mut self, scratch: Reg) -> Reg {
+        let cell = self.generator.command_line_argc;
+        self.asm().mov_data_addr(r(scratch), cell);
+        self.ldr_imm(scratch, scratch, 0);
+        scratch
+    }
+    fn arguments(&mut self, scratch: Reg) -> Reg {
+        // The cell points at the argument after the program's name.
+        let cell = self.generator.command_line_argv1_base;
+        self.asm().mov_data_addr(r(scratch), cell);
+        self.ldr_imm(scratch, scratch, 0);
+        self.sub_reg_imm(scratch, scratch, 8);
+        scratch
+    }
+    fn environment(&mut self, scratch: Reg) -> Reg {
+        let cell = self.generator.environment_base;
+        self.asm().mov_data_addr(r(scratch), cell);
+        self.ldr_imm(scratch, scratch, 0);
+        scratch
+    }
+
+    fn rodata(&mut self) -> &mut Vec<u8> {
+        &mut self.rodata
+    }
+    fn into_executable(mut self) -> Vec<u8> {
+        self.generator.emit_stack_overflow_abort_runtime();
+        self.generator.emit_print_i64_runtime();
+        let asm = &mut self.generator.asm;
+        let base = asm.data.len().next_multiple_of(16);
+        asm.data.resize(base, 0);
+        asm.data.extend_from_slice(&self.rodata);
+        for (label, offset) in self.rodata_labels {
+            asm.data_labels[label.0] = base + offset;
+        }
+        asm.resolve_thread_data(&self.generator.thread_shared_data);
+        let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
+        crate::write_executable_for_target(target, self.generator.asm.finish())
+    }
+
+    fn prepare_collector(
+        &mut self,
+        host: CollectorEntries,
+        can_spawn: bool,
+        options: &GcOptions,
+    ) -> Collector<Self> {
+        let generator = &mut self.generator;
+        generator.gc_options = *options;
+        generator.can_spawn_mutators = can_spawn;
+        generator.gc_alloc = host.alloc;
+        generator.gc_store_pointer = host.field_store;
+        generator.gc_deep_equal = host.deep_equal;
+        generator.prepare_generational_runtime();
+        let wrappers = can_spawn.then(|| [(); 3].map(|()| generator.asm.create_text_label()));
+        self.wrappers = wrappers;
+        let runtime = self.generator.gc_gen.as_ref().expect("just prepared");
+        let native = runtime.threads.expect("Linux thread leaves");
+        Collector {
+            labels: runtime.labels.clone(),
+            data: runtime.data.clone(),
+            threads: wrappers.map(|[block, unblock, heap_write]| ThreadRoutines {
+                spawn: native.spawn,
+                join: native.join,
+                block,
+                unblock,
+                heap_write,
+                hooks: runtime.labels.mutators.expect("mutator hooks"),
+            }),
+        }
+    }
+    fn start_collector(&mut self, _collector: &Collector<Self>) {
+        self.generator.emit_start_generational_runtime();
+        // This generator's cells are shared between threads, so the region
+        // of thread-private data stays empty.
+        self.asm().end_thread_data();
+        self.generator.emit_initialize_stack_floor();
+    }
+    /// The thread leaves take a frame that lies *below* rbp and slot offsets
+    /// counted down from there, so rbp points at the end of the copied part
+    /// for the length of the call.
+    fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]) {
+        let copied = frame_bytes.next_multiple_of(16);
+        let mut table = vec![cells.len() as i64];
+        table.extend(cells.iter().map(|&offset| i64::from(copied - offset)));
+        let table = self.asm().data_label_with_i64s(&table);
+        self.asm().push_reg(R::Rbp);
+        self.lea(R::Rbp, R::Rbp, copied as i32);
+        self.asm().lea_text_addr(R::Rdi, entry);
+        self.constant(R::Rsi, u64::from(copied));
+        self.asm().mov_data_addr(R::Rdx, table);
+        self.asm().call_label(spawn);
+        self.asm().pop_reg(R::Rbp);
+    }
+    /// The leaf leaves the copy at the very top of the new stack. Frames grow
+    /// upwards here, so move it down to make room for the body's own slots.
+    fn begin_thread(&mut self, frame_bytes: u32) {
+        const FRAME_LIMIT: i32 = 4096;
+        let copied = frame_bytes.next_multiple_of(16);
+        let exit = self.generator.gc_gen.as_ref().expect("prepared").threads;
+        let exit = exit.expect("Linux thread leaves").exit;
+        let body = self.new_label();
+        self.lea(R::Rsi, R::Rbp, -(copied as i32));
+        self.lea(R::Rbp, R::Rsi, -FRAME_LIMIT);
+        self.mov(R::Rsp, R::Rbp);
+        self.mov(R::Rdi, R::Rbp);
+        self.constant(R::Rcx, u64::from(copied));
+        self.asm().rep_movsb();
+        self.asm().call_label(body);
+        self.asm().jmp_label(exit);
+        self.bind(body);
+    }
+    fn check_stack(&mut self) {
+        let abort = self.generator.stack_overflow_abort;
+        self.asm()
+            .load_local_mutator_word(SCRATCH, thread_offsets().floor);
+        self.compare(R::Rsp, SCRATCH);
+        self.asm().jcc_label(Condition::Below, abort);
+    }
+    fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
+        self.asm()
+            .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
+        self.add_reg_imm(dst, dst, offset);
+    }
+    fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
+        let mut fast = self.generator.load_fast();
+        fast.field_load = slow;
+        fast.check = check;
+        self.ldr_imm(Reg::X0, Reg::X8, 0);
+        self.asm().emit_field_load_fast(&fast);
+    }
+    fn emit_heap_field_store(&mut self, _heap_pages: u32, slow: Label, check: Option<Label>) {
+        let mut fast = self.generator.store_fast();
+        fast.field_store = slow;
+        fast.check = check;
+        self.asm().emit_field_store_fast(&fast);
+    }
+    fn emit_collector(&mut self, _collector: &Collector<Self>, _options: &GcOptions) {
+        if let Some([block, unblock, heap_write]) = self.wrappers {
+            let GenerationalRuntime {
+                threads,
+                write_heap_string,
+                ..
+            } = self.generator.gc_gen.as_ref().expect("prepared");
+            let threads = threads.expect("Linux thread leaves");
+            let write_heap_string = *write_heap_string;
+            for (entry, target) in [(block, threads.block), (unblock, threads.unblock)] {
+                self.emit_keeping_call(entry, target, |_| {});
+                self.ret();
+            }
+            self.emit_keeping_call(heap_write, write_heap_string, |machine| {
+                machine.mov(R::Rdi, R::Rcx);
+            });
+            self.constant(R::Rax, 0);
+            self.compare_os_result();
+            self.ret();
+        }
+        self.generator.emit_generational_runtime();
+    }
+}
