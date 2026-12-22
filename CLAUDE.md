@@ -94,6 +94,8 @@ monolith:
 - `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs`,
   `generational_*.rs` — the **default generational collector** for direct
   ELF/PE/Mach-O builds (see "The garbage collectors" below).
+- `portable_asm.rs` — `PortableAsm`, the instruction and OS interface both code
+  generators implement. New run-time routines are written once on top of it.
 - `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
 - `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
   Its codegen is separate, but it uses the shared moving GC emitter.
@@ -108,8 +110,9 @@ Do not confuse these implementations:
   marking, concurrent evacuation. Emitted from `gc_codegen/` (`production/` is
   the live path). Status per capability (G01-G15) is in
   `docs/gc/g01-g15-status.md`; start from `docs/gc/README.md`.
-- **Legacy hand-emitted ZGC-style collector** (`--gc=legacy`; `portable_asm.rs`,
-  ELF/PE/Mach-O adapters in `lib.rs` and `aarch64.rs`). Object header is 16
+- **Legacy hand-emitted ZGC-style collector** (`--gc=legacy`; routines in
+  `portable_asm.rs`, wiring shared by all backends in `legacy_gc.rs`; emitted
+  only under the flag). Object header is 16
   bytes `[size | low-bit flags][type_tag]`; bit 0 denotes forwarding and bits
   1/2 are alternating mark bits. Pointers are *colored* (bits 60-62) and
   non-canonical until stripped by the load barrier.
