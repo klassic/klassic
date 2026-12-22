@@ -98,6 +98,7 @@ monolith:
   generators implement. New run-time routines are written once on top of it.
 - `pe.rs` — PE64 writer (Windows x86_64), reusing `lib.rs`'s x86_64 codegen.
 - `macho.rs` + `aarch64.rs` — Mach-O writer + AArch64 codegen (Apple Silicon).
+  `arm64_asm.rs` holds the registers and the instruction encoder.
   Its codegen is separate, but it uses the shared moving GC emitter.
   `os_darwin.rs` holds every Darwin system-call detail the generator needs.
 
