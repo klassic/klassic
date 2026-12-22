@@ -277,6 +277,8 @@ impl NativeTarget {
     pub const SUPPORTED_NAMES: &'static [&'static str] = &[
         "linux-x86_64",
         "x86_64-unknown-linux-gnu",
+        "linux-aarch64",
+        "aarch64-unknown-linux-gnu",
         "macos-aarch64",
         "aarch64-apple-darwin",
         "windows-x86_64",

@@ -859,8 +859,8 @@ int main(void) {
 #endif
 #if defined(GC_LINUX_WORKERS) || defined(_WIN32) || (defined(__APPLE__) && defined(__aarch64__))
     gc_run_native_root_prepare_cases(native_root_prepare,native_root_dispose,(BudgetStep)budget.memory,&native_metadata_ops);
-#endif
     if(native_builtin_registry_prepare)gc_run_native_builtin_prepare_cases(native_builtin_registry_prepare,(BudgetStep)budget.memory,&native_metadata_ops);
+#endif
     gc_run_native_metadata_cases((BudgetStep)budget.memory,&native_metadata_ops);
     gc_run_native_roots_cases((RootStoragePreparer)root_storage_prepare.memory,(RootStorageDisposalCheck)root_storage_can_dispose.memory,(BudgetStep)budget.memory,&native_metadata_ops);
     Code pending_follow=load_code(gc_code_pending_follow,sizeof(gc_code_pending_follow));
