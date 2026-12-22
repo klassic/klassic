@@ -1350,6 +1350,32 @@ impl Lowering<'_> {
             return None;
         };
         match name.as_str() {
+            // It never returns, but the branch it stands in has a value.
+            "ToDo" => {
+                let value = match result {
+                    Type::Double | Type::Float32 => Expr::Double {
+                        value: 0.0,
+                        kind: FloatLiteralKind::Double,
+                        span,
+                    },
+                    Type::Bool => Expr::Bool { value: false, span },
+                    Type::String => Expr::String {
+                        value: String::new(),
+                        span,
+                    },
+                    ref number if number.is_integral() => Expr::Int {
+                        value: 0,
+                        kind: IntLiteralKind::Int,
+                        span,
+                    },
+                    _ => return None,
+                };
+                let call = std::mem::replace(expr, Expr::Unit { span });
+                Some(Expr::Block {
+                    expressions: vec![call, value],
+                    span,
+                })
+            }
             "println" | "printlnError" => {
                 arguments.iter_mut().for_each(|it| self.show_in_place(it));
                 None

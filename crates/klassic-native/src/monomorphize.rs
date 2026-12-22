@@ -25,7 +25,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
     FunctionUse, ProgramUses, numeric, typecheck_program_function_uses,
-    typecheck_program_mutable_types,
+    typecheck_program_mutable_types, typecheck_program_uses_with_defaults,
 };
 
 /// A round reaches one call deeper into generic functions that call generic
@@ -202,7 +202,7 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     let expr = crate::local_functions::lift_local_functions(expr);
     let expr = crate::function_values::expand_function_makers(expr);
     let expr = uncurry_recursive_functions(expr);
-    let expr = specialize_generic_functions(expr)?;
+    let expr = specialize_generic_functions(expr);
     let mut expr = annotate_mutable_lists(expr);
     let uses = typecheck_program_function_uses(&expr)?;
     let mut declared = HashSet::new();
@@ -223,15 +223,24 @@ fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
 /// unchanged when nothing applies, or when the specialized program would not
 /// type-check (a polymorphically recursive function, for example), so the
 /// original diagnostic stands.
-fn specialize_generic_functions(expr: Expr) -> Result<Expr, Diagnostic> {
-    let mut current = expr.clone();
+fn specialize_generic_functions(expr: Expr) -> Expr {
     let mut next_id = 0usize;
+    let known = specialize_with(expr, typecheck_program_function_uses, &mut next_id);
+    specialize_with(known, typecheck_program_uses_with_defaults, &mut next_id)
+}
+
+fn specialize_with(
+    expr: Expr,
+    uses_of: fn(&Expr) -> Result<ProgramUses, Diagnostic>,
+    next_id: &mut usize,
+) -> Expr {
+    let mut current = expr.clone();
     let mut changed = false;
     for _ in 0..MAX_ROUNDS {
-        let Ok(uses) = typecheck_program_function_uses(&current) else {
+        let Ok(uses) = uses_of(&current) else {
             break;
         };
-        let specialized = specialize_round(&current, &uses, &mut next_id);
+        let specialized = specialize_round(&current, &uses, next_id);
         let copied = specialized.is_some();
         if let Some(specialized) = specialized {
             current = specialized;
@@ -245,9 +254,9 @@ fn specialize_generic_functions(expr: Expr) -> Result<Expr, Diagnostic> {
         changed = true;
     }
     if changed && typecheck_program_function_uses(&current).is_err() {
-        return Ok(expr);
+        return expr;
     }
-    Ok(current)
+    current
 }
 
 /// Write the element type of each `mutable` list the program declares

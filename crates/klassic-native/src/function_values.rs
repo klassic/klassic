@@ -67,6 +67,71 @@ pub(crate) fn expand_function_makers(expr: Expr) -> Expr {
     rewritten
 }
 
+/// A theorem or axiom that the program calls is a function that evaluates its
+/// proposition. The others produce no code.
+pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
+    let Expr::Block { expressions, .. } = &mut expr else {
+        return expr;
+    };
+    let mut proofs: HashMap<String, usize> = HashMap::new();
+    let mut pending: Vec<String> = Vec::new();
+    for (index, expression) in expressions.iter().enumerate() {
+        match expression {
+            Expr::TheoremDeclaration { name, .. } | Expr::AxiomDeclaration { name, .. } => {
+                proofs.insert(name.clone(), index);
+            }
+            _ => {}
+        }
+    }
+    if proofs.is_empty() {
+        return expr;
+    }
+    for expression in expressions.iter() {
+        if !matches!(
+            expression,
+            Expr::TheoremDeclaration { .. } | Expr::AxiomDeclaration { .. }
+        ) {
+            pending.extend(free_names(expression));
+        }
+    }
+    while let Some(name) = pending.pop() {
+        let Some(index) = proofs.remove(&name) else {
+            continue;
+        };
+        let (Expr::TheoremDeclaration {
+            params,
+            param_annotations,
+            proposition,
+            span,
+            ..
+        }
+        | Expr::AxiomDeclaration {
+            params,
+            param_annotations,
+            proposition,
+            span,
+            ..
+        }) = &expressions[index]
+        else {
+            unreachable!("recorded above");
+        };
+        let function = Expr::DefDecl {
+            name,
+            type_params: Vec::new(),
+            constraints: Vec::new(),
+            params: params.clone(),
+            param_annotations: param_annotations.clone(),
+            return_annotation: None,
+            body: proposition.clone(),
+            deprecated: None,
+            span: *span,
+        };
+        pending.extend(free_names(&function));
+        expressions[index] = function;
+    }
+    expr
+}
+
 struct Maker {
     params: Vec<String>,
     param_annotations: Vec<Option<TypeAnnotation>>,
@@ -310,6 +375,7 @@ impl Expander {
             let stands_for_itself = match &argument {
                 Expr::Lambda { .. } => true,
                 Expr::Identifier { name, .. } => !self.mutable.contains(name),
+                Expr::String { .. } | Expr::Bool { .. } => true,
                 // Elsewhere the literal takes its type from the annotation.
                 Expr::Int { .. } => annotation
                     .as_ref()
