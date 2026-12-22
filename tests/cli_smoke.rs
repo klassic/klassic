@@ -26793,10 +26793,6 @@ fn string_parse_double_or() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
 }
 
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
 /// Rust's shortest digits, with an exponent where Klassic has one.
 fn display_double(value: f64) -> String {
     let scientific = format!("{value:e}");
