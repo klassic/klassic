@@ -5074,6 +5074,70 @@ println(Set#size(Set#fromList(range(0, 10000))))
     let _ = fs::remove_file(&source_path);
 }
 
+/// `localZone()` reads the time zone file or the rule that `TZ` names. (On
+/// Windows the system answers, whatever `TZ` says.)
+#[cfg(unix)]
+#[test]
+fn local_zone_follows_the_tz_variable() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is past 1970")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("klassic-local-zone-{stamp}"));
+    fs::create_dir_all(&directory).expect("directory should be created");
+    // Offset +01:00, +02:00 between 1000 and 2000 seconds, then a rule. The
+    // 32-bit part in front has nothing to say.
+    let header = |changes: u32, kinds: u32, letters: u32| {
+        let mut bytes = b"TZif2".to_vec();
+        bytes.extend([0; 15]);
+        for count in [0, 0, 0, changes, kinds, letters] {
+            bytes.extend(count.to_be_bytes());
+        }
+        bytes
+    };
+    let mut file = header(0, 1, 1);
+    file.extend([0; 7]);
+    file.extend(header(2, 2, 4));
+    file.extend(1000i64.to_be_bytes());
+    file.extend(2000i64.to_be_bytes());
+    file.extend([1, 0]);
+    for offset in [3600i32, 7200] {
+        file.extend(offset.to_be_bytes());
+        file.extend([0, 0]);
+    }
+    file.extend(b"ABC\0\nABC-3\n");
+    let zone_path = directory.join("zone");
+    fs::write(&zone_path, file).expect("zone file should write");
+    let source = directory.join("zone.kl");
+    fs::write(
+        &source,
+        "import std.zone\n\
+         val zone = localZone()\n\
+         println([zone.offsetAt(999999L) zone.offsetAt(1000000L) zone.offsetAt(2000000L)])\n",
+    )
+    .expect("source should write");
+    let path = zone_path.to_string_lossy().into_owned();
+    for (tz, expected) in [
+        (path.clone(), "[3600, 7200, 10800]\n"),
+        (format!(":{path}"), "[3600, 7200, 10800]\n"),
+        ("XYZ+2:30".to_owned(), "[-9000, -9000, -9000]\n"),
+        (String::new(), "[0, 0, 0]\n"),
+    ] {
+        let output = Command::new(klassic_bin())
+            .arg(&source)
+            .env("TZ", &tz)
+            .output()
+            .expect("binary should run");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "TZ={tz}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
 /// The programs in `tests/native-programs`: functions kept in variables,
 /// lists, maps and records, values of types put together at run time, and
 /// calls to the operating system.
@@ -27365,6 +27429,10 @@ fn build_target_windows_x86_64_emits_pe() {
             "VirtualAlloc",
             "VirtualFree",
             "GetSystemTimeAsFileTime",
+            "FileTimeToSystemTime",
+            "SystemTimeToFileTime",
+            "GetTimeZoneInformationForYear",
+            "SystemTimeToTzSpecificLocalTime",
             "Sleep",
             "QueryPerformanceCounter",
             "QueryPerformanceFrequency",

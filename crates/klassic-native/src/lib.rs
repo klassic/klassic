@@ -2697,6 +2697,7 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "__isInt64"
         | "__float32ToString"
         | "__float64ToInt64"
+        | "__zoneOffset"
         | "__doubleBits"
         | "__doubleFromBits"
         | "Random#seed"

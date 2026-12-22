@@ -9382,6 +9382,13 @@ impl<M: Machine> Emitter<M> {
                 self.emit_time_now_millis();
                 Ok(Some(ValueType::Int))
             }
+            ("__zoneOffset", 1) => {
+                if self.present_expression(&arguments[0])? != ValueType::Int {
+                    return Err(unsupported(span, "the time zone of a non-number"));
+                }
+                self.asm.os_zone_offset();
+                Ok(Some(ValueType::Int))
+            }
             _ => Ok(None),
         }
     }
@@ -10508,7 +10515,7 @@ impl<M: Machine> Emitter<M> {
                     | "Dir#delete"
                     | "Dir#move" => return Some(ValueType::Unit),
                     "Process#exit" | "__assert_failed" | "__fail" => return Some(ValueType::Never),
-                    "Random#nextInt" | "stopwatch" | "Time#nowMillis" => {
+                    "Random#nextInt" | "stopwatch" | "Time#nowMillis" | "__zoneOffset" => {
                         return Some(ValueType::Int);
                     }
                     "FileOutput#exists" | "Dir#exists" | "Dir#isDirectory" | "Dir#isFile"

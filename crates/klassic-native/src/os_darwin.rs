@@ -222,4 +222,8 @@ impl Assembler {
         self.add_reg(Reg::X0, Reg::X0, Reg::X1);
         self.add_sp_imm(16);
     }
+
+    pub(super) fn os_zone_offset(&mut self) {
+        self.mov_imm64(Reg::X0, u64::MAX);
+    }
 }

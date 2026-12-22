@@ -254,7 +254,7 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.regex` (the builtin `matches` uses it as well).
+  `std.zone`, `std.regex` (the builtin `matches` uses it as well).
 - Type classes with constraints, including higher-kinded examples.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is

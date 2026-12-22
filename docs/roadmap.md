@@ -14,7 +14,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 2. Reach
 
-- Dates in local time.
 - Sockets, then HTTP.
 - `aarch64-unknown-linux-gnu`, then the other planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).

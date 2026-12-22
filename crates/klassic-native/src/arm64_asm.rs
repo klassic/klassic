@@ -1657,6 +1657,7 @@ impl Machine for Assembler {
         fn os_stat_arguments(path: Reg, buffer: Reg) -> Reg;
         fn os_compare_stat_kind(buffer: Reg, kind: FileKind);
         fn os_wall_clock_millis(message: &[u8]);
+        fn os_zone_offset();
     }
 
     const HAS_COLOR_REGISTERS: bool = true;

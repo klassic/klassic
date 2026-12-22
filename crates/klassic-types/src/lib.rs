@@ -3563,6 +3563,11 @@ impl TypeChecker {
             Type::Function(vec![Type::String], Box::new(any.clone())),
         );
         self.declare_poly(
+            "__zoneOffset".to_string(),
+            false,
+            Type::Function(vec![Type::Int64], Box::new(Type::Int64)),
+        );
+        self.declare_poly(
             "Time#nowMillis".to_string(),
             false,
             Type::Function(vec![], Box::new(Type::Int64)),

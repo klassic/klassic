@@ -1019,6 +1019,15 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.add_sp_imm(16);
     }
 
+    fn os_zone_offset(&mut self) {
+        if WINDOWS {
+            let zone = self.generator.windows_runtime().win_zone_offset;
+            self.with_system_arguments(1, |machine| machine.asm().call_label(zone));
+        } else {
+            self.mov_imm64(Reg::X0, u64::MAX);
+        }
+    }
+
     fn native_call(&mut self, call: NativeCall) {
         match call {
             NativeCall::CurrentDirectory => {
