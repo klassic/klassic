@@ -18283,10 +18283,6 @@ fn evaluates_fresh_constrained_instantiation_via_cli() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: higher-kinded typeclass programs"
-)]
 fn evaluates_higher_kinded_constrained_functions_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
