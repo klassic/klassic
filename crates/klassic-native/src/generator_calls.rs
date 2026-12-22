@@ -31,7 +31,7 @@ pub(super) struct GlobalUses {
 }
 
 /// The scope entry that finds a program binding whatever shadows its name.
-fn global_key(name: &str) -> String {
+pub(super) fn global_key(name: &str) -> String {
     format!("$global${name}")
 }
 
@@ -80,7 +80,18 @@ impl GlobalUses {
                 Expr::VarDecl { name, value, .. } => {
                     globals.insert(name.clone());
                     // A name bound to a function needs what the function does.
-                    add(name, &[], value);
+                    // What any other value mentions was read when it was made.
+                    let mut rest = vec![value.as_ref()];
+                    if matches!(value.as_ref(), Expr::Identifier { .. }) {
+                        add(name, &[], value);
+                    }
+                    while let Some(part) = rest.pop() {
+                        if matches!(part, Expr::Lambda { .. }) {
+                            add(name, &[], part);
+                        } else {
+                            rest.extend(crate::expr_walk::children(part));
+                        }
+                    }
                 }
                 Expr::DefDecl {
                     name, params, body, ..
@@ -183,13 +194,13 @@ impl GlobalUses {
     }
 
     /// The globals evaluating `expr` can reach, in a fixed order.
-    fn reached_by(&self, expr: &Expr) -> Vec<String> {
+    pub(super) fn reached_by(&self, expr: &Expr) -> Vec<String> {
         self.reached_from(&[], expr)
     }
 
     /// The globals running a function of these parameters can reach, in a
     /// fixed order. A parameter hides the program binding of its name.
-    fn reached_from(&self, params: &[String], body: &Expr) -> Vec<String> {
+    pub(super) fn reached_from(&self, params: &[String], body: &Expr) -> Vec<String> {
         if self.names.is_empty() {
             return Vec::new();
         }
@@ -218,7 +229,7 @@ impl<M: Machine> Emitter<M> {
 
     /// The slot and current type of a program binding in this frame. The
     /// binding's own entry may have been given a wider type since.
-    fn lookup_global(&self, name: &str) -> Option<(u32, ValueType)> {
+    pub(super) fn lookup_global(&self, name: &str) -> Option<(u32, ValueType)> {
         let (offset, ty) = self.lookup(&global_key(name))?;
         let current = self
             .scopes

@@ -33,6 +33,8 @@ mod gc_generational;
 mod gc_macos;
 #[path = "generator_calls.rs"]
 mod generator_calls;
+#[path = "generator_closures.rs"]
+mod generator_closures;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "os_darwin.rs"]
@@ -41,6 +43,7 @@ mod os;
 pub(crate) use asm::Assembler as Darwin;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden};
+use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
 use generator_gc::GenRuntime;
 
 /// The one `replaceAll` pattern that is not literal text.
@@ -122,10 +125,23 @@ fn apply_inside(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
     }
 }
 
+/// `cons(x, xs)` as the curried `cons(x)(xs)`.
+fn curried_cons(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
+    match (callee, arguments) {
+        (Expr::Identifier { name, .. }, [head, tail]) if name == "cons" => Some(Expr::Call {
+            callee: Box::new(crate::en_call("cons", vec![head.clone()], span)),
+            arguments: vec![tail.clone()],
+            span,
+        }),
+        _ => None,
+    }
+}
+
 /// Whether every value of the type has a text `emit_value_to_str` can build.
 fn is_plain_text_type(ty: ValueType) -> bool {
     match ty {
         ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Str => true,
+        ValueType::Closure(_) => true,
         ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => true,
         ValueType::List(elem) | ValueType::Set(elem) => matches!(
             elem_value_type(elem),
@@ -177,6 +193,9 @@ enum ListElem {
         depth: u8,
         base: ScalarElem,
     },
+    /// Any other type: a set, a function, a list of records, a map of lists.
+    /// The reference keeps `ListElem` `Copy`.
+    Other(&'static ValueType),
 }
 
 /// The scalar element types, i.e. `ListElem` minus the nested case. Only used
@@ -211,6 +230,7 @@ impl ListElem {
             | ListElem::Record(_)
             | ListElem::LoweredEnum(_)
             | ListElem::Map(..)
+            | ListElem::Other(_)
             | ListElem::Nested { .. } => None,
         }
     }
@@ -223,6 +243,7 @@ impl ListElem {
                 depth: depth - 1,
                 base,
             }),
+            ListElem::Other(ValueType::List(inner)) => Some(*inner),
             _ => None,
         }
     }
@@ -289,6 +310,8 @@ enum ValueType {
     /// tells them apart -- which is also why the collector can trace this
     /// like any other reference.
     Nullable(ListElem),
+    /// A function kept in a run-time value: one of these lambdas.
+    Closure(ClosureSet),
     /// The "type" of diverging expressions (`__match_fail()`): merges
     /// with anything in an if join.
     Never,
@@ -325,6 +348,9 @@ fn merge_branch_types(then_ty: ValueType, else_ty: ValueType) -> Option<ValueTyp
         }
         (ValueType::LoweredEnum(_), ValueType::Ptr)
         | (ValueType::Ptr, ValueType::LoweredEnum(_)) => Some(ValueType::Ptr),
+        (ValueType::Closure(left), ValueType::Closure(right)) => {
+            Some(ValueType::Closure(merge_closure_sets(left, right)))
+        }
         (left, right) if left == right => Some(left),
         _ => None,
     }
@@ -335,6 +361,11 @@ fn merge_branch_types(then_ty: ValueType, else_ty: ValueType) -> Option<ValueTyp
 /// polymorphic empty list into any list slot.
 fn assignable(actual: ValueType, expected: ValueType) -> bool {
     actual == expected
+        || matches!(
+            (actual, expected),
+            (ValueType::Closure(actual), ValueType::Closure(expected))
+                if actual.iter().all(|id| expected.contains(id))
+        )
         // A lowered enum *is* a heap pointer -- naming which enum it is only
         // adds what printing needs, and must not narrow where the value can
         // go. Both directions, because the lowering's own helpers are typed
@@ -365,7 +396,7 @@ fn assignable(actual: ValueType, expected: ValueType) -> bool {
 /// pass does wrap every construction in `__enum_shape_named(value, "Variant")`
 /// for the x86-64 display path; this backend reads the same marker, which is
 /// what lets it name the enum a pointer belongs to and print it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LoweredEnumTable {
     /// One entry per lowered enum: its name and its variants in tag order.
     enums: Vec<LoweredEnumInfo>,
@@ -373,6 +404,7 @@ pub(crate) struct LoweredEnumTable {
     owner: HashMap<String, usize>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LoweredEnumInfo {
     /// The enum's own name, so an annotation naming it resolves here.
     name: String,
@@ -509,6 +541,7 @@ impl LoweredEnumTable {
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
 /// order. A structural shape has an empty name.
+#[derive(Clone)]
 struct RecordInfo {
     name: String,
     fields: Vec<(String, ValueType)>,
@@ -529,7 +562,10 @@ struct RecordInfo {
 /// into a single-slot RAW_BYTES object when stored in a POINTER_RECORD
 /// slot (a record field or a cons-cell value), and unboxed on read.
 fn is_boxed_scalar(ty: ValueType) -> bool {
-    matches!(ty, ValueType::Int | ValueType::Double | ValueType::Bool)
+    matches!(
+        ty,
+        ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Unit
+    )
 }
 
 /// Does a value of this type occupy its slot as a heap reference the
@@ -553,6 +589,14 @@ fn as_pointer_repr(ty: ValueType) -> ValueType {
 /// `list_elem_of` by the nullable case: `Map#get` answers a value or nothing,
 /// and every fold that rebuilds a map feeds that straight back into
 /// `Map#put`. Both are one boxed word.
+/// What a lookup answers in a map of these values: one, or null.
+fn nullable(elem: ListElem) -> ValueType {
+    match elem_value_type(elem) {
+        ty @ (ValueType::Null | ValueType::Nullable(_)) => ty,
+        _ => ValueType::Nullable(elem),
+    }
+}
+
 fn map_value_elem(ty: ValueType) -> Option<ListElem> {
     match ty {
         ValueType::Nullable(elem) => Some(elem),
@@ -580,6 +624,7 @@ fn is_heap_pointer(ty: ValueType) -> bool {
             | ValueType::Nullable(_)
             | ValueType::Enum(_)
             | ValueType::LoweredEnum(_)
+            | ValueType::Closure(_)
     )
 }
 
@@ -597,6 +642,7 @@ fn type_display_name(ty: ValueType) -> String {
         ValueType::Null => "null".to_string(),
         ValueType::Never => "a diverging expression".to_string(),
         ValueType::Ptr => "a heap value".to_string(),
+        ValueType::Closure(_) => "a function".to_string(),
         ValueType::Record(_) => "a record".to_string(),
         ValueType::Enum(_) | ValueType::LoweredEnum(_) => "an enum".to_string(),
         ValueType::EmptyList => "List".to_string(),
@@ -634,6 +680,7 @@ fn elem_value_type(elem: ListElem) -> ValueType {
         ListElem::Record(index) => ValueType::Record(index),
         ListElem::LoweredEnum(index) => ValueType::LoweredEnum(index),
         ListElem::Map(key, value) => ValueType::Map(key.as_elem(), value.as_elem()),
+        ListElem::Other(ty) => *ty,
         ListElem::Nested { .. } => ValueType::List(
             elem.nested_inner()
                 .expect("a nested element is a list of its inner element"),
@@ -729,11 +776,28 @@ fn substitute_type_params(text: &str, params: &[String], arguments: &[String]) -
     out
 }
 
-/// Every value assigned to `name` inside this expression. A partial walk of
-/// the shapes assignments actually appear in; anything it does not look inside
-/// simply leaves the binding typed by its initial value, which is the old
-/// behaviour.
+/// Everything assigned to `name` inside `expr`, each value under the bindings
+/// it is evaluated in that it mentions, so that it can be typed on its own.
+/// The results are only ever typed, never compiled.
 fn collect_assignments(expr: &Expr, name: &str, out: &mut Vec<Expr>) {
+    collect_scoped_assignments(expr, name, &mut Vec::new(), out);
+}
+
+/// A binding around an assignment.
+#[derive(Clone, Copy)]
+enum AssignmentScope<'a> {
+    Declared(&'a Expr),
+    Element(&'a str, &'a Expr),
+    Arm(&'a Expr, &'a MatchArm),
+}
+
+fn collect_scoped_assignments<'a>(
+    expr: &'a Expr,
+    name: &str,
+    scope: &mut Vec<AssignmentScope<'a>>,
+    out: &mut Vec<Expr>,
+) {
+    let depth = scope.len();
     match expr {
         Expr::Assign {
             name: target,
@@ -741,47 +805,107 @@ fn collect_assignments(expr: &Expr, name: &str, out: &mut Vec<Expr>) {
             ..
         } => {
             if target == name {
-                out.push((**value).clone());
+                out.push(under_scope(value, scope));
             }
-            collect_assignments(value, name, out);
+            collect_scoped_assignments(value, name, scope, out);
         }
         Expr::Block { expressions, .. } => {
-            for expression in expressions {
-                collect_assignments(expression, name, out);
-            }
+            collect_block_assignments(expressions, name, scope, out);
         }
-        Expr::If {
-            condition,
-            then_branch,
-            else_branch,
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
             ..
         } => {
-            collect_assignments(condition, name, out);
-            collect_assignments(then_branch, name, out);
-            if let Some(branch) = else_branch {
-                collect_assignments(branch, name, out);
+            collect_scoped_assignments(iterable, name, scope, out);
+            if binding != name {
+                scope.push(AssignmentScope::Element(binding, iterable));
+                collect_scoped_assignments(body, name, scope, out);
             }
-        }
-        Expr::While {
-            condition, body, ..
-        } => {
-            collect_assignments(condition, name, out);
-            collect_assignments(body, name, out);
-        }
-        Expr::Foreach { iterable, body, .. } => {
-            collect_assignments(iterable, name, out);
-            collect_assignments(body, name, out);
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_assignments(scrutinee, name, out);
+            collect_scoped_assignments(scrutinee, name, scope, out);
             for arm in arms {
-                collect_assignments(&arm.body, name, out);
+                scope.push(AssignmentScope::Arm(scrutinee, arm));
+                collect_scoped_assignments(&arm.body, name, scope, out);
+                scope.truncate(depth);
             }
         }
-        Expr::VarDecl { value, .. } => collect_assignments(value, name, out),
-        _ => {}
+        Expr::Lambda { params, .. } | Expr::DefDecl { params, .. }
+            if params.iter().any(|param| param == name) => {}
+        other => {
+            for child in crate::expr_walk::children(other) {
+                collect_scoped_assignments(child, name, scope, out);
+            }
+        }
+    }
+    scope.truncate(depth);
+}
+
+fn collect_block_assignments<'a>(
+    expressions: &'a [Expr],
+    name: &str,
+    scope: &mut Vec<AssignmentScope<'a>>,
+    out: &mut Vec<Expr>,
+) {
+    for expression in expressions {
+        collect_scoped_assignments(expression, name, scope, out);
+        match expression {
+            // From here on the name is another variable.
+            Expr::VarDecl { name: declared, .. } if declared == name => break,
+            Expr::VarDecl { .. } => scope.push(AssignmentScope::Declared(expression)),
+            _ => {}
+        }
+    }
+}
+
+/// `value` inside those of the bindings that it mentions.
+fn under_scope(value: &Expr, scope: &[AssignmentScope]) -> Expr {
+    let mut value = value.clone();
+    for binding in scope.iter().rev() {
+        let free = crate::expr_walk::free_names(&value);
+        if free.is_empty() {
+            break;
+        }
+        let span = value.span();
+        value = match binding {
+            AssignmentScope::Declared(declaration @ Expr::VarDecl { name, .. })
+                if free.contains(name) =>
+            {
+                crate::en_block(vec![(*declaration).clone(), value], span)
+            }
+            AssignmentScope::Element(name, iterable) if free.contains(*name) => {
+                let element = crate::en_call("head", vec![(*iterable).clone()], span);
+                crate::en_block(vec![crate::en_vardecl(name, element, span), value], span)
+            }
+            AssignmentScope::Arm(scrutinee, arm)
+                if free.iter().any(|name| pattern_binds(&arm.pattern, name)) =>
+            {
+                Expr::Match {
+                    scrutinee: Box::new((*scrutinee).clone()),
+                    arms: vec![MatchArm {
+                        pattern: arm.pattern.clone(),
+                        guard: None,
+                        body: value,
+                        ..(*arm).clone()
+                    }],
+                    span,
+                }
+            }
+            _ => value,
+        };
+    }
+    value
+}
+
+fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
+    match pattern {
+        Pattern::Variable { name: bound, .. } => bound == name,
+        Pattern::Constructor { args, .. } => args.iter().any(|arg| pattern_binds(arg, name)),
+        _ => false,
     }
 }
 
@@ -851,6 +975,11 @@ fn format_double(value: f64) -> String {
     }
 }
 
+/// The element types live as long as the compiler, which makes few of them.
+fn other_elem(ty: ValueType) -> ListElem {
+    ListElem::Other(Box::leak(Box::new(ty)))
+}
+
 fn list_elem_of(ty: ValueType) -> Option<ListElem> {
     match ty {
         ValueType::Int => Some(ListElem::Int),
@@ -860,21 +989,27 @@ fn list_elem_of(ty: ValueType) -> Option<ListElem> {
         ValueType::Enum(shape) => Some(ListElem::Enum(shape)),
         ValueType::Record(index) => Some(ListElem::Record(index)),
         ValueType::LoweredEnum(index) => Some(ListElem::LoweredEnum(index)),
-        // Only a map over scalars: `ListElem` is `Copy`, so a nested key or
-        // value type has nowhere to live -- the same reason `Nested` carries a
-        // depth rather than a boxed element.
-        ValueType::Map(key, value) => Some(ListElem::Map(key.as_scalar()?, value.as_scalar()?)),
-        // A list of lists: one more level over whatever the inner list holds.
-        ValueType::List(inner) => Some(match inner.as_scalar() {
-            Some(base) => ListElem::Nested { depth: 1, base },
-            None => match inner {
-                ListElem::Nested { depth, base } => ListElem::Nested {
-                    depth: depth + 1,
-                    base,
-                },
-                _ => unreachable!("as_scalar covers every non-nested element"),
-            },
+        ValueType::Map(key, value) => Some(match (key.as_scalar(), value.as_scalar()) {
+            (Some(key), Some(value)) => ListElem::Map(key, value),
+            _ => other_elem(ty),
         }),
+        // A list of lists: one more level over whatever the inner list holds.
+        ValueType::List(inner) => Some(match (inner.as_scalar(), inner) {
+            (Some(base), _) => ListElem::Nested { depth: 1, base },
+            (None, ListElem::Nested { depth, base }) => ListElem::Nested {
+                depth: depth + 1,
+                base,
+            },
+            _ => other_elem(ty),
+        }),
+        ValueType::Set(_)
+        | ValueType::Closure(_)
+        | ValueType::Nullable(_)
+        | ValueType::EmptyList
+        | ValueType::EmptySet
+        | ValueType::EmptyMap
+        | ValueType::Null
+        | ValueType::Unit => Some(other_elem(ty)),
         _ => None,
     }
 }
@@ -972,6 +1107,24 @@ fn statement_calls(expr: &Expr) -> Vec<Span> {
             _ => None,
         })
         .collect()
+}
+
+/// Every name the program declares `mutable`.
+fn mutable_names(expr: &Expr) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut rest = vec![expr];
+    while let Some(expr) = rest.pop() {
+        if let Expr::VarDecl {
+            name,
+            mutable: true,
+            ..
+        } = expr
+        {
+            names.insert(name.clone());
+        }
+        rest.extend(crate::expr_walk::children(expr));
+    }
+    names
 }
 
 /// Whether `null` is written anywhere in `expr`.
@@ -1184,6 +1337,16 @@ struct Emitter<M: Machine> {
     max_local_offset: u32,
     box_mutable_captures: bool,
     boxed_mutable_slots: HashSet<u32>,
+    /// Slots that hold a `mutable` itself rather than its box.
+    mutable_slots: HashSet<u32>,
+    /// Every name the program declares `mutable`.
+    mutable_names: HashSet<String>,
+    /// The `mutable` names to box because a function value captures them, and
+    /// those found on the way that were not (see `generator_closures`).
+    must_box: HashSet<String>,
+    wants_box: HashSet<String>,
+    closures: Vec<ClosureDef>,
+    fresh_names: usize,
     global_uses: GlobalUses,
     /// Program bindings that some function reads or assigns.
     shared_globals: HashSet<String>,
@@ -1285,6 +1448,15 @@ impl<M: Machine> Emitter<M> {
             } else {
                 ValueType::Set(elem)
             });
+        }
+        if let Some((head, arguments)) = split_type_arguments(trimmed)
+            && head == "Map"
+            && let [key, value] = arguments.as_slice()
+            && let Ok(key) = self.annotation_type(key, span)
+            && let Ok(value) = self.annotation_type(value, span)
+            && let (Some(key), Some(value)) = (list_elem_of(key), list_elem_of(value))
+        {
+            return Ok(ValueType::Map(key, value));
         }
         if bare == "Point" {
             let point = self.instantiate_builtin_point();
@@ -1728,9 +1900,12 @@ impl<M: Machine> Emitter<M> {
                 continue;
             };
             let mut assigned = Vec::new();
-            for later in &expressions[position + 1..] {
-                collect_assignments(later, name, &mut assigned);
-            }
+            collect_block_assignments(
+                &expressions[position + 1..],
+                name,
+                &mut Vec::new(),
+                &mut assigned,
+            );
             self.pending_widenings.insert(name.clone(), assigned);
         }
     }
@@ -1749,15 +1924,29 @@ impl<M: Machine> Emitter<M> {
         if assigned.is_empty() {
             return initial;
         }
-        // The binding is not in scope yet, and what is assigned to it usually
-        // mentions it -- `c = Cons(v, c)` -- so the name is bound to what the
-        // slot holds so far and the whole thing settles by repetition.
+        self.settled_type(name, initial, &assigned, &mut Vec::new(), 0)
+    }
+
+    /// `initial` merged with the types of the values `assigned` to `name`.
+    ///
+    /// What is assigned usually mentions the name -- `c = Cons(v, c)` -- so it
+    /// is bound to the type so far and the whole thing settles by repetition.
+    fn settled_type(
+        &mut self,
+        name: &str,
+        initial: ValueType,
+        assigned: &[Expr],
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> ValueType {
         let mut widened = initial;
         for _ in 0..4 {
             let mut grew = false;
-            for value in &assigned {
-                let mut locals = vec![(name.to_string(), widened)];
-                let Some(ty) = self.static_type_under(value, &mut locals, 0) else {
+            for value in assigned {
+                locals.push((name.to_string(), widened));
+                let ty = self.static_type_under(value, locals, depth);
+                locals.pop();
+                let Some(ty) = ty else {
                     continue;
                 };
                 let Some(merged) = self.merge_types(widened, ty) else {
@@ -1782,10 +1971,59 @@ impl<M: Machine> Emitter<M> {
     /// instantiation, a constructor builds one, a merge produces one -- and
     /// two entries with identical contents describe the same values, so an
     /// index comparison would reject a value that fits perfectly.
+    /// Whether a value of type `actual` can go where `expected` is: the same
+    /// representation, and nothing the wider type does not describe.
+    fn fits(&mut self, actual: ValueType, expected: ValueType) -> bool {
+        assignable(actual, expected)
+            || (!matches!(expected, ValueType::Nullable(_))
+                && self
+                    .merge_types(actual, expected)
+                    .is_some_and(|merged| self.same_shape(merged, expected)))
+    }
+
+    /// Turn the record in x0 into one with just the fields of `expected`, when
+    /// it has those and others. Records do not change, so a copy will do.
+    fn narrow_record(&mut self, actual: ValueType, expected: ValueType) -> ValueType {
+        let (ValueType::Record(from), ValueType::Record(to)) = (actual, expected) else {
+            return actual;
+        };
+        if from == to {
+            return actual;
+        }
+        let from = self.records[from as usize].fields.clone();
+        let to = self.records[to as usize].fields.clone();
+        let mut positions = Vec::with_capacity(to.len());
+        for (name, wanted) in &to {
+            let Some(position) = from.iter().position(|(known, _)| known == name) else {
+                return actual;
+            };
+            if !self.fits(from[position].1, *wanted) {
+                return actual;
+            }
+            positions.push(position);
+        }
+        let mark = self.open_temp_roots();
+        let record = self.reserve_locals(8);
+        self.store_slot(Reg::X0, record);
+        self.emit_root_frame_slot(record);
+        for position in positions {
+            self.load_slot(Reg::X0, record);
+            self.emit_gc_load_ptr(Reg::X0, 8 * position as u32);
+            self.push_rooted(Reg::X0);
+        }
+        self.emit_record_object(to.len());
+        self.close_temp_roots(mark);
+        expected
+    }
+
     fn same_shape(&self, left: ValueType, right: ValueType) -> bool {
         match (left, right) {
             (ValueType::Enum(left), ValueType::Enum(right)) => {
                 left == right || self.enum_shapes[left as usize] == self.enum_shapes[right as usize]
+            }
+            (ValueType::Record(left), ValueType::Record(right)) => {
+                left == right
+                    || self.records[left as usize].fields == self.records[right as usize].fields
             }
             (left, right) => left == right,
         }
@@ -1827,6 +2065,40 @@ impl<M: Machine> Emitter<M> {
             return Some(ValueType::Enum((self.enum_shapes.len() - 1) as u32));
         }
         merge_branch_types(left, right)
+            .or_else(|| self.merge_element_types(left, right))
+            .or_else(|| self.merge_record_types(left, right))
+    }
+
+    /// Two records of the same fields whose references differ in what they are
+    /// known to hold.
+    fn merge_record_types(&mut self, left: ValueType, right: ValueType) -> Option<ValueType> {
+        let (ValueType::Record(left), ValueType::Record(right)) = (left, right) else {
+            return None;
+        };
+        let left = self.records[left as usize].clone();
+        let right = self.records[right as usize].clone();
+        if left.name != right.name || left.fields.len() != right.fields.len() {
+            return None;
+        }
+        let mut fields = Vec::with_capacity(left.fields.len());
+        for ((name, left), (other, right)) in left.fields.iter().zip(&right.fields) {
+            let merged = self.merge_types(*left, *right)?;
+            if name != other || is_boxed_scalar(*left) != is_boxed_scalar(merged) {
+                return None;
+            }
+            fields.push((name.clone(), merged));
+        }
+        let index =
+            match self.records.iter().position(|record| {
+                record.usable && record.name == left.name && record.fields == fields
+            }) {
+                Some(index) => index,
+                None => {
+                    self.records.push(RecordInfo { fields, ..left });
+                    self.records.len() - 1
+                }
+            };
+        Some(ValueType::Record(index as u32))
     }
 
     /// The bindings a pattern makes, as types: the inference's half of
@@ -1893,18 +2165,49 @@ impl<M: Machine> Emitter<M> {
                 Ok(true)
             }
             Pattern::Constructor { name, args, .. } => {
-                let ValueType::Enum(shape) = ty else {
-                    return Err(unsupported(span, "a constructor pattern on this value"));
+                let (tag, fields) = match ty {
+                    ValueType::Enum(shape) => {
+                        let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
+                        let Some((which, tag, arity)) = self.enum_variant(name) else {
+                            return Err(unsupported(span, "a pattern of this kind"));
+                        };
+                        if which != enum_index || arity != args.len() {
+                            return Err(unsupported(span, "a pattern from another enum"));
+                        }
+                        (tag, payloads[tag].clone())
+                    }
+                    // An enum without type parameters inside one that has them.
+                    ValueType::LoweredEnum(index) => {
+                        let variants = &self.lowered_enum_table.info(index).variants;
+                        let Some(tag) = variants.iter().position(|known| {
+                            known.name == *name && known.fields.len() == args.len()
+                        }) else {
+                            return Err(unsupported(span, "a pattern from another enum"));
+                        };
+                        let fields = variants[tag].fields.iter().map(|field| match field {
+                            LoweredFieldRepr::Int => Some(ValueType::Int),
+                            LoweredFieldRepr::Bool => Some(ValueType::Bool),
+                            LoweredFieldRepr::Str => Some(ValueType::Str),
+                            LoweredFieldRepr::Double => Some(ValueType::Double),
+                            LoweredFieldRepr::Enum(name) => self
+                                .lowered_enum_table
+                                .index_by_name(name)
+                                .map(ValueType::LoweredEnum),
+                        });
+                        let Some(fields) = fields.collect::<Option<Vec<_>>>() else {
+                            return Err(unsupported(span, "a payload of this type in a pattern"));
+                        };
+                        (tag, fields)
+                    }
+                    other => {
+                        return Err(unsupported(
+                            span,
+                            &format!("a constructor pattern on {}", type_display_name(other)),
+                        ));
+                    }
                 };
-                let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
-                let Some((which, tag, arity)) = self.enum_variant(name) else {
-                    return Err(unsupported(span, "a pattern of this kind"));
-                };
-                if which != enum_index || arity != args.len() {
-                    return Err(unsupported(span, "a pattern from another enum"));
-                }
                 // A payload this shape never carries means the arm is dead.
-                if payloads[tag].contains(&ValueType::Never) && !args.is_empty() {
+                if fields.contains(&ValueType::Never) {
                     return Ok(false);
                 }
                 self.load_slot(Reg::X0, slot);
@@ -1913,7 +2216,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X0, tag as u32);
                 self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
                 for (position, argument) in args.iter().enumerate() {
-                    let field_ty = payloads[tag][position];
+                    let field_ty = fields[position];
                     if matches!(argument, Pattern::Wildcard { .. }) {
                         continue;
                     }
@@ -1948,7 +2251,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
-        let elem = match self.expression(iterable)? {
+        let elem = match self.present_expression(iterable)? {
             ValueType::List(elem) | ValueType::Set(elem) => elem,
             // Nothing to walk, but the iterable still had to be evaluated.
             ValueType::EmptyList | ValueType::EmptySet => {
@@ -2156,6 +2459,10 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn bind_local(&mut self, name: &str, ty: ValueType, offset: u32) {
+        self.lambda_bindings
+            .last_mut()
+            .expect("emitter lambda scope")
+            .remove(name);
         self.scopes
             .last_mut()
             .expect("emitter scope")
@@ -2378,11 +2685,11 @@ impl<M: Machine> Emitter<M> {
                     // `Process#exit != null` asks whether it is there, and it
                     // is. Calling one through a name is a different path (an
                     // alias), so the only thing this has to be is not null.
-                    if name.contains('#') {
+                    if name.contains('#') && self.lambda_argument(expr).is_none() {
                         self.asm.mov_imm64(Reg::X0, 1);
                         return Ok(ValueType::Ptr);
                     }
-                    return Err(unsupported(*span, &format!("identifier `{name}`")));
+                    return self.emit_function_value(expr);
                 };
                 self.load_binding(offset);
                 if self.boxed_mutable_slots.contains(&offset) {
@@ -2458,9 +2765,13 @@ impl<M: Machine> Emitter<M> {
                     let Some(this_elem) = list_elem_of(ty) else {
                         return Err(unsupported(element.span(), "a list element of this type"));
                     };
-                    if *elem.get_or_insert(this_elem) != this_elem {
-                        return Err(unsupported(*span, "mixed list element types"));
-                    }
+                    elem = Some(match elem {
+                        None => this_elem,
+                        Some(known) => self
+                            .merge_types(elem_value_type(known), ty)
+                            .and_then(list_elem_of)
+                            .ok_or_else(|| unsupported(*span, "mixed list element types"))?,
+                    });
                     // Box a scalar element so the cons cell's head slot is
                     // a pointer (string/list/record heads already are).
                     if is_boxed_scalar(ty) {
@@ -2633,9 +2944,14 @@ impl<M: Machine> Emitter<M> {
                 field,
                 span,
             } => {
-                let target_ty = self.expression(target)?;
+                let target_ty = self.present_expression(target)?;
                 let ValueType::Record(index) = target_ty else {
-                    return Err(unsupported(*span, "field access on this value"));
+                    return Err(Diagnostic::compile(
+                        *span,
+                        format!(
+                            "no field `{field}` here; if `{field}` is a method, call it as `{field}()`"
+                        ),
+                    ));
                 };
                 let info = &self.records[index as usize];
                 let Some(position) = info
@@ -2664,6 +2980,22 @@ impl<M: Machine> Emitter<M> {
                     && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
                 {
                     return Err(unsupported(*span, what));
+                }
+                if let Some(resolved) = self.resolve_curried_builtin(expr) {
+                    return self.expression(&resolved);
+                }
+                if let Some(bound) = self.bind_function_arguments(expr) {
+                    return self.expression(&bound);
+                }
+                if let Some(curried) = curried_cons(callee, arguments, *span) {
+                    return self.expression(&curried);
+                }
+                if matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { .. } | Expr::FieldAccess { .. }
+                ) && let Some(applied) = self.closure_call(callee, arguments, &mut Vec::new(), 0)
+                {
+                    return self.expression(&applied);
                 }
                 // Curried builtins: the callee is itself a call, so the
                 // whole thing reads `f(a)(b)`. The language has no general
@@ -2770,12 +3102,12 @@ impl<M: Machine> Emitter<M> {
                         self.emit_box_scalar();
                     }
                     self.push_rooted(Reg::X0);
-                    let tail_ty = self.expression(&arguments[0])?;
-                    if !assignable(tail_ty, ValueType::List(elem)) {
+                    let tail_ty = self.present_expression(&arguments[0])?;
+                    let Some(list) = self.merge_types(tail_ty, ValueType::List(elem)) else {
                         return Err(unsupported(arguments[0].span(), "consing onto this value"));
-                    }
+                    };
                     self.emit_cons_cell();
-                    return Ok(ValueType::List(elem));
+                    return Ok(list);
                 }
                 // A generic enum's constructor: `Some(v)`.
                 if let Expr::Identifier { name, .. } = callee.as_ref()
@@ -2911,6 +3243,10 @@ impl<M: Machine> Emitter<M> {
                     if let Some(applied) = apply_inside(callee, arguments, *span) {
                         return self.expression(&applied);
                     }
+                    if let Some(applied) = self.closure_call(callee, arguments, &mut Vec::new(), 0)
+                    {
+                        return self.expression(&applied);
+                    }
                     return Err(unsupported(*span, "calling a non-identifier"));
                 };
                 // A name bound to a lambda shadows the function table, the
@@ -2960,9 +3296,10 @@ impl<M: Machine> Emitter<M> {
                 // The method form reaches `builtin_call` with the same bare
                 // name, so the two are told apart here -- by the callee being
                 // a plain identifier -- rather than inside the dispatch.
-                if matches!(name.as_str(), "get" | "containsKey" | "containsValue")
-                    && !self.function_exists(name, arguments.len())
-                {
+                if matches!(name.as_str(), "get" | "containsKey" | "containsValue") {
+                    if self.function_exists(name, arguments.len()) {
+                        return self.function_call(name, arguments, *span);
+                    }
                     return Err(Diagnostic::compile(
                         *span,
                         format!("undefined variable `{name}`"),
@@ -2991,7 +3328,7 @@ impl<M: Machine> Emitter<M> {
                 if let Some(taken) = self.static_condition(condition) {
                     return self.expression(if taken { then_branch } else { else_branch });
                 }
-                let condition_ty = self.expression(condition)?;
+                let condition_ty = self.present_expression(condition)?;
                 if condition_ty != ValueType::Bool {
                     return Err(unsupported(condition.span(), "a non-Bool condition"));
                 }
@@ -3070,6 +3407,18 @@ impl<M: Machine> Emitter<M> {
                 let roots = self.scope_root_counts.pop().expect("emitter root scope");
                 self.drop_frame_roots(roots);
                 Ok(ty)
+            }
+            Expr::Lambda { .. } => self.emit_function_value(expr),
+
+            Expr::While { .. }
+            | Expr::Foreach { .. }
+            | Expr::VarDecl { .. }
+            | Expr::DefDecl { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::EnumDeclaration { .. } => {
+                self.statement(expr)?;
+                self.asm.mov_imm64(Reg::X0, 0);
+                Ok(ValueType::Unit)
             }
             other => Err(unsupported(other.span(), "this expression")),
         }
@@ -3396,7 +3745,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         // Short-circuit logic first: rhs must not evaluate eagerly.
         if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
-            let lhs_ty = self.expression(lhs)?;
+            let lhs_ty = self.present_expression(lhs)?;
             let end_label = self.asm.new_label();
             match op {
                 BinaryOp::LogicalAnd => {
@@ -3406,7 +3755,7 @@ impl<M: Machine> Emitter<M> {
                     .asm
                     .branch(end_label, BranchKind::CompareNonZero(Reg::X0)),
             }
-            let rhs_ty = self.expression(rhs)?;
+            let rhs_ty = self.present_expression(rhs)?;
             self.asm.bind(end_label);
             if lhs_ty != ValueType::Bool || rhs_ty != ValueType::Bool {
                 return Err(unsupported(span, "logical operator on non-Bool operands"));
@@ -3430,67 +3779,8 @@ impl<M: Machine> Emitter<M> {
         // conversion allocates, so it happens while the left operand is still
         // parked as a root, before it is taken back.
         if lhs_ty == ValueType::Str && op == BinaryOp::Add && rhs_ty != ValueType::Str {
-            match rhs_ty {
-                ValueType::Int => {
-                    self.emit_int_to_str();
-                    rhs_ty = ValueType::Str;
-                }
-                ValueType::Bool => {
-                    self.emit_bool_to_str();
-                    rhs_ty = ValueType::Str;
-                }
-                ValueType::List(elem) => {
-                    self.emit_list_to_str(elem, "[", "]", rhs.span())?;
-                    rhs_ty = ValueType::Str;
-                }
-                ValueType::Set(elem) => {
-                    self.emit_list_to_str(elem, "%(", ")", rhs.span())?;
-                    rhs_ty = ValueType::Str;
-                }
-                ValueType::EmptyList => {
-                    let offset = self.asm.intern_string_object("[]");
-                    self.asm.load_rodata_address(Reg::X0, offset);
-                    self.emit_heap_string_copy();
-                    rhs_ty = ValueType::Str;
-                }
-                ValueType::EmptySet => {
-                    let offset = self.asm.intern_string_object("%()");
-                    self.asm.load_rodata_address(Reg::X0, offset);
-                    self.emit_heap_string_copy();
-                    rhs_ty = ValueType::Str;
-                }
-                // A value that may not be there appends as the word `null`
-                // when it is not, and as itself when it is -- which is what
-                // reading a map entry's value into a message does.
-                ValueType::Nullable(elem) => {
-                    let null_label = self.asm.new_label();
-                    let end_label = self.asm.new_label();
-                    self.asm
-                        .branch(null_label, BranchKind::CompareZero(Reg::X0));
-                    if is_boxed_scalar(elem_value_type(elem)) {
-                        self.emit_unbox_scalar();
-                    }
-                    match elem {
-                        ListElem::Int => self.emit_int_to_str(),
-                        ListElem::Bool => self.emit_bool_to_str(),
-                        ListElem::Str => self.emit_heap_string_copy(),
-                        _ => {
-                            return Err(unsupported(rhs.span(), "appending a value of this type"));
-                        }
-                    }
-                    self.asm.branch(end_label, BranchKind::Unconditional);
-                    self.asm.bind(null_label);
-                    let offset = self.asm.intern_string_object("null");
-                    self.asm.load_rodata_address(Reg::X0, offset);
-                    self.emit_heap_string_copy();
-                    self.asm.bind(end_label);
-                    rhs_ty = ValueType::Str;
-                }
-                _ => {
-                    self.emit_value_to_str(rhs_ty, "appending", rhs.span())?;
-                    rhs_ty = ValueType::Str;
-                }
-            }
+            self.emit_value_to_str(rhs_ty, "appending", rhs.span())?;
+            rhs_ty = ValueType::Str;
         }
         if op == BinaryOp::Add
             && rhs_ty == ValueType::Str
@@ -3504,17 +3794,23 @@ impl<M: Machine> Emitter<M> {
         } else {
             self.asm.pop(Reg::X0);
         }
+        // `42 + "px"` converts the left operand the same way.
+        if rhs_ty == ValueType::Str && op == BinaryOp::Add && lhs_ty != ValueType::Str {
+            self.push_rooted(Reg::X1);
+            self.emit_value_to_str(lhs_ty, "appending to", lhs.span())?;
+            self.pop_rooted(Reg::X1);
+            lhs_ty = ValueType::Str;
+        }
         // A value that may be null, used as the value it is: `Map#get` answers
         // one, and `std.map`'s `mapValues` and `filterValues` do arithmetic on
         // the result. It arrives boxed, so unboxing it is what makes the two
-        // sides the same type. A genuinely null operand would fault here
-        // rather than being read as zero, which is the same bargain the other
-        // backend already makes.
+        // sides the same type. A genuinely null operand stops the program.
         if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
             if let ValueType::Nullable(elem) = lhs_ty
                 && is_boxed_scalar(elem_value_type(elem))
                 && rhs_ty == elem_value_type(elem)
             {
+                self.emit_require_present(Reg::X0, "null used as a value");
                 self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                 lhs_ty = elem_value_type(elem);
             }
@@ -3522,9 +3818,16 @@ impl<M: Machine> Emitter<M> {
                 && is_boxed_scalar(elem_value_type(elem))
                 && lhs_ty == elem_value_type(elem)
             {
+                self.emit_require_present(Reg::X1, "null used as a value");
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
                 rhs_ty = elem_value_type(elem);
             }
+        }
+        if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && (lhs_ty == ValueType::Null || rhs_ty == ValueType::Null)
+        {
+            self.emit_runtime_error("null used as a value");
+            return Ok(ValueType::Never);
         }
         // An Int beside a Double takes part as the Double it equals.
         if (lhs_ty, rhs_ty) == (ValueType::Int, ValueType::Double) {
@@ -3541,8 +3844,52 @@ impl<M: Machine> Emitter<M> {
         let comparing_with_null = matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
             && ((lhs_ty == ValueType::Null && is_heap_pointer(rhs_ty))
                 || (rhs_ty == ValueType::Null && is_heap_pointer(lhs_ty)));
+        // Collections that hold different functions, or enums that carry
+        // different payloads, still compare by content.
+        if lhs_ty != rhs_ty
+            && is_heap_pointer(lhs_ty)
+            && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && let Some(merged) = self.merge_types(lhs_ty, rhs_ty)
+            && !matches!(merged, ValueType::Nullable(_))
+        {
+            lhs_ty = merged;
+            rhs_ty = merged;
+        }
+        if matches!(
+            (lhs_ty, rhs_ty),
+            (ValueType::Closure(_), ValueType::Closure(_))
+        ) {
+            rhs_ty = lhs_ty;
+        }
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && !comparing_with_null
+            && let Some(ty) = self.nullable_operand_type(lhs_ty, rhs_ty)
+        {
+            return self.nullable_equality(op, (lhs_ty, rhs_ty), ty, span);
+        }
+        let is_function = |ty| match ty {
+            ValueType::Nullable(elem) => matches!(elem_value_type(elem), ValueType::Closure(_)),
+            other => matches!(other, ValueType::Closure(_)),
+        };
+        if lhs_ty != rhs_ty
+            && !comparing_with_null
+            && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && is_function(lhs_ty) != is_function(rhs_ty)
+        {
+            // A function is not equal to anything of another type.
+            self.asm
+                .mov_imm64(Reg::X0, u64::from(op == BinaryOp::NotEqual));
+            return Ok(ValueType::Bool);
+        }
         if lhs_ty != rhs_ty && !comparing_with_null {
-            return Err(unsupported(span, "mixed operand types"));
+            return Err(unsupported(
+                span,
+                &format!(
+                    "an operator between {} and {}",
+                    type_display_name(lhs_ty),
+                    type_display_name(rhs_ty)
+                ),
+            ));
         }
         if comparing_with_null {
             self.asm.cmp_reg(Reg::X0, Reg::X1);
@@ -3556,7 +3903,93 @@ impl<M: Machine> Emitter<M> {
             );
             return Ok(ValueType::Bool);
         }
-        if lhs_ty == ValueType::Str {
+        self.same_type_operation(op, lhs_ty, span)
+    }
+
+    /// What two operands are once neither is null, when either may be.
+    fn nullable_operand_type(&mut self, left: ValueType, right: ValueType) -> Option<ValueType> {
+        let present = |ty| match ty {
+            ValueType::Nullable(elem) => elem_value_type(elem),
+            other => other,
+        };
+        if present(left) == left && present(right) == right {
+            return None;
+        }
+        let (left, right) = (present(left), present(right));
+        if left == right
+            || matches!(
+                (left, right),
+                (ValueType::Closure(_), ValueType::Closure(_))
+            )
+        {
+            return Some(left);
+        }
+        self.merge_types(left, right).filter(|merged| {
+            !matches!(merged, ValueType::Nullable(_))
+                && is_boxed_scalar(left) == is_boxed_scalar(*merged)
+                && is_boxed_scalar(right) == is_boxed_scalar(*merged)
+        })
+    }
+
+    /// `==` or `!=` on x0 and x1 when either may be null. A scalar that may be
+    /// null is a pointer to its box, and `ty` is what both are otherwise.
+    fn nullable_equality(
+        &mut self,
+        op: BinaryOp,
+        (left, right): (ValueType, ValueType),
+        ty: ValueType,
+        span: Span,
+    ) -> Result<ValueType, Diagnostic> {
+        let some_null = self.asm.new_label();
+        let done = self.asm.new_label();
+        let sides = [(left, Reg::X0), (right, Reg::X1)];
+        let nullable = |ty| matches!(ty, ValueType::Nullable(_));
+        for (_, register) in sides.iter().filter(|(side, _)| nullable(*side)) {
+            self.asm
+                .branch(some_null, BranchKind::CompareZero(*register));
+        }
+        if is_boxed_scalar(ty) {
+            for (_, register) in sides.iter().filter(|(side, _)| nullable(*side)) {
+                self.asm.ldr_imm(*register, *register, 0);
+            }
+        }
+        self.same_type_operation(op, ty, span)?;
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(some_null);
+        if is_boxed_scalar(ty) && !(nullable(left) && nullable(right)) {
+            // The other side is a plain number, whose bits may be zero.
+            self.asm
+                .mov_imm64(Reg::X0, u64::from(op == BinaryOp::NotEqual));
+        } else {
+            self.asm.cmp_reg(Reg::X0, Reg::X1);
+            let equal = op == BinaryOp::Equal;
+            self.asm
+                .cset(Reg::X0, if equal { Cond::Eq } else { Cond::Ne });
+        }
+        self.asm.bind(done);
+        Ok(ValueType::Bool)
+    }
+
+    /// `x0 op x1` for two present operands of one type.
+    fn same_type_operation(
+        &mut self,
+        op: BinaryOp,
+        ty: ValueType,
+        span: Span,
+    ) -> Result<ValueType, Diagnostic> {
+        if matches!(ty, ValueType::Closure(_)) && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+        {
+            // No function equals another, or itself.
+            self.asm
+                .mov_imm64(Reg::X0, u64::from(op == BinaryOp::NotEqual));
+            return Ok(ValueType::Bool);
+        }
+        if ty == ValueType::Unit && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+            self.asm
+                .mov_imm64(Reg::X0, u64::from(op == BinaryOp::Equal));
+            return Ok(ValueType::Bool);
+        }
+        if ty == ValueType::Str {
             return match op {
                 BinaryOp::Add => {
                     self.emit_null_left_operand_as_text();
@@ -3595,7 +4028,7 @@ impl<M: Machine> Emitter<M> {
                 _ => Err(unsupported(span, "this string operator")),
             };
         }
-        if lhs_ty == ValueType::Double {
+        if ty == ValueType::Double {
             // Both operands are raw double bits in x0 / x1; move them
             // into d0 / d1 for the FP unit. IEEE division by zero is
             // defined (it yields an infinity), so no zero guard.
@@ -3640,13 +4073,13 @@ impl<M: Machine> Emitter<M> {
             | BinaryOp::Divide
             | BinaryOp::Long(_)
             | BinaryOp::ULong(_) => {
-                if lhs_ty != ValueType::Int {
+                if ty != ValueType::Int {
                     return Err(unsupported(span, "arithmetic on non-Int operands"));
                 }
                 self.emit_int_arithmetic(op);
                 Ok(ValueType::Int)
             }
-            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor if lhs_ty == ValueType::Int => {
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor if ty == ValueType::Int => {
                 match op {
                     BinaryOp::BitAnd => self.asm.and_reg(Reg::X0, Reg::X0, Reg::X1),
                     BinaryOp::BitOr => self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X1),
@@ -3655,7 +4088,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(ValueType::Int)
             }
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
-                if lhs_ty != ValueType::Int {
+                if ty != ValueType::Int {
                     return Err(unsupported(span, "comparison on non-Int operands"));
                 }
                 let cond = match op {
@@ -3673,8 +4106,8 @@ impl<M: Machine> Emitter<M> {
                 // is what the evaluator says and what `assertResult([1 2 3])(xs)`
                 // in the sample programs relies on. Comparing the pointers
                 // would call two separately built lists different.
-                if let ValueType::List(elem) | ValueType::Set(elem) = lhs_ty {
-                    self.emit_list_eq(elem, span)?;
+                if let ValueType::List(elem) | ValueType::Set(elem) = ty {
+                    self.emit_list_eq(elem)?;
                     if op == BinaryOp::NotEqual {
                         self.asm.cmp_imm(Reg::X0, 0);
                         self.asm.cset(Reg::X0, Cond::Eq);
@@ -3691,7 +4124,7 @@ impl<M: Machine> Emitter<M> {
                 // in the evaluator), so the structural walk is exactly right
                 // for one.
                 if matches!(
-                    lhs_ty,
+                    ty,
                     ValueType::LoweredEnum(_)
                         | ValueType::Enum(_)
                         | ValueType::Record(_)
@@ -3978,6 +4411,21 @@ impl<M: Machine> Emitter<M> {
     fn emit_box_scalar(&mut self) {
         let entry = self.alloc_trampoline_label();
         crate::portable_asm::emit_gc_box_scalar(self.asm.shared(), entry);
+    }
+
+    /// Replace the value in x0 with a box that holds it, for a `mutable` that
+    /// more than one frame sees.
+    fn emit_box_binding(&mut self, ty: ValueType) {
+        if !is_heap_pointer(ty) {
+            self.emit_box_scalar();
+            return;
+        }
+        self.push_rooted(Reg::X0);
+        self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
+        self.pop_rooted(Reg::X1);
+        self.asm.mov_reg(Reg::X2, Reg::X0);
+        self.emit_gc_store_field(Reg::X2, 0, Reg::X1);
+        self.asm.mov_reg(Reg::X0, Reg::X2);
     }
 
     /// Unbox a scalar: load it from the single-slot box whose user
@@ -5809,13 +6257,160 @@ impl<M: Machine> Emitter<M> {
             ValueType::EmptyMap => self.emit_interned_string("%[]"),
             ValueType::Enum(shape) => self.emit_enum_to_str(shape, span)?,
             ValueType::LoweredEnum(index) => self.emit_lowered_enum_to_str(index, span)?,
-            other => {
+            ValueType::Unit => self.emit_interned_string("()"),
+            ValueType::Null => self.emit_interned_string("null"),
+            ValueType::Closure(set) => self.emit_closure_to_str(set),
+            ValueType::Map(key, value) => self.emit_map_to_str(key, value, span)?,
+            ValueType::Record(index) => self.emit_record_to_str(index, span)?,
+            ValueType::Nullable(elem) => {
+                let null = self.asm.new_label();
+                let end = self.asm.new_label();
+                self.asm.branch(null, BranchKind::CompareZero(Reg::X0));
+                let inner = elem_value_type(elem);
+                if is_boxed_scalar(inner) {
+                    self.emit_unbox_scalar();
+                }
+                self.emit_value_to_str(inner, context, span)?;
+                self.asm.branch(end, BranchKind::Unconditional);
+                self.asm.bind(null);
+                self.emit_interned_string("null");
+                self.asm.bind(end);
+            }
+            // There is no value to convert.
+            ValueType::Never => {}
+            ValueType::Ptr => {
                 return Err(unsupported(
                     span,
-                    &format!("{context} {}", type_display_name(other)),
+                    &format!("{context} {}", type_display_name(ty)),
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Append the text of a field of the object in x0 to the builder in slot
+    /// `acc`. The field holds a reference, or a scalar's box.
+    fn emit_append_field(
+        &mut self,
+        acc: u32,
+        offset: u32,
+        ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.emit_gc_load_ptr(Reg::X0, offset);
+        if is_boxed_scalar(ty) {
+            self.emit_unbox_scalar();
+        }
+        self.emit_value_to_str(ty, "rendering", span)?;
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.load_slot(Reg::X0, acc);
+        self.emit_str_concat();
+        self.store_slot(Reg::X0, acc);
+        Ok(())
+    }
+
+    /// Open a string builder for the value in x0: the slots of the value and
+    /// of the text so far, both roots until `close_temp_roots`.
+    fn open_text(&mut self, open: &str) -> (u32, u32) {
+        let value = self.reserve_locals(16);
+        let acc = value + 8;
+        self.store_slot(Reg::X0, value);
+        self.emit_root_frame_slot(value);
+        self.emit_interned_string(open);
+        self.store_slot(Reg::X0, acc);
+        self.emit_root_frame_slot(acc);
+        (value, acc)
+    }
+
+    /// The text of the map in x0, `%[a: 1, b: 2]`.
+    fn emit_map_to_str(
+        &mut self,
+        key: ListElem,
+        value: ListElem,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mark = self.open_temp_roots();
+        let (cursor, acc) = self.open_text("%[");
+        let entry = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.load_slot(Reg::X0, cursor);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.asm.bind(entry);
+        self.load_slot(Reg::X0, cursor);
+        self.emit_gc_load_ptr(Reg::X0, 0);
+        self.emit_append_field(acc, 0, elem_value_type(key), span)?;
+        self.emit_append_literal(acc, ": ");
+        self.load_slot(Reg::X0, cursor);
+        self.emit_gc_load_ptr(Reg::X0, 0);
+        self.emit_append_field(acc, 8, elem_value_type(value), span)?;
+        self.load_slot(Reg::X0, cursor);
+        self.emit_gc_load_ptr(Reg::X0, 8);
+        self.store_slot(Reg::X0, cursor);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.emit_append_literal(acc, ", ");
+        self.asm.branch(entry, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.emit_append_literal(acc, "]");
+        self.load_slot(Reg::X0, acc);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// The text of the record in x0, `#Point(1, 2)`.
+    /// The text of the value in x0 through a function compiled for its type.
+    /// A type that contains itself needs one: its text cannot be written out
+    /// in place to every depth.
+    fn emit_text_by_call(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+        const NAME: &str = "$text";
+        let function = match self
+            .generic_functions
+            .iter()
+            .position(|function| function.name == NAME)
+        {
+            Some(function) => function,
+            None => {
+                let value = crate::en_ident("value", span);
+                self.generic_functions.push(GenericFunction {
+                    name: NAME.to_owned(),
+                    params: vec!["value".to_owned()],
+                    body: crate::en_call("toString", vec![value], span),
+                    declared_return: Some(ValueType::Str),
+                    param_annotations: vec![None],
+                    return_annotation: None,
+                });
+                self.generic_functions.len() - 1
+            }
+        };
+        self.push_binding_scopes();
+        let slot = self.declare_local("$value", ty);
+        self.store_slot(Reg::X0, slot);
+        let argument = crate::en_ident("$value", span);
+        self.emit_generic_function_call(function, &[argument], span)?;
+        self.pop_binding_scopes();
+        Ok(())
+    }
+
+    fn emit_record_to_str(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.printing_records.contains(&index) {
+            return self.emit_text_by_call(ValueType::Record(index), span);
+        }
+        self.printing_records.push(index);
+        let info = &self.records[index as usize];
+        let open = format!("#{}(", info.name);
+        let fields = info.fields.clone();
+        let mark = self.open_temp_roots();
+        let (record, acc) = self.open_text(&open);
+        for (position, (_, ty)) in fields.iter().enumerate() {
+            if position > 0 {
+                self.emit_append_literal(acc, ", ");
+            }
+            self.load_slot(Reg::X0, record);
+            self.emit_append_field(acc, 8 * position as u32, *ty, span)?;
+        }
+        self.emit_append_literal(acc, ")");
+        self.load_slot(Reg::X0, acc);
+        self.close_temp_roots(mark);
+        self.printing_records.pop();
         Ok(())
     }
 
@@ -5899,7 +6494,13 @@ impl<M: Machine> Emitter<M> {
         }
         if matches!(
             elem_ty,
-            ValueType::LoweredEnum(_) | ValueType::Enum(_) | ValueType::Record(_) | ValueType::Ptr
+            ValueType::LoweredEnum(_)
+                | ValueType::Enum(_)
+                | ValueType::Record(_)
+                | ValueType::List(_)
+                | ValueType::Set(_)
+                | ValueType::Map(..)
+                | ValueType::Ptr
         ) {
             let deep_equal = self.gc_deep_equal_label();
             self.asm.mov_reg(Reg::X5, Reg::X0);
@@ -5920,6 +6521,8 @@ impl<M: Machine> Emitter<M> {
             ListElem::LoweredEnum(_)
             | ListElem::Enum(_)
             | ListElem::Record(_)
+            | ListElem::Map(..)
+            | ListElem::Other(_)
             | ListElem::Nested { .. } => &mut self.member_deep_label,
             _ => &mut self.member_scalar_label,
         };
@@ -6019,13 +6622,20 @@ impl<M: Machine> Emitter<M> {
         entries: &[(Expr, Expr)],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        if entries.iter().any(|(key, _)| literal_key(key).is_none()) {
+            let built = entries.iter().fold(
+                crate::en_call("Map#empty", Vec::new(), span),
+                |map, (key, value)| {
+                    crate::en_call("Map#put", vec![map, key.clone(), value.clone()], span)
+                },
+            );
+            return self.expression(&built);
+        }
         let mark = self.open_temp_roots();
         let mut ordered: Vec<(&Expr, &Expr)> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         for (key, value) in entries {
-            let Some(literal) = literal_key(key) else {
-                return Err(unsupported(key.span(), "a map key that is not a literal"));
-            };
+            let literal = literal_key(key).expect("every key is a literal");
             match seen.iter().position(|previous| *previous == literal) {
                 Some(at) => ordered[at].1 = value,
                 None => {
@@ -6062,9 +6672,12 @@ impl<M: Machine> Emitter<M> {
             let Some(this_value) = list_elem_of(value_ty) else {
                 return Err(unsupported(value.span(), "a map value of this type"));
             };
-            if *value_elem.get_or_insert(this_value) != this_value {
-                return Err(unsupported(span, "mixed map value types"));
-            }
+            value_elem = Some(match value_elem {
+                None => this_value,
+                Some(known) => self
+                    .merge_elements(known, this_value)
+                    .ok_or_else(|| unsupported(span, "mixed map value types"))?,
+            });
             if is_boxed_scalar(value_ty) {
                 self.emit_box_scalar();
             }
@@ -6434,6 +7047,10 @@ impl<M: Machine> Emitter<M> {
             ListElem::Record(index) => {
                 self.emit_print_record_inline(index, span)?;
             }
+            ListElem::Other(ty) => {
+                self.emit_value_to_str(*ty, "printing", span)?;
+                self.emit_print_str_fragment();
+            }
             // A nested element is a list: build its text with the same
             // renderer and write that. The recursion is at codegen time and
             // terminates because the depth decreases.
@@ -6486,7 +7103,9 @@ impl<M: Machine> Emitter<M> {
     /// rendered is checked rather than recursed into.
     fn emit_print_record_inline(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_records.contains(&index) {
-            return Err(unsupported(span, "printing a record that holds itself"));
+            self.emit_text_by_call(ValueType::Record(index), span)?;
+            self.emit_print_str_fragment();
+            return Ok(());
         }
         self.printing_records.push(index);
         let result = self.emit_print_record_fields(index, span);
@@ -6548,7 +7167,9 @@ impl<M: Machine> Emitter<M> {
     /// comparison per variant against the tag the constructor stored.
     fn emit_print_enum_inline(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_enums.contains(&shape) {
-            return Err(unsupported(span, "printing an enum that holds itself"));
+            self.emit_text_by_call(ValueType::Enum(shape), span)?;
+            self.emit_print_str_fragment();
+            return Ok(());
         }
         self.printing_enums.push(shape);
         let result = self.emit_print_enum_variants(shape, span);
@@ -6628,7 +7249,9 @@ impl<M: Machine> Emitter<M> {
     /// identity, which the tag alone does not carry.
     fn emit_print_lowered_enum(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_lowered_enums.contains(&index) {
-            return Err(unsupported(span, "printing an enum that holds itself"));
+            self.emit_text_by_call(ValueType::LoweredEnum(index), span)?;
+            self.emit_print_str_fragment();
+            return Ok(());
         }
         self.printing_lowered_enums.push(index);
         let result = self.emit_print_lowered_enum_variants(index, span);
@@ -6998,16 +7621,19 @@ impl<M: Machine> Emitter<M> {
         if let Some(desugared) = self.desugar_collection_op(name, arguments, span) {
             return self.expression(&desugared).map(Some);
         }
+        if let Some(ty) = self.emit_closure_primitive(name, arguments)? {
+            return Ok(Some(ty));
+        }
         match (name, arguments.len()) {
             ("length", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "length of a non-string"));
                 }
                 self.emit_str_char_count();
                 Ok(Some(ValueType::Int))
             }
             ("isEmptyString", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "isEmptyString of a non-string"));
                 }
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
@@ -7033,49 +7659,49 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Str))
             }
             ("toUpperCase", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "toUpperCase of a non-string"));
                 }
                 self.emit_str_ascii_case(true);
                 Ok(Some(ValueType::Str))
             }
             ("toLowerCase", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "toLowerCase of a non-string"));
                 }
                 self.emit_str_ascii_case(false);
                 Ok(Some(ValueType::Str))
             }
             ("reverse", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "reverse of a non-string"));
                 }
                 self.emit_str_reverse();
                 Ok(Some(ValueType::Str))
             }
             ("trim", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "trim of a non-string"));
                 }
                 self.emit_str_trim(true, true);
                 Ok(Some(ValueType::Str))
             }
             ("trimLeft", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "trimLeft of a non-string"));
                 }
                 self.emit_str_trim(true, false);
                 Ok(Some(ValueType::Str))
             }
             ("trimRight", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "trimRight of a non-string"));
                 }
                 self.emit_str_trim(false, true);
                 Ok(Some(ValueType::Str))
             }
             ("substring", 3) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "substring of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
@@ -7093,7 +7719,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Str))
             }
             ("at", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "at of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
@@ -7129,7 +7755,7 @@ impl<M: Machine> Emitter<M> {
                     self.asm.mov_imm64(Reg::X0, 0);
                     return Ok(Some(ValueType::Unit));
                 }
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(
                         arguments[0].span(),
                         "printing this to standard error",
@@ -7141,7 +7767,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             ("assert", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Bool {
+                if self.present_expression(&arguments[0])? != ValueType::Bool {
                     return Err(unsupported(span, "assert of a non-Bool"));
                 }
                 let ok = self.asm.new_label();
@@ -7151,11 +7777,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             ("matches", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "matches on a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "matches with a non-string pattern"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7176,7 +7802,7 @@ impl<M: Machine> Emitter<M> {
                     self.asm.mov_imm64(Reg::X0, u64::from(answer));
                     return Ok(Some(ValueType::Bool));
                 }
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "a string test of a non-string"));
                 }
                 match name {
@@ -7192,11 +7818,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Bool))
             }
             ("indexOf", 2) | ("lastIndexOf", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "indexOf of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "indexOf with a non-string needle"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7208,7 +7834,7 @@ impl<M: Machine> Emitter<M> {
             // count stops the program.
             ("repeat", 2) => {
                 let mark = self.open_temp_roots();
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "repeat of a non-string"));
                 }
                 let source = self.reserve_locals(24);
@@ -7254,7 +7880,7 @@ impl<M: Machine> Emitter<M> {
             // pattern-matching one and lives elsewhere.
             ("replace", 3) => {
                 let mark = self.open_temp_roots();
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "replace of a non-string"));
                 }
                 let source = self.reserve_locals(40);
@@ -7275,11 +7901,11 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 self.store_slot(Reg::X0, head);
                 self.emit_root_frame_slot(head);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "replace with a non-string pattern"));
                 }
                 self.store_slot(Reg::X0, from);
-                if self.expression(&arguments[2])? != ValueType::Str {
+                if self.present_expression(&arguments[2])? != ValueType::Str {
                     return Err(unsupported(span, "replace with a non-string replacement"));
                 }
                 self.store_slot(Reg::X0, to);
@@ -7469,11 +8095,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Int))
             }
             ("startsWith", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "startsWith of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "startsWith with a non-string prefix"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7482,11 +8108,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Bool))
             }
             ("endsWith", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "endsWith of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "endsWith with a non-string suffix"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7495,7 +8121,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Bool))
             }
             ("join", 2) => {
-                let list_ty = self.expression(&arguments[0])?;
+                let list_ty = self.present_expression(&arguments[0])?;
                 if !matches!(
                     list_ty,
                     ValueType::List(ListElem::Str) | ValueType::EmptyList
@@ -7503,7 +8129,7 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(span, "join of a non-string list"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "join with a non-string separator"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7527,15 +8153,15 @@ impl<M: Machine> Emitter<M> {
                 self.expression(&helper).map(Some)
             }
             ("replaceAll" | "__replaceLiteral", 3) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "replaceAll of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "replaceAll with a non-string pattern"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[2])? != ValueType::Str {
+                if self.present_expression(&arguments[2])? != ValueType::Str {
                     return Err(unsupported(
                         span,
                         "replaceAll with a non-string replacement",
@@ -7548,11 +8174,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Str))
             }
             ("split", 2) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "split of a non-string"));
                 }
                 self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(span, "split with a non-string delimiter"));
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -7561,7 +8187,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
             ("head", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
+                if ty == ValueType::EmptyList {
+                    self.emit_runtime_error("head expects a non-empty list");
+                    return Ok(Some(ValueType::Never));
+                }
                 let ValueType::List(elem) = ty else {
                     return Err(unsupported(span, "head of a non-list"));
                 };
@@ -7579,7 +8209,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(elem_value_type(elem)))
             }
             ("tail", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 if !matches!(ty, ValueType::List(_) | ValueType::EmptyList) {
                     return Err(unsupported(span, "tail of a non-list"));
                 }
@@ -7600,7 +8230,7 @@ impl<M: Machine> Emitter<M> {
             // one goes on the end, which is the evaluator's own order.
             ("Map#put", 3) | ("put", 3) => {
                 let mark = self.open_temp_roots();
-                let map_ty = self.expression(&arguments[0])?;
+                let map_ty = self.present_expression(&arguments[0])?;
                 let existing = match map_ty {
                     ValueType::Map(key, value) => Some((key, value)),
                     ValueType::EmptyMap => None,
@@ -7639,13 +8269,13 @@ impl<M: Machine> Emitter<M> {
                 // map is written as `Map#put(acc, k, Map#get(m, k))` -- so a
                 // value that may be null is a value of its own element type.
                 // It is already one boxed word either way.
-                let Some(value_elem) = map_value_elem(value_ty) else {
+                let Some(mut value_elem) = map_value_elem(value_ty) else {
                     return Err(unsupported(arguments[2].span(), "a map value of this type"));
                 };
-                if let Some((_, existing_value)) = existing
-                    && existing_value != value_elem
-                {
-                    return Err(unsupported(arguments[2].span(), "mixed map value types"));
+                if let Some((_, existing_value)) = existing {
+                    value_elem = self
+                        .merge_elements(existing_value, value_elem)
+                        .ok_or_else(|| unsupported(arguments[2].span(), "mixed map value types"))?;
                 }
                 if is_boxed_scalar(value_ty) {
                     self.emit_box_scalar();
@@ -7704,7 +8334,7 @@ impl<M: Machine> Emitter<M> {
             // entry, the mirror of `Map#containsKey`'s scan of the first.
             ("Map#containsValue", 2) | ("containsValue", 2) => {
                 let mark = self.open_temp_roots();
-                let map_ty = self.expression(&arguments[0])?;
+                let map_ty = self.present_expression(&arguments[0])?;
                 let value_elem = match map_ty {
                     ValueType::Map(_, value) => Some(value),
                     // An empty map holds nothing, so it contains no value.
@@ -7716,7 +8346,7 @@ impl<M: Machine> Emitter<M> {
                 self.store_slot(Reg::X0, cursor);
                 self.emit_root_frame_slot(cursor);
                 let candidate_ty = self.expression(&arguments[1])?;
-                let Some(candidate) = list_elem_of(candidate_ty) else {
+                let Some(candidate) = map_value_elem(candidate_ty) else {
                     return Err(unsupported(arguments[1].span(), "a map value of this type"));
                 };
                 if is_boxed_scalar(candidate_ty) {
@@ -7729,13 +8359,17 @@ impl<M: Machine> Emitter<M> {
                     self.close_temp_roots(mark);
                     return Ok(Some(ValueType::Bool));
                 };
-                if value_elem != candidate {
-                    return Err(unsupported(arguments[1].span(), "mixed map value types"));
-                }
+                let value_elem = self
+                    .merge_elements(value_elem, candidate)
+                    .ok_or_else(|| unsupported(arguments[1].span(), "mixed map value types"))?;
                 let loop_start = self.asm.new_label();
                 let found = self.asm.new_label();
                 let missing = self.asm.new_label();
                 let done = self.asm.new_label();
+                if matches!(candidate_ty, ValueType::Nullable(_)) {
+                    self.load_slot(Reg::X0, wanted);
+                    self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
+                }
                 self.asm.bind(loop_start);
                 self.load_slot(Reg::X0, cursor);
                 self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
@@ -7766,7 +8400,7 @@ impl<M: Machine> Emitter<M> {
             // order survives.
             ("Map#remove", 2) | ("remove", 2) => {
                 let mark = self.open_temp_roots();
-                let map_ty = self.expression(&arguments[0])?;
+                let map_ty = self.present_expression(&arguments[0])?;
                 let existing = match map_ty {
                     ValueType::Map(key, value) => Some((key, value)),
                     ValueType::EmptyMap => None,
@@ -7838,7 +8472,7 @@ impl<M: Machine> Emitter<M> {
             // insertion order.
             ("Map#keys", 1) | ("Map#values", 1) | ("keys", 1) | ("values", 1) => {
                 let mark = self.open_temp_roots();
-                let map_ty = self.expression(&arguments[0])?;
+                let map_ty = self.present_expression(&arguments[0])?;
                 let (key_elem, value_elem) = match map_ty {
                     ValueType::Map(key, value) => (key, value),
                     ValueType::EmptyMap => {
@@ -7881,7 +8515,13 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::List(elem)))
             }
             ("isEmpty", 1) | ("Map#isEmpty", 1) | ("Set#isEmpty", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
+                if ty == ValueType::Str {
+                    self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                    self.asm.cmp_imm(Reg::X0, 0);
+                    self.asm.cset(Reg::X0, Cond::Eq);
+                    return Ok(Some(ValueType::Bool));
+                }
                 if !matches!(
                     ty,
                     ValueType::List(_)
@@ -7922,7 +8562,7 @@ impl<M: Machine> Emitter<M> {
                 )?))
             }
             ("size", 1) | ("Map#size", 1) | ("Set#size", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 if !matches!(
                     ty,
                     ValueType::List(_)
@@ -8080,7 +8720,7 @@ impl<M: Machine> Emitter<M> {
                 } else {
                     1 << 63
                 };
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(arguments[0].span(), "parsing a non-string"));
                 }
                 let fail = self.asm.new_label();
@@ -8338,7 +8978,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Int))
             }
             ("Map#containsKey", 2) | ("containsKey", 2) | ("Map#get", 2) | ("get", 2) => {
-                let map_ty = self.expression(&arguments[0])?;
+                let map_ty = self.present_expression(&arguments[0])?;
                 let (key_elem, value_elem) = match map_ty {
                     ValueType::Map(key, value) => (key, value),
                     // Nothing is in an empty map, whatever is asked of it --
@@ -8384,16 +9024,16 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(absent);
                 self.asm.mov_imm64(Reg::X0, 0);
                 self.asm.bind(end);
-                Ok(Some(ValueType::Nullable(value_elem)))
+                Ok(Some(nullable(value_elem)))
             }
             ("contains", 2) | ("Set#contains", 2) => {
-                let set_ty = self.expression(&arguments[0])?;
+                let set_ty = self.present_expression(&arguments[0])?;
                 // `contains` reads as membership on a set and as substring
                 // containment on a string -- the evaluator dispatches on the
                 // receiver, and `std.string`'s `containsText` is the second.
                 if set_ty == ValueType::Str {
                     self.push_rooted(Reg::X0);
-                    if self.expression(&arguments[1])? != ValueType::Str {
+                    if self.present_expression(&arguments[1])? != ValueType::Str {
                         return Err(unsupported(span, "contains with a non-string needle"));
                     }
                     self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -8416,11 +9056,25 @@ impl<M: Machine> Emitter<M> {
                 self.pop_rooted(Reg::X0); // set head
                 match elem {
                     Some(elem) => {
-                        if list_elem_of(candidate_ty) != Some(elem) {
-                            return Err(unsupported(span, "contains with a mismatched element"));
-                        }
+                        let mismatched = || unsupported(span, "contains with a mismatched element");
+                        let candidate = map_value_elem(candidate_ty).ok_or_else(mismatched)?;
+                        let elem = self
+                            .merge_elements(elem, candidate)
+                            .ok_or_else(mismatched)?;
                         let member = self.member_label(elem);
+                        let absent = self.asm.new_label();
+                        let done = self.asm.new_label();
+                        if matches!(candidate_ty, ValueType::Nullable(_)) {
+                            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
+                            if is_boxed_scalar(elem_value_type(elem)) {
+                                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+                            }
+                        }
                         self.asm.branch(member, BranchKind::Link);
+                        self.asm.branch(done, BranchKind::Unconditional);
+                        self.asm.bind(absent);
+                        self.asm.mov_imm64(Reg::X0, 0);
+                        self.asm.bind(done);
                     }
                     // Nothing is a member of the empty set.
                     None => self.asm.mov_imm64(Reg::X0, 0),
@@ -8438,7 +9092,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::EmptySet))
             }
             ("Set#toList", 1) | ("toList", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Set(elem) => Ok(Some(ValueType::List(elem))),
                     ValueType::EmptySet => Ok(Some(ValueType::EmptyList)),
@@ -8452,7 +9106,7 @@ impl<M: Machine> Emitter<M> {
             // order comes out the way the evaluator prints it.
             ("Set#add", 2) => {
                 let mark = self.open_temp_roots();
-                let set_ty = self.expression(&arguments[0])?;
+                let set_ty = self.present_expression(&arguments[0])?;
                 let declared = match set_ty {
                     ValueType::Set(elem) => Some(elem),
                     ValueType::EmptySet => None,
@@ -8537,7 +9191,7 @@ impl<M: Machine> Emitter<M> {
             // element, in the order they arrive.
             ("Set#fromList", 1) => {
                 let mark = self.open_temp_roots();
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 let elem = match ty {
                     ValueType::List(elem) | ValueType::Set(elem) => elem,
                     ValueType::EmptyList | ValueType::EmptySet => {
@@ -8685,7 +9339,7 @@ impl<M: Machine> Emitter<M> {
             // already the same one-pointer layout; normalization is
             // the identity until a tracing collector exists.
             ("__gc_string", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "__gc_string of a non-string"));
                 }
                 Ok(Some(ValueType::Str))
@@ -8696,7 +9350,7 @@ impl<M: Machine> Emitter<M> {
             // already bits in a register -- so the coercion is the identity,
             // and only the type is worth checking.
             ("__runtime_double", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 if ty != ValueType::Double {
                     return Err(unsupported(span, "__runtime_double of a non-Double"));
                 }
@@ -8707,7 +9361,7 @@ impl<M: Machine> Emitter<M> {
             // of these moves through d0 and back. `abs` is the only one that
             // also has an integer form.
             ("double", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Int => {
                         self.asm.scvtf_d_from_x(0, Reg::X0);
@@ -8719,7 +9373,7 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             ("round", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Double => {}
                     ValueType::Int => return Ok(Some(ValueType::Int)),
@@ -8735,7 +9389,7 @@ impl<M: Machine> Emitter<M> {
                     self.asm.mov_imm64(Reg::X0, value.to_bits());
                     return Ok(Some(ValueType::Double));
                 }
-                if self.expression(&arguments[0])? != ValueType::Str {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(arguments[0].span(), "parsing a non-string"));
                 }
                 let parsed = self.asm.new_label();
@@ -8757,7 +9411,7 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             ("sqrt", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Double => {
                         self.asm.fmov_d_from_x(0, Reg::X0);
@@ -8779,7 +9433,7 @@ impl<M: Machine> Emitter<M> {
             // both *truncate toward zero* -- `floor(-4.7)` is -4, not -5.
             // `ceil` is a true ceiling. All are Int-valued.
             ("floor" | "int" | "ceil" | "__float64ToInt64", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Double => {}
                     // An integer is already the answer.
@@ -8790,7 +9444,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Int))
             }
             ("abs", 1) => {
-                let ty = self.expression(&arguments[0])?;
+                let ty = self.present_expression(&arguments[0])?;
                 match ty {
                     ValueType::Double => {
                         self.asm.fmov_d_from_x(0, Reg::X0);
@@ -8853,7 +9507,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Bool))
             }
             ("FileOutput#write", 2) | ("FileOutput#append", 2) => {
-                if self.expression(&arguments[1])? != ValueType::Str {
+                if self.present_expression(&arguments[1])? != ValueType::Str {
                     return Err(unsupported(
                         span,
                         &format!("{name} with non-string content"),
@@ -9238,11 +9892,8 @@ impl<M: Machine> Emitter<M> {
             ListElem::Str => {}
             ListElem::Enum(shape) => self.emit_enum_to_str(shape, span)?,
             ListElem::LoweredEnum(index) => self.emit_lowered_enum_to_str(index, span)?,
-            ListElem::Map(..) => {
-                return Err(unsupported(span, "rendering a map element"));
-            }
-            ListElem::Record(_) => {
-                return Err(unsupported(span, "rendering a record element"));
+            ListElem::Map(..) | ListElem::Record(_) | ListElem::Other(_) => {
+                self.emit_value_to_str(elem_ty, "rendering", span)?;
             }
             // Same renderer one level down; the element pointer is already in
             // x0, and the result replaces it.
@@ -9291,7 +9942,7 @@ impl<M: Machine> Emitter<M> {
     /// The value is in x0 and the string replaces it.
     fn emit_enum_to_str(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_enums.contains(&shape) {
-            return Err(unsupported(span, "rendering an enum that holds itself"));
+            return self.emit_text_by_call(ValueType::Enum(shape), span);
         }
         self.printing_enums.push(shape);
         let result = self.emit_enum_to_str_variants(shape, span);
@@ -9381,7 +10032,7 @@ impl<M: Machine> Emitter<M> {
     /// string interpolation hole.
     fn emit_lowered_enum_to_str(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_lowered_enums.contains(&index) {
-            return Err(unsupported(span, "rendering an enum that holds itself"));
+            return self.emit_text_by_call(ValueType::LoweredEnum(index), span);
         }
         self.printing_lowered_enums.push(index);
         let result = self.emit_lowered_enum_to_str_variants(index, span);
@@ -9751,12 +10402,17 @@ impl<M: Machine> Emitter<M> {
     /// by value, a string by its bytes. Nothing here allocates, so no rooting
     /// is needed, but the string comparison clobbers x0-x7, so both cursors
     /// live on the machine stack across it.
-    fn emit_list_eq(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
+    fn emit_list_eq(&mut self, elem: ListElem) -> Result<(), Diagnostic> {
         let elem_ty = elem_value_type(elem);
-        if matches!(elem, ListElem::Double) {
-            // Comparing the raw bits is not IEEE equality, and no sample
-            // program asks for it, so it is refused rather than quietly wrong.
-            return Err(unsupported(span, "comparing lists of Double"));
+        if matches!(elem_ty, ValueType::Closure(_)) {
+            // No two functions are equal, so only two empty lists are.
+            let some = self.asm.new_label();
+            self.asm.branch(some, BranchKind::CompareNonZero(Reg::X0));
+            self.asm.mov_reg(Reg::X0, Reg::X1);
+            self.asm.bind(some);
+            self.asm.cmp_imm(Reg::X0, 0);
+            self.asm.cset(Reg::X0, Cond::Eq);
+            return Ok(());
         }
         let loop_start = self.asm.new_label();
         let equal = self.asm.new_label();
@@ -9793,16 +10449,27 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X0, Reg::X2);
         if elem_ty == ValueType::Str {
             self.emit_str_eq(); // x0 = Bool
+        } else if elem_ty == ValueType::Double {
+            self.asm.fmov_d_from_x(0, Reg::X0);
+            self.asm.fmov_d_from_x(1, Reg::X1);
+            self.asm.fcmp_d(0, 1);
+            self.asm.cset(Reg::X0, Cond::Eq);
         } else if let Some(inner) = elem.nested_inner() {
             // The elements are themselves lists, so they compare by content
             // too -- a pointer comparison here would call two separately built
             // inner lists different, which is what it did before the nested
             // element type existed. The recursion is at codegen time and
             // terminates because the depth decreases.
-            self.emit_list_eq(inner, span)?;
+            self.emit_list_eq(inner)?;
         } else if matches!(
             elem_ty,
-            ValueType::LoweredEnum(_) | ValueType::Enum(_) | ValueType::Record(_) | ValueType::Ptr
+            ValueType::LoweredEnum(_)
+                | ValueType::Enum(_)
+                | ValueType::Record(_)
+                | ValueType::List(_)
+                | ValueType::Set(_)
+                | ValueType::Map(..)
+                | ValueType::Ptr
         ) {
             // A heap element compares by contents, for the same reason a
             // nested list does: two separately built `Sm(1)`s are one value.
@@ -9861,7 +10528,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let list_ty = self.expression(list)?;
+        let list_ty = self.present_expression(list)?;
         let elem = match list_ty {
             ValueType::List(elem) => elem,
             // Mapping over an empty list is an empty list, whatever f is.
@@ -9967,10 +10634,26 @@ impl<M: Machine> Emitter<M> {
                 .rev()
                 .find(|(n, _)| n == name)
                 .map(|(_, ty)| *ty)
-                .or_else(|| self.lookup(name).map(|(_, ty)| ty)),
+                .or_else(|| {
+                    if self.lookup_lambda(name).is_some() {
+                        return None;
+                    }
+                    self.lookup(name).map(|(_, ty)| ty)
+                })
+                .or_else(|| {
+                    if let Some((enum_index, tag, arity)) = self.enum_variant(name) {
+                        // `None` alone: a shape that carries nothing yet.
+                        return (arity == 0 && self.enum_is_generic[enum_index]).then(|| {
+                            ValueType::Enum(self.intern_enum_shape(enum_index, tag, Vec::new()))
+                        });
+                    }
+                    self.function_value_type(expr, locals, depth)
+                }),
+            Expr::Lambda { .. } => self.function_value_type(expr, locals, depth),
             // Typed the way the emitter types it, so an `if` with a `null`
             // branch predicts the nullable join rather than the other branch.
             Expr::Null { .. } => Some(ValueType::Null),
+            Expr::Cleanup { body, .. } => self.static_type_under(body, locals, depth + 1),
             // `#Name(a, b)`. A generic record's fields take their types from
             // the arguments, which is the same rule compiling one uses -- so
             // predicting one interns the shape compilation would intern, and
@@ -10022,31 +10705,50 @@ impl<M: Machine> Emitter<M> {
             // Collection literals over locals: the whole-program inference
             // cannot see these bindings, so the element type is inferred here.
             // `unit(x) = [x]` in a Monad instance is exactly this shape.
-            Expr::ListLiteral { elements, .. } => match elements.first() {
-                None => Some(ValueType::EmptyList),
-                Some(first) => list_elem_of(self.static_type_under(first, locals, depth + 1)?)
-                    .map(ValueType::List),
-            },
+            Expr::ListLiteral { elements, .. } => {
+                let mut list = ValueType::EmptyList;
+                for element in elements {
+                    let elem = list_elem_of(self.static_type_under(element, locals, depth + 1)?)?;
+                    list = self.merge_types(list, ValueType::List(elem))?;
+                }
+                Some(list)
+            }
             Expr::SetLiteral { elements, .. } => match elements.first() {
                 None => Some(ValueType::EmptySet),
                 Some(first) => list_elem_of(self.static_type_under(first, locals, depth + 1)?)
                     .map(ValueType::Set),
             },
-            Expr::MapLiteral { entries, .. } => match entries.first() {
-                None => Some(ValueType::EmptyMap),
-                Some((key, value)) => {
+            Expr::MapLiteral { entries, .. } => {
+                let mut map = ValueType::EmptyMap;
+                for (key, value) in entries {
                     let key = list_elem_of(self.static_type_under(key, locals, depth + 1)?)?;
                     let value = list_elem_of(self.static_type_under(value, locals, depth + 1)?)?;
-                    Some(ValueType::Map(key, value))
+                    map = self.merge_types(map, ValueType::Map(key, value))?;
                 }
-            },
+                Some(map)
+            }
             Expr::Block { expressions, .. } => {
                 let mark = locals.len();
                 let (last, init) = expressions.split_last()?;
-                for expression in init {
-                    if let Expr::VarDecl { name, value, .. } = expression
-                        && let Some(ty) = self.static_type_under(value, locals, depth + 1)
+                for (position, expression) in init.iter().enumerate() {
+                    if let Expr::VarDecl {
+                        name,
+                        value,
+                        mutable,
+                        ..
+                    } = expression
+                        && let Some(mut ty) = self.static_type_under(value, locals, depth + 1)
                     {
+                        if *mutable {
+                            let mut assigned = Vec::new();
+                            collect_block_assignments(
+                                &expressions[position + 1..],
+                                name,
+                                &mut Vec::new(),
+                                &mut assigned,
+                            );
+                            ty = self.settled_type(name, ty, &assigned, locals, depth + 1);
+                        }
                         locals.push((name.clone(), ty));
                     }
                 }
@@ -10133,6 +10835,10 @@ impl<M: Machine> Emitter<M> {
                 // yields a string whatever the right side was.
                 _ => {
                     let lhs_ty = self.static_type_under(lhs, locals, depth + 1);
+                    let lhs_ty = lhs_ty.map(|ty| match ty {
+                        ValueType::Nullable(elem) => elem_value_type(elem),
+                        other => other,
+                    });
                     match lhs_ty {
                         Some(ValueType::Int)
                             if self.static_type_under(rhs, locals, depth + 1)
@@ -10173,6 +10879,22 @@ impl<M: Machine> Emitter<M> {
             Expr::Call {
                 callee, arguments, ..
             } => {
+                if let Some(resolved) = self.resolve_curried_builtin(expr) {
+                    return self.static_type_under(&resolved, locals, depth + 1);
+                }
+                if let Some(ty) = self.closure_primitive_type(expr) {
+                    return Some(ty);
+                }
+                if let Some(curried) = curried_cons(callee, arguments, expr.span()) {
+                    return self.static_type_under(&curried, locals, depth + 1);
+                }
+                if matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { .. } | Expr::FieldAccess { .. }
+                ) && let Some(applied) = self.closure_call(callee, arguments, locals, depth)
+                {
+                    return self.static_type_under(&applied, locals, depth + 1);
+                }
                 // Curried `foldLeft(list)(init)(f)` has the accumulator's type,
                 // which is the initial value's -- this is what types the
                 // prelude's fold-based helpers.
@@ -10195,7 +10917,8 @@ impl<M: Machine> Emitter<M> {
                     // own fold does: starting from `[]` and appending lists
                     // ends up a list. Take the same fixpoint here so a
                     // fold-based function's return type is the settled one.
-                    if let Some((params, body)) = self.lambda_argument(&arguments[0])
+                    if let Some((params, body)) =
+                        self.function_argument(&arguments[0], locals, depth)
                         && params.len() == 2
                         && list_args.len() == 1
                         && let Some(ValueType::List(elem)) =
@@ -10233,7 +10956,11 @@ impl<M: Machine> Emitter<M> {
                     && matches!(inner.as_ref(), Expr::Identifier { name, .. } if name == "cons")
                 {
                     let head_ty = self.static_type_under(&head_args[0], locals, depth + 1)?;
-                    return list_elem_of(head_ty).map(ValueType::List);
+                    let list = ValueType::List(list_elem_of(head_ty)?);
+                    return self
+                        .static_type_under(&arguments[0], locals, depth + 1)
+                        .and_then(|tail| self.merge_types(tail, list))
+                        .or(Some(list));
                 }
                 // Curried `map(list)(f)`, the spelling `xs.map(f)` also
                 // becomes: a list of whatever the lambda produces.
@@ -10316,9 +11043,12 @@ impl<M: Machine> Emitter<M> {
                     let mut all = Vec::with_capacity(arguments.len() + 1);
                     all.push((**target).clone());
                     all.extend(arguments.iter().cloned());
+                    let method = self
+                        .static_type_under(target, locals, depth + 1)
+                        .and_then(|ty| self.extension_method_for(ty, field, all.len()));
                     let dispatched = Expr::Call {
                         callee: Box::new(Expr::Identifier {
-                            name: field.clone(),
+                            name: method.unwrap_or_else(|| field.clone()),
                             span: *access,
                         }),
                         arguments: all,
@@ -10327,7 +11057,8 @@ impl<M: Machine> Emitter<M> {
                     return self.static_type_under(&dispatched, locals, depth + 1);
                 }
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
-                    return None;
+                    let applied = self.closure_call(callee, arguments, locals, depth)?;
+                    return self.static_type_under(&applied, locals, depth + 1);
                 };
                 // A name bound to a lambda: its result is the lambda body's,
                 // with the lambda's parameters bound to these arguments. This
@@ -10372,6 +11103,7 @@ impl<M: Machine> Emitter<M> {
                                 ValueType::List(elem) | ValueType::Set(elem) => {
                                     Some(elem_value_type(elem))
                                 }
+                                ValueType::EmptyList => Some(ValueType::Never),
                                 _ => None,
                             });
                     }
@@ -10383,7 +11115,45 @@ impl<M: Machine> Emitter<M> {
                             })
                             .filter(|ty| matches!(ty, ValueType::List(_) | ValueType::EmptyList));
                     }
-                    "println" | "print" | "assert" => return Some(ValueType::Unit),
+                    "println"
+                    | "print"
+                    | "assert"
+                    | "printlnError"
+                    | "sleep"
+                    | "thread"
+                    | "Random#seed"
+                    | "__gc_write"
+                    | "FileOutput#write"
+                    | "FileOutput#append"
+                    | "FileOutput#writeLines"
+                    | "FileOutput#delete"
+                    | "Dir#mkdir"
+                    | "Dir#mkdirs"
+                    | "Dir#delete"
+                    | "Dir#move" => return Some(ValueType::Unit),
+                    "Process#exit" | "__assert_failed" => return Some(ValueType::Never),
+                    "Random#nextInt" | "stopwatch" | "Time#nowMillis" => {
+                        return Some(ValueType::Int);
+                    }
+                    "FileOutput#exists" | "Dir#exists" | "Dir#isDirectory" | "Dir#isFile"
+                    | "Environment#exists" => return Some(ValueType::Bool),
+                    "StandardInput#all" | "FileInput#all" | "FileInput#readAll" | "Dir#current"
+                    | "Dir#home" | "Dir#temp" | "Environment#get" => return Some(ValueType::Str),
+                    "Environment#vars"
+                    | "CommandLine#args"
+                    | "StandardInput#lines"
+                    | "FileInput#lines"
+                    | "FileInput#readLines" => {
+                        return Some(ValueType::List(ListElem::Str));
+                    }
+                    "FileInput#open" if arguments.len() == 2 => {
+                        let (params, body) =
+                            self.function_argument(&arguments[1], locals, depth)?;
+                        locals.push((params.first()?.clone(), ValueType::Str));
+                        let opened = self.static_type_under(&body, locals, depth + 1);
+                        locals.pop();
+                        return opened;
+                    }
                     "double" | "sqrt" | "__doubleFromBits" | "sin" | "cos" | "tan" | "asin"
                     | "acos" | "atan" | "exp" | "log" | "log10" | "log2" | "pow" | "atan2"
                     | "String#parseDouble" => {
@@ -10480,7 +11250,7 @@ impl<M: Machine> Emitter<M> {
                     // lookup with its fallback.
                     "get" | "Map#get" => {
                         return match first_type {
-                            Some(ValueType::Map(_, value)) => Some(ValueType::Nullable(value)),
+                            Some(ValueType::Map(_, value)) => Some(nullable(value)),
                             _ => None,
                         };
                     }
@@ -10797,12 +11567,16 @@ impl<M: Machine> Emitter<M> {
             .map(|index| self.lambdas[index].clone())
             .chain([(params.clone(), body.clone())])
             .collect();
-        let global_params = self.push_globals(
-            reached
-                .iter()
-                .map(|(params, body)| (params.as_slice(), body)),
-            &mut rooted,
-        );
+        let global_params = if is_closure_function(&name) {
+            Vec::new()
+        } else {
+            self.push_globals(
+                reached
+                    .iter()
+                    .map(|(params, body)| (params.as_slice(), body)),
+                &mut rooted,
+            )
+        };
         // Solve the definition's type variables from *all* the arguments, and
         // give an enum-typed parameter whose own argument left them open the
         // shape those solutions imply. `put(KMNil, "a", 1)` says nothing
@@ -11059,9 +11833,6 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
         let initial_ty = self.expression(initial)?;
-        if initial_ty == ValueType::Unit {
-            return Err(unsupported(initial.span(), "a unit-typed accumulator"));
-        }
         let acc = self.reserve_locals(32);
         let cursor = acc + 8;
         let acc_slot = cursor + 8;
@@ -11070,7 +11841,7 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(initial_ty) {
             self.emit_root_frame_slot(acc);
         }
-        let list_ty = self.expression(list)?;
+        let list_ty = self.present_expression(list)?;
         let elem = match list_ty {
             ValueType::List(elem) => elem,
             // Folding an empty list is the initial value.
@@ -11279,6 +12050,61 @@ impl<M: Machine> Emitter<M> {
         self.frame_id == 0 && self.scopes.len() <= 2
     }
 
+    /// `f(a)(b)` where `f` stands for a builtin or is one that takes both at
+    /// once: the same call under the builtin's own name and shape.
+    fn resolve_curried_builtin(&self, call: &Expr) -> Option<Expr> {
+        let Expr::Call { callee, .. } = call else {
+            return None;
+        };
+        if !matches!(callee.as_ref(), Expr::Call { .. }) {
+            return None;
+        }
+        let mut groups = Vec::new();
+        let mut head = call;
+        while let Expr::Call {
+            callee,
+            arguments,
+            span,
+        } = head
+        {
+            groups.push((arguments, *span));
+            head = callee;
+        }
+        let Expr::Identifier { name, span } = head else {
+            return None;
+        };
+        if self.lookup(name).is_some() || self.lookup_lambda(name).is_some() {
+            return None;
+        }
+        let alias = self.lookup_alias(name);
+        let target = alias.as_deref().unwrap_or(name);
+        let count: usize = groups.iter().map(|(arguments, _)| arguments.len()).sum();
+        if crate::builtin_callable_arity(target) == Some(count)
+            && groups.iter().all(|(arguments, _)| !arguments.is_empty())
+            && !self.functions.iter().any(|(known, _)| known == target)
+            && !self
+                .generic_functions
+                .iter()
+                .any(|known| known.name == target)
+        {
+            let arguments = groups
+                .iter()
+                .rev()
+                .flat_map(|(arguments, _)| arguments.iter().cloned())
+                .collect();
+            return Some(crate::en_call(target, arguments, groups[0].1));
+        }
+        alias.as_ref()?;
+        Some(groups.iter().rev().fold(
+            crate::en_ident(target, *span),
+            |callee, (arguments, span)| Expr::Call {
+                callee: Box::new(callee),
+                arguments: (*arguments).clone(),
+                span: *span,
+            },
+        ))
+    }
+
     fn lookup_alias(&self, name: &str) -> Option<String> {
         self.alias_bindings
             .iter()
@@ -11360,7 +12186,14 @@ impl<M: Machine> Emitter<M> {
             };
             let inner_params = inner_params.clone();
             let inner_body = inner_body.as_ref().clone();
+            // What the outer lambda closed over is in reach of the inner one.
+            let env = self.lambda_envs[index].clone();
             let mut captured = Vec::with_capacity(arguments.len());
+            for (name, _, _) in &env.values {
+                if let Some((slot, ty)) = self.captured_slot(index, name, env.frame) {
+                    captured.push((name.clone(), slot, ty));
+                }
+            }
             for (param, argument) in lambda_params.iter().zip(arguments) {
                 let ty = self.expression(argument)?;
                 let slot = self.store_scoped_value(is_heap_pointer(ty));
@@ -11604,10 +12437,20 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn lookup_lambda(&self, name: &str) -> Option<usize> {
-        self.lambda_bindings
+        let depth = self
+            .lambda_bindings
             .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
+            .rposition(|scope| scope.contains_key(name))?;
+        // A value bound further in hides it.
+        if self
+            .scopes
+            .iter()
+            .skip(depth + 1)
+            .any(|scope| scope.contains_key(name))
+        {
+            return None;
+        }
+        self.lambda_bindings[depth].get(name).copied()
     }
 
     /// The parameters and body of a lambda argument, whether it was written
@@ -11621,8 +12464,8 @@ impl<M: Machine> Emitter<M> {
                     let (params, body) = &self.lambdas[index];
                     return Some((params.clone(), body.clone()));
                 }
-                if self.lookup(name).is_some() {
-                    return None;
+                if let Some((_, ty)) = self.lookup(name) {
+                    return self.closure_as_lambda(name, ty, *span);
                 }
                 if let Some(target) = self.lookup_alias(name) {
                     return self.lambda_argument(&crate::en_ident(&target, *span));
@@ -11677,6 +12520,65 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    /// Stop the program with `message` if `register` holds null.
+    fn emit_require_present(&mut self, register: Reg, message: &str) {
+        let present = self.asm.new_label();
+        self.asm
+            .branch(present, BranchKind::CompareNonZero(register));
+        self.emit_runtime_error(message);
+        self.asm.bind(present);
+    }
+
+    /// A value whose use needs it to be there. One that may be null stops the
+    /// program when it is.
+    fn present_expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        let ty = self.expression(expr)?;
+        let ValueType::Nullable(elem) = ty else {
+            return Ok(ty);
+        };
+        let ty = elem_value_type(elem);
+        let message = if ty == ValueType::Str {
+            "a string operation was given null"
+        } else {
+            "null used as a value"
+        };
+        self.emit_require_present(Reg::X0, message);
+        if is_boxed_scalar(ty) {
+            self.emit_unbox_scalar();
+        }
+        Ok(ty)
+    }
+
+    /// `lambda_argument` for an inference in progress, which can also have the
+    /// function in one of its own bindings.
+    fn function_argument(
+        &mut self,
+        expr: &Expr,
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> Option<(Vec<String>, Expr)> {
+        if let Expr::Identifier { name, span } = expr
+            && let Some((_, ty)) = locals.iter().rev().find(|(local, _)| local == name)
+        {
+            return self.closure_as_lambda(name, *ty, *span);
+        }
+        if let Some(function) = self.lambda_argument(expr) {
+            return Some(function);
+        }
+        let arity = self.function_arity(expr, locals, depth)?;
+        let params: Vec<String> = (0..arity).map(|at| format!("__arg{at}")).collect();
+        let arguments: Vec<Expr> = params
+            .iter()
+            .map(|param| crate::en_ident(param, expr.span()))
+            .collect();
+        let applied = Expr::Call {
+            callee: Box::new(expr.clone()),
+            arguments,
+            span: expr.span(),
+        };
+        Some((params, applied))
+    }
+
     /// The type of mapping `list` through `f`: a list of whatever the lambda's
     /// body produces with its parameter bound to the element type. Inference
     /// only -- nothing is emitted.
@@ -11691,7 +12593,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::List(elem) => elem,
             _ => return None,
         };
-        let (params, body) = self.lambda_argument(f)?;
+        let (params, body) = self.function_argument(f, locals, depth)?;
         if params.len() != 1 {
             return None;
         }
@@ -11872,8 +12774,18 @@ impl<M: Machine> Emitter<M> {
     /// from what the receiver's type turns out to be. Typing it emits nothing,
     /// so asking costs only the inference.
     fn extension_type_key_of(&mut self, receiver: &Expr) -> Option<String> {
-        let mut locals = Vec::new();
-        let ty = self.static_type_under(receiver, &mut locals, 0)?;
+        let ty = self.static_type_under(receiver, &mut Vec::new(), 0)?;
+        self.extension_type_key(ty)
+    }
+
+    /// The function a method an extension declares on more than one type
+    /// stands for, for a receiver of type `ty`.
+    fn extension_method_for(&self, ty: ValueType, method: &str, arity: usize) -> Option<String> {
+        let mangled = format!("__ext_{}_{method}", self.extension_type_key(ty)?);
+        self.function_exists(&mangled, arity).then_some(mangled)
+    }
+
+    fn extension_type_key(&self, ty: ValueType) -> Option<String> {
         Some(match ty {
             ValueType::Str => "String".to_string(),
             ValueType::Int => "Int".to_string(),
@@ -11886,6 +12798,7 @@ impl<M: Machine> Emitter<M> {
                 let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
                 self.generic_enums.get(*enum_index)?.0.clone()
             }
+            ValueType::LoweredEnum(index) => self.lowered_enum_table.info(index).name.clone(),
             ValueType::Record(index) => self.records.get(index as usize)?.name.clone(),
             _ => return None,
         })
@@ -11997,7 +12910,8 @@ impl<M: Machine> Emitter<M> {
         for (argument, (_, expected)) in arguments.iter().zip(params.iter()) {
             let ty = self.expression(argument)?;
             let ty = self.unbox_nullable_for(ty, *expected);
-            if !assignable(ty, *expected) {
+            let ty = self.narrow_record(ty, *expected);
+            if !self.fits(ty, *expected) {
                 return Err(unsupported(argument.span(), "an argument of this type"));
             }
             self.push_argument(is_heap_pointer(ty), &mut rooted);
@@ -12202,6 +13116,11 @@ impl<M: Machine> Emitter<M> {
                 self.emit_native_output(STDOUT_FD, b"null\n");
                 Ok(())
             }
+            ValueType::Closure(set) => {
+                self.emit_closure_to_str(set);
+                self.emit_println_str();
+                Ok(())
+            }
             // The evaluator prints unit as `()`, and an assignment is a unit
             // now, so a program can reach here by printing one.
             ValueType::Unit => {
@@ -12220,9 +13139,6 @@ impl<M: Machine> Emitter<M> {
                     self.emit_unbox_scalar();
                 }
                 match elem {
-                    ListElem::Map(..) => {
-                        return Err(unsupported(argument.span(), "printing a nullable map"));
-                    }
                     ListElem::Int => self.emit_print_int_line(),
                     ListElem::Str => self.emit_println_str(),
                     ListElem::Bool => {
@@ -12240,9 +13156,11 @@ impl<M: Machine> Emitter<M> {
                     // lookup answers a value or nothing, and the value half is
                     // an ordinary element.
                     ListElem::Double
+                    | ListElem::Map(..)
                     | ListElem::Enum(_)
                     | ListElem::Record(_)
                     | ListElem::LoweredEnum(_)
+                    | ListElem::Other(_)
                     | ListElem::Nested { .. } => {
                         self.emit_print_elem(elem, argument.span())?;
                         self.emit_native_output(STDOUT_FD, b"\n");
@@ -12269,6 +13187,8 @@ impl<M: Machine> Emitter<M> {
                 self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
+            // The argument stops the program, so there is nothing to print.
+            ValueType::Never => Ok(()),
             other => Err(unsupported(
                 argument.span(),
                 &format!("printing {}", type_display_name(other)),
@@ -12368,7 +13288,8 @@ impl<M: Machine> Emitter<M> {
             // declarations above it.
             | Expr::AxiomDeclaration { .. }
             | Expr::TheoremDeclaration { .. }
-            | Expr::InstanceDeclaration { .. } => Ok(()),
+            | Expr::InstanceDeclaration { .. }
+            | Expr::PegRuleBlock { .. } => Ok(()),
             Expr::VarDecl {
                 name,
                 value,
@@ -12407,11 +13328,16 @@ impl<M: Machine> Emitter<M> {
                         None => scope.remove(name),
                     };
                 }
+                if self.emit_closure_capture(name, value)? {
+                    return Ok(());
+                }
+                // A function that can be assigned another one is a value.
+                let fixed = !*mutable;
                 // `val f = (x) => ...`: bind the name to the lambda body
                 // instead of to a slot. There is nothing to store -- the body
                 // is compiled at each call site, where the parameter types
                 // are known from the arguments.
-                if let Expr::Lambda { params, body, .. } = value.as_ref() {
+                if fixed && let Expr::Lambda { params, body, .. } = value.as_ref() {
                     let index = self.intern_lambda(params.clone(), body.as_ref().clone());
                     self.bind_lambda(name, index);
                     return Ok(());
@@ -12423,7 +13349,7 @@ impl<M: Machine> Emitter<M> {
                 // partial application are ordinary in this language, and
                 // without this a returned lambda could only be called on the
                 // spot.
-                if let Some(index) = self.returned_lambda_binding(value)? {
+                if fixed && let Some(index) = self.returned_lambda_binding(value)? {
                     self.bind_lambda(name, index);
                     return Ok(());
                 }
@@ -12435,7 +13361,8 @@ impl<M: Machine> Emitter<M> {
                 // `val sub = substring`: a bare name on the right that is not
                 // a value in this backend -- a builtin or a function -- becomes
                 // an alias resolved at each call.
-                if let Expr::Identifier { name: target, .. } = value.as_ref()
+                if fixed
+                    && let Expr::Identifier { name: target, .. } = value.as_ref()
                     && self.lookup(target).is_none()
                     && self.lookup_lambda(target).is_none()
                     && self.lookup_dict(target).is_none()
@@ -12522,24 +13449,18 @@ impl<M: Machine> Emitter<M> {
                 let ty = self.widened_mutable_type(name, ty);
                 let boxed = *mutable
                     && (self.box_mutable_captures
+                        || self.must_box.contains(name)
                         || (self.at_top_level() && self.shared_globals.contains(name)));
                 if boxed {
-                    if is_heap_pointer(ty) {
-                        self.push_rooted(Reg::X0);
-                        self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
-                        self.pop_rooted(Reg::X1);
-                        self.asm.mov_reg(Reg::X2, Reg::X0);
-                        self.emit_gc_store_field(Reg::X2, 0, Reg::X1);
-                        self.asm.mov_reg(Reg::X0, Reg::X2);
-                    } else {
-                        self.emit_box_scalar();
-                    }
+                    self.emit_box_binding(ty);
                 }
                 let offset = self.store_scoped_value(is_heap_pointer(ty) || boxed);
                 self.bind_local(name, ty, offset);
                 self.bind_global(name, ty, offset);
                 if boxed {
                     self.boxed_mutable_slots.insert(offset);
+                } else if *mutable {
+                    self.mutable_slots.insert(offset);
                 }
                 Ok(())
             }
@@ -12604,7 +13525,7 @@ impl<M: Machine> Emitter<M> {
                 let end_label = self.asm.new_label();
                 self.asm.bind(loop_label);
                 self.emit_gen_mutator_poll();
-                let condition_ty = self.expression(condition)?;
+                let condition_ty = self.present_expression(condition)?;
                 if condition_ty != ValueType::Bool {
                     return Err(unsupported(condition.span(), "a non-Bool condition"));
                 }
@@ -12621,7 +13542,7 @@ impl<M: Machine> Emitter<M> {
                 else_branch,
                 ..
             } => {
-                let condition_ty = self.expression(condition)?;
+                let condition_ty = self.present_expression(condition)?;
                 if condition_ty != ValueType::Bool {
                     return Err(unsupported(condition.span(), "a non-Bool condition"));
                 }
@@ -12942,13 +13863,80 @@ impl<M: Machine> Emitter<M> {
 /// Compile the whole program to a signed Mach-O arm64 executable.
 /// `lowered_enums` names the enums `desugar_enums` already lowered to
 /// `__gc_record` shape.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_program<M: Machine + Default>(
     expr: &Expr,
     lowered_enums: std::collections::HashSet<String>,
     lowered_enum_table: LoweredEnumTable,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
+) -> Result<Vec<u8>, Diagnostic> {
+    let expr = &resolve_builtin_module_aliases(expr);
+    let mut must_box = HashSet::new();
+    loop {
+        let mut wants_box = HashSet::new();
+        let image = emit_program_boxing::<M>(
+            expr,
+            lowered_enums.clone(),
+            lowered_enum_table.clone(),
+            config,
+            source.clone(),
+            must_box.clone(),
+            &mut wants_box,
+        )?;
+        if wants_box.is_subset(&must_box) {
+            return Ok(image);
+        }
+        must_box.extend(wants_box);
+    }
+}
+
+/// `import Map as M` and then `M#size`: every use under the module's own name.
+fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
+    fn rename(expr: Expr, aliases: &HashMap<String, String>) -> Expr {
+        match expr {
+            Expr::Identifier { name, span } => {
+                let resolved = name.split_once('#').and_then(|(module, member)| {
+                    Some(format!("{}#{member}", aliases.get(module)?))
+                });
+                Expr::Identifier {
+                    name: resolved.unwrap_or(name),
+                    span,
+                }
+            }
+            other => crate::expr_walk::map_children(other, &mut |child| rename(child, aliases)),
+        }
+    }
+    let aliases: HashMap<String, String> = match program {
+        Expr::Block { expressions, .. } => expressions
+            .iter()
+            .filter_map(|expression| match expression {
+                Expr::Import {
+                    path,
+                    alias: Some(alias),
+                    ..
+                } if crate::is_builtin_module(path) => Some((alias.clone(), path.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => HashMap::new(),
+    };
+    if aliases.is_empty() {
+        program.clone()
+    } else {
+        rename(program.clone(), &aliases)
+    }
+}
+
+/// Compile the program with the `mutable` bindings named in `must_box` boxed,
+/// and put in `wants_box` those that a function value turned out to capture.
+fn emit_program_boxing<M: Machine + Default>(
+    expr: &Expr,
+    lowered_enums: std::collections::HashSet<String>,
+    lowered_enum_table: LoweredEnumTable,
+    config: crate::NativeCompilerConfig,
+    source: crate::ProgramSource,
+    must_box: HashSet<String>,
+    wants_box: &mut HashSet<String>,
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter::<M> {
         source,
@@ -12959,6 +13947,8 @@ pub(crate) fn emit_program<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
+        mutable_names: mutable_names(expr),
+        must_box,
         statement_calls: statement_calls(expr),
         ..Emitter::default()
     };
@@ -13112,6 +14102,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     // routines above, so no call site carries a list of its own.
     emitter.emit_gc_call_trampolines();
 
+    *wants_box = std::mem::take(&mut emitter.wants_box);
     Ok(emitter.asm.into_executable())
 }
 

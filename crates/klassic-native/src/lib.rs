@@ -930,7 +930,10 @@ fn compile_internal(
         mono_enum_variants,
         mono_enum_field_annotations,
         declared_payloads,
-    ) = desugar_enums(expr, config.target.backend() == NativeBackend::DirectX86_64);
+    ) = desugar_enums(
+        expr,
+        config.target.backend() == NativeBackend::DirectX86_64 && !config.shared_generator,
+    );
     // Capture the extension-method registry before the desugar erases the
     // `ExtensionDeclaration`s, so codegen can resolve method names that the
     // desugar left ambiguous (declared on more than one type) by the
@@ -2261,6 +2264,26 @@ fn collect_enum_decls(expr: &Expr, out: &mut Vec<(String, Vec<String>, Vec<EnumV
         Expr::VarDecl { value, .. } => collect_enum_decls(value, out),
         _ => {}
     }
+}
+
+/// Whether `path` names a module the compiler provides, such as `Map`.
+fn is_builtin_module(path: &str) -> bool {
+    matches!(
+        path,
+        "Map"
+            | "Set"
+            | "FileInput"
+            | "FileOutput"
+            | "StandardInput"
+            | "Environment"
+            | "CommandLine"
+            | "Process"
+            | "Dir"
+            | "Time"
+            | "Math"
+            | "Random"
+            | "String"
+    )
 }
 
 /// The name a program calls a builtin by, for messages. Expressing the sized
@@ -6908,7 +6931,7 @@ impl NativeCodeGenerator {
             | Expr::DefDecl { .. } => Ok(NativeValue::Unit),
             Expr::Import { path, alias, .. } => {
                 if let Some(alias) = alias
-                    && Self::is_builtin_module(path)
+                    && is_builtin_module(path)
                 {
                     self.module_aliases.insert(alias.clone(), path.clone());
                 }
@@ -30963,7 +30986,7 @@ impl NativeCodeGenerator {
             return name.to_string();
         };
         if let Some(path) = self.module_aliases.get(module)
-            && Self::is_builtin_module(path)
+            && is_builtin_module(path)
         {
             return format!("{path}#{member}");
         }
@@ -30977,25 +31000,6 @@ impl NativeCodeGenerator {
             return self.builtin_aliases[label.0].clone();
         }
         self.canonical_builtin_name(name)
-    }
-
-    fn is_builtin_module(path: &str) -> bool {
-        matches!(
-            path,
-            "Map"
-                | "Set"
-                | "FileInput"
-                | "FileOutput"
-                | "StandardInput"
-                | "Environment"
-                | "CommandLine"
-                | "Process"
-                | "Dir"
-                | "Time"
-                | "Math"
-                | "Random"
-                | "String"
-        )
     }
 
     fn is_supported_builtin_alias_target(name: &str) -> bool {

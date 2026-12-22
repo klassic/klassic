@@ -600,10 +600,6 @@ fn runtime_error_names_the_function_the_user_called() {
 /// spurious call-name prefix — there is no user-level call to
 /// attribute the error to.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: head of an empty list error"
-)]
 fn runtime_error_bare_builtin_call_has_no_call_name_prefix() {
     let output = Command::new(klassic_bin())
         .args(["-e", "head([])"])
@@ -1324,10 +1320,6 @@ fn type_errors_use_readable_type_var_names() {
 /// arithmetic names the type, and a field access on a non-record names
 /// the field and hints at the method call.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: field access on a method value"
-)]
 fn clearer_diagnostic_messages() {
     let cases = [
         (
@@ -4845,6 +4837,58 @@ println(twice(record { n: n }))
         assert!(run.status.success());
     }
     let _ = fs::remove_file(&source_path);
+    let _ = fs::remove_file(&output_path);
+}
+
+/// The programs in `tests/shared-generator` through the shared generator,
+/// which AArch64 always uses: functions kept in variables, lists, maps and
+/// records, and values of types put together at run time.
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn shared_generator_programs_give_the_expected_output() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let output_path = std::env::temp_dir().join(format!("klassic-shared-programs-{unique}"));
+    for name in ["function_values", "types"] {
+        let source_path = directory.join(format!("{name}.kl"));
+        let expected = fs::read_to_string(directory.join(format!("{name}.out")))
+            .expect("fixture should have an expected output");
+        for flags in [&[][..], &["--gc-stress"], &["--gc-verify"]] {
+            let mut build = Command::new(klassic_bin());
+            if cfg!(target_arch = "x86_64") {
+                build.arg("--shared-generator");
+            }
+            let build = build
+                .args(flags)
+                .arg("build")
+                .arg(&source_path)
+                .arg("-o")
+                .arg(&output_path)
+                .output()
+                .expect("klassic build should run");
+            assert!(
+                build.status.success(),
+                "{name} {flags:?}\n{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(&output_path)
+                .output()
+                .expect("program should run");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                expected,
+                "{name} {flags:?}\n{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(run.status.success(), "{name} {flags:?}");
+        }
+    }
     let _ = fs::remove_file(&output_path);
 }
 
@@ -18096,10 +18140,6 @@ fn evaluates_module_imports_via_cli() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: placeholder and cleanup program"
-)]
 fn evaluates_placeholder_and_cleanup_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
@@ -18388,10 +18428,6 @@ fn repl_buffers_multiline_input_until_complete() {
 /// runtime errors. Before the fix, `assert(false)` on user line 2
 /// would surface as `:52:1:` (offset by the ~50-line prelude).
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn evaluator_runtime_error_reports_user_line_numbers() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)

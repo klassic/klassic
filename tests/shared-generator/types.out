@@ -1,0 +1,19 @@
+true
+false
+true
+3
+true
+[2, 3]
+true
+%[n: null, i: 2]
+%[a: 2, b: 1]
+4
+[%(1, 2), %(3)]
+[#P(1, %[a: 1, b: 2]), #P(2, %[])]
+Node(1, [Node(2, []), Leaf])
+42px1.5()null
+true
+7
+50
+%[k: 1, kk: 2]
+[0, 1]

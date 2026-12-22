@@ -102,6 +102,8 @@ monolith:
   The generator is generic over the `Machine` trait (`machine.rs`), which
   `arm64_asm.rs`, the instruction encoder, implements. `generator_gc.rs` is
   the generator's side of the generational collector.
+  `generator_calls.rs` passes what a function reads besides its arguments, and
+  `generator_closures.rs` holds functions as run-time values.
   Its codegen is separate, but it uses the shared moving GC emitter.
   `os_darwin.rs` holds every Darwin system-call detail the generator needs.
 - `x64_machine.rs` — the same generator writing x86-64 Linux code, behind
