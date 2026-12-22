@@ -2547,6 +2547,8 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "sleep"
         | "thread"
         | "stopwatch"
+        | "__attempt"
+        | "__fail"
         | "assert"
         | "toString"
         | "trim"

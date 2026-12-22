@@ -460,6 +460,11 @@ impl Assembler {
         self.word(0x9100_03fd);
     }
 
+    /// `add sp, xn, #0`
+    pub(super) fn mov_sp_reg(&mut self, src: Reg) {
+        self.word(0x9100_001f | ((src as u32) << 5));
+    }
+
     /// `str xt, [sp, #-16]!` — 16-byte stride keeps sp aligned, which
     /// Darwin arm64 enforces in hardware on sp-based accesses.
     pub(super) fn push(&mut self, reg: Reg) {
@@ -1632,6 +1637,7 @@ impl Machine for Assembler {
         fn sub_sp_placeholder() -> usize;
         fn patch_sub_sp(at: usize, imm: u32);
         fn mov_fp_sp();
+        fn mov_sp_reg(src: Reg);
         fn push_frame_record();
         fn pop_frame_record();
         fn load_local(reg: Reg, offset: u32);

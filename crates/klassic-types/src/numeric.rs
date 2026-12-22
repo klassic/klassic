@@ -1405,7 +1405,7 @@ impl Lowering<'_> {
         };
         match name.as_str() {
             // It never returns, but the branch it stands in has a value.
-            "ToDo" => {
+            "ToDo" | "__fail" => {
                 let value = match result {
                     Type::Double | Type::Float32 => Expr::Double {
                         value: 0.0,

@@ -3371,6 +3371,42 @@ impl TypeChecker {
             ),
         );
         self.declare_poly(
+            "String#byteLength".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(Type::Int)),
+        );
+        self.declare_poly(
+            "String#byteAt".to_string(),
+            false,
+            Type::Function(vec![Type::String, Type::Int], Box::new(Type::Int)),
+        );
+        self.declare_poly(
+            "String#byteSlice".to_string(),
+            false,
+            Type::Function(
+                vec![Type::String, Type::Int, Type::Int],
+                Box::new(Type::String),
+            ),
+        );
+        self.declare_poly(
+            "__stringOfBytes".to_string(),
+            false,
+            Type::Function(vec![Type::Int64, Type::Int], Box::new(Type::String)),
+        );
+        self.declare_poly(
+            "__attempt".to_string(),
+            false,
+            Type::Function(
+                vec![Type::Function(vec![], Box::new(Type::Dynamic))],
+                Box::new(Type::String),
+            ),
+        );
+        self.declare_poly(
+            "__fail".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(any.clone())),
+        );
+        self.declare_poly(
             "Time#nowMillis".to_string(),
             false,
             Type::Function(vec![], Box::new(Type::Int64)),

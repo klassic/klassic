@@ -108,6 +108,11 @@ pub(crate) struct LegacyGc<T: Copy, D: Copy> {
 }
 
 impl<T: Copy, D: Copy> LegacyGc<T, D> {
+    /// The cell that counts the roots on the shadow stack.
+    pub(crate) fn shadow_stack_top(&self) -> D {
+        self.cells.shadow_stack_top
+    }
+
     /// `reserve(n)` returns `n` consecutive zero-initialized qwords.
     pub(crate) fn new(
         entries: MutatorEntries<T>,

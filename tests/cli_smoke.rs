@@ -5083,6 +5083,9 @@ fn native_programs_give_the_expected_output() {
         "operators",
         "list_module",
         "tables",
+        "recover",
+        "recover_threads",
+        "json",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -5096,7 +5099,9 @@ fn native_programs_give_the_expected_output() {
         ] {
             // The legacy collector starts a thread only when the main program
             // is done, and this one waits for its thread.
-            if matches!(name, "system" | "redefined_names") && flags.contains(&"--gc=legacy") {
+            if matches!(name, "system" | "redefined_names" | "recover_threads")
+                && flags.contains(&"--gc=legacy")
+            {
                 continue;
             }
             let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
@@ -5113,11 +5118,11 @@ fn native_programs_give_the_expected_output() {
 
 /// Run `source` as a program file and compare what it prints.
 fn assert_program_prints(source: &str, expected: &str) {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("klassic-prints-{unique}.kl"));
+    // Tests run at the same time, and a clock can give two of them one name.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("klassic-prints-{}-{unique}.kl", std::process::id()));
     fs::write(&path, source).expect("source should write");
     let output = Command::new(klassic_bin())
         .arg(&path)

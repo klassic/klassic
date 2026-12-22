@@ -1,0 +1,53 @@
+// Run-time errors received as values: `attempt`, `fail` and `unwrap`.
+import std.result
+
+val missing = "no-such-file.txt"
+
+println(attempt(() => 1 + 2))
+println(attempt(() => FileInput#all(missing)).isErr())
+println(attempt(() => { val xs: List<Int> = []; head(xs) }))
+println(attempt(() => String#parseInt("12x")))
+println(attempt(() => { assertResult([1 2])([1 3]); "same" }))
+println(attempt(() => fail("the " + 1 + " reason")).mapErr((m) => m.toUpperCase()))
+println(unwrap(attempt(() => "fine")))
+
+// From deep inside, with values on the way that the collector has to forget.
+def deep(n: Int): Int = {
+  val text = "level " + n
+  val texts = [text text]
+  if(n == 0) 1 / 0 else size(texts) + deep(n - 1)
+}
+println(attempt(() => deep(1000)))
+
+// One inside another: the inner failure stays inside.
+println(attempt(() => attempt(() => deep(3)).isErr()))
+println(attempt(() => { attempt(() => deep(3)); fail("outer") }))
+
+// A failure on its way out runs the `cleanup` clauses it passes.
+def guarded(name: String): Int = ({ println("open " + name); deep(2) }) cleanup { println("close " + name) }
+println(attempt(() => ({ guarded("inner") }) cleanup { println("close outer") }))
+
+// What was assigned before the failure stays assigned.
+mutable steps = []
+attempt(() => { steps = cons(1)(steps); steps = cons(2)(steps); deep(1); steps = cons(3)(steps) })
+println(steps)
+
+// Many of them, and data that has to survive them all.
+val kept = ["a" "b" "c"].map((x) => x + "!")
+def count(i: Int, failures: Int): Int =
+  if(i == 0) failures
+  else count(i - 1, failures + (attempt(() => if(i % 2 == 0) deep(3) else i) match {
+    case Ok(_) => 0
+    case Err(_) => 1
+  }))
+println(count(2000, 0))
+println(kept)
+
+// A looked-up value that is not there, used where one has to be.
+def lookup(ages: Map<String, Int>, name: String): Option<Int> =
+  if(Map#containsKey(ages, name)) Some(Map#get(ages, name)) else None
+def age(ages: Map<String, Int>, name: String): Int = Map#get(ages, name)
+val ages = %["ann": 31]
+println(lookup(ages, "ann"))
+println(lookup(ages, "bob"))
+println(attempt(() => age(ages, "bob")))

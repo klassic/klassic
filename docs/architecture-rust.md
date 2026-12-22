@@ -80,6 +80,10 @@ The generator's parts:
   exit drops the frame's roots and the frame, and is written after the
   function, when both are known. A call with more than eight arguments, or
   whose result is represented differently from the caller's, stays a call.
+- `generator_recover.rs`: `attempt` keeps a record in its frame of how to come
+  back, and the thread points to the innermost one. A run-time error drops the
+  frames and roots above it; a `cleanup` clause in between has a record of its
+  own. A program without `attempt` contains none of this.
 - `generator_system.rs`: directory listings, `Process#run` and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.

@@ -825,6 +825,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn mov_fp_sp(&mut self) {
         self.asm().mov_reg_reg(R::Rbp, R::Rsp);
     }
+    fn mov_sp_reg(&mut self, src: Reg) {
+        self.asm().mov_reg_reg(R::Rsp, r(src));
+    }
     fn push_frame_record(&mut self) {
         // The call already pushed the return address.
         self.asm().push_reg(R::Rbp);

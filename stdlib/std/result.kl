@@ -15,6 +15,25 @@ def ok(value: 'a): Result<'a, 'e> = Ok(value)
 
 def err(message: 'e): Result<'a, 'e> = Err(message)
 
+// attempt(() => ...): Ok(value), or Err(message) if a run-time error stops
+// the block, such as a missing file, text that is not a number, an overflow or
+// a failed assertion. A `cleanup` clause inside the block still runs.
+def attempt(f: () => 'a): Result<'a, String> = {
+  mutable result: List<'a> = []
+  val message = __attempt(() => { result = [f()] })
+  if(isEmpty(result)) Err(message) else Ok(head(result))
+}
+
+// fail(message): stop with a run-time error of one's own, which an `attempt`
+// around it turns into Err(message).
+def fail(message: String): 'a = __fail(message)
+
+// unwrap(r): Ok(v) -> v; Err(m) stops with the message m.
+def unwrap(r: Result<'a, String>): 'a = r match {
+  case Ok(v) => v
+  case Err(m) => __fail(m)
+}
+
 def isOk(r: Result<'a, 'e>): Boolean = r match {
   case Ok(v) => true
   case Err(m) => false

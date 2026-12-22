@@ -422,6 +422,8 @@ pub(crate) trait Machine: Sized {
     fn patch_sub_sp(&mut self, at: usize, imm: u32);
     /// Point the frame register (`Reg::X29`) at the stack top.
     fn mov_fp_sp(&mut self);
+    /// Move the stack top to an address that was the stack top before.
+    fn mov_sp_reg(&mut self, src: Reg);
     /// Function prologue: save the caller's frame and the return address.
     fn push_frame_record(&mut self);
     fn pop_frame_record(&mut self);

@@ -7,19 +7,7 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
-## 1. Programs of ordinary size
-
-- Reading a string character by character costs time proportional to the
-  position, so a scanner written in Klassic is quadratic.
-
-## 2. Failures a program can handle
-
-- A missing file, a denied directory or malformed text stops the program.
-  Each such operation needs a form that answers a `Result`.
-- `std.json` reads integers only and has no `\uXXXX`. Its arrays and objects
-  should be ordinary lists and maps.
-
-## 3. Writing programs
+## 1. Writing programs
 
 - `break`, `continue` and `return`.
 - Tuples, with patterns that take them apart in `val`.
@@ -31,14 +19,14 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 - `Double`s of extreme size print all their digits instead of an exponent
   (issue 626).
 
-## 4. Tools around the compiler
+## 2. Tools around the compiler
 
 - `klassic check`: report errors without building, and more than one at a time.
 - `klassic test`: find and run test functions.
 - A formatter and a language server.
 - Dependencies between projects.
 
-## 5. Reach
+## 3. Reach
 
 - Regular expressions beyond the few patterns `matches` knows.
 - Dates in local time; hashing and encoding helpers.

@@ -1,0 +1,20 @@
+Ok(3)
+true
+Err(head expects a non-empty list)
+Err(String#parseInt failed to parse "12x" as a decimal integer)
+Err(assertResult failed: expected [1, 2] but got [1, 3])
+Err(THE 1 REASON)
+fine
+Err(division by zero)
+Ok(true)
+Err(outer)
+open inner
+close inner
+close outer
+Err(division by zero)
+[2, 1]
+1000
+[a!, b!, c!]
+Some(31)
+None
+Err(null used as a value)

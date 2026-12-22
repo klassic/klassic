@@ -1,0 +1,24 @@
+// Each thread recovers from its own errors.
+import std.result
+
+def digits(i: Int): Int = if(i % 3 == 0) String#parseInt("x" + i) else size(["a" + i, "b"])
+
+def failures(i: Int, seen: Int): Int =
+  if(i == 0) seen else failures(i - 1, seen + (if(attempt(() => digits(i)).isErr()) 1 else 0))
+
+val names = ["1" "2" "3"]
+foreach(name in names) {
+  thread(() => {
+    FileOutput#write("recovered" + name + ".part", failures(3000, 0).toString())
+    FileOutput#write("recovered" + name + ".done", "")
+  })
+}
+println(failures(3000, 0))
+foreach(name in names) {
+  while (!FileOutput#exists("recovered" + name + ".done")) {
+    sleep(1)
+  }
+  println(FileInput#all("recovered" + name + ".part"))
+  FileOutput#delete("recovered" + name + ".part")
+  FileOutput#delete("recovered" + name + ".done")
+}

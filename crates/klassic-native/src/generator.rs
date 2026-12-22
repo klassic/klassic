@@ -39,6 +39,8 @@ mod generator_calls;
 mod generator_closures;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_recover.rs"]
+mod generator_recover;
 #[path = "generator_system.rs"]
 mod generator_system;
 #[path = "generator_tables.rs"]
@@ -53,6 +55,7 @@ use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
 use generator_gc::GenRuntime;
+use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, VALUES};
 use generator_tail::TailCalls;
 
@@ -1075,6 +1078,11 @@ struct Emitter<M: Machine> {
     table_functions: bool,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
+    /// Whether the program can recover from a failure.
+    uses_attempt: bool,
+    recover: Option<RecoverRoutines>,
+    /// `--gc=legacy`: the pointer to the innermost record to come back to.
+    recover_cell: Option<Address<M>>,
     /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
@@ -1669,9 +1677,6 @@ impl<M: Machine> Emitter<M> {
         let mut payload = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let ty = self.expression(argument)?;
-            if ty == ValueType::Unit || ty == ValueType::Never {
-                return Err(unsupported(argument.span(), "an enum field of this type"));
-            }
             if is_boxed_scalar(ty) {
                 self.emit_box_scalar();
             }
@@ -1889,9 +1894,32 @@ impl<M: Machine> Emitter<M> {
     fn fits(&mut self, actual: ValueType, expected: ValueType) -> bool {
         assignable(actual, expected)
             || (!matches!(expected, ValueType::Nullable(_))
-                && self
-                    .merge_types(actual, expected)
-                    .is_some_and(|merged| self.same_shape(merged, expected)))
+                && self.merge_types(actual, expected).is_some_and(|merged| {
+                    self.same_shape(merged, expected) || self.same_payloads(merged, expected, 0)
+                }))
+    }
+
+    /// Whether two enum shapes differ only in payloads that one of them says
+    /// may be null: `Some(Map#get(m, k))` where an `Option<Int>` belongs. A
+    /// payload is a reference either way, and reading a scalar one checks it.
+    fn same_payloads(&self, actual: ValueType, expected: ValueType, depth: u32) -> bool {
+        match (actual, expected) {
+            (ValueType::Enum(actual), ValueType::Enum(expected)) if depth < 8 => {
+                let (actual_enum, actual) = &self.enum_shapes[actual as usize];
+                let (expected_enum, expected) = &self.enum_shapes[expected as usize];
+                actual_enum == expected_enum
+                    && actual.iter().zip(expected).all(|(actual, expected)| {
+                        actual.len() == expected.len()
+                            && actual.iter().zip(expected).all(|(actual, expected)| {
+                                self.same_payloads(*actual, *expected, depth + 1)
+                            })
+                    })
+            }
+            (ValueType::Nullable(elem), expected) => {
+                elem_value_type(elem) == expected || actual == expected
+            }
+            _ => self.same_shape(actual, expected),
+        }
     }
 
     /// Turn the record in x0 into one with just the fields of `expected`, when
@@ -2160,7 +2188,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, slot);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
                     let field_slot = self.reserve_locals(8);
                     self.store_slot(Reg::X0, field_slot);
@@ -2591,7 +2619,8 @@ impl<M: Machine> Emitter<M> {
             // A heap result is parked as a root, because the clause can
             // allocate.
             Expr::Cleanup { body, cleanup, .. } => {
-                let body_ty = self.expression(body)?;
+                let body_ty =
+                    self.emit_with_cleanup(cleanup, |emitter| emitter.expression(body))?;
                 let rooted = is_heap_pointer(body_ty);
                 if rooted {
                     self.push_rooted(Reg::X0);
@@ -2729,6 +2758,11 @@ impl<M: Machine> Emitter<M> {
                 let mut elem = None;
                 for element in elements {
                     let ty = self.expression(element)?;
+                    if ty == ValueType::Never {
+                        // The program does not get past this element.
+                        self.push_rooted(Reg::X0);
+                        continue;
+                    }
                     let Some(this_elem) = list_elem_of(ty) else {
                         return Err(unsupported(element.span(), "a list element of this type"));
                     };
@@ -4617,11 +4651,17 @@ impl<M: Machine> Emitter<M> {
             ValueType::Nullable(elem)
                 if is_boxed_scalar(expected) && elem_value_type(elem) == expected =>
             {
-                self.emit_unbox_scalar();
+                self.emit_unbox_present();
                 expected
             }
             _ => ty,
         }
+    }
+
+    /// Unbox the scalar in x0, stopping the program if it is null.
+    fn emit_unbox_present(&mut self) {
+        self.emit_require_present(Reg::X0, "null used as a value");
+        self.emit_unbox_scalar();
     }
 
     fn emit_unbox_scalar(&mut self) {
@@ -6319,6 +6359,12 @@ impl<M: Machine> Emitter<M> {
         // allocate (which can collect) and copy from the re-derived slice.
         self.asm.sub_reg(Reg::X2, Reg::X3, Reg::X0);
         self.asm.sub_reg(Reg::X1, Reg::X0, Reg::X9); // slice offset
+        self.emit_copy_slice();
+    }
+
+    /// x0 = a fresh string of the x2 bytes at offset x1 of the string object
+    /// in x9.
+    fn emit_copy_slice(&mut self) {
         self.asm.push(Reg::X1); // a scalar
         self.push_rooted(Reg::X9); // the source object
         self.emit_alloc_raw_string(Reg::X2);
@@ -7249,7 +7295,7 @@ impl<M: Machine> Emitter<M> {
                     self.push_rooted(Reg::X0);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
                     match field_ty {
                         ValueType::Enum(inner) => self.emit_print_enum_inline(inner, span)?,
@@ -7358,6 +7404,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_runtime_error(&mut self, message: &str) {
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
+        self.emit_raise_text(message);
         self.emit_native_output(STDERR_FD, line.as_bytes());
         self.asm.emit_exit(1);
     }
@@ -7367,6 +7414,13 @@ impl<M: Machine> Emitter<M> {
         let call = crate::written_builtin_name(&self.error_site.call);
         let message = format!("{call} {what}");
         self.emit_runtime_error(&message);
+    }
+
+    fn emit_call_error_unless(&mut self, fine: Cond, what: &str) {
+        let ok = self.asm.new_label();
+        self.asm.branch(ok, BranchKind::Conditional(fine));
+        self.emit_call_error(what);
+        self.asm.bind(ok);
     }
 
     /// `emit_call_error` if the preceding system call failed.
@@ -7668,6 +7722,85 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(non_negative);
                 self.asm.add_reg_imm(Reg::X2, Reg::X1, 1);
                 self.emit_substring();
+                Ok(Some(ValueType::Str))
+            }
+            ("String#byteLength", 1) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                Ok(Some(ValueType::Int))
+            }
+            ("String#byteAt", 2) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.push_rooted(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
+                self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+                // Unsigned, so that a negative index is too large.
+                self.asm.cmp_reg(Reg::X1, Reg::X2);
+                self.emit_call_error_unless(Cond::Cc, "expects an index inside the string");
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                self.asm.ldrb_reg_offset(Reg::X0, Reg::X0, Reg::X1);
+                Ok(Some(ValueType::Int))
+            }
+            // The bytes from `start` up to `end`, both at a character's start.
+            ("String#byteSlice", 3) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.push_rooted(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.push(Reg::X0);
+                self.expression(&arguments[2])?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.asm.pop(Reg::X1);
+                self.pop_rooted(Reg::X9);
+                let range = "expects a range inside the string";
+                self.asm.ldr_imm(Reg::X3, Reg::X9, 0);
+                self.asm.cmp_reg(Reg::X2, Reg::X3);
+                self.emit_call_error_unless(Cond::Ls, range);
+                self.asm.cmp_reg(Reg::X1, Reg::X2);
+                self.emit_call_error_unless(Cond::Ls, range);
+                self.asm.add_reg_imm(Reg::X4, Reg::X9, 8);
+                for at in [Reg::X1, Reg::X2] {
+                    let boundary = self.asm.new_label();
+                    self.asm.cmp_reg(at, Reg::X3);
+                    self.asm.branch(boundary, BranchKind::Conditional(Cond::Eq));
+                    self.asm.ldrb_reg_offset(Reg::X5, Reg::X4, at);
+                    self.asm.lsr_imm(Reg::X5, Reg::X5, 6);
+                    self.asm.cmp_imm(Reg::X5, 0b10);
+                    self.emit_call_error_unless(Cond::Ne, "expects a range of whole characters");
+                    self.asm.bind(boundary);
+                }
+                self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+                self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+                self.emit_copy_slice();
+                Ok(Some(ValueType::Str))
+            }
+            // A string of the `count` lowest bytes of `bytes`, lowest first.
+            ("__stringOfBytes", 2) => {
+                self.expression(&arguments[0])?;
+                self.asm.push(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.emit_alloc_raw_string(Reg::X2); // x5 = the string
+                self.asm.pop(Reg::X1);
+                self.asm.str_imm(Reg::X2, Reg::X5, 0);
+                self.asm.add_reg_imm(Reg::X3, Reg::X5, 8);
+                let next = self.asm.new_label();
+                let done = self.asm.new_label();
+                self.asm.bind(next);
+                self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
+                self.asm.strb_post_increment(Reg::X1, Reg::X3);
+                self.asm.lsr_imm(Reg::X1, Reg::X1, 8);
+                self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
+                self.asm.branch(next, BranchKind::Unconditional);
+                self.asm.bind(done);
+                self.asm.mov_reg(Reg::X0, Reg::X5);
                 Ok(Some(ValueType::Str))
             }
             // `println` in expression position, which is where it lands when it
@@ -8928,19 +9061,17 @@ impl<M: Machine> Emitter<M> {
                     self.emit_runtime_error("assertResult failed");
                     return Ok(Some(ValueType::Never));
                 }
-                let prefix = self.source.error_prefix(span);
-                let labels = [
-                    format!("{prefix}assertResult failed: expected "),
-                    " but got ".to_owned(),
-                ];
-                for (argument, label) in arguments.iter().zip(labels) {
-                    self.emit_native_output(STDERR_FD, label.as_bytes());
-                    let ty = self.expression(argument)?;
-                    self.emit_value_to_str(ty, "assertResult of", span)?;
-                    self.emit_print_str_to(STDERR_FD);
+                Ok(Some(self.emit_assert_failure(arguments, span)?))
+            }
+            ("__attempt", 1) => {
+                self.emit_attempt(&arguments[0], span)?;
+                Ok(Some(ValueType::Str))
+            }
+            ("__fail", 1) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "failing with a non-string"));
                 }
-                self.emit_native_output(STDERR_FD, b"\n");
-                self.asm.emit_exit(1);
+                self.emit_fail(span);
                 Ok(Some(ValueType::Never))
             }
             ("ToDo", 0) => {
@@ -9404,7 +9535,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, value);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
                     self.emit_value_to_str(field_ty, "rendering", span)?;
                     self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -9996,7 +10127,11 @@ impl<M: Machine> Emitter<M> {
             Expr::ListLiteral { elements, .. } => {
                 let mut list = ValueType::EmptyList;
                 for element in elements {
-                    let elem = list_elem_of(self.static_type_under(element, locals, depth + 1)?)?;
+                    let ty = self.static_type_under(element, locals, depth + 1)?;
+                    if ty == ValueType::Never {
+                        continue;
+                    }
+                    let elem = list_elem_of(ty)?;
                     list = self.merge_types(list, ValueType::List(elem))?;
                 }
                 Some(list)
@@ -10414,7 +10549,7 @@ impl<M: Machine> Emitter<M> {
                     | "Dir#mkdirs"
                     | "Dir#delete"
                     | "Dir#move" => return Some(ValueType::Unit),
-                    "Process#exit" | "__assert_failed" => return Some(ValueType::Never),
+                    "Process#exit" | "__assert_failed" | "__fail" => return Some(ValueType::Never),
                     "Random#nextInt" | "stopwatch" | "Time#nowMillis" => {
                         return Some(ValueType::Int);
                     }
@@ -10448,8 +10583,8 @@ impl<M: Machine> Emitter<M> {
                     // evaluator's -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
                     "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "Map#size"
-                    | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd" | "Math#powInt"
-                    | "Math#sqrtInt" => {
+                    | "String#byteLength" | "String#byteAt" | "Set#size" | "indexOf"
+                    | "lastIndexOf" | "Math#gcd" | "Math#powInt" | "Math#sqrtInt" => {
                         return Some(ValueType::Int);
                     }
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"
@@ -10461,7 +10596,9 @@ impl<M: Machine> Emitter<M> {
                     "String#parseInt" | "__parseInt64" | "__float64ToInt64" | "__doubleBits" => {
                         return Some(ValueType::Int);
                     }
-                    "__float32ToString" => return Some(ValueType::Str),
+                    "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
+                        return Some(ValueType::Str);
+                    }
                     // The set builders, so `std.set`'s extension methods can
                     // be typed: two of them answer with a set, and reading one
                     // as a list keeps the element type.
@@ -12416,11 +12553,7 @@ impl<M: Machine> Emitter<M> {
         // callers were told. Merging is how "narrower" is decided, since what a
         // shape knows lives in a table here.
         let body_ty = self.unbox_nullable_for(body_ty, ret);
-        let fits = assignable(body_ty, ret)
-            || self
-                .merge_types(body_ty, ret)
-                .is_some_and(|merged| self.same_shape(merged, ret));
-        if !fits {
+        if !self.fits(body_ty, ret) {
             return Err(unsupported(
                 body.span(),
                 "a function body of a different type than its return annotation",
@@ -12886,10 +13019,7 @@ impl<M: Machine> Emitter<M> {
                 // A slot typed for everything assigned to it accepts a value
                 // that is narrower than it: two shapes of one enum have the
                 // same representation, and the slot was widened to hold both.
-                let mut fits = assignable(ty, expected)
-                    || self
-                        .merge_types(ty, expected)
-                        .is_some_and(|merged| self.same_shape(merged, expected));
+                let mut fits = self.fits(ty, expected);
                 // A slot the declaration could not type for everything -- the
                 // value assigned to it mentions a name that was not in scope
                 // yet, a `foreach` binding say -- can still widen here, as long
@@ -13426,6 +13556,10 @@ fn emit_program_boxing<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
+        uses_attempt: crate::expr_references_any_name(
+            expr,
+            &HashSet::from(["__attempt".to_owned()]),
+        ),
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box,
@@ -13498,6 +13632,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.asm.bind(thread.entry);
             emitter.asm.begin_thread(thread.frame_bytes);
             emitter.asm.push_frame_record();
+            emitter.emit_reset_recovery();
             // A thread frame mirrors the frame its lambda was written in.
             let saved_frame = std::mem::replace(
                 &mut emitter.frame_id,
@@ -13554,6 +13689,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
+    emitter.emit_recover_routines();
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }

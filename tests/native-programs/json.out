@@ -1,0 +1,49 @@
+{"a":[1,-2.5,1000.0,0.1],"b":{"c":null,"d":[true,false,{},[]]}}
+[9223372036854775807,-9223372036854775808,0.01,25.0,0]
+"tab\t quote\" slash/ あ😀 lone�. \u0001 あ"
+{"k":3,"other":2}
+[1,2]
+error: unexpected end of input at position 0
+error: expected `,` or `]` at position 5
+error: expected `,` or `]` at position 3
+error: unexpected character at position 3
+error: expected `:` at position 5
+error: expected object key at position 1
+error: expected `true` at position 0
+error: trailing input at position 4
+error: trailing input at position 4
+error: a number does not start with 0 at position 0
+error: expected digits at position 2
+error: expected digits at position 1
+error: expected digits at position 2
+error: unterminated string at position 5
+error: unsupported escape at position 1
+error: unsupported escape at position 2
+error: expected a hexadecimal digit at position 5
+error: unescaped control character at position 2
+error: unexpected character at position 0
+{
+  "user": {
+    "name": "Ann",
+    "scores": [
+      10,
+      2.5,
+      "x"
+    ]
+  },
+  "ok": true,
+  "none": [],
+  "empty": {}
+}
+JObj(%[user: JObj(%[name: JStr(Ann), scores: JArr([JNum(10), JReal(2.5), JStr(x)])]), ok: JBool(true), none: JArr([]), empty: JObj(%[])])
+true
+Some(2.5)
+Some(10.0)
+Some(10)
+None
+Some(Ann)
+Some(true)
+None
+{"squares":[1,4,9],"half":0.5,"text":"a\nb"}
+[7, 97, 195]
+éAéあ😀
