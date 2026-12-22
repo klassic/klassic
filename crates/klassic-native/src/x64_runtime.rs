@@ -2131,8 +2131,10 @@ impl X64Runtime {
         self.asm.bind_text_label(access_selected);
 
         self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax); // lpFileName
-        // dwShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE
-        self.asm.mov_imm64(Reg::R8, 0x1 | 0x2);
+        // dwShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE:
+        // as elsewhere, a file can be deleted or renamed while it is open, say
+        // by a thread that is about to close it.
+        self.asm.mov_imm64(Reg::R8, 0x1 | 0x2 | 0x4);
         self.asm.mov_imm64(Reg::R9, 0); // lpSecurityAttributes = NULL
 
         // Shadow space (0x20) + 3 stack args (dwCreationDisposition,
