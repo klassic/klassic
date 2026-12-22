@@ -5029,6 +5029,7 @@ fn native_programs_give_the_expected_output() {
         "types",
         "system",
         "redefined_names",
+        "assigned_by_functions",
         "shared_chains",
     ] {
         let source_path = directory.join(format!("{name}.kl"));

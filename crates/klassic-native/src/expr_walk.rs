@@ -11,6 +11,32 @@ pub(crate) fn free_names(expr: &Expr) -> HashSet<String> {
     free
 }
 
+/// Every variable that a lambda or a `def` assigns and does not declare.
+pub(crate) fn assigned_by_functions(expr: &Expr) -> HashSet<String> {
+    fn assigned(expr: &Expr, names: &mut HashSet<String>) {
+        if let Expr::Assign { name, .. } = expr {
+            names.insert(name.clone());
+        }
+        for child in children(expr) {
+            assigned(child, names);
+        }
+    }
+    let mut names = HashSet::new();
+    let mut rest = vec![expr];
+    while let Some(expr) = rest.pop() {
+        if let Expr::Lambda { .. } | Expr::DefDecl { .. } = expr {
+            let mut within = HashSet::new();
+            assigned(expr, &mut within);
+            if !within.is_empty() {
+                let free = free_names(expr);
+                names.extend(within.into_iter().filter(|name| free.contains(name)));
+            }
+        }
+        rest.extend(children(expr));
+    }
+    names
+}
+
 fn collect_free_names<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, free: &mut HashSet<String>) {
     let depth = bound.len();
     let mut read = |name: &str, bound: &[&str]| {

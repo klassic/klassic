@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::Span;
 use klassic_syntax::Expr;
 
+use super::generator_closures::plain_name;
 use super::{ARG_REGS, Emitter, ValueType, is_heap_pointer, unsupported};
 use crate::machine::{BranchKind, Label, Machine, Reg};
 use klassic_span::Diagnostic;
@@ -267,6 +268,11 @@ impl<M: Machine> Emitter<M> {
         rooted: &mut Vec<bool>,
     ) -> Hidden {
         let boxed = self.boxed_mutable_slots.contains(&offset);
+        let plain = plain_name(name);
+        if !boxed && self.assigned_by_functions.contains(plain) {
+            // The callee would assign its own copy.
+            self.wants_box.insert(plain.to_owned());
+        }
         self.load_binding(offset);
         self.push_argument(is_heap_pointer(ty) || boxed, rooted);
         Hidden {
@@ -412,6 +418,7 @@ impl<M: Machine> Emitter<M> {
             }
             if *boxed {
                 self.boxed_mutable_slots.insert(offset);
+                self.borrowed_slots.insert(offset);
             }
             match lambda {
                 Some(lambda) => {

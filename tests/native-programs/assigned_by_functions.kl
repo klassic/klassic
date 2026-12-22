@@ -1,0 +1,116 @@
+// Functions that assign a `mutable` of the function around them, passed as
+// arguments or calling themselves.
+def run(set) = { set(7); () }
+def twice(f) = { f(); f(); () }
+def each(xs, f) = if (isEmpty(xs)) () else { f(head(xs)); each(tail(xs), f) }
+def t() = {
+  mutable n = 0
+  run((v) => { n = v })
+  val s = (w) => { n = n + w }
+  run(s)
+  run((v) => s(v))
+  twice(() => { n = n + 1 })
+  each([1, 2, 3], (x) => { n = n + x })
+  n
+}
+println(t())
+def words() = {
+  mutable text = ""
+  mutable xs = []
+  mutable d = 0.5
+  each(["a", "b", "c"], (x) => { text = text + x; xs = cons(x)(xs); d = d * 2.0 })
+  println(text); println(xs); println(d)
+}
+words()
+val total = {
+  mutable n = 0
+  def go(k: Int): Unit = if (k > 0) { n = n + k; go(k - 1) } else ()
+  go(4)
+  n
+}
+println(total)
+def walk(limit: Int): String = {
+  mutable seen: List<Int> = []
+  mutable text = ""
+  val step = 2
+  def visit(k: Int): Int = {
+    seen = cons(k)(seen)
+    text = text + "#{k},"
+    if (k >= limit) k else visit(k + step)
+  }
+  val last = visit(0)
+  "#{last} #{seen} #{text}"
+}
+println(walk(6))
+def pingPong(n: Int): Int = {
+  mutable count: Long = 0L
+  def ping(k: Int): Unit = { count = count + 1L; if (k > 0) pong(k - 1) else () }
+  def pong(k: Int): Unit = { count = count + 10L; if (k > 0) ping(k - 1) else () }
+  ping(n)
+  int(count)
+}
+println(pingPong(5))
+def nested(): Int = {
+  mutable a = 0
+  def outer(i: Int): Unit = {
+    mutable b = 0
+    def inner(j: Int): Unit = if (j > 0) { a = a + 1; b = b + j; inner(j - 1) } else ()
+    inner(i)
+    a = a + b
+    if (i > 1) outer(i - 1) else ()
+  }
+  outer(3)
+  a
+}
+println(nested())
+def asValue(): Int = {
+  mutable sum = 0
+  def add(k: Int): Unit = if (k > 0) { sum = sum + k; add(k - 1) } else ()
+  foreach (x in [1, 2, 3]) { add(x) }
+  val f = add
+  f(0)
+  foreach (x in [1, 2]) { add(x) }
+  sum
+}
+println(asValue())
+def collect<a>(xs: List<a>): List<a> = {
+  mutable out: List<a> = []
+  def go(rest: List<a>): Unit = if (rest.isEmpty()) () else { out = cons(head(rest))(out); go(tail(rest)) }
+  go(xs)
+  out
+}
+println(collect([1, 2, 3]))
+println(collect(["x", "y"]))
+def w() = { mutable seen: List<Int> = []
+ run((v) => { seen = cons(v)(seen) })
+ println(seen)
+ "#{seen} x" }
+println(w())
+def w2() = { mutable seen = []
+ run((v) => { seen = cons(v)(seen) })
+ "#{seen} x" }
+println(w2())
+def w3() = { mutable seen: List<Int> = []
+ val f = (v) => { seen = v }
+ f([7])
+ println(seen)
+ println(seen.map((x) => x + 1))
+ "#{seen} x" }
+println(w3())
+def w4() = { mutable m = %[]
+ run((v) => { m = %["a": v] })
+ "#{m} x" }
+println(w4())
+def w5() = { mutable o = None
+ run((v) => { o = Some(v) })
+ "#{o} x" }
+println(w5())
+def w6() = { mutable s: Set<Int> = %()
+ run((v) => { s = %(v) })
+ "#{s} x" }
+println(w6())
+def w7() = { mutable o: Option<List<Int>> = None
+ run((v) => { o = Some([v]) })
+ o match { case Some(x) => "#{x}"
+ case None => "none" } }
+println(w7())

@@ -69,7 +69,9 @@ The generator's parts:
 - `generator_calls.rs`: functions are compiled out of line. What one reads
   besides its arguments (the program's own bindings, what lambda arguments
   captured) travels as hidden trailing arguments. A `mutable` binding that a
-  function uses lives in a box both sides share.
+  function uses lives in a box both sides share. A function that would settle
+  the type of another's `mutable` (one that starts as `null`, say) is reported
+  as unsupported.
 - `generator_closures.rs`: a function is a value whose type is the set of
   lambdas it can be. At run time it is a managed object holding the lambda's
   number and its captures; a call compares the number, unless the set has one

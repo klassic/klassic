@@ -7,8 +7,10 @@
 //! every call of `g` passes `n` along. Used as a value, `g` becomes
 //! `(k) => g__in_f_0(k, n)`.
 //!
-//! A local function that reads a `mutable` variable stays where it is, since
-//! its argument would be a copy.
+//! A `mutable` variable cannot be passed like that, since its argument would
+//! be a copy. A local function that is not recursive is written out where it
+//! is called instead. A recursive one is passed two functions, one that reads
+//! the variable and one that assigns it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -137,7 +139,7 @@ fn lift_within(
             break locals;
         }
     };
-    settle_captures(&mut locals);
+    settle_captures(&mut locals.functions, &locals.variables);
     if locals.functions.is_empty() {
         return;
     }
@@ -151,7 +153,7 @@ fn lift_within(
         type_params.extend(own.iter().cloned());
         constraints.extend(required.iter().cloned());
     }
-    rewrite_uses(item, &locals);
+    rewrite_uses(item, &locals, &BTreeSet::new());
     take_functions(item, &locals, &type_params, &constraints, out);
 }
 
@@ -348,14 +350,11 @@ fn replace_calls(expr: &mut Expr, wanted: &str, function: &Expr) -> bool {
 }
 
 /// Work out what each local function has to be passed: what it reads itself,
-/// and what the local functions it uses have to be passed. Drops the ones
-/// that have to stay.
-fn settle_captures(locals: &mut Locals) {
-    let Locals {
-        variables,
-        mutable,
-        functions,
-    } = locals;
+/// and what the local functions it uses have to be passed.
+fn settle_captures(
+    functions: &mut BTreeMap<String, LocalFunction>,
+    variables: &HashMap<String, Option<TypeAnnotation>>,
+) {
     let names: HashSet<String> = functions.keys().cloned().collect();
     for function in functions.values_mut() {
         function.captures = function
@@ -382,52 +381,84 @@ fn settle_captures(locals: &mut Locals) {
             changed |= function.captures.len() != before;
         }
         if !changed {
-            break;
-        }
-    }
-    loop {
-        let staying: Vec<String> = functions
-            .iter()
-            .filter(|(_, function)| {
-                !function
-                    .captures
-                    .is_disjoint(&mutable.iter().cloned().collect())
-                    || function
-                        .uses
-                        .iter()
-                        .any(|used| !functions.contains_key(used))
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if staying.is_empty() {
             return;
-        }
-        for name in staying {
-            functions.remove(&name);
         }
     }
 }
 
-fn rewrite_uses(expr: &mut Expr, locals: &Locals) {
+/// The parameters that stand for the `mutable` variable `name` in a lifted
+/// function: one reads it, the other assigns it.
+fn accessor_names(name: &str) -> [String; 2] {
+    [format!("{name}__get"), format!("{name}__set")]
+}
+
+/// Pass each use of a local function what it captures. `passed` is what the
+/// lifted function around `expr` captures itself.
+fn rewrite_uses(expr: &mut Expr, locals: &Locals, passed: &BTreeSet<String>) {
+    let behind_accessors = |name: &str| locals.mutable.contains(name) && passed.contains(name);
     let read = |name: &String, span| Expr::Identifier {
         name: name.clone(),
         span,
     };
+    let call = |callee: &str, arguments, span| Expr::Call {
+        callee: Box::new(read(&callee.to_string(), span)),
+        arguments,
+        span,
+    };
+    let lambda = |params: Vec<String>, body, span| Expr::Lambda {
+        param_annotations: vec![None; params.len()],
+        params,
+        body: Box::new(body),
+        span,
+    };
+    let captured = |function: &LocalFunction, span| -> Vec<Expr> {
+        let mut arguments = Vec::new();
+        for name in &function.captures {
+            if !locals.mutable.contains(name) {
+                arguments.push(read(name, span));
+            } else if passed.contains(name) {
+                arguments.extend(accessor_names(name).iter().map(|name| read(name, span)));
+            } else {
+                let value = format!("{name}__value");
+                let assign = Expr::Assign {
+                    name: name.clone(),
+                    value: Box::new(read(&value, span)),
+                    span,
+                };
+                arguments.push(lambda(Vec::new(), read(name, span), span));
+                arguments.push(lambda(vec![value], assign, span));
+            }
+        }
+        arguments
+    };
     match expr {
+        Expr::DefDecl { name, .. } if locals.functions.contains_key(name) => {
+            let passed = &locals.functions[name].captures;
+            expr.for_each_child_mut(&mut |child| rewrite_uses(child, locals, passed));
+        }
+        Expr::Assign { name, value, span } if behind_accessors(name) => {
+            rewrite_uses(value, locals, passed);
+            let [_, set] = accessor_names(name);
+            *expr = call(&set, vec![value.as_ref().clone()], *span);
+        }
+        Expr::Identifier { name, span } if behind_accessors(name) => {
+            let [get, _] = accessor_names(name);
+            *expr = call(&get, Vec::new(), *span);
+        }
         Expr::Call {
             callee, arguments, ..
         } => {
             for argument in arguments.iter_mut() {
-                rewrite_uses(argument, locals);
+                rewrite_uses(argument, locals, passed);
             }
             if let Expr::Identifier { name, span } = callee.as_mut()
                 && let Some(function) = locals.functions.get(name)
             {
                 name.clone_from(&function.lifted_name);
                 let span = *span;
-                arguments.extend(function.captures.iter().map(|name| read(name, span)));
+                arguments.extend(captured(function, span));
             } else {
-                rewrite_uses(callee, locals);
+                rewrite_uses(callee, locals, passed);
             }
         }
         Expr::Identifier { name, span } => {
@@ -435,30 +466,21 @@ fn rewrite_uses(expr: &mut Expr, locals: &Locals) {
                 return;
             };
             let span = *span;
-            let callee = read(&function.lifted_name, span);
             if function.captures.is_empty() {
-                *expr = callee;
+                *expr = read(&function.lifted_name, span);
                 return;
             }
             // Its own parameters: a captured name is never among them.
-            let arguments = function
+            let mut arguments: Vec<Expr> = function
                 .params
                 .iter()
-                .chain(&function.captures)
                 .map(|name| read(name, span))
                 .collect();
-            *expr = Expr::Lambda {
-                params: function.params.clone(),
-                param_annotations: vec![None; function.params.len()],
-                body: Box::new(Expr::Call {
-                    callee: Box::new(callee),
-                    arguments,
-                    span,
-                }),
-                span,
-            };
+            arguments.extend(captured(function, span));
+            let body = call(&function.lifted_name, arguments, span);
+            *expr = lambda(function.params.clone(), body, span);
         }
-        other => other.for_each_child_mut(&mut |child| rewrite_uses(child, locals)),
+        other => other.for_each_child_mut(&mut |child| rewrite_uses(child, locals, passed)),
     }
 }
 
@@ -498,8 +520,21 @@ fn take_functions(
         };
         name.clone_from(&function.lifted_name);
         for capture in &function.captures {
-            params.push(capture.clone());
-            param_annotations.push(locals.variables.get(capture).cloned().flatten());
+            let annotation = locals.variables.get(capture).cloned().flatten();
+            if locals.mutable.contains(capture) {
+                let accessor = |function: &dyn Fn(&str) -> String| {
+                    annotation.as_ref().map(|annotation| TypeAnnotation {
+                        text: function(&annotation.text),
+                        span: annotation.span,
+                    })
+                };
+                params.extend(accessor_names(capture));
+                param_annotations.push(accessor(&|ty| format!("() => {ty}")));
+                param_annotations.push(accessor(&|ty| format!("({ty}) => Unit")));
+            } else {
+                params.push(capture.clone());
+                param_annotations.push(annotation);
+            }
         }
         let mentioned: HashSet<&str> = param_annotations
             .iter()

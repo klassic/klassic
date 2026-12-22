@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::expr_walk::assigned_by_functions;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
@@ -203,7 +204,7 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     let expr = crate::function_values::expand_function_makers(expr);
     let expr = uncurry_recursive_functions(expr);
     let expr = specialize_generic_functions(expr);
-    let mut expr = annotate_mutable_lists(expr);
+    let mut expr = annotate_mutables(expr);
     let uses = typecheck_program_function_uses(&expr)?;
     let mut declared = HashSet::new();
     collect_declared(&mut expr, &mut declared);
@@ -259,10 +260,10 @@ fn specialize_with(
     current
 }
 
-/// Write the element type of each `mutable` list the program declares
-/// without one into the declaration. `mutable xs = []` does not say what the
-/// list holds, and a loop can read it above the assignment that does.
-fn annotate_mutable_lists(mut expr: Expr) -> Expr {
+/// Write the type of each `mutable` collection or generic enum the program
+/// declares without one into the declaration. `mutable xs = []` does not say
+/// what the list holds, and a loop can read it above the assignment that does.
+fn annotate_mutables(mut expr: Expr) -> Expr {
     let mut unannotated = false;
     walk(&mut expr, &HashSet::new(), &mut |site, _locals| {
         unannotated |= matches!(
@@ -281,9 +282,9 @@ fn annotate_mutable_lists(mut expr: Expr) -> Expr {
         return expr;
     };
     // A declaration checked at several types has none to write down.
-    let mut lists: HashMap<DeclarationSite, Option<String>> = HashMap::new();
+    let mut settled: HashMap<DeclarationSite, Option<String>> = HashMap::new();
     for declared in types {
-        if !declared.annotation.starts_with("List<") {
+        if !declared.annotation.contains('<') || declared.annotation.contains("=>") {
             continue;
         }
         let site = (
@@ -291,7 +292,7 @@ fn annotate_mutable_lists(mut expr: Expr) -> Expr {
             declared.name,
             (declared.span.start, declared.span.end),
         );
-        lists
+        settled
             .entry(site)
             .and_modify(|known| {
                 if known.as_ref() != Some(&declared.annotation) {
@@ -316,7 +317,7 @@ fn annotate_mutable_lists(mut expr: Expr) -> Expr {
                 annotation: annotation @ None,
             } = site
                 && let Some(Some(text)) =
-                    lists.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
+                    settled.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
             {
                 *annotation = Some(TypeAnnotation {
                     text: text.clone(),
@@ -665,8 +666,9 @@ fn add_generic_callers<'a>(
     }
 }
 
-/// A top-level `def` worth specializing on its own account: it calls itself,
-/// and it is generic or leaves a parameter or its result unannotated.
+/// A top-level `def` worth specializing on its own account: it is generic or
+/// leaves a parameter or its result unannotated, and it calls itself or has a
+/// function assign one of its variables, whose type must be known up front.
 fn is_candidate(def: &Expr) -> bool {
     let Expr::DefDecl {
         name, params, body, ..
@@ -674,7 +676,9 @@ fn is_candidate(def: &Expr) -> bool {
     else {
         return false;
     };
-    is_specializable(def) && refers_to(body, name, &params.iter().cloned().collect())
+    is_specializable(def)
+        && (refers_to(body, name, &params.iter().cloned().collect())
+            || !assigned_by_functions(body).is_empty())
 }
 
 fn calls_class_method(def: &Expr, class_methods: &[&str]) -> bool {
@@ -794,6 +798,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     let Expr::DefDecl {
         name: original,
         params: param_names,
+        type_params,
         param_annotations,
         return_annotation,
         body,
@@ -810,6 +815,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     let mut body = body.as_ref().clone();
     let locals: HashSet<String> = param_names.iter().cloned().collect();
     rename_free(&mut body, original, name, &locals);
+    drop_generic_annotations(&mut body, type_params);
     Some(Expr::DefDecl {
         deprecated: None,
         name: name.to_string(),
@@ -825,6 +831,30 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
         body: Box::new(body),
         span: *span,
     })
+}
+
+/// Leave to inference the annotations inside a copied body that name a type
+/// variable the copy no longer has.
+fn drop_generic_annotations(expr: &mut Expr, type_params: &[String]) {
+    let generic = |annotation: &Option<TypeAnnotation>| {
+        annotation
+            .as_ref()
+            .is_some_and(|annotation| has_type_variable(&annotation.text, type_params))
+    };
+    match expr {
+        Expr::VarDecl { annotation, .. } if generic(annotation) => *annotation = None,
+        Expr::Lambda {
+            param_annotations, ..
+        } => {
+            for annotation in param_annotations {
+                if generic(annotation) {
+                    *annotation = None;
+                }
+            }
+        }
+        _ => {}
+    }
+    expr.for_each_child_mut(&mut |child| drop_generic_annotations(child, type_params));
 }
 
 fn rename_sites(
