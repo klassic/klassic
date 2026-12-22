@@ -506,10 +506,6 @@ fn arity_diagnostic_pluralizes() {
 /// line count plus one, from `SourceFile::line_col`'s out-of-range
 /// clamp) with the innermost builtin's own diagnostic text.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -546,10 +542,6 @@ fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
 /// against that module's own source (issue #450's fix is not
 /// stdlib-specific: any separately-evaluated SourceFile qualifies).
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn runtime_error_inside_local_module_reports_module_source() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -588,10 +580,6 @@ fn runtime_error_inside_local_module_reports_module_source() {
 /// (`head`). `def last(xs) = if(isEmpty(tail(xs))) head(xs) else
 /// last(tail(xs))` calls `head` internally on an empty list.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn runtime_error_names_the_function_the_user_called() {
     let output = Command::new(klassic_bin())
         .args(["-e", "import std.list.{last}\nlast([])"])
@@ -609,10 +597,6 @@ fn runtime_error_names_the_function_the_user_called() {
 /// spurious call-name prefix — there is no user-level call to
 /// attribute the error to.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: head of an empty list error"
-)]
 fn runtime_error_bare_builtin_call_has_no_call_name_prefix() {
     let output = Command::new(klassic_bin())
         .args(["-e", "head([])"])
@@ -631,10 +615,6 @@ fn runtime_error_bare_builtin_call_has_no_call_name_prefix() {
 /// user's own wrapper (`wrapper`) — matching the "innermost def wins"
 /// rule the source-attribution half of #450 already established.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn runtime_error_through_wrapper_names_innermost_def() {
     let output = Command::new(klassic_bin())
         .args([
@@ -1336,10 +1316,6 @@ fn type_errors_use_readable_type_var_names() {
 /// arithmetic names the type, and a field access on a non-record names
 /// the field and hints at the method call.
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: field access on a method value"
-)]
 fn clearer_diagnostic_messages() {
     let cases = [
         (
@@ -4858,6 +4834,101 @@ println(twice(record { n: n }))
     }
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&output_path);
+}
+
+/// The shared generator's operating-system builtins: arguments, output and
+/// listings of any length, on several threads at once.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn shared_generator_runs_processes_and_lists_directories() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-shared-system-{stamp}"));
+    let listed = dir.join("listed");
+    fs::create_dir_all(&listed).expect("temp dir should be created");
+    for index in 0..900 {
+        fs::write(
+            listed.join(format!("a-rather-long-file-name-{index:03}")),
+            "",
+        )
+        .expect("file should write");
+    }
+    let source_path = dir.join("system.kl");
+    let output_path = dir.join("system");
+    fs::write(
+        &source_path,
+        r#"def run(words: List<String>): String = Process#run("printf", words).stdout
+mutable words: List<String> = []
+mutable i = 0
+while (i < 70) { words = cons("" + i)(words); i = i + 1 }
+println(run(cons("%s ")(words)).length())
+println(run(["%s-%s;", "a", "", "b c", "d"]))
+val big = Process#run("sh", ["-c", "head -c 200000 /dev/zero | tr '\\0' a; head -c 100000 /dev/zero | tr '\\0' b 1>&2; exit 7"])
+println("" + big.stdout.length() + " " + big.stderr.length() + " " + big.exitCode)
+println(Process#run("no-such-program", []).stderr)
+println(Process#run("/etc/passwd", []).stderr)
+println(Process#run("sh", ["-c", "kill -9 $$"]).exitCode)
+def work(n: Int): Unit = {
+  mutable k = 0
+  while (k < 4) {
+    val done = Process#run("sh", ["-c", "echo $0; exit 4", "w"])
+    if (done.stdout != "w\n" || done.exitCode != 4) { println("wrong") }
+    k = k + 1
+  }
+}
+thread(() => work(1))
+thread(() => work(2))
+work(3)
+val found = Dir#listFull(CommandLine#args().head())
+println(found.size())
+mutable last = ""
+mutable sorted = true
+foreach (path in found) {
+  if (path <= last) { sorted = false }
+  last = path
+}
+println(sorted)
+def later(n: Int): Int = if (n > 0) ToDo() else n
+println(later(0))
+later(1)
+"#,
+    )
+    .expect("source should write");
+    for flags in [
+        &["--shared-generator"][..],
+        &["--shared-generator", "--gc-stress", "--gc-verify"],
+    ] {
+        let build = Command::new(klassic_bin())
+            .args(flags)
+            .arg("build")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&output_path)
+            .output()
+            .expect("klassic build should run");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&output_path)
+            .arg(&listed)
+            .output()
+            .expect("program should run");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "200\na-;b c-d;\n200000 100000 7\nNo such file or directory (os error 2)\n\
+             Permission denied (os error 13)\n-1\n900\ntrue\n0\n"
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).ends_with("later: not implemented yet\n"),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A nominal record type annotation (`p: Point`) accepts the corresponding
@@ -18399,10 +18470,6 @@ fn repl_buffers_multiline_input_until_complete() {
 /// runtime errors. Before the fix, `assert(false)` on user line 2
 /// would surface as `:52:1:` (offset by the ~50-line prelude).
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: runtime errors do not report the user line"
-)]
 fn evaluator_runtime_error_reports_user_line_numbers() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -27100,10 +27167,7 @@ fn an_if_joins_a_constant_double_with_another() {
 }
 
 #[test]
-#[cfg_attr(
-    not(all(target_os = "linux", target_arch = "x86_64")),
-    ignore = "native gap: Process#run is only built for Linux x86-64"
-)]
+#[cfg_attr(windows, ignore = "native gap: Process#run on Windows")]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
     // invoking it and the builtin `no_such_cmd_xyz` failure path.
@@ -31344,7 +31408,7 @@ fn std_list_methods_use_free_function_names() {
 /// one pipe while the parent would be blocked reading the other finishes;
 /// it reports the exit code, `-1` for a signal, and finds programs on PATH
 /// as well as by path.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg_attr(windows, ignore = "native gap: Process#run on Windows")]
 #[test]
 fn process_run_drains_both_pipes_and_reports_exit_status() {
     let snippet = concat!(
@@ -31505,7 +31569,7 @@ fn builds_collections_known_only_at_run_time() {
 /// The programs in `tests/cross-exec/` whose meaning is easy to get wrong
 /// rather than hard to compile, with the output written out.
 #[test]
-fn functions_moved_out_of_their_scope_keep_their_variables() {
+fn cross_exec_programs_print_what_they_say() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross-exec");
     for (name, expected) in [
         (
@@ -31519,6 +31583,10 @@ fn functions_moved_out_of_their_scope_keep_their_variables() {
         (
             "52-functions-that-make-functions.kl",
             "103\n11\n103\n[101, 102]\n103\nv3!\n16\n7\n21\n21\n",
+        ),
+        (
+            "53-directories.kl",
+            "true\na pear\nand another\n[apple.txt, copy.txt, one, pear.txt]\n0\n[one]\nfalse\n-a-b-c-\n",
         ),
     ] {
         let output = Command::new(klassic_bin())

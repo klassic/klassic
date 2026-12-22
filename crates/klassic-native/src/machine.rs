@@ -171,6 +171,16 @@ pub(crate) enum OsCall {
     Rmdir,
     /// (path, mode); see `os_mkdir_arguments`
     Mkdir,
+    /// (fd, buffer, length, position cell) -> bytes of directory records
+    DirectoryEntries,
+    /// (fd, new fd)
+    Duplicate,
+    /// (path, argument vector, environment)
+    Execute,
+    /// (poll records, their number, milliseconds) -> records with an event
+    Poll,
+    /// (process, status cell, options, resource usage)
+    WaitProcess,
     /// See `os_stat_arguments`
     Stat,
     /// (fd, buffer)
@@ -191,6 +201,8 @@ pub(crate) enum OsCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenFor {
     Reading,
+    /// Read the names in a directory.
+    Listing,
     /// Create the file, or empty an existing one.
     Writing,
     /// Create the file, or write after what it already holds.
@@ -202,6 +214,7 @@ pub(crate) enum OpenFor {
 pub(crate) enum OsError {
     NotFound,
     AlreadyExists,
+    Interrupted,
 }
 
 /// The type a path stats to.
@@ -264,6 +277,8 @@ pub(crate) trait Machine: Sized {
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
+    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
+    const DIRECTORY_NAME_OFFSET: u32;
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -407,6 +422,14 @@ pub(crate) trait Machine: Sized {
     /// Branch when the preceding call, known to have failed, did so with
     /// `error`.
     fn os_branch_if_error(&mut self, error: OsError, target: Label);
+    /// `x0` = the number of the error the preceding call failed with.
+    fn os_error_number(&mut self);
+    /// Copy this process: x0 = the copy's number, or 0 in the copy. Fails
+    /// like a system call. Registers other than x0 and x1 are kept.
+    fn os_fork(&mut self);
+    /// Create a pipe: x0 = its reading end and x1 = its writing end, neither
+    /// of them open in a program this one starts. Fails like a system call.
+    fn os_pipe(&mut self);
     /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
     fn cset_syscall_succeeded(&mut self);
     /// Leave the state a call given an overlong path would have left.

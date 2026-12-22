@@ -50,11 +50,12 @@ See [Strings](../tour/strings.md) for the full surface, including the
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
-It builds natively for Linux x86-64. Windows and Apple Silicon do not
+It builds natively for Linux x86-64 and Apple Silicon. Windows does not
 support it yet. A program name without a `/` is looked up in each
 `PATH` directory. A program that cannot be started reports
 `exitCode = -1` with the error text in `stderr`, and so does a program
-killed by a signal. Each of `stdout` and `stderr` holds at most 64 KiB.
+killed by a signal. On Linux each of `stdout` and `stderr` holds at most
+64 KiB, and `args` is written as a list literal or a constant list.
 
 ```klassic,norun
 val result = Process#run("echo", ["hello"])

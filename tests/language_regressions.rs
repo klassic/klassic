@@ -558,7 +558,6 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
 fn embedded_macro_peg_block_spec_is_supported() {
     check(&[Case {
         source: "rule {\n  S = \"a\";\n}\n1",
-        aarch64_gap: true,
         expect: Expect::Value("1"),
         ..Case::DEFAULT
     }]);
@@ -1362,7 +1361,6 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
         Case {
             source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
             expect: Expect::Error(":1:25: fact: not implemented yet"),
-            aarch64_gap: true,
             ..Case::DEFAULT
         },
     ]);

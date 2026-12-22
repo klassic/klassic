@@ -322,6 +322,11 @@ impl X64Linux {
             OsCall::Open => (2, 3),
             OsCall::Close => (3, 1),
             OsCall::StatDescriptor => (5, 2),
+            OsCall::Poll => (7, 3),
+            OsCall::Duplicate => (33, 2),
+            OsCall::Execute => (59, 3),
+            OsCall::WaitProcess => (61, 4),
+            OsCall::DirectoryEntries => (217, 3), // getdents64
             OsCall::Map => (9, 6),
             OsCall::Unmap => (11, 2),
             OsCall::Access => (21, 2),
@@ -381,6 +386,8 @@ impl Machine for X64Linux {
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
+    /// `struct linux_dirent64`'s `d_name`.
+    const DIRECTORY_NAME_OFFSET: u32 = 19;
 
     fn shared(&mut self) -> &mut NativeCodeGenerator {
         &mut self.generator
@@ -786,9 +793,32 @@ impl Machine for X64Linux {
         let number = match error {
             OsError::NotFound => 2,       // ENOENT
             OsError::AlreadyExists => 17, // EEXIST
+            OsError::Interrupted => 4,    // EINTR
         };
         self.asm().cmp_reg_imm8(R::Rax, -number);
         self.asm().jcc_label(Condition::Equal, target);
+    }
+    fn os_error_number(&mut self) {
+        self.neg_x0();
+    }
+    fn os_fork(&mut self) {
+        self.system_call(57, 0);
+        self.compare_os_result();
+    }
+    fn os_pipe(&mut self) {
+        const O_CLOEXEC: u64 = 0o2_000_000;
+        let done = self.new_label();
+        self.sub_sp_imm(16);
+        self.add_reg_sp_imm(Reg::X0, 0);
+        self.mov_imm64(Reg::X1, O_CLOEXEC);
+        self.system_call(293, 2); // pipe2
+        self.asm().load_u32_ptr_disp32(R::Rcx, R::Rsp, 4);
+        self.asm().load_u32_ptr_disp32(SCRATCH, R::Rsp, 0);
+        self.add_sp_imm(16);
+        self.compare_os_result();
+        self.asm().jcc_label(Condition::AboveOrEqual, done);
+        self.mov(R::Rax, SCRATCH);
+        self.bind(done);
     }
     fn cset_syscall_succeeded(&mut self) {
         self.set_byte(R::Rax, Condition::Below.setcc_opcode());
@@ -802,6 +832,7 @@ impl Machine for X64Linux {
         let platform = self.generator.platform;
         let (flags, mode) = match purpose {
             OpenFor::Reading => (platform.open_read_flags(), 0),
+            OpenFor::Listing => (platform.open_directory_flags(), 0),
             OpenFor::Writing => (platform.open_write_flags(false), 0o644),
             OpenFor::Appending => (platform.open_write_flags(true), 0o644),
         };

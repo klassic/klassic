@@ -25297,8 +25297,8 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         self.expect_static_arity("Dir#copy", arguments, 2, span)?;
-        if self.expr_may_yield_runtime_string(&arguments[0])
-            || self.expr_may_yield_runtime_string(&arguments[1])
+        if self.expr_yields_runtime_or_heap_string(&arguments[0])
+            || self.expr_yields_runtime_or_heap_string(&arguments[1])
         {
             let (source_label, _source) =
                 self.compile_path_argument_to_label(&arguments[0], span, "Dir#copy")?;
@@ -25397,8 +25397,8 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         self.expect_static_arity("Dir#move", arguments, 2, span)?;
-        if self.expr_may_yield_runtime_string(&arguments[0])
-            || self.expr_may_yield_runtime_string(&arguments[1])
+        if self.expr_yields_runtime_or_heap_string(&arguments[0])
+            || self.expr_yields_runtime_or_heap_string(&arguments[1])
         {
             let (source_label, source) =
                 self.compile_path_argument_to_label(&arguments[0], span, "Dir#move")?;
@@ -29964,7 +29964,7 @@ impl NativeCodeGenerator {
         span: Span,
         name: &str,
     ) -> Result<(DataLabel, Option<String>), Diagnostic> {
-        if self.expr_may_yield_runtime_string(expr) {
+        if self.expr_yields_runtime_or_heap_string(expr) {
             return self
                 .compile_runtime_path_argument(expr, span, name)
                 .map(|label| (label, None));
@@ -35416,7 +35416,7 @@ impl NativeCodeGenerator {
                 unreachable!("file input print call matched only call expressions");
             };
             self.expect_static_arity(&name, arguments, 1, span)?;
-            if self.expr_may_yield_runtime_string(&arguments[0]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[0]) {
                 let path_label = self.compile_runtime_path_argument(&arguments[0], span, &name)?;
                 self.emit_file_stream_to_fd_path_label(path_label, fd, span, &name);
                 return Ok(false);
@@ -35440,7 +35440,7 @@ impl NativeCodeGenerator {
                 unreachable!("file input lines print call matched only call expressions");
             };
             self.expect_static_arity(&name, arguments, 1, span)?;
-            if self.expr_may_yield_runtime_string(&arguments[0]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[0]) {
                 let path_label = self.compile_runtime_path_argument(&arguments[0], span, &name)?;
                 let value =
                     self.emit_file_read_to_runtime_string_from_path_label(path_label, span, &name);

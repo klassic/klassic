@@ -1640,6 +1640,9 @@ impl Machine for Assembler {
         fn os_trap();
         fn os_branch_if_ok(ok: Label);
         fn os_branch_if_error(error: OsError, target: Label);
+        fn os_error_number();
+        fn os_fork();
+        fn os_pipe();
         fn cset_syscall_succeeded();
         fn os_fail_path_too_long();
         fn os_open_arguments(purpose: OpenFor);
@@ -1651,6 +1654,7 @@ impl Machine for Assembler {
 
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
+    const DIRECTORY_NAME_OFFSET: u32 = os::DIRECTORY_NAME_OFFSET;
     fn shared(&mut self) -> &mut Self {
         self
     }

@@ -1,0 +1,25 @@
+// Directory builtins on paths known only at run time. The names below have to
+// come out sorted, whatever order the file system keeps them in.
+def under(root: String, name: String): String = root + "/" + name
+
+val root = "klassic-cross-directories-" + Time#nowMillis()
+val deep = under(root, "one/two")
+Dir#mkdirs(deep)
+Dir#mkdirs(deep)
+println(Dir#isDirectory(deep))
+FileOutput#write(under(root, "pear.txt"), "a pear\nand another")
+FileOutput#write(under(root, "apple.txt"), "")
+Dir#copy(under(root, "pear.txt"), under(root, "copy.txt"))
+println(FileInput#all(under(root, "copy.txt")))
+val names = Dir#list(root)
+println(names)
+println(Dir#list(deep).size())
+foreach (path in Dir#listFull(root)) {
+  if (Dir#isFile(path)) { FileOutput#delete(path) }
+}
+println(Dir#list(root))
+Dir#delete(deep)
+Dir#delete(under(root, "one"))
+Dir#delete(root)
+println(Dir#exists(root))
+println("abc".replaceAll("", "-"))

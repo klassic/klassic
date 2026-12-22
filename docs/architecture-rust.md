@@ -994,16 +994,7 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   `Dir#isDirectory` (`fstatat64`=470 with `AT_FDCWD`=-2, testing
   `stat64.st_mode`'s file-type nibble against `S_IFDIR` -- Darwin
   places `st_mode` as a 2-byte halfword at offset 4, not 8 bytes at
-  offset 24 like Linux), and `Dir#move` (`rename`=128). `Dir#mkdirs`
-  cannot mutate the path's `/` bytes at runtime to walk prefixes the
-  way the x86_64 backend does, because aarch64's rodata lives in the
-  Mach-O `__TEXT` segment (read-only, unlike ELF's writable `.data`);
-  since the path is already constrained to a compile-time literal,
-  the backend instead computes every `/`-separated prefix in Rust and
-  emits one `mkdir` (tolerating `EEXIST`, errno 17) per prefix. An
-  empty path emits no prefixes at all (a no-op), matching the
-  evaluator's `fs::create_dir_all("")` (which succeeds) rather than
-  `mkdir("")`'s own `ENOENT` failure.
+  offset 24 like Linux), and `Dir#move` (`rename`=128).
   `Dir#isDirectory` reads its 144-byte stat buffer from a fresh
   bump-heap allocation -- safe today because this backend has no
   collector yet to mistake the raw stat bytes for a pointer -- and
@@ -1221,9 +1212,9 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   `thread { ... }` needs no gate of its own: a queued thread body is
   compiled into the tail of `main` via the same `compile_expr`
   dispatch as any other call site (no real OS thread, no syscall of
-  its own). `Process#run` (process spawning) is built for Linux x86-64 only
-  (fork + execve, see the note at the end); Windows refuses it at build
-  time.
+  its own). `Process#run` (process spawning) is built for Linux x86-64 and
+  AArch64 (fork + execve, see the notes at the end); Windows refuses it at
+  build time.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
   region-based, moving collector (the earlier stop-the-world segment/free-list
@@ -3337,7 +3328,7 @@ The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
 static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
 pair replaces an earlier one with the same key in place).
 
-`Process#run` is built for Linux x86-64. The parent makes three close-on-exec
+`Process#run` in the x86-64 generator: the parent makes three close-on-exec
 pipes (stdout, stderr, exec status) and forks. The child dup2s the first two
 onto fds 1 and 2 and execs the program: directly when the name holds a `/`,
 otherwise from each `PATH` directory (default `/usr/local/bin:/usr/bin:/bin`).
@@ -3440,3 +3431,5 @@ The generator in `aarch64.rs` is generic over `Machine` (`machine.rs`), which na
 A run-time error of the shared generator names its place, `file:line:column: message`, as the older x86-64 generator's do: the generator remembers the expression being emitted (`ErrorSite`), and `emit_runtime_error` / `emit_call_error` read it. `assertResult` shows both values when they have a plain text, `replaceAll` treats `[0-9]` as any digit instead of as literal text, and a null string prints as `null`.
 
 The shared generator compiles functions out of line, so `generator_calls.rs` passes what a function reads besides its arguments as hidden trailing ones: the program's own bindings (`GlobalUses` finds which, through every call) and what lambda arguments closed over. A `mutable` binding that a function uses lives in a box both sides share, so a recursive function assigns the real variable. More than eight arguments stay on the machine stack, with their address in x7. A builtin or an alias can be passed where a function is expected.
+
+`generator_system.rs` holds the shared generator's operating-system builtins: `Dir#list`, `Dir#listFull`, `Dir#copy`, `Dir#mkdirs` and `Process#run`. Each is a short Klassic program, parsed when a call needs it, over primitives that wrap one or two system calls (`__directoryNames`, `__readPart`, `__startProcess`, ...). The primitives name their calls through `OsCall`, `Machine::os_fork` and `Machine::os_pipe`, so Darwin and Linux differ only in the machine files. An error inside such a program is reported at the user's call (`Emitter::expansion`). Between `fork` and `execve` the child makes system calls only. Run-time errors of this generator also name the function they were raised in, through `ProgramSource::error_prefix`.

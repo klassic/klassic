@@ -23,11 +23,44 @@ use crate::expr_walk::map_children;
 /// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
 /// AArch64 backend's own desugaring of `StandardInput#lines` and
 /// `FileInput#lines` calls them. It calls `klassicBuiltinReplaceAll` for a
-/// `replaceAll` whose pattern is, or may be, the one that is not literal.
+/// `replaceAll` whose pattern is, or may be, the one that is not literal, and
+/// `klassicBuiltinSortNames` for `Dir#list`.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTake(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(klassicBuiltinTake(tail(xs), n - 1))
 
 def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
+
+def klassicBuiltinMergeNames(a: List<String>, b: List<String>): List<String> = {
+  mutable left = a
+  mutable right = b
+  mutable merged: List<String> = []
+  while (!isEmpty(left) || !isEmpty(right)) {
+    if (isEmpty(right) || (!isEmpty(left) && head(left) <= head(right))) {
+      merged = cons(head(left))(merged)
+      left = tail(left)
+    } else {
+      merged = cons(head(right))(merged)
+      right = tail(right)
+    }
+  }
+  mutable result: List<String> = []
+  foreach (name in merged) {
+    result = cons(name)(result)
+  }
+  result
+}
+
+def klassicBuiltinSortNames(names: List<String>, n: Int): List<String> =
+  if (n <= 1) klassicBuiltinTake(names, n) else {
+    val half = n / 2
+    mutable rest = names
+    mutable i = 0
+    while (i < half) {
+      rest = tail(rest)
+      i = i + 1
+    }
+    klassicBuiltinMergeNames(klassicBuiltinSortNames(names, half), klassicBuiltinSortNames(rest, n - half))
+  }
 
 def klassicBuiltinReplaceLiteral(s: String, from: String, to: String): String = s
 
@@ -43,8 +76,21 @@ def klassicBuiltinReplaceDigits(s: String, to: String): String = {
   out
 }
 
+def klassicBuiltinReplaceEmpty(s: String, to: String): String = {
+  val n = length(s)
+  mutable out = to
+  mutable i = 0
+  while (i < n) {
+    out = out + substring(s, i, i + 1) + to
+    i = i + 1
+  }
+  out
+}
+
 def klassicBuiltinReplaceAll(s: String, pattern: String, to: String): String =
-  if (pattern == "[0-9]") klassicBuiltinReplaceDigits(s, to) else klassicBuiltinReplaceLiteral(s, pattern, to)
+  if (pattern == "[0-9]") klassicBuiltinReplaceDigits(s, to)
+  else if (pattern == "") klassicBuiltinReplaceEmpty(s, to)
+  else klassicBuiltinReplaceLiteral(s, pattern, to)
 
 def klassicBuiltinPadding(width: Int, used: Int, pad: String): String = {
   val p = length(pad)
