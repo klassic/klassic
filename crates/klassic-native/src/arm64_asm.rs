@@ -354,6 +354,20 @@ impl Assembler {
         self.bridged = self.branches.len();
     }
 
+    /// The same inside of a function that is large itself.
+    pub(super) fn extend_branches(&mut self) {
+        let Some(oldest) = self.branches.get(self.bridged) else {
+            return;
+        };
+        if self.code.len().saturating_sub(oldest.code_offset) < SHORT_REACH / 4 * 3 {
+            return;
+        }
+        let over = self.new_label();
+        self.branch(over, BranchKind::Unconditional);
+        self.bridge_far_branches();
+        self.bind(over);
+    }
+
     /// Resolve every recorded branch against its bound label.
     pub(super) fn finish(&mut self) {
         // Everything is bound now, so this only adds what is too far.
@@ -1715,6 +1729,7 @@ impl Machine for Assembler {
         fn bind(label: Label);
         fn branch(label: Label, kind: BranchKind);
         fn patch_jump(at: usize, label: Label);
+        fn extend_branches();
         fn ret();
         fn mov_imm64(reg: Reg, value: u64);
         fn mov_reg(dst: Reg, src: Reg);

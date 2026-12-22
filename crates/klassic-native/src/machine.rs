@@ -415,6 +415,9 @@ pub(crate) trait Machine: Sized {
     fn jump_placeholder(&mut self) -> usize;
     fn patch_jump(&mut self, at: usize, label: Label);
     fn ret(&mut self);
+    /// Called between instructions that do not depend on their distance, often
+    /// enough for a machine whose branches have a short reach to extend them.
+    fn extend_branches(&mut self) {}
 
     // ---- integers
 

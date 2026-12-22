@@ -2631,6 +2631,7 @@ impl<M: Machine> Emitter<M> {
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        self.asm.extend_branches();
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         let value = self.expression_with_cells(expr);
