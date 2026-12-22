@@ -4931,6 +4931,211 @@ later(1)
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The same on Windows, where words travel as one command line. The program
+/// is its own child, so that it sees what another program is handed.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn shared_generator_runs_processes_and_lists_directories_on_windows() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic-shared-system-{stamp}"));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    let source_path = dir.join("system.kl");
+    fs::write(
+        &source_path,
+        r#"def show(words: List<String>): String = {
+  mutable text = ""
+  foreach (word in words) { text = text + "<" + word + ">" }
+  text
+}
+def many(n: Int): String = {
+  mutable text = "x"
+  mutable k = 0
+  while (k < n) { text = text + text; k = k + 1 }
+  text
+}
+val given = CommandLine#args()
+if (given.size() > 0) {
+  if (given.head() == "big") println(many(17)) else println(show(given))
+  Process#exit(300)
+}
+val words = ["a", "", "two words", "q\"uote", "back\\slash", "end\\", "sp end\\", "\\\"x", "\"\"", "tab\ty"]
+val done = Process#run("./program.exe", words)
+println([done.stdout == show(words) + "\n", done.stderr == ""])
+println(done.exitCode)
+println(Process#run("program", ["big"]).stdout.length())
+val both = Process#run("cmd", ["/c", "echo out& echo err>&2& exit -5"])
+println([both.stdout.trim(), both.stderr.trim(), "" + both.exitCode])
+println(Process#run("no-such-program", []))
+println(Process#run("", []).exitCode)
+println(Process#run("some.BAT. ", ["&echo"]).stderr)
+def work(n: Int): Unit = {
+  mutable k = 0
+  while (k < 3) {
+    if (Process#run("program", ["w"]).stdout != "<w>\n") { println("wrong") }
+    k = k + 1
+  }
+}
+thread(() => work(1))
+thread(() => work(2))
+work(3)
+Dir#mkdirs("made/one\\two")
+FileOutput#write("made/file", "text")
+Dir#copy("made/file", "made/copy")
+println(FileInput#all("made/copy"))
+println(Dir#list("made"))
+println(Dir#listFull("made"))
+println(Dir#listFull("made\\"))
+println(Dir#list("made/one/two"))
+mutable i = 0
+while (i < 600) { FileOutput#write("made/one/a-rather-long-file-name-" + i, ""); i = i + 1 }
+println(Dir#list("made/one").size())
+Dir#list("missing")
+"#,
+    )
+    .expect("source should write");
+    for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
+        let run = run_through_shared_generator(&source_path, flags, &[], "");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "[true, true]\n300\n131073\n[out, err, -5]\n\
+             #(, The system cannot find the file specified. (os error 2), -1)\n-1\n\
+             a batch file cannot be given arguments safely\ntext\n[copy, file, one]\n\
+             [made/copy, made/file, made/one]\n[made\\copy, made\\file, made\\one]\n[]\n601\n",
+            "{flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("Dir#list failed to open directory"),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Build `source` with the shared generator, which AArch64 always uses, and
+/// run it with a file on standard input, inside a directory of its own.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn run_through_shared_generator(
+    source_path: &std::path::Path,
+    flags: &[&str],
+    arguments: &[&str],
+    input: &str,
+) -> std::process::Output {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("klassic-shared-{unique}"));
+    fs::create_dir(&directory).expect("directory should be new");
+    let output_path = directory.join("program.exe");
+    let mut build = Command::new(klassic_bin());
+    if cfg!(target_arch = "x86_64") {
+        build.arg("--shared-generator");
+    }
+    let build = build
+        .args(flags)
+        .arg("build")
+        .arg(source_path)
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("klassic build should run");
+    assert!(
+        build.status.success(),
+        "{} {flags:?}\n{}",
+        source_path.display(),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let input_path = directory.join("input");
+    fs::write(&input_path, input).expect("input should be writable");
+    let run = Command::new(&output_path)
+        .args(arguments)
+        .current_dir(&directory)
+        .stdin(fs::File::open(&input_path).expect("input should open"))
+        .output()
+        .expect("program should run");
+    let _ = fs::remove_dir_all(&directory);
+    run
+}
+
+/// The programs in `tests/shared-generator`: functions kept in variables,
+/// lists, maps and records, values of types put together at run time, and
+/// calls to the operating system.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn shared_generator_programs_give_the_expected_output() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
+    for name in ["function_values", "types", "system"] {
+        let source_path = directory.join(format!("{name}.kl"));
+        let expected = fs::read_to_string(directory.join(format!("{name}.out")))
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
+        for flags in [
+            &[][..],
+            &["--gc-stress"],
+            &["--gc-verify"],
+            &["--gc=legacy", "--gc-stress"],
+        ] {
+            // The legacy collector starts a thread only when the main program
+            // is done, and this one waits for its thread.
+            if name == "system" && flags.contains(&"--gc=legacy") {
+                continue;
+            }
+            let run = run_through_shared_generator(
+                &source_path,
+                flags,
+                &["first", "second one"],
+                "typed",
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                expected,
+                "{name} {flags:?}\n{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(run.status.success(), "{name} {flags:?}");
+        }
+    }
+}
+
+/// Recursion without an end stops with a message, on the main thread and on
+/// one the program started.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn shared_generator_reports_stack_overflow() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-shared-overflow-{unique}.kl"));
+    let down = "def down(n: Int): Int = if (n == 0) 0 else 1 + down(n - 1)\n";
+    for call in [
+        "println(down(100000000))",
+        "thread(() => println(down(100000000)))",
+    ] {
+        fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
+        let run = run_through_shared_generator(&source_path, &[], &[], "");
+        assert_eq!(run.status.code(), Some(1), "{call}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            "klassic: stack overflow\n",
+            "{call}"
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{call}");
+    }
+    let _ = fs::remove_file(&source_path);
+}
+
 /// A nominal record type annotation (`p: Point`) accepts the corresponding
 /// `#Point(...)` constructor. The annotation used to stay a `Named` type
 /// while the constructor produced a `Record` type, so they failed to unify
@@ -18179,10 +18384,6 @@ fn evaluates_module_imports_via_cli() {
 }
 
 #[test]
-#[cfg_attr(
-    target_arch = "aarch64",
-    ignore = "aarch64 native gap: placeholder and cleanup program"
-)]
 fn evaluates_placeholder_and_cleanup_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
@@ -27473,6 +27674,13 @@ fn build_target_windows_x86_64_emits_pe() {
             "TlsGetValue",
             "CreateEventA",
             "SetEvent",
+            "CreatePipe",
+            "SetHandleInformation",
+            "CreateProcessA",
+            "GetExitCodeProcess",
+            "PeekNamedPipe",
+            "AcquireSRWLockExclusive",
+            "ReleaseSRWLockExclusive",
             "GetFileType",
             "GetCurrentProcess",
             "GetProcessAffinityMask",

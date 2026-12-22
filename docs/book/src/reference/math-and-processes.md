@@ -50,9 +50,12 @@ See [Strings](../tour/strings.md) for the full surface, including the
 record `{ stdout, stderr, exitCode }`. `command` is the program name
 (or path); `args` is a `List<String>` of arguments.
 
-It builds natively for Linux x86-64 and Apple Silicon. Windows does not
-support it yet. A program name without a `/` is looked up in each
-`PATH` directory. A program that cannot be started reports
+It builds natively for Linux x86-64 and Apple Silicon, and for Windows
+with `--shared-generator`. A program name without a `/` is looked up in
+each `PATH` directory; Windows also looks next to the running program and
+in the current and system directories. On Windows a batch file (`.bat`,
+`.cmd`) is run only without arguments, because its interpreter could read
+an argument as a command. A program that cannot be started reports
 `exitCode = -1` with the error text in `stderr`, and so does a program
 killed by a signal. On Linux each of `stdout` and `stderr` holds at most
 64 KiB, and `args` is written as a list literal or a constant list.

@@ -20,8 +20,8 @@ impl OsCall {
             OsCall::Exit => 1,
             OsCall::Read => 3,
             OsCall::Write => 4,
-            OsCall::Open => 5,
-            OsCall::Close => 6,
+            OsCall::Open | OsCall::OpenDirectory => 5,
+            OsCall::Close | OsCall::CloseDirectory => 6,
             OsCall::Unlink => 10,
             OsCall::Access => 33,
             OsCall::WaitProcess => 7, // `wait4`

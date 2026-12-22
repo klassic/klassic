@@ -28,7 +28,7 @@ const LIST: &str = r#"
     names = names + more
     more = __directoryNames(directory)
   }
-  __closeDescriptor(directory)
+  __closeDirectory(directory)
   mutable found: List<String> = []
   foreach (name in split(names, "/")) {
     if (name != "") {
@@ -50,9 +50,9 @@ const COPY: &str = r#"{
   __closeDescriptor(output)
 }"#;
 
-const MAKE_DIRECTORIES: &str = r#"{
+const MAKE_DIRECTORIES: &str = r#"
   mutable prefix = ""
-  foreach (part in split(path, "/")) {
+  foreach (part in split(slashed, "/")) {
     prefix = prefix + part
     if (part != "") {
       __makeDirectory(prefix)
@@ -93,13 +93,61 @@ const RUN: &str = r#"{
   val child = __startProcess(out, err, status, size(arguments) + 1, words)
   val failure = __readNumber(__readEnd(status))
   __closeDescriptor(__readEnd(status))
-  mutable outText = ""
-  mutable errText = if (failure == 0) ""
+  val failureText = if (failure == 0) ""
     else if (failure == 2) "No such file or directory (os error 2)"
     else if (failure == 13) "Permission denied (os error 13)"
     else if (failure == 8) "Exec format error (os error 8)"
     else if (failure == 20) "Not a directory (os error 20)"
     else "failed to start process"
+"#;
+
+/// The same where a process is not started as a copy of this one. The system
+/// takes one command line and looks the program up. It hands batch files to a
+/// command interpreter, which reads the words by rules of its own, so that a
+/// word could become a command. Elsewhere words are written the way the C
+/// run-time library reads them: backslashes are doubled where a quote follows.
+const RUN_COMMAND_LINE: &str = r#"{
+  val out = __openPipe()
+  val err = __openPipe()
+  mutable name = toLowerCase(program)
+  while (endsWith(name, ".") || endsWith(name, " ")) {
+    name = substring(name, 0, length(name) - 1)
+  }
+  val batch = endsWith(name, ".bat") || endsWith(name, ".cmd")
+  val refused = (batch && size(arguments) > 0) || program == "" || contains(program, "\"")
+  mutable line = "\"" + replaceAll(program, "/", "\\") + "\""
+  foreach (word in arguments) {
+    if (word != "" && !contains(word, " ") && !contains(word, "\t") && !contains(word, "\"")) {
+      line = line + " " + word
+    } else {
+      line = line + " \""
+      mutable quote = ""
+      foreach (piece in split(word, "\"")) {
+        mutable slashes = ""
+        while (endsWith(piece, slashes + "\\")) {
+          slashes = slashes + "\\"
+        }
+        line = line + quote + piece + slashes
+        quote = "\\\""
+      }
+      line = line + "\""
+    }
+  }
+  val child = __startProgram(out, err, (if (refused) "\"\"" else line) + "\0")
+  val failure = if (child < 0) 0 - child else 0
+  val failureText = if (failure == 0) ""
+    else if (batch && refused) "a batch file cannot be given arguments safely"
+    else if (failure == 2 || program == "") "The system cannot find the file specified. (os error 2)"
+    else if (failure == 3) "The system cannot find the path specified. (os error 3)"
+    else if (failure == 5) "Access is denied. (os error 5)"
+    else if (failure == 193) "%1 is not a valid Win32 application. (os error 193)"
+    else "failed to start process"
+"#;
+
+/// The rest of both: collect what the child writes and wait for it.
+const COLLECT: &str = r#"
+  mutable outText = ""
+  mutable errText = failureText
   mutable outOpen = __readEnd(out)
   mutable errOpen = __readEnd(err)
   while (outOpen >= 0 || errOpen >= 0) {
@@ -121,7 +169,7 @@ const RUN: &str = r#"{
       }
     }
   }
-  val ended = __waitProcess(child)
+  val ended = if (child > 0) __waitProcess(child) else 0 - 1
   record { stdout: outText; stderr: errText; exitCode: if (failure == 0) ended else 0 - 1 }
 }"#;
 
@@ -145,10 +193,12 @@ impl<M: Machine> Emitter<M> {
         let list_ty = ValueType::List(ListElem::Str);
         let result = match (name, arguments) {
             ("Dir#list" | "Dir#listFull", [path]) => {
-                let prefix = if name == "Dir#list" {
-                    r#""""#
-                } else {
-                    r#"if (path == "" || endsWith(path, "/")) path else path + "/""#
+                let prefix = match name {
+                    "Dir#list" => r#""""#,
+                    _ if M::BACKSLASH_SEPARATES => {
+                        r#"if (path == "" || endsWith(path, "/") || endsWith(path, "\\")) path else path + "/""#
+                    }
+                    _ => r#"if (path == "" || endsWith(path, "/")) path else path + "/""#,
                 };
                 let program = format!("{{\n  val prefix = {prefix}{LIST}");
                 self.run_program(&program, &[("path", path, str_ty)], span)?
@@ -159,13 +209,26 @@ impl<M: Machine> Emitter<M> {
                 span,
             )?,
             ("Dir#mkdirs", [path]) => {
-                self.run_program(MAKE_DIRECTORIES, &[("path", path, str_ty)], span)?
+                let slashed = if M::BACKSLASH_SEPARATES {
+                    r#"replaceAll(path, "\\", "/")"#
+                } else {
+                    "path"
+                };
+                let program = format!("{{\n  val slashed = {slashed}{MAKE_DIRECTORIES}");
+                self.run_program(&program, &[("path", path, str_ty)], span)?
             }
-            ("Process#run", [program, words]) => self.run_program(
-                &RUN.replace(r"\0", "\0"),
-                &[("program", program, str_ty), ("arguments", words, list_ty)],
-                span,
-            )?,
+            ("Process#run", [program, words]) => {
+                let start = if M::COPIES_PROCESSES {
+                    RUN
+                } else {
+                    RUN_COMMAND_LINE
+                };
+                self.run_program(
+                    &format!("{start}{COLLECT}").replace(r"\0", "\0"),
+                    &[("program", program, str_ty), ("arguments", words, list_ty)],
+                    span,
+                )?
+            }
             _ if self.expansion.is_some() => return self.system_primitive(name, arguments),
             _ => return Ok(None),
         };
@@ -199,6 +262,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let site = self.error_site.clone();
         let body = parse_inline_expression("<builtin>", program).expect("a builtin's own program");
+        self.mutable_names.extend(super::mutable_names(&body));
         let mark = self.open_temp_roots();
         let mut slots = Vec::with_capacity(parameters.len());
         for (_, argument, expected) in parameters {
@@ -245,6 +309,12 @@ impl<M: Machine> Emitter<M> {
             ("__closeDescriptor", [descriptor]) => {
                 self.expression(descriptor)?;
                 self.emit_os_call(OsCall::Close);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("__closeDirectory", [directory]) => {
+                self.expression(directory)?;
+                self.emit_os_call(OsCall::CloseDirectory);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Unit
             }
@@ -310,6 +380,20 @@ impl<M: Machine> Emitter<M> {
                 self.emit_start_process();
                 ValueType::Int
             }
+            // The process, or a negative error number. The text stays where
+            // it is: nothing here lets the collector run.
+            ("__startProgram", [out, err, line]) => {
+                for pipe in [out, err] {
+                    self.expression(pipe)?;
+                    self.asm.push(Reg::X0);
+                }
+                self.expression(line)?;
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                self.asm.pop(Reg::X2);
+                self.asm.pop(Reg::X1);
+                self.asm.os_start_program();
+                ValueType::Int
+            }
             // The number a pipe holds, or 0 when it closes empty.
             ("__readNumber", [descriptor]) => {
                 self.expression(descriptor)?;
@@ -345,7 +429,11 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         self.emit_path_cstring(path)?;
         self.asm.os_open_arguments(purpose);
-        self.emit_path_call(OsCall::Open, &[Reg::X0]);
+        let call = match purpose {
+            OpenFor::Listing => OsCall::OpenDirectory,
+            _ => OsCall::Open,
+        };
+        self.emit_path_call(call, &[Reg::X0]);
         self.emit_abort_if_os_failed(failure);
         Ok(ValueType::Int)
     }
@@ -579,6 +667,10 @@ impl<M: Machine> Emitter<M> {
         self.emit_os_call(OsCall::WaitProcess);
         self.emit_abort_if_os_failed("failed to wait for the child");
         self.asm.pop(Reg::X0);
+        if !M::COPIES_PROCESSES {
+            self.asm.sxtw_reg(Reg::X0, Reg::X0); // the code itself
+            return;
+        }
         let exited = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.lsl_imm(Reg::X1, Reg::X0, 57); // the signal, in 7 bits

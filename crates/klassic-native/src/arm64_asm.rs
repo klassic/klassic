@@ -1652,6 +1652,7 @@ impl Machine for Assembler {
         fn os_wall_clock_millis(message: &[u8]);
     }
 
+    const HAS_COLOR_REGISTERS: bool = true;
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
     const DIRECTORY_NAME_OFFSET: u32 = os::DIRECTORY_NAME_OFFSET;
@@ -1685,6 +1686,7 @@ impl Machine for Assembler {
 
     fn native_call(&mut self, call: NativeCall) {
         self.call_import(match call {
+            NativeCall::TemporaryDirectory => unreachable!("TMPDIR names it"),
             NativeCall::CurrentDirectory => macho::ImportSymbol::Getcwd,
             NativeCall::Sleep => macho::ImportSymbol::Usleep,
         });

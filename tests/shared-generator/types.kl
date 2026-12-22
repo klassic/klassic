@@ -1,0 +1,59 @@
+import std.option
+import std.result
+enum Tree<a> { case Leaf; case Node(value: a, children: List<Tree<a>>) }
+record P { x: Int; y: Map<String, Int> }
+val m = %["a": 1 "b": 2]
+println(m.get("a") == 1)
+println(m.get("z") == 1)
+println(m.get("z") == m.get("y"))
+println(1 + m.get("b"))
+println(%["on": true].get("on") && true)
+println(%["xs": [1 2]].get("xs").map((x) => x + 1))
+println(%["xs": [1 2]].containsValue(%["ys": [1 2]].get("ys")))
+println(%["n": null, "i": 2])
+def count(words: List<String>): Map<String, Int> = {
+  mutable seen = %[]
+  foreach (w in words) { seen = seen.put(w, seen.getOrElse(w, 0) + 1) }
+  seen
+}
+println(count(["a" "b" "a"]))
+def width(p: { x: Int }) = p.x
+println(width(record { w: 3, x: 4 }))
+println([%(1 2), %(3)])
+println([#P(1, m), #P(2, %[])])
+println(Node(1, [Node(2, []), Leaf]))
+println(42 + "px" + 1.5 + () + null)
+println([1.5 2.0] == [1.5 2.0])
+println(none.map((x) => x + 1).getOrElse(7))
+println(ok(5).toOption().map((x) => x * 10).getOrElse(0))
+val key = "k"
+println(%[key: 1, key + key: 2])
+val make = cons
+println(make(0)([1]))
+
+enum Shape { case Dot(n: Int); case Pair(left: Shape, right: Shape) }
+
+// Lookups compare keys by content, whatever they are.
+val byList = %[[1, 2]: "one two", [3]: "three"]
+println([byList.get([1, 2]), byList.get([4])])
+println(Map#containsKey(byList, [3]))
+println(%[Dot(1): "dot", Pair(Dot(1), Dot(2)): "pair"].get(Pair(Dot(1), Dot(2))))
+
+// A match on any value, with literals and guards.
+def describe(shape: Shape): String = shape match {
+  case Dot(0) => "nothing"
+  case Dot(n) if n > 100 => "big " + n
+  case Dot(n) => "dot " + n
+  case Pair(Dot(a), Dot(b)) if a == b => "twins of " + a
+  case Pair(left, right) => describe(left) + " and " + describe(right)
+}
+foreach (shape in [Dot(0), Dot(101), Pair(Dot(5), Dot(5)), Pair(Dot(5), Pair(Dot(1), Dot(0)))]) {
+  println(describe(shape))
+}
+def colour(name: String, dark: Boolean): Int = name match {
+  case "red" if dark => 1
+  case "red" => 2
+  case other if other.length() > 4 => 3
+  case _ => 4
+}
+println([colour("red", true), colour("red", false), colour("green", true), colour("blue", true)])

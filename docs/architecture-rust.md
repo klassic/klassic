@@ -1157,11 +1157,8 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   heap's own "never free" policy), and `GetCommandLineA`'s single ANSI
   string is hand-tokenized by a two-state (in-quotes / not) FSA into a
   NUL-separated buffer plus a matching pointer array
-  (`command_line_argc`/`command_line_argv1_base`). The tokenizer
-  deliberately does not implement `CommandLineToArgvW`'s
-  `""`-unescaping or backslash-escaping rules — backslash is always
-  literal — so a quoted Windows path ending in a backslash before its
-  closing quote does not tokenize identically to the real CRT. Both
+  (`command_line_argc`/`command_line_argv1_base`). It follows the C
+  run-time library's rules for quotes and backslashes. Both
   slots keep the exact shape every existing
   `emit_command_line_args`/`emit_environment_*`/
   `emit_find_environment_*` consumer already assumed, so
@@ -1213,8 +1210,8 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   compiled into the tail of `main` via the same `compile_expr`
   dispatch as any other call site (no real OS thread, no syscall of
   its own). `Process#run` (process spawning) is built for Linux x86-64 and
-  AArch64 (fork + execve, see the notes at the end); Windows refuses it at
-  build time.
+  AArch64 (fork + execve, see the notes at the end); on Windows the shared
+  generator builds it, and the generator in `lib.rs` refuses it.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
   region-based, moving collector (the earlier stop-the-world segment/free-list
@@ -3426,10 +3423,22 @@ The AArch64 instruction encoder (`Reg`, `Cond`, `Label`, `BranchKind`, `Assemble
 
 The generator in `aarch64.rs` is generic over `Machine` (`machine.rs`), which names every instruction, stack, operating-system and collector operation it uses. The AArch64 `Assembler` implements it in `arm64_asm.rs`. The generator's side of the generational collector is in `generator_gc.rs`; `gc_codegen/macos_generational.rs` keeps only the Darwin leaves. Emitted Mach-O files did not change. A second implementation plugs in at this seam.
 
-`x64_machine.rs` is the second `Machine`: x86-64 Linux, written over the assembler, system-call helpers and collector leaves of `lib.rs`. `klassic --shared-generator build` uses it, so one program can be built by both x86-64 generators and compared; every program in `test-programs/` gives the same output, also under `--gc-stress --gc-verify`. It needs the generational collector. Threads start through `Machine::spawn_thread` and `begin_thread`, and `check_stack` makes deep recursion stop with `klassic: stack overflow`.
+`x64_machine.rs` is the second `Machine`: x86-64 Linux, written over the assembler, system-call helpers and collector leaves of `lib.rs`. `klassic --shared-generator build` uses it, so one program can be built by both x86-64 generators and compared; every program in `test-programs/` gives the same output, also under `--gc-stress --gc-verify`. Threads start through `Machine::spawn_thread` and `begin_thread`, and `check_stack` makes deep recursion stop with `klassic: stack overflow`.
 
 A run-time error of the shared generator names its place, `file:line:column: message`, as the older x86-64 generator's do: the generator remembers the expression being emitted (`ErrorSite`), and `emit_runtime_error` / `emit_call_error` read it. `assertResult` shows both values when they have a plain text, `replaceAll` treats `[0-9]` as any digit instead of as literal text, and a null string prints as `null`.
 
 The shared generator compiles functions out of line, so `generator_calls.rs` passes what a function reads besides its arguments as hidden trailing ones: the program's own bindings (`GlobalUses` finds which, through every call) and what lambda arguments closed over. A `mutable` binding that a function uses lives in a box both sides share, so a recursive function assigns the real variable. More than eight arguments stay on the machine stack, with their address in x7. A builtin or an alias can be passed where a function is expected.
 
 `generator_system.rs` holds the shared generator's operating-system builtins: `Dir#list`, `Dir#listFull`, `Dir#copy`, `Dir#mkdirs` and `Process#run`. Each is a short Klassic program, parsed when a call needs it, over primitives that wrap one or two system calls (`__directoryNames`, `__readPart`, `__startProcess`, ...). The primitives name their calls through `OsCall`, `Machine::os_fork` and `Machine::os_pipe`, so Darwin and Linux differ only in the machine files. An error inside such a program is reported at the user's call (`Emitter::expansion`). Between `fork` and `execve` the child makes system calls only. Run-time errors of this generator also name the function they were raised in, through `ProgramSource::error_prefix`.
+
+A function is a value in the shared generator (`generator_closures.rs`). Its type is the set of lambdas it can be, and at run time it is a managed object holding the lambda's number and what it captured, so functions can be list elements, map values, record fields and `if` results. A call compares the number and calls that lambda's body, compiled once as an ordinary function; a set of one needs no comparison. A `mutable` binding that such a function captures lives in a box: the program is generated again when that turns out to be needed after the binding was compiled.
+
+`ListElem::Other` lets lists, sets and maps hold any type. Elements of different but compatible types merge, a lookup that may be null can be used as an operand or argument (null stops the program with a message), and a type that contains itself prints through a function compiled for it. The programs in `tests/shared-generator/` run on Linux, macOS and Windows, also under `--gc-stress` and `--gc-verify`.
+
+`x64_machine.rs` covers Windows as well: `X64<WINDOWS>` is one `Machine` with the operating system as a parameter. On Windows a system call is a call to a `win_*` routine, which takes its arguments and answers failures the way a Linux system call does; `win_read` and `win_write` accept standard descriptors and file handles alike. The stack check reads the lowest stack address from the TEB, so deep recursion stops with `klassic: stack overflow` on Windows too. Environment variables are found whatever their case, and `Machine` names the variables behind `Dir#home` and `Dir#temp`.
+
+`--gc=legacy` works in the shared generator on x86-64 too. That collector keeps its colours in r13-r15, which are ordinary registers there, so `LegacyGc::emit_with_colors` loads them around each of its routines and the load barrier reads its mask from memory (`Machine::HAS_COLOR_REGISTERS`).
+
+The shared generator compiles enums and `match` itself, on any type, with literal patterns and guards; `desugar_enums` now runs only for the generator in `lib.rs`. A lookup in a map or set whose keys are lists, records or enums compares them by content. On macOS such a lookup used to answer null for a key it did not share by reference.
+
+`windows_system.rs` holds the Windows side of `generator_system.rs`: listings read through `FindFirstFileA` and handed out as the records `getdents64` would write, pipes, a `poll` over `PeekNamedPipe`, and `CreateProcessA`. A pipe is inheritable only while a lock is held, so no other child keeps its writing end open. Windows takes one command line rather than words: each is quoted the way the C run-time library reads them, the `argv` tokenizer of our own executables now follows the same rules, and arguments to a batch file are refused because its interpreter reads them differently.

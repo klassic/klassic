@@ -171,8 +171,12 @@ pub(crate) enum OsCall {
     Rmdir,
     /// (path, mode); see `os_mkdir_arguments`
     Mkdir,
-    /// (fd, buffer, length, position cell) -> bytes of directory records
+    /// (path, flags, mode) -> directory; `os_open_arguments` for a listing
+    OpenDirectory,
+    /// (directory, buffer, length, position cell) -> bytes of records
     DirectoryEntries,
+    /// (directory)
+    CloseDirectory,
     /// (fd, new fd)
     Duplicate,
     /// (path, argument vector, environment)
@@ -230,6 +234,9 @@ pub(crate) enum FileKind {
 pub(crate) enum NativeCall {
     /// (buffer, length) -> the buffer, or null
     CurrentDirectory,
+    /// (buffer, length) -> the buffer, or null; only where
+    /// `TEMPORARY_VARIABLE` is missing
+    TemporaryDirectory,
     /// (microseconds)
     Sleep,
 }
@@ -273,12 +280,26 @@ pub(crate) trait Machine: Sized {
     /// written for.
     type Shared: PortableAsm<TextLabel = Label>;
 
+    /// Whether three registers are set aside for the legacy collector's
+    /// colours. Otherwise `PortableAsm`'s owner register is free as a scratch.
+    const HAS_COLOR_REGISTERS: bool;
     /// Bytes `OsCall::Stat` fills in.
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
     /// Where a record of `OsCall::DirectoryEntries` keeps the name.
     const DIRECTORY_NAME_OFFSET: u32;
+    /// Whether `os_fork` starts processes. Otherwise `os_start_program` does.
+    const COPIES_PROCESSES: bool = true;
+    /// Whether `\` separates the parts of a path, as `/` does.
+    const BACKSLASH_SEPARATES: bool = false;
+    /// Whether `Path` and `PATH` name the same environment variable.
+    const ENVIRONMENT_IGNORES_CASE: bool = false;
+    /// The environment variable that names the user's directory.
+    const HOME_VARIABLE: &'static str = "HOME";
+    /// The one that names the directory for temporary files, `/tmp` if unset.
+    /// `None` when the system has a call for it.
+    const TEMPORARY_VARIABLE: Option<&'static str> = Some("TMPDIR");
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow
@@ -427,6 +448,13 @@ pub(crate) trait Machine: Sized {
     /// Copy this process: x0 = the copy's number, or 0 in the copy. Fails
     /// like a system call. Registers other than x0 and x1 are kept.
     fn os_fork(&mut self);
+    /// Start the program that the command line x0, ended by a zero byte,
+    /// names, with the writing ends of the pipes x1 and x2 as its output and
+    /// error streams, and close them. The pipes have the form of
+    /// `__openPipe`. x0 = the process, or fails like a system call.
+    fn os_start_program(&mut self) {
+        unreachable!("a copy of the process becomes the program")
+    }
     /// Create a pipe: x0 = its reading end and x1 = its writing end, neither
     /// of them open in a program this one starts. Fails like a system call.
     fn os_pipe(&mut self);
@@ -466,7 +494,10 @@ pub(crate) trait Machine: Sized {
     /// Resolve every branch and wrap the program in an executable file.
     fn into_executable(self) -> Vec<u8>;
 
-    // ---- the generational collector
+    // ---- the collectors
+
+    /// Under `--gc=legacy`: what the machine sets up besides the collector.
+    fn start_legacy(&mut self) {}
 
     /// Create the collector's labels and diagnostics around the entry points
     /// in `host`, and the thread routines when `can_spawn`.

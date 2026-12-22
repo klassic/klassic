@@ -121,6 +121,56 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         }
     }
 
+    /// `entry`: call `routine` with the colour registers loaded, keeping what
+    /// they held, for a generator that uses them for itself.
+    pub(crate) fn emit_with_colors<E>(&self, out: &mut E, entry: T, routine: T)
+    where
+        E: PortableAsm<TextLabel = T, DataLabel = D>,
+    {
+        const COLORS: [Reg; 3] = [Reg::ColorStrip, Reg::GoodColor, Reg::BadMask];
+        out.bind_text_label(entry);
+        for register in COLORS {
+            out.push_reg(register);
+        }
+        self.emit_load_colors(out);
+        out.call_label(routine);
+        for register in COLORS.into_iter().rev() {
+            out.pop_reg(register);
+        }
+        out.ret();
+    }
+
+    fn emit_load_colors<E>(&self, out: &mut E)
+    where
+        E: PortableAsm<TextLabel = T, DataLabel = D>,
+    {
+        out.mov_imm64(Reg::ColorStrip, layout::GC_COLOR_STRIP);
+        for (register, cell) in [
+            (Reg::GoodColor, self.cells.good_color),
+            (Reg::BadMask, self.cells.bad_mask),
+        ] {
+            out.mov_data_addr(register, cell);
+            out.load_ptr_disp32(register, register, 0);
+        }
+    }
+
+    /// `portable_asm::emit_gc_load_barrier` for a generator that has no
+    /// colour registers: the masks come from their cells through `scratch`.
+    pub(crate) fn emit_load_barrier<E>(&self, out: &mut E, slow: T, scratch: Reg)
+    where
+        E: PortableAsm<TextLabel = T, DataLabel = D>,
+    {
+        let ok = out.create_text_label();
+        out.mov_data_addr(scratch, self.cells.bad_mask);
+        out.load_ptr_disp32(scratch, scratch, 0);
+        out.test_reg_reg(Reg::V0, scratch);
+        out.jcc_label(pa::Condition::Equal, ok);
+        out.call_label(slow);
+        out.bind_text_label(ok);
+        out.mov_imm64(scratch, layout::GC_COLOR_STRIP);
+        out.and_reg_reg(Reg::V0, scratch);
+    }
+
     /// Map the heap and the tables, install region 0, and seed the colour
     /// registers. Runs before any managed code; clobbers the scratch registers.
     pub(crate) fn emit_startup<E>(&self, out: &mut E)
@@ -159,13 +209,9 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         } else {
             layout::GC_COLOR_M0 | layout::GC_COLOR_M1
         };
-        out.mov_imm64(Reg::ColorStrip, layout::GC_COLOR_STRIP);
         set_cell(out, c.good_color, good);
         set_cell(out, c.bad_mask, bad);
-        for (register, cell) in [(Reg::GoodColor, c.good_color), (Reg::BadMask, c.bad_mask)] {
-            out.mov_data_addr(register, cell);
-            out.load_ptr_disp32(register, register, 0);
-        }
+        self.emit_load_colors(out);
         // Zero would make the first mark a no-op.
         set_cell(out, c.header_mark, layout::GC_HMARK1);
         set_cell(out, c.mark_color, layout::GC_COLOR_M1);

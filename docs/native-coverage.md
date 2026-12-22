@@ -672,8 +672,8 @@ Rules:
   `thread { ... }` needs no gate of its own -- a queued thread body is
   spliced into the tail of `main` and compiled through the same
   per-builtin paths as any other call site. Process spawning
-  (`Process#run`) is built for Linux x86-64 and AArch64; Windows
-  refuses it at build time. See `tests/cli_smoke.rs`'s `build_target_windows_x86_64_supports_*`,
+  (`Process#run`) is built for Linux x86-64 and AArch64, and for
+  Windows with `--shared-generator`. See `tests/cli_smoke.rs`'s `build_target_windows_x86_64_supports_*`,
   `build_target_windows_x86_64_sleep_and_stopwatch_run`,
   `build_target_windows_x86_64_time_now_millis_runs`,
   `build_target_windows_x86_64_format_iso_of_now_millis_runs`,
