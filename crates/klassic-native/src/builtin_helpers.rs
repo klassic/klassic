@@ -219,10 +219,26 @@ const EMITTED: &[(&str, &str)] = &[
     ("klassicBuiltinReplaceLiteral", "__replaceLiteral"),
 ];
 
+/// `matches`, which takes the regular expressions of `std.regex`. Prepended
+/// only to programs [`uses_matches`] says mention it.
+pub const MATCHES_HELPER: &str = "
+import std.regex as KlassicBuiltinRegex
+def klassicBuiltinMatches(text: String, pattern: String): Boolean =
+  KlassicBuiltinRegex.matchesAll(text, pattern)
+";
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+}
+
 /// Whether `text` mentions a builtin that [`MATH_HELPERS`] implements.
 pub fn uses_math(text: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|word| MATH.iter().any(|(name, _)| *name == word))
+    words(text).any(|word| MATH.iter().any(|(name, _)| *name == word))
+}
+
+/// Whether `text` mentions `matches`.
+pub fn uses_matches(text: &str) -> bool {
+    words(text).any(|word| word == "matches")
 }
 
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.
@@ -232,6 +248,7 @@ const LOWERED: &[(&str, &str)] = &[
     ("String#parseIntOr", "klassicBuiltinParseIntOr"),
     ("String#parseDoubleOr", "klassicBuiltinParseDoubleOr"),
     ("format", "klassicBuiltinFormat"),
+    ("matches", "klassicBuiltinMatches"),
 ];
 
 /// String methods (`"7".padStart(3, "0")`) that are the same builtins called
@@ -242,6 +259,7 @@ const METHODS: &[(&str, usize, &str)] = &[
     ("padEnd", 2, "padEnd"),
     ("parseIntOr", 1, "String#parseIntOr"),
     ("parseDoubleOr", 1, "String#parseDoubleOr"),
+    ("matches", 1, "matches"),
 ];
 
 /// Rewrite every call of a builtin that [`HELPERS`] implements into a call of

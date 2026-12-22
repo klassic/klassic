@@ -808,3 +808,64 @@ and aliased imports all work), so `std.list`, `std.string`,
 the rest run natively. Some examples on this page use functions the
 native compiler cannot build yet; the test suite tracks them as known
 gaps.
+
+## std.regex
+
+Regular expressions. `regex(pattern)` prepares a pattern; it stops the program
+if there is a mistake in it (`attempt(() => regex(pattern))` receives that as an
+`Err`).
+
+```kl
+import std.regex
+import std.option
+
+val date = regex("(?<year>\\d{4})-(\\d\\d)-(\\d\\d)")
+
+println(date.isIn("on 2026-12-22"))         // true
+println(date.matchesAll("on 2026-12-22"))   // false
+
+date.find("on 2026-12-22") match {
+  case Some(m) => println("#{m.text()} is in #{m.named("year").getOrElse("?")}")
+  case None => println("no date")
+}
+
+println(regex("\\s*,\\s*").split("a , b,c"))            // [a, b, c]
+println(regex("\\d+").replace("1 to 10", (m) => "<#{m.text()}>"))   // <1> to <10>
+```
+
+| Method of a `Regex` | Result |
+|--------|--------|
+| `r.matchesAll(text)` | whether the whole text matches |
+| `r.isIn(text)` | whether a part of the text matches |
+| `r.find(text)` | the first match, `Option<#Match>` |
+| `r.findAll(text)` | all matches, `List<#Match>`; they do not overlap |
+| `r.replace(text, f)` | the text with each match `m` replaced by `f(m)` |
+| `r.split(text)` | the parts between the matches |
+
+| Method of a `Match` | Result |
+|--------|--------|
+| `m.text()` | the part that matched |
+| `m.start()`, `m.end()` | where it is, in characters; `end` is behind it |
+| `m.group(i)` | group `i`, counted from 1, as an `Option<String>`: `None` if the group has no part in the match |
+| `m.named(name)` | the same for a group written as `(?<name>...)` |
+
+`escapeRegex(text)` is a pattern that matches exactly `text`. The builtin
+`matches(text, pattern)`, also `text.matches(pattern)`, tells whether the whole
+text matches and needs no import. It prepares the pattern at each call, so use
+`regex` where the same one is needed many times.
+
+Patterns know:
+
+- `.` (any character but a newline), `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and
+  their opposites `\D`, `\W`, `\S`
+- `*`, `+`, `?`, `{2}`, `{2,}`, `{2,5}`, each with a `?` behind it to take as
+  little as possible
+- `a|b`, `(...)`, `(?:...)`, `(?<name>...)`
+- `^`, `$`, `\b`, `\B`
+- `(?i)`: ignore the case of the letters A to Z, `(?s)`: `.` takes newlines,
+  `(?m)`: `^` and `$` hold at every line; also for a part, `(?i:...)`
+- `\n`, `\t`, `\r`, `\x41`, `\u3042`, `\u{1F600}`, and `\` in front of any sign
+
+In a string literal of Klassic, `\` has to be written twice. A pattern never
+takes more time than the length of the text times its own; the price is that it
+cannot refer back to a group (`\1`) or look ahead (`(?=...)`).

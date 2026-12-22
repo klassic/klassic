@@ -673,6 +673,13 @@ fn bundle(
     {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
+    if builtin_helpers::uses_matches(user_text)
+        || user_modules
+            .iter()
+            .any(|module| builtin_helpers::uses_matches(&module.source))
+    {
+        bundled.push_str(builtin_helpers::MATCHES_HELPER);
+    }
     if !prelude_text.ends_with('\n') {
         bundled.push('\n');
     }
