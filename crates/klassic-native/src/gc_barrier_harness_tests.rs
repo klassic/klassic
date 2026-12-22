@@ -545,9 +545,9 @@ fn run_built(
         .expect("harness source");
     let mut generator = NativeCodeGenerator::new(source, None, target.platform);
     generator.gc_generational = true;
-    generator.gc_verify = verify;
+    generator.gc_options.verify = verify;
     generator.gc_discard_retired = discard;
-    generator.gc_epoch_stress = epoch_stress;
+    generator.gc_options.epoch_stress = epoch_stress;
     generator.gc_test = Some(GcTestProgram {
         body,
         arg,

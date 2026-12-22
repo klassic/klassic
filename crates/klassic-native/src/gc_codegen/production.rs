@@ -19,6 +19,7 @@ use crate::gc_abi::{
     RootChange, RootHandle, RootRequest, RootSegment, RootStorage, RootStorageSpec,
     SourceAccessRequest,
 };
+use crate::gc_options::GcOptions;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -33,6 +34,7 @@ mod epoch_wrap;
 mod fields;
 mod geometry;
 mod handles;
+mod host;
 mod identity;
 mod lane;
 mod mark;
@@ -81,14 +83,11 @@ mod worker;
 mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;
+pub(crate) use host::{Host, emit_exit_report, prepare};
 
-pub(crate) use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
+use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
 use offsets::*;
 use runtime::Runtime;
-pub(crate) use stats::{
-    ASSUMPTION_COUNT_OFFSET, ASSUMPTION_EVENT_START, assumption_log_fields, log_delimiters,
-    log_fields,
-};
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
 
@@ -388,6 +387,20 @@ pub(crate) struct MutatorHooks<T> {
     pub(crate) poll: T,
 }
 
+impl<T> MutatorHooks<T> {
+    pub(crate) fn new(mut create: impl FnMut() -> T) -> Self {
+        Self {
+            block: create(),
+            enter_gate: create(),
+            leave_gate: create(),
+            stop: create(),
+            start: create(),
+            start_from_worker: create(),
+            poll: create(),
+        }
+    }
+}
+
 /// Labels the backend already calls, bound to M-G routines under the flag.
 pub(crate) struct Backend<T> {
     pub field_store: T,
@@ -510,19 +523,6 @@ impl<T: Copy> Labels<T> {
     /// Entry of the worker thread (the backend's `spawn` jumps here).
     pub(crate) fn worker_entry(&self) -> Option<T> {
         self.worker.as_ref().map(|w| w.entry)
-    }
-
-    pub(crate) fn reclaim_worker_entry(&self) -> Option<T> {
-        self.worker.as_ref().map(|w| w.reclaim_entry)
-    }
-
-    /// Entry of the third collector thread, when the backend spawns one.
-    pub(crate) fn mark_extra_entry(&self) -> Option<T> {
-        self.worker.as_ref().map(|w| w.mark_extra_entry)
-    }
-
-    pub(crate) fn scanner_entry(&self) -> Option<T> {
-        self.worker.as_ref().map(|w| w.scanner_entry)
     }
 
     /// The backend hooks the worker was configured with.
@@ -657,17 +657,16 @@ pub(crate) fn emit<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
     data: &Data<E::DataLabel>,
-    stderr_fd: u64,
-    stress: bool,
-    pre_touch: bool,
+    options: &GcOptions,
 ) {
+    const STDERR_FD: u64 = 2;
     emit_leaves(a, l);
     worker::emit_worker(a, l, data.runtime);
     worker::emit_ready_finish(a, l, data.runtime);
-    startup::emit_startup(a, l, data.runtime, pre_touch);
-    alloc::emit_alloc(a, l, data.runtime, stress);
+    startup::emit_startup(a, l, data.runtime, options.pre_touch);
+    alloc::emit_alloc(a, l, data.runtime, options.stress);
     old_reuse::emit_trim_tail(a, l);
-    collect::emit_collect(a, l, stress);
+    collect::emit_collect(a, l, options.stress);
     reclaim::emit_reclaim(a, l);
     reclaim::emit_clean_young_page(a, l);
     uncommit::emit_step(a, l);
@@ -722,13 +721,13 @@ pub(crate) fn emit<E: PortableAsm>(
         (l.remset_full, data.remset_full_text, REMSET_FULL_TEXT.len()),
     ] {
         a.bind_text_label(label);
-        a.plat_write_data(stderr_fd, text, len);
+        a.plat_write_data(STDERR_FD, text, len);
         a.plat_exit(1);
     }
     if let Some(exit) = l.uncommit.and_then(|u| u.recommit_oom) {
         let text = data.recommit_text.expect("a recommit leaf has its message");
         a.bind_text_label(exit);
-        a.plat_write_data(stderr_fd, text, RECOMMIT_TEXT.len());
+        a.plat_write_data(STDERR_FD, text, RECOMMIT_TEXT.len());
         a.plat_exit(1);
     }
 }

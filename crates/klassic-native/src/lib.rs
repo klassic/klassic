@@ -551,6 +551,7 @@ mod deprecation;
 mod double_format;
 mod double_parse;
 mod gc_layout;
+mod gc_options;
 mod gc_shape;
 mod heap_values;
 mod legacy_gc;
@@ -808,14 +809,13 @@ fn compile_internal(
             ),
         ));
     }
-    let geometry =
-        gc_codegen::production::HeapGeometry::for_config(&config).map_err(|message| {
-            NativeCompileError::with_view(
-                source.clone(),
-                user_view.clone(),
-                Diagnostic::compile(Span::new(0, 0), message),
-            )
-        })?;
+    let gc_options = gc_options::GcOptions::from_config(&config).map_err(|message| {
+        NativeCompileError::with_view(
+            source.clone(),
+            user_view.clone(),
+            Diagnostic::compile(Span::new(0, 0), message),
+        )
+    })?;
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -909,17 +909,9 @@ fn compile_internal(
             generator.declared_payloads = declared_payloads;
             generator.ext_method_enum_types = ext_registry;
             generator.variant_owner_enum = variant_owner_enum;
-            generator.gc_log = config.gc_log || config.gc_log_json || config.gc_pause_samples;
-            generator.gc_log_json = config.gc_log_json;
-            generator.gc_verify = config.gc_verify;
-            generator.gc_pause_samples = config.gc_pause_samples;
+            generator.gc_options = gc_options;
             generator.gc_discard_retired = config.gc_discard_retired;
-            generator.gc_stress = config.gc_stress;
-            generator.gc_pre_touch = config.gc_pre_touch;
-            generator.gc_epoch_stress = config.gc_epoch_stress;
-            generator.gc_geometry = geometry;
             generator.gc_large_pages = config.gc_large_pages;
-            generator.gc_poison = config.gc_poison;
             generator.gc_generational = config.gc_generational;
             let object = generator.compile(&expr).map_err(|diagnostic| {
                 NativeCompileError::with_view(source, user_view, diagnostic)
@@ -4876,24 +4868,10 @@ struct NativeCodeGenerator {
     command_line_argc: DataLabel,
     command_line_argv1_base: DataLabel,
     environment_base: DataLabel,
-    /// `--gc-log` (report GC stats to stderr at exit) and `--gc-stress`
-    /// (collect before every allocation). Both compile-time; zero cost
-    /// when off.
-    gc_log: bool,
-    gc_log_json: bool,
-    gc_verify: bool,
-    gc_pause_samples: bool,
+    /// The collector flags every backend shares; the two below are Linux-only.
+    gc_options: gc_options::GcOptions,
     gc_discard_retired: bool,
-    gc_stress: bool,
-    gc_pre_touch: bool,
-    gc_epoch_stress: bool,
-    /// The direct generational heap layout (`--gc-hard-max`).
-    gc_geometry: gc_codegen::production::HeapGeometry,
     gc_large_pages: GcLargePages,
-    /// `--gc-poison`: color heap-stored pointers with a BAD color, so any
-    /// unbarriered dereference faults on a non-canonical address and the
-    /// load-barrier slow path is exercised on every load.
-    gc_poison: bool,
     /// `--gc=legacy`: the shared collector, created by `compile`.
     legacy_gc: Option<legacy_gc::LegacyGc<TextLabel, DataLabel>>,
     /// `--gc=generational` (M-G1): heap strings use the generational GC
@@ -5243,17 +5221,9 @@ impl NativeCodeGenerator {
             command_line_argc,
             command_line_argv1_base,
             environment_base,
-            gc_log: false,
-            gc_log_json: false,
-            gc_verify: false,
-            gc_pause_samples: false,
+            gc_options: gc_options::GcOptions::default(),
             gc_discard_retired: false,
-            gc_stress: false,
-            gc_pre_touch: false,
-            gc_epoch_stress: false,
-            gc_geometry: gc_codegen::production::HeapGeometry::default(),
             gc_large_pages: GcLargePages::Off,
-            gc_poison: false,
             legacy_gc: None,
             gc_generational: false,
             gc_gen: None,
@@ -6153,14 +6123,17 @@ impl NativeCodeGenerator {
         #[cfg(not(test))]
         self.compile_top_level(expr)?;
         self.emit_queued_threads()?;
-        if self.gc_log {
-            if let Some(gc) = self.legacy_gc {
-                gc.emit_log_report(&mut self);
-            } else {
-                self.emit_generational_log_report();
-            }
-        } else if let Some(runtime) = self.gc_gen.as_ref().filter(|_| self.gc_verify) {
-            self.asm.call_label(runtime.labels.verify);
+        if let Some(gc) = self.legacy_gc {
+            gc.emit_exit_report(&mut self);
+        } else if let Some(runtime) = self.gc_gen.take() {
+            let options = self.gc_options;
+            gc_codegen::production::emit_exit_report(
+                &mut self,
+                &runtime.labels,
+                &runtime.data,
+                &options,
+            );
+            self.gc_gen = Some(runtime);
         }
         self.emit_exit_success();
         self.emit_functions()?;
@@ -41733,14 +41706,11 @@ impl NativeCodeGenerator {
             shadow_push: self.gc_shadow_push,
             shadow_pop: self.gc_shadow_pop,
         };
-        let options = legacy_gc::LegacyGcOptions {
-            log: self.gc_log,
-            stress: self.gc_stress,
-            poison: self.gc_poison,
-        };
-        self.legacy_gc = Some(legacy_gc::LegacyGc::new(entries, options, |words| {
-            self.asm.data_label_with_i64s(&vec![0; words])
-        }));
+        self.legacy_gc = Some(legacy_gc::LegacyGc::new(
+            entries,
+            self.gc_options,
+            |words| self.asm.data_label_with_i64s(&vec![0; words]),
+        ));
     }
 
     /// rax = a new zero-filled mapping of `bytes` bytes; exits with a
@@ -41809,101 +41779,29 @@ impl NativeCodeGenerator {
 
     /// Create the M-G1 labels and data (`--gc=generational`).
     fn prepare_generational_runtime(&mut self) {
-        use gc_codegen::production::{
-            Backend, Data, FAIL_TEXT, INVALID_FIELD_TEXT, Labels, MISSING_HEAP_TARGET_TEXT,
-            OLD_FULL_TEXT, OOM_TEXT, RECOMMIT_TEXT, REMSET_FULL_TEXT, TOO_LARGE_TEXT,
-        };
-        let map = self.asm.create_text_label();
-        // Every allocation site calls `gc_alloc`; M-G1 binds its allocator
-        // there, so none of the sites change.
-        let alloc = self.gc_alloc;
-        // The heap-field store and deep-equality entries keep their legacy
-        // ABIs; M-G binds its own bodies at those labels.
-        let backend = Backend {
+        use gc_codegen::production::{Host, MutatorHooks, prepare};
+        let host = Host {
+            alloc: self.gc_alloc,
             field_store: self.gc_store_pointer,
             deep_equal: self.gc_deep_equal,
-            literals: self.asm.create_text_label(),
+            mutators: self
+                .can_spawn_mutators
+                .then(|| MutatorHooks::new(|| self.asm.create_text_label())),
+            separate_parks: self.is_windows,
+            recommit: self.is_windows,
         };
-        let mut labels = Labels::new(|| self.asm.create_text_label(), map, alloc, backend)
-            .with_timing(self.gc_log);
-        labels.verify_heap = self.gc_verify;
-        labels.poison = self.gc_poison;
-        labels.epoch_stress = self.gc_epoch_stress;
-        labels.pause_samples = self.gc_pause_samples;
-        labels.cycle_events = self.gc_log_json;
-        labels.geo = self.gc_geometry;
+        let runtime = self.asm.data_label_with_bytes(&[0; 8]);
+        let options = self.gc_options;
+        let (mut labels, data) = prepare(self, &options, host, runtime);
         if self.gc_large_pages != GcLargePages::Off {
             labels.heap_map = Some(self.asm.create_text_label());
         }
         if self.gc_discard_retired {
             labels.discard_payload = Some(self.asm.create_text_label());
         }
-        if self.gc_geometry.uncommit.is_some() {
-            labels.uncommit = Some(gc_codegen::production::UncommitLabels::new(
-                || self.asm.create_text_label(),
-                self.is_windows,
-            ));
-        }
-        if self.can_spawn_mutators {
-            labels.mutators = Some(gc_codegen::production::MutatorHooks {
-                block: self.asm.create_text_label(),
-                enter_gate: self.asm.create_text_label(),
-                leave_gate: self.asm.create_text_label(),
-                stop: self.asm.create_text_label(),
-                start: self.asm.create_text_label(),
-                start_from_worker: self.asm.create_text_label(),
-                poll: self.asm.create_text_label(),
-            });
-        }
-        {
-            // M-G6: relocation runs on a GC worker thread (Linux: clone +
-            // futex; Windows: CreateThread + Sleep).
-            let park = self.asm.create_text_label();
-            let hooks = gc_codegen::production::WorkerHooks {
-                spawn: self.asm.create_text_label(),
-                spawn_reclaimer: self.asm.create_text_label(),
-                // The third worker's spawn leaf checks CPU affinity.
-                spawn_scanner: Some(self.asm.create_text_label()),
-                spawn_mark_extra: Some(self.asm.create_text_label()),
-                park,
-                park_reclaimer: if self.is_windows {
-                    self.asm.create_text_label()
-                } else {
-                    park
-                },
-                park_scanner: if self.is_windows {
-                    self.asm.create_text_label()
-                } else {
-                    park
-                },
-                park_mark_extra: if self.is_windows {
-                    self.asm.create_text_label()
-                } else {
-                    park
-                },
-                relax: self.asm.create_text_label(),
-                lock_wait: self.asm.create_text_label(),
-                lock_wake: self.asm.create_text_label(),
-            };
-            labels = labels.with_worker(hooks, || self.asm.create_text_label());
-            // On Linux a second thread outlives `exit`; every exit must end
-            // the group. `ExitProcess` already does.
-            self.gc_worker_thread = true;
-        }
-        let data = Data {
-            runtime: self.asm.data_label_with_bytes(&[0; 8]),
-            fail_text: self.asm.data_label_with_bytes(FAIL_TEXT),
-            invalid_field_text: self.asm.data_label_with_bytes(INVALID_FIELD_TEXT),
-            missing_heap_target_text: self.asm.data_label_with_bytes(MISSING_HEAP_TARGET_TEXT),
-            oom_text: self.asm.data_label_with_bytes(OOM_TEXT),
-            too_large_text: self.asm.data_label_with_bytes(TOO_LARGE_TEXT),
-            old_full_text: self.asm.data_label_with_bytes(OLD_FULL_TEXT),
-            remset_full_text: self.asm.data_label_with_bytes(REMSET_FULL_TEXT),
-            recommit_text: labels
-                .uncommit
-                .and_then(|u| u.recommit)
-                .map(|_| self.asm.data_label_with_bytes(RECOMMIT_TEXT)),
-        };
+        // On Linux the worker threads outlive `exit`; every exit must end the
+        // group. `ExitProcess` already does.
+        self.gc_worker_thread = true;
         let write_heap_string = self.asm.create_text_label();
         let windows_tls = (self.is_windows && self.can_spawn_mutators).then(|| WindowsMutatorTls {
             index: self.asm.data_label_with_i64s(&[0]),
@@ -41977,29 +41875,12 @@ impl NativeCodeGenerator {
             }
         }
         if let Some(hooks) = runtime.labels.worker_hooks() {
-            let entries = [
-                (hooks.spawn, runtime.labels.worker_entry().unwrap()),
-                (
-                    hooks.spawn_reclaimer,
-                    runtime.labels.reclaim_worker_entry().unwrap(),
-                ),
-            ];
             if self.is_windows {
-                for (spawn, entry) in entries {
-                    self.emit_generational_windows_worker_spawn(spawn, entry, 0);
-                }
-                if let Some(spawn) = hooks.spawn_scanner {
+                for spawn in runtime.labels.worker_spawns() {
                     self.emit_generational_windows_worker_spawn(
-                        spawn,
-                        runtime.labels.scanner_entry().unwrap(),
-                        4,
-                    );
-                }
-                if let Some(spawn) = hooks.spawn_mark_extra {
-                    self.emit_generational_windows_worker_spawn(
-                        spawn,
-                        runtime.labels.mark_extra_entry().unwrap(),
-                        5,
+                        spawn.leaf,
+                        spawn.entry,
+                        spawn.minimum_cpus,
                     );
                 }
                 self.emit_generational_windows_worker_park(hooks.park);
@@ -42012,24 +41893,16 @@ impl NativeCodeGenerator {
                 self.asm.bind_text_label(hooks.lock_wake);
                 self.asm.ret();
             } else {
-                for (spawn, entry) in entries {
-                    self.emit_generational_linux_worker_spawn(spawn, entry, runtime.labels.map);
-                }
-                if let Some(spawn) = hooks.spawn_scanner {
-                    let inner = self.asm.create_text_label();
-                    self.emit_generational_linux_cpu_gate(spawn, inner, 4);
+                for spawn in runtime.labels.worker_spawns() {
+                    let mut leaf = spawn.leaf;
+                    if spawn.minimum_cpus != 0 {
+                        leaf = self.asm.create_text_label();
+                        let cpus = i32::from(spawn.minimum_cpus);
+                        self.emit_generational_linux_cpu_gate(spawn.leaf, leaf, cpus);
+                    }
                     self.emit_generational_linux_worker_spawn(
-                        inner,
-                        runtime.labels.scanner_entry().unwrap(),
-                        runtime.labels.map,
-                    );
-                }
-                if let Some(spawn) = hooks.spawn_mark_extra {
-                    let inner = self.asm.create_text_label();
-                    self.emit_generational_linux_cpu_gate(spawn, inner, 5);
-                    self.emit_generational_linux_worker_spawn(
-                        inner,
-                        runtime.labels.mark_extra_entry().unwrap(),
+                        leaf,
+                        spawn.entry,
                         runtime.labels.map,
                     );
                 }
@@ -42048,17 +41921,8 @@ impl NativeCodeGenerator {
                 self.asm.ret();
             }
         }
-        let stderr_fd = self.platform.stderr_fd();
-        let stress = self.gc_stress;
-        let pre_touch = self.gc_pre_touch;
-        gc_codegen::production::emit(
-            self,
-            &runtime.labels,
-            &runtime.data,
-            stderr_fd,
-            stress,
-            pre_touch,
-        );
+        let options = self.gc_options;
+        gc_codegen::production::emit(self, &runtime.labels, &runtime.data, &options);
         if let Some(threads) = runtime
             .threads
             .filter(|_| runtime.labels.mutators.is_some())
@@ -42087,7 +41951,7 @@ impl NativeCodeGenerator {
     fn emit_generational_linux_heap_map(&mut self, entry: TextLabel, regular: TextLabel) {
         use gc_codegen::production::hugetlb_bytes_offset;
         const HUGE_PAGE: u64 = 2 * 1024 * 1024;
-        let heap_bytes = self.gc_geometry.heap_bytes;
+        let heap_bytes = self.gc_options.geometry.heap_bytes;
         let mapped_bytes = heap_bytes.next_multiple_of(HUGE_PAGE);
         let large = self.asm.create_text_label();
         let success = self.asm.create_text_label();
@@ -43412,144 +43276,6 @@ impl NativeCodeGenerator {
         self.asm.jmp_label(done);
     }
 
-    /// `--gc-log` under `--gc=generational`: publish the pending object,
-    /// walk the current semispace, and print collections and what it holds.
-    fn emit_generational_log_report(&mut self) {
-        let Some(runtime) = &self.gc_gen else {
-            return;
-        };
-        let verify = runtime.labels.verify;
-        let cell = runtime.data.runtime;
-        let seal = runtime.labels.seal_cycle_events;
-        let assumption_event = self.gc_log_json && runtime.labels.geo.has_assumptions();
-        self.asm.call_label(verify);
-        if self.gc_log_json {
-            self.asm.call_label(seal);
-        }
-        self.asm.call_label(runtime.labels.summarize_old_mark);
-        let (start, end) = gc_codegen::production::log_delimiters(self.gc_log_json);
-        self.emit_generational_log_fields(
-            cell,
-            start,
-            end,
-            gc_codegen::production::log_fields(self.gc_log_json),
-        );
-        if assumption_event {
-            let done = self.asm.create_text_label();
-            self.asm.mov_data_addr(Reg::Rax, cell);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
-            self.asm.load_ptr_disp32(
-                Reg::Rax,
-                Reg::Rax,
-                gc_codegen::production::ASSUMPTION_COUNT_OFFSET,
-            );
-            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
-            self.asm.jcc_label(Condition::Equal, done);
-            self.emit_generational_log_fields(
-                cell,
-                gc_codegen::production::ASSUMPTION_EVENT_START,
-                end,
-                gc_codegen::production::assumption_log_fields(),
-            );
-            self.asm.bind_text_label(done);
-        }
-        if self.gc_pause_samples {
-            use gc_codegen::production::{
-                PARK_SAMPLE_DURATION, PARK_SAMPLE_START, PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED,
-                park_sample_offsets, pause_sample_offsets,
-            };
-            let geometry = self.gc_geometry;
-            self.emit_generational_timing_samples(
-                cell,
-                pause_sample_offsets(&geometry),
-                [PAUSE_SAMPLE_START, PAUSE_SAMPLE_STOPPED],
-            );
-            self.emit_generational_timing_samples(
-                cell,
-                park_sample_offsets(&geometry),
-                [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
-            );
-        }
-        if self.gc_log_json {
-            self.emit_generational_timing_samples(
-                cell,
-                gc_codegen::production::cycle_event_offsets(&self.gc_geometry),
-                gc_codegen::production::CYCLE_EVENT_FIELDS,
-            );
-        }
-    }
-
-    fn emit_generational_log_fields(
-        &mut self,
-        cell: DataLabel,
-        start: &[u8],
-        end: &[u8],
-        fields: impl Iterator<Item = (String, i32, bool)>,
-    ) {
-        let label = self.asm.data_label_with_bytes(start);
-        self.emit_write_data_raw(self.platform.stderr_fd(), label, start.len());
-        for (name, offset, invert) in fields {
-            let label = self.asm.data_label_with_bytes(name.as_bytes());
-            self.emit_write_data_raw(self.platform.stderr_fd(), label, name.len());
-            self.asm.mov_data_addr(Reg::Rdi, cell);
-            self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
-            self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, offset);
-            if invert {
-                // Stored inverted (zero = no pause yet): print the minimum.
-                let none = self.asm.create_text_label();
-                self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);
-                self.asm.jcc_label(Condition::Equal, none);
-                self.asm.mov_imm64(Reg::Rax, u64::MAX);
-                self.asm.sub_reg_reg(Reg::Rax, Reg::Rdi);
-                self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
-                self.asm.bind_text_label(none);
-            }
-            self.asm.mov_imm64(Reg::Rsi, self.platform.stderr_fd());
-            self.asm.mov_imm64(Reg::Rdx, 0);
-            self.asm.call_label(self.print_i64);
-        }
-        let label = self.asm.data_label_with_bytes(end);
-        self.emit_write_data_raw(self.platform.stderr_fd(), label, end.len());
-    }
-
-    fn emit_generational_timing_samples<const N: usize>(
-        &mut self,
-        cell: DataLabel,
-        (samples, len): (i32, i32),
-        fields: [&[u8]; N],
-    ) {
-        use gc_codegen::production::PAUSE_SAMPLE_END;
-        let fd = self.platform.stderr_fd();
-        let next = self.asm.create_text_label();
-        let done = self.asm.create_text_label();
-        self.asm.push_reg(Reg::R12);
-        self.asm.push_reg(Reg::R13);
-        self.asm.mov_data_addr(Reg::R12, cell);
-        self.asm.load_ptr_disp32(Reg::R12, Reg::R12, 0);
-        self.asm.load_ptr_disp32(Reg::R13, Reg::R12, len);
-        self.asm.add_reg_imm32(Reg::R12, samples);
-        self.asm.bind_text_label(next);
-        self.asm.test_reg_reg(Reg::R13, Reg::R13);
-        self.asm.jcc_label(Condition::Equal, done);
-        for (index, prefix) in fields.into_iter().enumerate() {
-            let offset = (index * 8) as i32;
-            let label = self.asm.data_label_with_bytes(prefix);
-            self.emit_write_data_raw(fd, label, prefix.len());
-            self.asm.load_ptr_disp32(Reg::Rdi, Reg::R12, offset);
-            self.asm.mov_imm64(Reg::Rsi, fd);
-            self.asm.mov_imm64(Reg::Rdx, 0);
-            self.asm.call_label(self.print_i64);
-        }
-        let suffix = self.asm.data_label_with_bytes(PAUSE_SAMPLE_END);
-        self.emit_write_data_raw(fd, suffix, PAUSE_SAMPLE_END.len());
-        self.asm.add_reg_imm32(Reg::R12, (N * 8) as i32);
-        self.asm.sub_reg_imm8(Reg::R13, 1);
-        self.asm.jmp_label(next);
-        self.asm.bind_text_label(done);
-        self.asm.pop_reg(Reg::R13);
-        self.asm.pop_reg(Reg::R12);
-    }
-
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.static_scopes.push(HashMap::new());
@@ -43923,7 +43649,7 @@ impl NativeCodeGenerator {
             page_metadata: o.page_metadata,
             field_color: o.field_color,
             threads: o.threads,
-            heap_end: self.gc_geometry.heap_bytes as i32,
+            heap_end: self.gc_options.geometry.heap_bytes as i32,
             field_store: self.gc_store_pointer,
             check: runtime
                 .labels

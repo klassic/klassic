@@ -21,7 +21,8 @@ use klassic_syntax::{ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, Str
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
 use crate::double_format::Precision;
-use crate::legacy_gc::{LegacyGc, LegacyGcOptions, MutatorEntries};
+use crate::gc_options::GcOptions;
+use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
 #[path = "gc_codegen/macos_generational.rs"]
@@ -2819,17 +2820,8 @@ struct Emitter {
     /// the GC runtime that defines it -- the same lazy hand-off `gc_alloc`
     /// uses, because the scan is emitted before the runtime is.
     gc_deep_equal_label: Option<Label>,
-    /// `--gc-log` / `--gc-stress` / `--gc-poison`, threaded in from the CLI.
-    gc_log: bool,
-    gc_log_json: bool,
-    gc_verify: bool,
-    gc_pause_samples: bool,
-    gc_stress: bool,
-    gc_pre_touch: bool,
-    gc_epoch_stress: bool,
-    /// The direct generational heap layout (`--gc-hard-max`).
-    pub(crate) gc_geometry: crate::gc_codegen::production::HeapGeometry,
-    gc_poison: bool,
+    /// The collector flags from the command line.
+    gc_options: GcOptions,
     /// `--gc=generational`: the generational runtime replaces the legacy
     /// collector (see `gc_generational`).
     gc_gen: Option<gc_generational::GenRuntime>,
@@ -5819,7 +5811,8 @@ impl Emitter {
             return;
         }
         let o = crate::gc_codegen::production::thread_offsets();
-        let heap_pages = (self.gc_geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
+        let heap_pages =
+            (self.gc_options.geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
         let check = self
             .gen_labels()
             .verify_heap
@@ -14605,12 +14598,7 @@ impl Emitter {
             shadow_push: self.shadow_push_routine_label(),
             shadow_pop: self.shadow_pop_routine_label(),
         };
-        let options = LegacyGcOptions {
-            log: self.gc_log,
-            stress: self.gc_stress,
-            poison: self.gc_poison,
-        };
-        LegacyGc::new(entries, options, |words| {
+        LegacyGc::new(entries, self.gc_options, |words| {
             PortDataAddr::Bss(self.asm.reserve_data_cells(words))
         })
     }
@@ -14629,16 +14617,8 @@ pub(crate) fn emit_macho_program(
     let mut emitter = Emitter {
         lowered_enums,
         lowered_enum_table,
-        gc_log: config.gc_log || config.gc_log_json || config.gc_pause_samples,
-        gc_log_json: config.gc_log_json,
-        gc_verify: config.gc_verify,
-        gc_pause_samples: config.gc_pause_samples,
-        gc_stress: config.gc_stress,
-        gc_pre_touch: config.gc_pre_touch,
-        gc_epoch_stress: config.gc_epoch_stress,
-        gc_geometry: crate::gc_codegen::production::HeapGeometry::for_config(&config)
+        gc_options: GcOptions::from_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
-        gc_poison: config.gc_poison,
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         ..Emitter::default()
@@ -14687,12 +14667,10 @@ pub(crate) fn emit_macho_program(
         return Err(unsupported(expr.span(), "this many local variables"));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
-    if let Some(gc) = legacy_gc.as_ref().filter(|_| config.gc_log) {
-        gc.emit_log_report(&mut emitter.asm);
-    } else if emitter.gc_log && config.gc_generational {
-        emitter.emit_generational_log_report();
-    } else if config.gc_verify && config.gc_generational {
-        emitter.emit_generational_verify();
+    if let Some(gc) = &legacy_gc {
+        gc.emit_exit_report(&mut emitter.asm);
+    } else {
+        emitter.emit_generational_exit_report();
     }
     emitter.asm.emit_exit(0);
 
