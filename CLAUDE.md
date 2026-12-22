@@ -89,8 +89,9 @@ monolith:
 - `lib.rs` — the **default** backend: a hand-emitted x86_64 direct-ELF code
   generator (~48k lines, intentionally one large file). Contains the by-pointer
   enum ABI and the legacy single-generation collector emission.
-- `heap_values.rs`, `callable_params.rs` — lists and records on the managed heap,
-  and recursive functions that take functions, for the x86_64 generator.
+- `heap_values.rs`, `heap_collections.rs`, `callable_params.rs` — lists, records,
+  maps and sets on the managed heap, and recursive functions that take functions,
+  for the x86_64 generator.
 - `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs`,
   `generational_*.rs` — the **default generational collector** for direct
   ELF/PE/Mach-O builds (see "The garbage collectors" below).

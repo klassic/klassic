@@ -602,10 +602,22 @@ fn a_string_variable_of_the_main_program_stays_shared() {
         "[3]\n[4, 3]\n"
     );
 
-    // A map is still a fixed aggregate, which cannot be shared.
+    // So does a mutable map.
     let source = "mutable m = %[\"a\": 1]\n\
-                  thread(() => { sleep(100); println(m) })\n\
+                  thread(() => { sleep(800); println(m); m = m.put(\"c\", 3) })\n\
                   m = %[\"b\": 2]\n\
+                  sleep(1600)\n\
+                  println(m)\n";
+    assert_eq!(
+        matches_evaluator("thr_shared_map", source),
+        "%[b: 2]\n%[b: 2, c: 3]\n"
+    );
+
+    // A record is still a fixed aggregate, which cannot be shared.
+    let source = "record P { x: Int }\n\
+                  mutable m = #P(1)\n\
+                  thread(() => { sleep(100); println(m) })\n\
+                  m = #P(2)\n\
                   sleep(300)\n";
     let stderr = build_failure_stderr("thr_frozen", &["--gc=generational"], source);
     assert!(

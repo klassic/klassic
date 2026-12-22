@@ -1,0 +1,444 @@
+// `sin`, `log`, `pow` and the like, prepended to a program that uses one of
+// them (`builtin_helpers.rs`). The algorithms and coefficients are those of
+// FreeBSD's msun, itself derived from Sun's fdlibm; every result is within
+// about one unit in the last place of the exact value. The reduction of a
+// large angle is written out over 24-bit digits of 2/pi held in `Long`s.
+
+// The bits of a Double, and back. Calls of these two are replaced by the
+// backends' own conversions; the bodies are never compiled.
+def klassicMathBits(x: Double): Long = 0L
+
+def klassicMathFromBits(n: Long): Double = 0.0
+
+def klassicMathInfinity(): Double = klassicMathFromBits(9218868437227405312L)
+
+def klassicMathNaN(): Double = klassicMathFromBits(9221120237041090560L)
+
+// x with the low 32 bits of its mantissa cleared.
+def klassicMathHighHalf(x: Double): Double = {
+  val bits = klassicMathBits(x)
+  klassicMathFromBits(bits - (bits & 4294967295L))
+}
+
+// x * 2^k for a normal x, by powers that are themselves representable.
+def klassicMathScale(x: Double, k: Int): Double =
+  if (k > 1023) x * 2.0 * klassicMathFromBits(9214364837600034816L)
+  else if (k >= -1021) x * klassicMathFromBits(long(k + 1023) * 4503599627370496L)
+  else x * klassicMathFromBits(long(k + 2023) * 4503599627370496L) * klassicMathFromBits(103582791429521408L)
+
+// The exponent of a normal x: 2^e <= |x| < 2^(e + 1).
+def klassicMathExponent(x: Double): Int = {
+  val bits = klassicMathBits(x)
+  int((if (bits < 0L) bits - (-9223372036854775807L - 1L) else bits) / 4503599627370496L) - 1023
+}
+
+def klassicMathExp(x: Double): Double =
+  if (!(x == x)) x
+  else if (x > 709.782712893384) klassicMathInfinity()
+  else if (x < -745.1332191019411) 0.0
+  else if (abs(x) < 3.725290298461914e-9) 1.0 + x
+  else {
+    val a = abs(x)
+    val k = if (a <= 0.34657359027997264) 0 else int(1.4426950408889634 * x + (if (x < 0.0) -0.5 else 0.5))
+    val hi = x - double(k) * 0.6931471803691238
+    val lo = double(k) * 1.9082149292705877e-10
+    val r = hi - lo
+    val t = r * r
+    val c = r - t * (0.16666666666666602 + t * (-0.0027777777777015593 + t * (0.00006613756321437934 + t * (-0.0000016533902205465252 + t * 0.00000004138136797057238))))
+    if (k == 0) 1.0 - ((r * c) / (c - 2.0) - r)
+    else klassicMathScale(1.0 - ((lo - (r * c) / (2.0 - c)) - hi), k)
+  }
+
+// log(1 + f) - (f - f * f / 2).
+def klassicMathLogTail(f: Double): Double = {
+  val s = f / (2.0 + f)
+  val z = s * s
+  val w = z * z
+  val t1 = w * (0.3999999999940942 + w * (0.22222198432149784 + w * 0.15313837699209373))
+  val t2 = z * (0.6666666666666735 + w * (0.2857142874366239 + w * (0.1818357216161805 + w * 0.14798198605116586)))
+  val hfsq = 0.5 * f * f
+  s * (hfsq + (t1 + t2))
+}
+
+// The logarithm to base 2 or 10, or the natural one for base 0.
+def klassicMathLogOf(x: Double, base: Int): Double =
+  if (!(x == x)) x
+  else if (x == 0.0) -klassicMathInfinity()
+  else if (x < 0.0) klassicMathNaN()
+  else if (x == klassicMathInfinity()) x
+  else {
+    val tiny = x < 2.2250738585072014e-308
+    val n = if (tiny) x * 18014398509481984.0 else x
+    val e = klassicMathExponent(n)
+    val m = klassicMathScale(n, 0 - e)
+    val big = m > 1.4142135623730951
+    val k = double(e + (if (big) 1 else 0) - (if (tiny) 54 else 0))
+    val f = (if (big) m * 0.5 else m) - 1.0
+    val hfsq = 0.5 * f * f
+    val tail = klassicMathLogTail(f)
+    if (base == 0) {
+      if (k == 0.0) f - (hfsq - tail)
+      else k * 0.6931471803691238 - ((hfsq - (tail + k * 1.9082149292705877e-10)) - f)
+    } else {
+      val hi = klassicMathHighHalf(f - hfsq)
+      val lo = f - hi - hfsq + tail
+      if (base == 2) {
+        val head = hi * 1.4426950407214463
+        val rest = (lo + hi) * 1.6751713164886512e-10 + lo * 1.4426950407214463
+        val w = k + head
+        rest + ((k - w) + head) + w
+      } else {
+        val head = hi * 0.4342944818781689
+        val y = k * 0.30102999566361177
+        val rest = k * 3.694239077158931e-13 + (lo + hi) * 2.5082946711645275e-11 + lo * 0.4342944818781689
+        val w = y + head
+        rest + ((y - w) + head) + w
+      }
+    }
+  }
+
+def klassicMathLog(x: Double): Double = klassicMathLogOf(x, 0)
+
+def klassicMathLog2(x: Double): Double = klassicMathLogOf(x, 2)
+
+def klassicMathLog10(x: Double): Double = klassicMathLogOf(x, 10)
+
+def klassicMathIsInteger(y: Double): Boolean = (abs(y) >= 4503599627370496.0) || (double(int64(y)) == y)
+
+def klassicMathIsOdd(y: Double): Boolean =
+  (abs(y) < 9007199254740992.0) && (double(int64(y)) == y) && ((int64(y) & 1L) == 1L)
+
+def klassicMathPow(x: Double, y: Double): Double = {
+  val ax = abs(x)
+  val ay = abs(y)
+  if ((y == 0.0) || (x == 1.0)) 1.0
+  else if (!(x == x) || !(y == y)) klassicMathNaN()
+  else if (ay == klassicMathInfinity()) {
+    if (ax == 1.0) 1.0 else if ((ax > 1.0) == (y > 0.0)) ay else 0.0
+  }
+  else if (y == 1.0) x
+  else if (y == 2.0) x * x
+  else if ((y == 0.5) && (x > 0.0)) sqrt(x)
+  else if ((x < 0.0) && (ax < klassicMathInfinity()) && !klassicMathIsInteger(y)) klassicMathNaN()
+  else {
+    val negative = (klassicMathBits(x) < 0L) && klassicMathIsOdd(y)
+    val z =
+      if ((ax == 0.0) || (ax == klassicMathInfinity())) (if ((ax == 0.0) == (y > 0.0)) 0.0 else klassicMathInfinity())
+      else if (ax == 1.0) 1.0
+      else klassicMathPowMagnitude(ax, y)
+    if (negative) -z else z
+  }
+}
+
+def klassicMathPowMagnitude(ax: Double, y: Double): Double =
+  if (abs(y) > 1.8446744073709552e19) (if ((ax > 1.0) == (y > 0.0)) klassicMathInfinity() else 0.0)
+  else {
+    val tiny = ax < 2.2250738585072014e-308
+    val scaled = if (tiny) ax * 18014398509481984.0 else ax
+    val e = klassicMathExponent(scaled)
+    val m = klassicMathScale(scaled, 0 - e)
+    val upper = (m >= 1.224744871391589) && (m < 1.7320508075688772)
+    val double2 = m >= 1.7320508075688772
+    val a = if (double2) m * 0.5 else m
+    val n = double(e + (if (double2) 1 else 0) - (if (tiny) 54 else 0))
+    val bp = if (upper) 1.5 else 1.0
+    val dpH = if (upper) 0.5849624872207642 else 0.0
+    val dpL = if (upper) 0.0000000135003920212974897128 else 0.0
+    val u = a - bp
+    val v = 1.0 / (a + bp)
+    val ss = u * v
+    val sH = klassicMathHighHalf(ss)
+    val tH = klassicMathHighHalf(a + bp)
+    val tL = a - (tH - bp)
+    val sL = v * ((u - sH * tH) - sH * tL)
+    val s2 = ss * ss
+    val r0 = s2 * s2 * (0.5999999999999946 + s2 * (0.4285714285785502 + s2 * (0.33333332981837743 + s2 * (0.272728123808534 + s2 * (0.23066074577556175 + s2 * 0.20697501780033842)))))
+    val r1 = r0 + sL * (sH + ss)
+    val sq = sH * sH
+    val wH = klassicMathHighHalf(3.0 + sq + r1)
+    val wL = r1 - ((wH - 3.0) - sq)
+    val u2 = sH * wH
+    val v2 = sL * wH + wL * ss
+    val pH = klassicMathHighHalf(u2 + v2)
+    val pL = v2 - (pH - u2)
+    val zH = 0.9617967009544373 * pH
+    val zL = -7.028461650952758e-9 * pH + pL * 0.9617966939259756 + dpL
+    val t1 = klassicMathHighHalf(((zH + zL) + dpH) + n)
+    val t2 = zL - (((t1 - n) - dpH) - zH)
+    val y1 = klassicMathHighHalf(y)
+    val pl = (y - y1) * t1 + y * t2
+    val ph = y1 * t1
+    val z = pl + ph
+    if ((z > 1024.0) || ((z == 1024.0) && (pl + 8.008566259537294e-17 > z - ph))) klassicMathInfinity()
+    else if ((z < -1075.0) || ((z == -1075.0) && (pl <= z - ph))) 0.0
+    else {
+      val k = if (abs(z) > 0.5) int(z + (if (z < 0.0) -0.5 else 0.5)) else 0
+      val ph2 = ph - double(k)
+      val t = klassicMathHighHalf(pl + ph2)
+      val uu = t * 0.6931471824645996
+      val vv = (pl - (t - ph2)) * 0.6931471805599453 + t * -0.000000001904654299957768
+      val zz = uu + vv
+      val ww = vv - (zz - uu)
+      val tt = zz * zz
+      val c = zz - tt * (0.16666666666666602 + tt * (-0.0027777777777015593 + tt * (0.00006613756321437934 + tt * (-0.0000016533902205465252 + tt * 0.00000004138136797057238))))
+      val r = (zz * c) / (c - 2.0) - (ww + zz * ww)
+      klassicMathScale(1.0 - (r - zz), k)
+    }
+  }
+
+// The i-th 24-bit digit of 2/pi after the point.
+def klassicMathTwoOverPi(i: Int): Long =
+  if (i < 0) 0L else long(String#parseInt(substring("106807070722899601387004025783851606985312639074098040920442784116666979112636751293560702387514043452981468167303074569137344281665380301880361109606160853349303062596087105560734994006258241037728860376917103798172086752111245008803874808099614380036660715675153091325540715146903571407026078811201338204155038062858690767788213102053158257250047359109065106153630670627126309264392056369120465215507056368136141121015506201944035095276461508020006658437062312000683226916767104", i * 8, i * 8 + 8)))
+
+// klassicMathReduce for a large ax: the product with 2/pi, 24 bits at a time
+// from the bottom, without the digits that only add whole turns.
+def klassicMathReduceHuge(x: Double, part: Int): Double = {
+  val bits = klassicMathBits(x)
+  val e = klassicMathExponent(x) - 52
+  val m = (bits & 4503599627370495L) + 4503599627370496L
+  val s = (e + 48) / 24 - 2
+  val shift = long(klassicMathScale(1.0, e - s * 24))
+  val c0 = (m & 16777215L) * shift
+  val c1 = ((m / 16777216L) & 16777215L) * shift + c0 / 16777216L
+  val c2 = (m / 281474976710656L) * shift + c1 / 16777216L
+  val m0 = c0 & 16777215L
+  val m1 = c1 & 16777215L
+  val m2 = c2 & 16777215L
+  val m3 = c2 / 16777216L
+  mutable carry = 0L
+  mutable low = 0L
+  mutable middle = 0L
+  mutable high = 0L
+  mutable whole = 0L
+  mutable p = -8
+  while (p <= 0) {
+    val i = s - 1 - p
+    val sum = carry + m0 * klassicMathTwoOverPi(i) + m1 * klassicMathTwoOverPi(i + 1) + m2 * klassicMathTwoOverPi(i + 2) + m3 * klassicMathTwoOverPi(i + 3)
+    val digit = sum & 16777215L
+    carry = sum / 16777216L
+    if ((p == -6) || (p == -5)) low = low + (if (p == -5) digit * 16777216L else digit)
+    if ((p == -4) || (p == -3)) middle = middle + (if (p == -3) digit * 16777216L else digit)
+    if ((p == -2) || (p == -1)) high = high + (if (p == -1) digit * 16777216L else digit)
+    if (p == 0) whole = digit
+    p = p + 1
+  }
+  val up = high >= 140737488355328L
+  if (part == 0) double((whole + (if (up) 1L else 0L)) & 3L)
+  else {
+    val sign = if (up) -1.0 else 1.0
+    val a = double(if (up) 281474976710655L - high else high) * 3.552713678800501e-15
+    val b = double(if (up) 281474976710655L - middle else middle) * 1.262177448353619e-29
+    val c = double(if (up) 281474976710655L - low else low) * 4.484155085839415e-44
+    val hi = a + b
+    val lo = ((a - hi) + b) + c
+    val h1 = klassicMathFromBits(klassicMathBits(hi) - (klassicMathBits(hi) & 134217727L))
+    val h2 = hi - h1
+    val t0 = h1 * 1.5707963109016418
+    val t1 = h1 * 1.5893254712295857e-08 + h2 * 1.5707963109016418
+    val t2 = h2 * 1.5893254712295857e-08 + hi * 6.123233995736766e-17 + lo * 1.5707963267948966
+    val y0 = t0 + (t1 + t2)
+    sign * (if (part == 1) y0 else ((t0 - y0) + t1) + t2)
+  }
+}
+
+// ax = n * pi/2 + y with |y| <= pi/4. Part 0 is n modulo 4; parts 1 and 2 are
+// y as a sum of two Doubles.
+def klassicMathReduce(ax: Double, part: Int): Double =
+  if (ax >= 1647099.0) klassicMathReduceHuge(ax, part)
+  else {
+    val n = (ax * 0.6366197723675814 + 6755399441055744.0) - 6755399441055744.0
+    if (part == 0) double(int64(n) & 3L)
+    else {
+      val r0 = ax - n * 1.5707963267341256
+      val w1 = n * 6.077100506303966e-11
+      val r1 = r0 - w1
+      val e1 = (r0 - r1) - w1
+      val w2 = n * 2.0222662487111665e-21
+      val r2 = r1 - w2
+      val w3 = n * 8.4784276603689e-32 - (((r1 - r2) - w2) + e1)
+      val y0 = r2 - w3
+      if (part == 1) y0 else (r2 - y0) - w3
+    }
+  }
+
+// The sine, cosine and tangent of x + y, |x + y| <= pi/4. The last is -1/tan
+// when `odd`.
+def klassicMathSinKernel(x: Double, y: Double): Double = {
+  val z = x * x
+  val w = z * z
+  val r = 0.00833333333332249 + z * (-0.0001984126982985795 + z * 0.0000027557313707070068) + z * w * (-0.000000025050760253406863 + z * 1.58969099521155e-10)
+  val v = z * x
+  x - ((z * (0.5 * y - v * r) - y) - v * -0.16666666666666632)
+}
+
+def klassicMathCosKernel(x: Double, y: Double): Double = {
+  val z = x * x
+  val w = z * z
+  val r = z * (0.0416666666666666 + z * (-0.001388888888887411 + z * 0.00002480158728947673)) + w * w * (-0.00000027557314351390663 + z * (0.000000002087572321298175 + z * -1.1359647557788195e-11))
+  val hz = 0.5 * z
+  val v = 1.0 - hz
+  v + (((1.0 - v) - hz) + (z * r - x * y))
+}
+
+def klassicMathTanKernel(x0: Double, y0: Double, odd: Boolean): Double = {
+  val big = abs(x0) >= 0.6744
+  val negative = x0 < 0.0
+  val x = if (big) (0.7853981633974483 - abs(x0)) + (0.00000000000000003061616997868383 - (if (negative) -y0 else y0)) else x0
+  val y = if (big) 0.0 else y0
+  val z = x * x
+  val w = z * z
+  val r = 0.13333333333320124 + w * (0.021869488294859542 + w * (0.0035920791075913124 + w * (0.0005880412408202641 + w * (0.00007817944429395571 + w * -0.000018558637485527546))))
+  val v = z * (0.05396825397622605 + w * (0.0088632398235993 + w * (0.0014562094543252903 + w * (0.0002464631348184699 + w * (0.00007140724913826082 + w * 0.00002590730518636337)))))
+  val s = z * x
+  val q = y + z * (s * (r + v) + y) + 0.3333333333333341 * s
+  val t = x + q
+  if (big) {
+    val o = if (odd) -1.0 else 1.0
+    val u = o - 2.0 * (x + (q - t * t / (t + o)))
+    if (negative) -u else u
+  }
+  else if (!odd) t
+  else {
+    val t0 = klassicMathHighHalf(t)
+    val u = q - (t0 - x)
+    val a = -1.0 / t
+    val a0 = klassicMathHighHalf(a)
+    a0 + a * (1.0 + a0 * t0 + a0 * u)
+  }
+}
+
+// sin(ax + turn * pi/2).
+def klassicMathSinAt(ax: Double, turn: Int): Double = {
+  val quadrant = (int(klassicMathReduce(ax, 0)) + turn) & 3
+  val y0 = klassicMathReduce(ax, 1)
+  val y1 = klassicMathReduce(ax, 2)
+  val value = if ((quadrant & 1) == 0) klassicMathSinKernel(y0, y1) else klassicMathCosKernel(y0, y1)
+  if (quadrant >= 2) -value else value
+}
+
+def klassicMathSin(x: Double): Double = {
+  val ax = abs(x)
+  if (!(ax < klassicMathInfinity())) klassicMathNaN()
+  else if (ax < 1.0536712127723509e-8) x
+  else if (ax <= 0.7853981633974483) klassicMathSinKernel(x, 0.0)
+  else if (x < 0.0) -klassicMathSinAt(ax, 0)
+  else klassicMathSinAt(ax, 0)
+}
+
+def klassicMathCos(x: Double): Double = {
+  val ax = abs(x)
+  if (!(ax < klassicMathInfinity())) klassicMathNaN()
+  else if (ax <= 0.7853981633974483) klassicMathCosKernel(ax, 0.0)
+  else klassicMathSinAt(ax, 1)
+}
+
+def klassicMathTan(x: Double): Double = {
+  val ax = abs(x)
+  if (!(ax < klassicMathInfinity())) klassicMathNaN()
+  else if (ax < 7.450580596923828e-9) x
+  else if (ax <= 0.7853981633974483) klassicMathTanKernel(x, 0.0, false)
+  else {
+    val odd = (int(klassicMathReduce(ax, 0)) & 1) == 1
+    val value = klassicMathTanKernel(klassicMathReduce(ax, 1), klassicMathReduce(ax, 2), odd)
+    if (x < 0.0) -value else value
+  }
+}
+
+// x - atan(x) for |x| < 7/16.
+def klassicMathAtanTail(x: Double): Double = {
+  val z = x * x
+  val w = z * z
+  val s1 = z * (0.3333333333333293 + w * (0.14285714272503466 + w * (0.09090887133436507 + w * (0.06661073137387531 + w * (0.049768779946159324 + w * 0.016285820115365782)))))
+  val s2 = w * (-0.19999999999876483 + w * (-0.11111110405462356 + w * (-0.0769187620504483 + w * (-0.058335701337905735 + w * -0.036531572744216916))))
+  x * (s1 + s2)
+}
+
+def klassicMathAtan(x: Double): Double = {
+  val ax = abs(x)
+  if (!(x == x)) x
+  else if (ax < 7.450580596923828e-9) x
+  else {
+    val value =
+      if (ax >= 7.378697629483821e19) 1.5707963267948966
+      else if (ax < 0.4375) ax - klassicMathAtanTail(ax)
+      else if (ax < 0.6875) {
+        val r = (2.0 * ax - 1.0) / (2.0 + ax)
+        0.4636476090008061 - ((klassicMathAtanTail(r) - 2.2698777452961687e-17) - r)
+      } else if (ax < 1.1875) {
+        val r = (ax - 1.0) / (ax + 1.0)
+        0.7853981633974483 - ((klassicMathAtanTail(r) - 3.061616997868383e-17) - r)
+      } else if (ax < 2.4375) {
+        val r = (ax - 1.5) / (1.0 + 1.5 * ax)
+        0.982793723247329 - ((klassicMathAtanTail(r) - 1.3903311031230998e-17) - r)
+      } else {
+        val r = -1.0 / ax
+        1.5707963267948966 - ((klassicMathAtanTail(r) - 6.123233995736766e-17) - r)
+      }
+    if (x < 0.0) -value else value
+  }
+}
+
+def klassicMathAtan2(y: Double, x: Double): Double =
+  if (!(x == x) || !(y == y)) klassicMathNaN()
+  else {
+    val ax = abs(x)
+    val ay = abs(y)
+    val left = klassicMathBits(x) < 0L
+    val value =
+      if (ay == 0.0) (if (left) 3.141592653589793 else 0.0)
+      else if (ax == 0.0) 1.5707963267948966
+      else if (ax == klassicMathInfinity()) {
+        if (ay == ax) (if (left) 2.356194490192345 else 0.7853981633974483)
+        else if (left) 3.141592653589793 else 0.0
+      }
+      else if (ay == klassicMathInfinity()) 1.5707963267948966
+      else {
+        val k = klassicMathExponent(ay) - klassicMathExponent(ax)
+        val z = if (k > 60) 1.5707963267948966 else if (left && (k < -60)) 0.0 else klassicMathAtan(ay / ax)
+        if (left) 3.141592653589793 - (z - 1.2246467991473532e-16) else z
+      }
+    if (klassicMathBits(y) < 0L) -value else value
+  }
+
+// (asin(x) - x) / x for z = x * x, |x| <= 1/2.
+def klassicMathAsinTail(z: Double): Double =
+  z * (0.16666666666666666 + z * (-0.3255658186224009 + z * (0.20121253213486293 + z * (-0.04005553450067941 + z * (0.0007915349942898145 + z * 0.00003479331075960212))))) / (1.0 + z * (-2.403394911734414 + z * (2.0209457602335057 + z * (-0.6882839716054533 + z * 0.07703815055590194))))
+
+def klassicMathAsin(x: Double): Double = {
+  val ax = abs(x)
+  if (!(ax <= 1.0)) klassicMathNaN()
+  else if (ax == 1.0) x * 1.5707963267948966
+  else if (ax < 7.450580596923828e-9) x
+  else if (ax < 0.5) x + x * klassicMathAsinTail(x * x)
+  else {
+    val z = (1.0 - ax) * 0.5
+    val s = sqrt(z)
+    val r = klassicMathAsinTail(z)
+    val value =
+      if (ax > 0.975) 1.5707963267948966 - (2.0 * (s + s * r) - 6.123233995736766e-17)
+      else {
+        val f = klassicMathHighHalf(s)
+        val c = (z - f * f) / (s + f)
+        0.7853981633974483 - ((2.0 * s * r - (6.123233995736766e-17 - 2.0 * c)) - (0.7853981633974483 - 2.0 * f))
+      }
+    if (x < 0.0) -value else value
+  }
+}
+
+def klassicMathAcos(x: Double): Double = {
+  val ax = abs(x)
+  if (!(ax <= 1.0)) klassicMathNaN()
+  else if (x == 1.0) 0.0
+  else if (x == -1.0) 3.141592653589793
+  else if (ax < 0.5) 1.5707963267948966 - (x - (6.123233995736766e-17 - x * klassicMathAsinTail(x * x)))
+  else if (x < 0.0) {
+    val z = (1.0 + x) * 0.5
+    val s = sqrt(z)
+    3.141592653589793 - 2.0 * (s + (klassicMathAsinTail(z) * s - 6.123233995736766e-17))
+  } else {
+    val z = (1.0 - x) * 0.5
+    val s = sqrt(z)
+    val f = klassicMathHighHalf(s)
+    2.0 * (f + (klassicMathAsinTail(z) * s + (z - f * f) / (s + f)))
+  }
+}

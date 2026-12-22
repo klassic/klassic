@@ -10,7 +10,7 @@
 //! for programs that need arguments or stdin to mean anything. Every other
 //! block must build natively and exit zero.
 //!
-//! `KNOWN_NATIVE_GAPS` lists blocks the native compiler cannot build yet
+//! The `*_NATIVE_GAPS` lists name blocks the native compiler cannot build yet
 //! (they ran under the former evaluator). Those must still fail, so the list
 //! shrinks as soon as one starts working.
 
@@ -92,28 +92,9 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
     blocks
 }
 
-/// Book blocks (`page#index`) the native compiler does not handle yet.
-const KNOWN_NATIVE_GAPS: &[&str] = &[
-    "reference/stdlib-modules.md#1",
-    "reference/stdlib-modules.md#2",
-    "reference/stdlib-modules.md#3",
-    "reference/stdlib-modules.md#4",
-    "reference/stdlib-modules.md#7",
-    "reference/stdlib-modules.md#19",
-    "reference/stdlib-modules.md#20",
-    "reference/pending-builtins.md#1",
-    "tour/collections.md#6",
-    "tour/collections.md#8",
-    "tour/strings.md#7",
-    "tour/strings.md#8",
-];
-
-/// Further gaps of the x86_64 backend (ELF and PE) that the separate AArch64
-/// backend already builds.
-const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
-    "reference/stdlib-modules.md#30",
-    "reference/stdlib-modules.md#31",
-];
+/// Book blocks (`page#index`) the x86_64 backend (ELF and PE) does not handle yet but
+/// the separate AArch64 backend does.
+const X86_64_ONLY_NATIVE_GAPS: &[&str] = &["reference/stdlib-modules.md#31"];
 
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.
@@ -126,8 +107,7 @@ const AARCH64_ONLY_NATIVE_GAPS: &[&str] = &[
 ];
 
 fn is_known_native_gap(id: &str) -> bool {
-    KNOWN_NATIVE_GAPS.contains(&id)
-        || (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
+    (cfg!(target_arch = "x86_64") && X86_64_ONLY_NATIVE_GAPS.contains(&id))
         || (cfg!(target_arch = "aarch64") && AARCH64_ONLY_NATIVE_GAPS.contains(&id))
 }
 
@@ -199,7 +179,7 @@ fn every_book_example_runs() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         fixed.is_empty(),
-        "these Book examples run now; remove them from KNOWN_NATIVE_GAPS:\n{}",
+        "these Book examples run now; remove them from the gap lists:\n{}",
         fixed.join("\n")
     );
     assert!(

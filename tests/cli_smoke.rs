@@ -26832,6 +26832,156 @@ fn run_time_text_parses_to_the_nearest_double() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
+/// `sin`, `log` and the rest are Klassic code (`math_helpers.kl`), not the
+/// host's library, so the digits are the same on every host. The finite
+/// ones here are the `Double`s nearest to the exact values.
+#[test]
+fn math_builtins_take_run_time_values() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "val z = if (Time#nowMillis() < 0L) 1.0 else 0.0\n",
+                "val two = z + 2.0\n",
+                "println([sin(two), cos(two), tan(two)])\n",
+                "println([sin(z + 1e22), cos(z + 1e300)])\n",
+                "println([asin(two / 4.0), acos(two / 4.0), atan(two), atan2(two, -1.0)])\n",
+                "println([exp(two), log(two), log2(two * 4.0), log10(two * 500.0)])\n",
+                "println([pow(two, 0.5), pow(-two, 3), pow(two, -1075), pow(-two, 0.5)])\n",
+                "println([exp(two * 400.0), log(z), atan2(-z, -1.0), atan2(z, two)])\n",
+                "println(sin(2) == sin(two))\n",
+                "println(map([z, two])(exp))\n",
+                // A variable may take the name of a builtin.
+                "def f(log: Double, exp: Int): Double = log + exp\n",
+                "println(f(two, 1))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[0.9092974268256817, -0.4161468365471424, -2.185039863261519]\n\
+         [-0.8522008497671888, -0.5753861119575491]\n\
+         [0.5235987755982989, 1.0471975511965979, 1.1071487177940904, 2.0344439357957027]\n\
+         [7.38905609893065, 0.6931471805599453, 3.0, 3.0]\n\
+         [1.4142135623730951, -8.0, 0.0, NaN]\n\
+         [inf, -inf, -3.141592653589793, 0.0]\n\
+         true\n\
+         [1.0, 7.38905609893065]\n\
+         3.0\n\
+         ()\n"
+    );
+}
+
+/// String builtins over a `String` parameter, each called more than once: the
+/// second result does not carry on from the first.
+#[test]
+fn string_builtins_take_string_parameters_every_time() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "def text(s: String, n: Int): String =\n",
+                "  s.replace(\"b\", s) + s.repeat(n) + s.replaceAll(\",\", s) + join(s.split(\",\"), s)\n",
+                "def digits(s: String): String = s.replaceAll(\"[0-9]\", \"#\")\n",
+                "def asks(s: String): List<Boolean> =\n",
+                "  [contains(s, \"b\"), \"a,b\".contains(s), s.matches(\".*\"), s.matches(\"[0-9]+\")]\n",
+                "def pick(b: Boolean): String = if (b) \"a\" else null\n",
+                "def show(s: String): Unit = println([s, \"a\"])\n",
+                "def mixed(a: Int, b: Double) = a + b * a\n",
+                "println(text(\"a,b\", 2))\n",
+                "println(text(\"X\", 1))\n",
+                "println(digits(\"a1b22\"))\n",
+                "println(asks(\"a,b\"))\n",
+                "println(asks(\"12\"))\n",
+                "println([pick(true) == \"a\", pick(false) == \"a\", pick(false) == null])\n",
+                "println(pick(false))\n",
+                "show(\"x\")\n",
+                "println(mixed(2, 1.5))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "a,a,ba,ba,baa,bbaa,bb\n\
+         XXXX\n\
+         a#b##\n\
+         [true, true, true, false]\n\
+         [false, false, true, true]\n\
+         [true, false, true]\n\
+         null\n\
+         [x, a]\n\
+         5.0\n\
+         ()\n"
+    );
+}
+
+/// A negative count that is only known at run time stops the program.
+#[test]
+fn repeat_rejects_a_negative_run_time_count() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "def rep(s: String, n: Int): String = s.repeat(n)\n",
+                "println(rep(\"ab\", if (Time#nowMillis() < 0L) 1 else -1))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("repeat expects a non-negative integer index")
+    );
+}
+
+/// `f(x, y)` where `f`'s parameters are called `y` and `x`: the arguments are
+/// the caller's variables, however the call is compiled.
+#[test]
+fn arguments_do_not_see_the_parameters_of_the_call() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "val n = if (Time#nowMillis() < 0L) 0 else 3\n",
+                "val x = n\n",
+                "val y = n + 1\n",
+                "def typed(y: Double, x: Double): Double = y - x * 10.0\n",
+                "println({ val x = double(n)\n  val y = x + 1.0\n  typed(x, y) })\n",
+                "def untyped(y, x) = y - x * 10\n",
+                "println(untyped(x, y))\n",
+                "val lambda = (y, x) => y - x * 10\n",
+                "println(lambda(x, y))\n",
+                "def adder(n: Int) = (x) => x + n\n",
+                "val captures = adder(100)\n",
+                "println(captures(n))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "-37.0\n-37\n-37\n103\n()\n"
+    );
+}
+
 /// A constant argument is a constant inside an inlined function, and an `if`
 /// that joins it with another `Double` still has to load it.
 #[test]
@@ -31221,4 +31371,46 @@ fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
         "stderr: {}",
         String::from_utf8_lossy(&absent.stderr)
     );
+}
+
+/// Maps, sets and nested lists whose contents are known only at run time, in
+/// `tests/native-collections/`. `--gc-stress` moves every object between any
+/// two allocations, so an unrooted map entry shows up as wrong output.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn builds_collections_known_only_at_run_time() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-collections");
+    let mut checked = 0;
+    for entry in fs::read_dir(&directory).expect("fixtures should be readable") {
+        let path = entry.expect("fixture should be readable").path();
+        if path.extension().is_none_or(|extension| extension != "kl") {
+            continue;
+        }
+        let expected = fs::read_to_string(path.with_extension("out"))
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
+        for flags in [&[][..], &["--gc-stress"][..]] {
+            let output = Command::new(klassic_bin())
+                .args(flags)
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("binary should run");
+            assert!(
+                output.status.success(),
+                "{} {flags:?}\n{}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{} {flags:?}",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
 }

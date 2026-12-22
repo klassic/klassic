@@ -1,0 +1,341 @@
+//! Walks over the syntax tree that the lowerings share.
+
+use std::collections::HashSet;
+
+use klassic_syntax::{Expr, MatchArm, Pattern, StringPart};
+
+/// The variables `expr` reads or assigns that it does not bind itself.
+pub(crate) fn free_names(expr: &Expr) -> HashSet<String> {
+    let mut free = HashSet::new();
+    collect_free_names(expr, &mut Vec::new(), &mut free);
+    free
+}
+
+fn collect_free_names<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, free: &mut HashSet<String>) {
+    let depth = bound.len();
+    let mut read = |name: &str, bound: &[&str]| {
+        if !bound.contains(&name) {
+            free.insert(name.to_string());
+        }
+    };
+    match expr {
+        Expr::Identifier { name, .. } => read(name, bound),
+        Expr::Assign { name, value, .. } => {
+            read(name, bound);
+            collect_free_names(value, bound, free);
+        }
+        Expr::Block { expressions, .. } => {
+            // A `def` may be called above the line it is on.
+            bound.extend(
+                expressions
+                    .iter()
+                    .filter_map(|expression| match expression {
+                        Expr::DefDecl { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    }),
+            );
+            for expression in expressions {
+                collect_free_names(expression, bound, free);
+                if let Expr::VarDecl { name, .. } = expression {
+                    bound.push(name);
+                }
+            }
+        }
+        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
+            bound.extend(params.iter().map(String::as_str));
+            collect_free_names(body, bound, free);
+        }
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
+            ..
+        } => {
+            collect_free_names(iterable, bound, free);
+            bound.push(binding);
+            collect_free_names(body, bound, free);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_free_names(scrutinee, bound, free);
+            for arm in arms {
+                collect_pattern_names(&arm.pattern, bound);
+                for part in arm.guard.iter().chain([&arm.body]) {
+                    collect_free_names(part, bound, free);
+                }
+                bound.truncate(depth);
+            }
+        }
+        other => {
+            for child in children(other) {
+                collect_free_names(child, bound, free);
+            }
+        }
+    }
+    bound.truncate(depth);
+}
+
+fn collect_pattern_names<'a>(pattern: &'a Pattern, out: &mut Vec<&'a str>) {
+    match pattern {
+        Pattern::Variable { name, .. } => out.push(name),
+        Pattern::Constructor { args, .. } => {
+            for arg in args {
+                collect_pattern_names(arg, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The children of an expression.
+fn children(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::Block { expressions, .. } => expressions.iter().collect(),
+        Expr::Call {
+            callee, arguments, ..
+        } => std::iter::once(callee.as_ref())
+            .chain(arguments.iter())
+            .collect(),
+        Expr::Binary { lhs, rhs, .. } => vec![lhs.as_ref(), rhs.as_ref()],
+        Expr::Unary { expr, .. } => vec![expr.as_ref()],
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let mut out = vec![condition.as_ref(), then_branch.as_ref()];
+            if let Some(branch) = else_branch {
+                out.push(branch.as_ref());
+            }
+            out
+        }
+        Expr::While {
+            condition, body, ..
+        } => vec![condition.as_ref(), body.as_ref()],
+        Expr::Foreach { iterable, body, .. } => vec![iterable.as_ref(), body.as_ref()],
+        Expr::VarDecl { value, .. }
+        | Expr::Assign { value, .. }
+        | Expr::Lambda { body: value, .. }
+        | Expr::DefDecl { body: value, .. } => vec![value.as_ref()],
+        Expr::Cleanup { body, cleanup, .. } => vec![body.as_ref(), cleanup.as_ref()],
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let mut out = vec![scrutinee.as_ref()];
+            out.extend(
+                arms.iter()
+                    .flat_map(|arm| arm.guard.iter().chain([&arm.body])),
+            );
+            out
+        }
+        Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+            elements.iter().collect()
+        }
+        Expr::RecordConstructor { arguments, .. } => arguments.iter().collect(),
+        Expr::FieldAccess { target, .. } => vec![target.as_ref()],
+        Expr::RecordLiteral { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::MapLiteral { entries, .. } => entries
+            .iter()
+            .flat_map(|(key, value)| [key, value])
+            .collect(),
+        Expr::InstanceDeclaration { methods, .. } => methods.iter().collect(),
+        Expr::ExtensionDeclaration { methods, .. } => methods.iter().collect(),
+        // Declarations and literals with nothing to walk. Listed rather than
+        // caught by a wildcard, so a new kind of expression is a compile error
+        // here instead of a silently unchecked one.
+        Expr::Int { .. }
+        | Expr::Double { .. }
+        | Expr::Bool { .. }
+        | Expr::String { .. }
+        | Expr::Null { .. }
+        | Expr::Unit { .. }
+        | Expr::Identifier { .. }
+        | Expr::ModuleHeader { .. }
+        | Expr::Import { .. }
+        | Expr::RecordDeclaration { .. }
+        | Expr::TypeClassDeclaration { .. }
+        | Expr::TheoremDeclaration { .. }
+        | Expr::AxiomDeclaration { .. }
+        | Expr::EnumDeclaration { .. }
+        | Expr::PegRuleBlock { .. } => Vec::new(),
+        Expr::StringInterpolation { parts, .. } => parts
+            .iter()
+            .filter_map(|part| match part {
+                StringPart::Interpolation(hole) => Some(hole.as_ref()),
+                StringPart::Literal(_) => None,
+            })
+            .collect(),
+    }
+}
+
+/// Rebuild an expression with each child mapped, for the shapes a
+/// pass does not handle itself.
+pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr {
+    match expr {
+        Expr::Block { expressions, span } => Expr::Block {
+            expressions: expressions.into_iter().map(&mut *f).collect(),
+            span,
+        },
+        Expr::Binary { lhs, op, rhs, span } => Expr::Binary {
+            lhs: Box::new(f(*lhs)),
+            op,
+            rhs: Box::new(f(*rhs)),
+            span,
+        },
+        Expr::Unary { op, expr, span } => Expr::Unary {
+            op,
+            expr: Box::new(f(*expr)),
+            span,
+        },
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+            span,
+        } => Expr::If {
+            condition: Box::new(f(*condition)),
+            then_branch: Box::new(f(*then_branch)),
+            else_branch: else_branch.map(|branch| Box::new(f(*branch))),
+            span,
+        },
+        Expr::While {
+            condition,
+            body,
+            span,
+        } => Expr::While {
+            condition: Box::new(f(*condition)),
+            body: Box::new(f(*body)),
+            span,
+        },
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
+            span,
+        } => Expr::Foreach {
+            binding,
+            iterable: Box::new(f(*iterable)),
+            body: Box::new(f(*body)),
+            span,
+        },
+        Expr::VarDecl {
+            mutable,
+            name,
+            annotation,
+            value,
+            span,
+        } => Expr::VarDecl {
+            mutable,
+            name,
+            annotation,
+            value: Box::new(f(*value)),
+            span,
+        },
+        Expr::Assign { name, value, span } => Expr::Assign {
+            name,
+            value: Box::new(f(*value)),
+            span,
+        },
+        Expr::Cleanup {
+            body,
+            cleanup,
+            span,
+        } => Expr::Cleanup {
+            body: Box::new(f(*body)),
+            cleanup: Box::new(f(*cleanup)),
+            span,
+        },
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => Expr::Match {
+            scrutinee: Box::new(f(*scrutinee)),
+            arms: arms
+                .into_iter()
+                .map(|arm| MatchArm {
+                    pattern: arm.pattern,
+                    guard: arm.guard,
+                    body: f(arm.body),
+                    span: arm.span,
+                })
+                .collect(),
+            span,
+        },
+        Expr::Call {
+            callee,
+            arguments,
+            span,
+        } => Expr::Call {
+            callee: Box::new(f(*callee)),
+            arguments: arguments.into_iter().map(&mut *f).collect(),
+            span,
+        },
+        Expr::FieldAccess {
+            target,
+            field,
+            span,
+        } => Expr::FieldAccess {
+            target: Box::new(f(*target)),
+            field,
+            span,
+        },
+        Expr::RecordConstructor {
+            name,
+            arguments,
+            span,
+        } => Expr::RecordConstructor {
+            name,
+            arguments: arguments.into_iter().map(&mut *f).collect(),
+            span,
+        },
+        Expr::RecordLiteral { fields, span } => Expr::RecordLiteral {
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| (name, f(value)))
+                .collect(),
+            span,
+        },
+        Expr::MapLiteral { entries, span } => Expr::MapLiteral {
+            entries: entries
+                .into_iter()
+                .map(|(key, value)| (f(key), f(value)))
+                .collect(),
+            span,
+        },
+        Expr::Lambda {
+            params,
+            param_annotations,
+            body,
+            span,
+        } => Expr::Lambda {
+            params,
+            param_annotations,
+            body: Box::new(f(*body)),
+            span,
+        },
+        Expr::ListLiteral { elements, span } => Expr::ListLiteral {
+            elements: elements.into_iter().map(&mut *f).collect(),
+            span,
+        },
+        Expr::SetLiteral { elements, span } => Expr::SetLiteral {
+            elements: elements.into_iter().map(&mut *f).collect(),
+            span,
+        },
+        Expr::StringInterpolation { parts, span } => Expr::StringInterpolation {
+            parts: parts
+                .into_iter()
+                .map(|part| match part {
+                    StringPart::Interpolation(hole) => {
+                        StringPart::Interpolation(Box::new(f(*hole)))
+                    }
+                    literal => literal,
+                })
+                .collect(),
+            span,
+        },
+        other => other,
+    }
+}

@@ -1,0 +1,21 @@
+import std.set
+def f(s: String, n: Int): Unit = {
+  val t = %(s, "b", s)
+  println(t)
+  println(t.add("c"))
+  println(t.contains("b"))
+  println(t.size())
+  println(t.remove(s))
+  println(t.toList())
+  println(t.union(%("z", "b")))
+  println(t.intersect(%("z", "b")))
+  println(t.subtract(%("z", "b")))
+  println(t.setFilter((x) => x == "b"))
+  println(t.setMap((x) => length(x)))
+  println(t.setFold(0)((a, x) => a + length(x)))
+  println(Set#fromList([n, n, 3]))
+  println(%(n, 3, 3))
+  println(t == %(s, "b"))
+  println(t.sizeOf())
+}
+f("k" + length(StandardInput#all()), 3)

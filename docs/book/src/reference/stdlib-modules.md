@@ -41,6 +41,8 @@ The module also installs extension methods on `List<a>` and
 `List<Int>` so the same operations are reachable via dot syntax:
 
 ```klassic
+import std.list
+
 println([1, 2, 3].size())          // 3
 println([1, 2, 3].isEmpty())       // false
 println([1, 2, 3].headOr(0))           // 1
@@ -55,6 +57,8 @@ println([1.5, 2.5, 3.5].totalDouble()) // 7.5 (List<Double>)
 The higher-order helpers have matching method twins:
 
 ```klassic
+import std.list
+
 println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
 println([1, 2, 3].zip([10, 20, 30]))  // [[1, 10], [2, 20], [3, 30]]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
@@ -65,6 +69,8 @@ the dot-callable set. The newer helpers add `.at(i)`, `.sumBy(f)`,
 and the curried `.foldRight(init)(f)`:
 
 ```klassic
+import std.list
+
 println([10, 20, 30].at(1))                 // 20
 println([1, 2, 3, 4].sumBy((x) => x * x))        // 30
 println([1, 2, 3].foldRight(0)((x, acc) => x + acc)) // 6
@@ -96,6 +102,8 @@ so they coexist with the existing top-level `length` / `trim` /
 ... builtins:
 
 ```klassic
+import std.string
+
 println("hello".upper())                  // HELLO
 println("  hi  ".trimmed())               // hi
 println("a,b,c".lines())                  // [a,b,c]
@@ -149,6 +157,8 @@ println(isPrime(7))                // true
 conversions in method form:
 
 ```klassic
+import std.math
+
 println((180.0).toRadians())       // 3.141592653589793
 ```
 
@@ -327,6 +337,9 @@ extension methods, so they become available through dot syntax once
 the stdlib bundle is loaded — no explicit import required.
 
 ```klassic
+import std.map
+import std.set
+
 val users = %["alice": 1, "bob": 2]
 println(users.containsKey("alice"))           // true
 println(users.get("bob"))                     // 2
@@ -350,6 +363,8 @@ entries win on a key clash). They build on the `Map#put` /
 fresh maps rather than mutating:
 
 ```klassic
+import std.map
+
 val prices = %["apple": 100, "pear": 150]
 println(prices.put("kiwi", 80).getOrElse("kiwi", 0))    // 80
 println(prices.mapValues((v) => v - 10).getOrElse("apple", 0)) // 90
