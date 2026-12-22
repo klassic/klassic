@@ -108,19 +108,23 @@ impl<M: Machine> Emitter<M> {
         self.asm.str_imm(Reg::X2, Reg::X1, 0);
     }
 
-    /// Drop the roots taken since the record was opened. Keeps x0, a string
-    /// that nothing roots yet.
-    fn emit_unwind_roots(&mut self, record: u32) {
-        self.load_slot(Reg::X2, record + ROOTS);
-        if self.gc_gen.is_none() {
-            self.emit_roots_top_address();
-            self.asm.str_imm(Reg::X2, Reg::X1, 0);
-            return;
-        }
+    /// Drop the roots taken since the innermost record was opened. Keeps x0, a
+    /// string that nothing roots yet.
+    ///
+    /// This comes before the stack pointer moves: the roots are cells in the
+    /// frames that are given up, and dropping them uses the stack.
+    fn emit_unwind_roots(&mut self) {
         let next = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(next);
+        self.emit_innermost_address(Reg::X1);
+        self.asm.ldr_imm(Reg::X2, Reg::X1, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X2, ROOTS);
         self.emit_roots_top_address();
+        if self.gc_gen.is_none() {
+            self.asm.str_imm(Reg::X2, Reg::X1, 0);
+            return;
+        }
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
         self.asm.cmp_reg(Reg::X3, Reg::X2);
         self.asm.branch(done, BranchKind::Conditional(Cond::Ls));
@@ -148,7 +152,6 @@ impl<M: Machine> Emitter<M> {
         self.emit_interned_string("");
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(failed);
-        self.emit_unwind_roots(record);
         self.asm.bind(done);
         Ok(())
     }
@@ -178,7 +181,6 @@ impl<M: Machine> Emitter<M> {
         self.emit_close_record(record);
         self.asm.branch(end, BranchKind::Unconditional);
         self.asm.bind(failed);
-        self.emit_unwind_roots(record);
         self.push_rooted(Reg::X0);
         self.statement(cleanup)?;
         self.pop_rooted(Reg::X0);
@@ -246,6 +248,7 @@ impl<M: Machine> Emitter<M> {
 
         // raise: x0 = the message; there is a record.
         self.asm.bind(raise);
+        self.emit_unwind_roots();
         self.emit_innermost_address(Reg::X1);
         self.asm.ldr_imm(Reg::X2, Reg::X1, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X2, OUTER);

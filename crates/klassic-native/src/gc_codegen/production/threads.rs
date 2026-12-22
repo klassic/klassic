@@ -327,6 +327,8 @@ pub(crate) struct ThreadOffsets {
     pub running: i32,
     pub random: i32,
     pub recover: i32,
+    /// Where a Windows program without threads keeps `top`.
+    pub runtime_top: i32,
     pub pause_requested: i32,
     pub context_abi: i32,
     pub context_id: i32,
@@ -373,6 +375,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         running: TH_RUNNING,
         random: TH_RANDOM,
         recover: TH_RECOVER,
+        runtime_top: d(super::RT_CELL_TOP),
         pause_requested: d(RT_PAUSE_REQUESTED),
         context_abi: d(TH_CONTEXT + offset_of!(MutatorContext, abi_version)),
         context_id: d(TH_CONTEXT + offset_of!(MutatorContext, thread_id)),

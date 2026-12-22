@@ -9,11 +9,11 @@ def failures(i: Int, seen: Int): Int =
 val names = ["1" "2" "3"]
 foreach(name in names) {
   thread(() => {
-    FileOutput#write("recovered" + name + ".part", failures(3000, 0).toString())
+    FileOutput#write("recovered" + name + ".part", failures(600, 0).toString())
     FileOutput#write("recovered" + name + ".done", "")
   })
 }
-println(failures(3000, 0))
+println(failures(600, 0))
 foreach(name in names) {
   while (!FileOutput#exists("recovered" + name + ".done")) {
     sleep(1)
