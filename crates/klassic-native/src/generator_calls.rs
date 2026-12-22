@@ -36,11 +36,12 @@ fn global_key(name: &str) -> String {
 }
 
 /// The variables and functions `expr` mentions and does not bind itself. A
-/// method call names its function by the field.
+/// method call names its function by the field, which is listed with a dot in
+/// front: `r.count` can call `count` but does not read a variable of that name.
 fn mentioned_names(expr: &Expr) -> HashSet<String> {
     fn methods(expr: &Expr, names: &mut HashSet<String>) {
         if let Expr::FieldAccess { field, .. } = expr {
-            names.insert(field.clone());
+            names.insert(format!(".{field}"));
         }
         for child in crate::expr_walk::children(expr) {
             methods(child, names);
@@ -105,6 +106,11 @@ impl GlobalUses {
         uses
     }
 
+    /// What calling the function a mention stands for reads.
+    fn used_through(&self, mention: &str) -> Option<&HashSet<String>> {
+        self.uses.get(mention.strip_prefix('.').unwrap_or(mention))
+    }
+
     /// Follow the calls until nothing new turns up, then keep only globals.
     fn close(&mut self) {
         if self.names.is_empty() {
@@ -117,7 +123,7 @@ impl GlobalUses {
                 let known = &self.uses[&name];
                 let more: HashSet<String> = known
                     .iter()
-                    .filter_map(|callee| self.uses.get(callee))
+                    .filter_map(|callee| self.used_through(callee))
                     .flatten()
                     .filter(|reached| !known.contains(*reached))
                     .cloned()
@@ -167,8 +173,8 @@ impl GlobalUses {
     }
 
     fn in_lambdas(&self, expr: &Expr, captured: &mut HashSet<String>) {
-        if let Expr::Lambda { body, .. } = expr {
-            captured.extend(self.reached_by(body));
+        if let Expr::Lambda { .. } = expr {
+            captured.extend(self.reached_by(expr));
         } else {
             for child in crate::expr_walk::children(expr) {
                 self.in_lambdas(child, captured);
@@ -178,14 +184,23 @@ impl GlobalUses {
 
     /// The globals evaluating `expr` can reach, in a fixed order.
     fn reached_by(&self, expr: &Expr) -> Vec<String> {
+        self.reached_from(&[], expr)
+    }
+
+    /// The globals running a function of these parameters can reach, in a
+    /// fixed order. A parameter hides the program binding of its name.
+    fn reached_from(&self, params: &[String], body: &Expr) -> Vec<String> {
         if self.names.is_empty() {
             return Vec::new();
         }
-        let mentioned = mentioned_names(expr);
+        let mut mentioned = mentioned_names(body);
+        for param in params {
+            mentioned.remove(param);
+        }
         let mut reached: HashSet<&String> = HashSet::new();
         for name in &mentioned {
             reached.extend(self.names.get(name));
-            reached.extend(self.uses.get(name).into_iter().flatten());
+            reached.extend(self.used_through(name).into_iter().flatten());
         }
         let mut reached: Vec<String> = reached.into_iter().cloned().collect();
         reached.sort();
@@ -261,15 +276,16 @@ impl<M: Machine> Emitter<M> {
         rooted.push(heap);
     }
 
-    /// Push the program bindings that running any of `bodies` can read.
+    /// Push the program bindings that running any of `functions`, given as
+    /// parameters and body, can read.
     pub(super) fn push_globals<'a>(
         &mut self,
-        bodies: impl IntoIterator<Item = &'a Expr>,
+        functions: impl IntoIterator<Item = (&'a [String], &'a Expr)>,
         rooted: &mut Vec<bool>,
     ) -> Vec<Hidden> {
-        let mut names: Vec<String> = bodies
+        let mut names: Vec<String> = functions
             .into_iter()
-            .flat_map(|body| self.global_uses.reached_by(body))
+            .flat_map(|(params, body)| self.global_uses.reached_from(params, body))
             .collect();
         names.sort();
         names.dedup();

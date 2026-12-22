@@ -10785,7 +10785,7 @@ impl<M: Machine> Emitter<M> {
             }
         }
         // The program's bindings that the body reads, or a lambda it calls.
-        let reached: Vec<Expr> = lambda_params
+        let reached: Vec<(Vec<String>, Expr)> = lambda_params
             .iter()
             .map(|(_, index)| *index)
             .chain(
@@ -10793,10 +10793,15 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .flat_map(|(_, fields)| fields.iter().map(|(_, index)| *index)),
             )
-            .map(|index| self.lambdas[index].1.clone())
-            .chain([body.clone()])
+            .map(|index| self.lambdas[index].clone())
+            .chain([(params.clone(), body.clone())])
             .collect();
-        let global_params = self.push_globals(&reached, &mut rooted);
+        let global_params = self.push_globals(
+            reached
+                .iter()
+                .map(|(params, body)| (params.as_slice(), body)),
+            &mut rooted,
+        );
         // Solve the definition's type variables from *all* the arguments, and
         // give an enum-typed parameter whose own argument left them open the
         // shape those solutions imply. `put(KMNil, "a", 1)` says nothing
@@ -11997,7 +12002,8 @@ impl<M: Machine> Emitter<M> {
             self.push_argument(is_heap_pointer(ty), &mut rooted);
         }
         let body = self.functions[index].1.body.clone();
-        let globals = self.push_globals([&body], &mut rooted);
+        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
+        let globals = self.push_globals([(names.as_slice(), &body)], &mut rooted);
         self.settle_globals(index, globals, span)?;
         self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);

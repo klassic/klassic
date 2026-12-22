@@ -4806,6 +4806,15 @@ mutable text = "a"
 def append(t: String) = { text = text + t; text }
 foreach (x in ["b" "c"]) { append(x) }
 println(text)
+def total(t: List<Int>, acc: Int): Int = if (isEmpty(t)) acc else total(tail(t), acc + head(t))
+def twice(r) = r.n + r.n
+println(total([1 2], 0))
+println(twice(record { n: 4 }))
+val t = [3 4]
+val acc = 1
+val n = 9
+println(total(t, acc))
+println(twice(record { n: n }))
 "#,
     )
     .expect("source should write");
@@ -4831,7 +4840,7 @@ println(text)
             .expect("program should run");
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
-            "3\n8\n102\n102\nkl4\nx10y1038\n[113, 114, 115]\nabc\n"
+            "3\n8\n102\n102\nkl4\nx10y1038\n[113, 114, 115]\nabc\n3\n8\n8\n18\n"
         );
         assert!(run.status.success());
     }
