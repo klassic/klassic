@@ -1,7 +1,7 @@
 # Collections
 
-Klassic supports lists, maps, and sets as first-class literals. Their
-separators can be commas, spaces, or newlines — pick whichever style
+Klassic supports lists, maps, and sets as first-class literals, and
+[mutable arrays](#arrays). The separators in a literal can be commas, spaces, or newlines — pick whichever style
 the surrounding code uses.
 
 ## Lists
@@ -209,6 +209,57 @@ println(a.subtract(b).toList())    // [1, 2]
 
 `Set#fromList(xs)` collapses duplicates into a set, and `Set#empty()`
 seeds an empty one.
+
+## Arrays
+
+Lists, maps and sets never change. An `Array` does: its elements lie next to
+each other in memory, reading or writing any of them takes the same short time,
+and it grows at the end.
+
+```kl
+val squares = Array#new(3, 0)     // three zeros
+squares[1] = 1
+squares[2] = squares[1] + 3
+squares[2] += 5
+println(squares)                  // [0, 1, 9]
+
+val words = Array#empty()         // Array<String>, says the next line
+words.push("b")
+words.push("a")
+println(words.pop() + words[0])   // ab
+println(words.size())             // 1
+foreach(word in words) { println(word) }   // b
+```
+
+Write the `[` right behind the array: `[a [1]]` is a list of two elements.
+
+| Operation | Behaviour |
+|---|---|
+| `Array#new(n, v)` | `n` elements, each of them `v`. |
+| `Array#empty()`, `Array#fromList(xs)` | An empty array; one with the elements of a list. |
+| `a[i]`, `a[i] = v`, `a[i] += v` | Read, replace, update. An index outside the array stops the program. |
+| `a.push(v)`, `a.pop()` | Add at the end; take the last element away. |
+| `a.size()`, `a.isEmpty()`, `a.toList()` | Self-explanatory. |
+
+Two names can stand for one array, and a change through one shows through the
+other. `==` compares the elements. `std.array` has sorting, copying and
+[more](../reference/stdlib-modules.md#stdarray).
+
+An array is also the way to build a long text. Each `+` copies both strings, so
+a loop that adds to a string gets slower with every turn. Collect the parts and
+join them once:
+
+```kl
+import std.array
+
+val parts: Array<String> = Array#empty()
+mutable i = 0
+while(i < 5) {
+  parts.push("#{i * i}")
+  i += 1
+}
+println(parts.join(", "))   // 0, 1, 4, 9, 16
+```
 
 ## Storage
 

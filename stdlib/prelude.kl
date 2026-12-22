@@ -12,6 +12,18 @@ enum Option<a> {
   case None
 }
 
+// Mutable arrays. The compiler makes their values and gives them a
+// representation of their own; `a[i]` is `Array#get(a, i)`, and `a[i] = v`
+// is `Array#set(a, i, v)`.
+enum Array<a> { case __Array(_elements: a) }
+extension <a>(this: Array<a>) {
+  def size() = Array#size(this)
+  def isEmpty() = Array#size(this) == 0
+  def push(value: a) = Array#push(this, value)
+  def pop() = Array#pop(this)
+  def toList() = Array#toList(this)
+}
+
 // Tuples: `(a, b)` is `__Tuple2(a, b)`, in types and patterns too.
 enum __Tuple2<a, b> { case __Tuple2(_1: a, _2: b) }
 enum __Tuple3<a, b, c> { case __Tuple3(_1: a, _2: b, _3: c) }

@@ -15,7 +15,10 @@ use super::{
 use crate::gc_shape::BuiltinShape;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
-const SOURCE: &str = include_str!("tables.kl");
+const SOURCES: [(&str, &str); 2] = [
+    ("tables.kl", include_str!("tables.kl")),
+    ("arrays.kl", include_str!("arrays.kl")),
+];
 
 /// The fields of a tree node.
 const NODE_FIELDS: usize = 8;
@@ -25,7 +28,7 @@ pub(super) const ITEMS: i64 = -1;
 pub(super) const KEYS: i64 = 0;
 pub(super) const VALUES: i64 = 1;
 
-/// The functions of `tables.kl`. Its integers are 64 bits wide.
+/// The functions of `tables.kl` and `arrays.kl`. Their integers are 64 bits wide.
 fn parse_functions() -> Vec<GenericFunction> {
     fn widen(expr: &mut Expr) {
         if let Expr::Binary { op, .. } = expr {
@@ -43,12 +46,14 @@ fn parse_functions() -> Vec<GenericFunction> {
         }
         expr.for_each_child_mut(&mut widen);
     }
-    let program = parse_source(&SourceFile::new("tables.kl", SOURCE)).expect("tables.kl parses");
-    let Expr::Block { expressions, .. } = program else {
-        panic!("tables.kl is a list of definitions");
-    };
-    expressions
+    SOURCES
         .into_iter()
+        .flat_map(|(file, source)| {
+            match parse_source(&SourceFile::new(file, source)).expect("it parses") {
+                Expr::Block { expressions, .. } => expressions,
+                _ => panic!("{file} is a list of definitions"),
+            }
+        })
         .map(|definition| {
             let Expr::DefDecl {
                 name,
@@ -58,7 +63,7 @@ fn parse_functions() -> Vec<GenericFunction> {
                 ..
             } = definition
             else {
-                panic!("tables.kl holds definitions only");
+                panic!("only definitions belong here");
             };
             widen(&mut body);
             let declared_return =
@@ -66,7 +71,7 @@ fn parse_functions() -> Vec<GenericFunction> {
                     "Ref" => ValueType::Ptr,
                     "Int" => ValueType::Int,
                     "Boolean" => ValueType::Bool,
-                    other => panic!("tables.kl: result type {other}"),
+                    other => panic!("result type {other}"),
                 });
             GenericFunction {
                 name,
@@ -97,7 +102,7 @@ impl<M: Machine> Emitter<M> {
             .generic_functions
             .iter()
             .position(|function| function.name == name)
-            .expect("a function of tables.kl");
+            .expect("a function of tables.kl or arrays.kl");
         self.push_binding_scopes();
         let names: Vec<Expr> = arguments
             .iter()
@@ -478,6 +483,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .any(|(_, field)| self.holds_table_within(*field, seen))
             }
+            ValueType::Enum(_) if self.array_element(ty).is_some() => true,
             ValueType::Enum(shape) => {
                 seen.push(ty);
                 self.enum_shapes[shape as usize]
@@ -560,6 +566,20 @@ impl<M: Machine> Emitter<M> {
                     .map(|(_, ty)| *ty)
                     .collect();
                 self.emit_fields_same(left, 0, &fields, different, span)?;
+            }
+            ValueType::Enum(_) if self.array_element(ty).is_some() => {
+                let element = self.array_element(ty).expect("an array");
+                self.emit_array_list(element, ty, span)?;
+                self.store_slot(Reg::X0, left);
+                self.load_slot(Reg::X0, right);
+                let list = self.emit_array_list(element, ty, span)?;
+                self.store_slot(Reg::X0, right);
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.load_slot(Reg::X0, left);
+                if let ValueType::List(_) = list {
+                    self.emit_values_same(list, span)?;
+                    self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+                }
             }
             ValueType::Enum(shape) => {
                 let variants = self.enum_shapes[shape as usize].1.clone();

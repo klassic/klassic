@@ -40,6 +40,7 @@ const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
 const STD_PROCESS_SOURCE: &str = include_str!("../../../stdlib/std/process.kl");
 const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
 const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
+const STD_ARRAY_SOURCE: &str = include_str!("../../../stdlib/std/array.kl");
 const STD_SET_SOURCE: &str = include_str!("../../../stdlib/std/set.kl");
 const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
 const STD_RANDOM_SOURCE: &str = include_str!("../../../stdlib/std/random.kl");
@@ -122,6 +123,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.map",
         diagnostic_name: "<stdlib std.map>",
         source: STD_MAP_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.array",
+        diagnostic_name: "<stdlib std.array>",
+        source: STD_ARRAY_SOURCE,
     },
     EmbeddedModule {
         path: "std.set",

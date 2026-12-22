@@ -1935,6 +1935,53 @@ fn tuples_are_checked() {
 }
 
 #[test]
+fn arrays_are_checked() {
+    for (source, expected) in [
+        ("val a = Array#new(2, 0); a[1] = 5; a", "[0, 5]"),
+        ("val a = Array#empty(); a", "[]"),
+        ("val a = Array#fromList([1 2]); a[0] += a[1]; a[0]", "3"),
+        // After a space, `[` opens a list.
+        ("val a = [1]; [a [2]]", "[[1], [2]]"),
+        // An `if` without `else` can end a function.
+        (
+            "def f(a: Array<Int>): Unit = { if(a[0] == 1) { a[0] = 2 } }; val a = Array#new(1, 1); f(a); a",
+            "[2]",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        (
+            "val a = Array#new(2, 1); a[0] = \"x\"",
+            "Int is not compatible with String",
+        ),
+        // An array has one element type, also when it starts empty.
+        (
+            "val a = Array#empty(); a.push(1); a.push(\"x\")",
+            "Int is not compatible with String",
+        ),
+        (
+            "record S<t> { items: Array<t> }; val s = #S(Array#empty()); s.items.push(1); s.items.push(\"x\")",
+            "Int is not compatible with String",
+        ),
+        (
+            "val a = Array#new(1, 1); val b: Array<Double> = a",
+            "Array<Int> is not compatible with Array<Double>",
+        ),
+        ("val xs = [1 2]; xs[0]", "is not compatible with List<Int>"),
+        ("enum Array<a> { case X }; 1", "conflicts with the built-in"),
+        ("1 + 1 = 2", "must be an identifier or an array element"),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn default_arguments_are_checked() {
     for (source, expected) in [
         ("def f(n: Int, m: Int = 2): Int = n * m; f(4)", "8"),

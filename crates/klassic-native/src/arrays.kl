@@ -1,0 +1,24 @@
+// Mutable arrays (generator_arrays.rs). `Ref` is a reference of any type; the
+// `__` names are the generator's own.
+
+def klassicArrayNew(size: Int, value): Ref = __arrayNew(size, value)
+
+def klassicArrayPush(array, value): Ref = {
+  if(__arrayIsFull(array)) __arrayGrow(array, value) else __none()
+  __arrayAppend(array, value)
+}
+
+def klassicArrayPushAll(array, elements): Ref =
+  if(isEmpty(elements)) __ref(array)
+  else {
+    klassicArrayPush(array, head(elements))
+    klassicArrayPushAll(array, tail(elements))
+  }
+
+// The chain of a list of the first `size` elements, followed by `rest`.
+def klassicArrayList(array, size: Int, rest: Ref): Ref =
+  if(size == 0) rest
+  else klassicArrayList(array, size - 1, __object(Array#get(array, size - 1), rest))
+
+def klassicArrayRange(at: Int, size: Int): Ref =
+  __ref("index #{at} is out of range for an array of size #{size}")

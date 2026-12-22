@@ -252,6 +252,14 @@ impl TypeChecker {
         }
     }
 
+    /// Whether a value of the type can have an array inside.
+    pub(crate) fn holds_array(&self, ty: &Type) -> bool {
+        self.mentions(
+            ty,
+            |ty| matches!(ty, Type::Enum(name, _) if name == crate::ARRAY),
+        )
+    }
+
     /// Whether part of `ty` is not known.
     fn is_open(&self, ty: &Type) -> bool {
         match self.resolve(ty) {
@@ -462,6 +470,16 @@ impl TypeChecker {
         else {
             return None;
         };
+        if owner == crate::ARRAY {
+            let [element] = type_arguments.as_slice() else {
+                return None;
+            };
+            return match (name.as_str(), arguments) {
+                ("Array#new", [_, _]) => Some(vec![Type::Int, element.clone()]),
+                ("Array#fromList", [_]) => Some(vec![Type::List(Box::new(element.clone()))]),
+                _ => None,
+            };
+        }
         let schema = self.enum_schemas.get(owner)?;
         let (_, fields) = schema
             .variants
@@ -555,10 +573,23 @@ impl TypeChecker {
             Expr::Call {
                 callee, arguments, ..
             } => match self.constructor_fields(callee, arguments, target) {
-                Some(fields) => arguments
-                    .iter()
-                    .zip(&fields)
-                    .try_for_each(|(argument, field)| self.adapt(argument, field)),
+                Some(fields) => {
+                    // The function was used at the type before.
+                    let site = callee.span();
+                    let enclosing = &self.current_top_level_def;
+                    if let Some(used) = self
+                        .function_uses
+                        .iter_mut()
+                        .flatten()
+                        .rfind(|used| used.span == site && used.enclosing_def == *enclosing)
+                    {
+                        used.ty = Type::Function(fields.clone(), Box::new(target.clone()));
+                    }
+                    arguments
+                        .iter()
+                        .zip(&fields)
+                        .try_for_each(|(argument, field)| self.adapt(argument, field))
+                }
                 None => Ok(()),
             },
             _ => Ok(()),
@@ -1664,6 +1695,17 @@ impl Lowering<'_> {
                     row = rest;
                 }
                 self.show_record("", fields, value, span, inside)
+            }
+            Type::Enum(name, args) if name == crate::ARRAY && args.len() == 1 => {
+                let list = call("Array#toList", vec![value], span);
+                concat(
+                    vec![
+                        string("[", span),
+                        self.joined(list, &args[0], span),
+                        string("]", span),
+                    ],
+                    span,
+                )
             }
             Type::Enum(name, args) => {
                 if inside.contains(name) {

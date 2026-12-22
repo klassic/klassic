@@ -91,6 +91,7 @@ external toolchain. One generator serves all targets
   function reads besides its arguments), `generator_closures.rs` (functions as
   run-time values), `generator_system.rs` (directories, processes),
   `generator_tables.rs` + `tables.kl` (maps and sets),
+  `generator_arrays.rs` + `arrays.kl` (mutable arrays),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_gc.rs` (its side of the generational collector).
@@ -226,6 +227,10 @@ When adding syntax or semantics:
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased.
+- Mutable arrays: `Array#new(n, v)`, `Array#empty()`, `Array#fromList(xs)`,
+  `a[i]`, `a[i] = v`, `a.push(v)`, `a.pop()`. The type is the prelude's
+  `enum Array<a>`; `generator_arrays.rs` lays the values out. `a[i]` needs the
+  `[` right behind the array, since `[a [1]]` is a list of two elements.
 - Tuples `(1, "a")` of two to six parts, typed `(Int, String)`. The parser turns
   them into the prelude's `__TupleN` enums. `val (a, b) = t`,
   `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
@@ -238,7 +243,7 @@ When adding syntax or semantics:
   monomorphic and generic enums, recursive ones included.
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
   dot-callable methods. The stdlib (written in Klassic) leans on this for
-  `std.string`, `std.list`, `std.math`, `std.option`, `std.result`, `std.map`,
+  `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`.
 - Type classes with constraints, including higher-kinded examples.

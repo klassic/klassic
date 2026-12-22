@@ -1,0 +1,165 @@
+// Mutable arrays.
+import std.array
+import std.result.{attempt}
+
+// Kept by functions, records and closures.
+def exchange(a, i: Int, j: Int): Unit = { val t = a[i]; a[i] = a[j]; a[j] = t }
+def sortRange(a: Array<Int>, lo: Int, hi: Int): Unit = {
+  mutable i = lo
+  while(i < hi) {
+    mutable j = i
+    while(j > lo && a[j - 1] > a[j]) { exchange(a, j - 1, j); j -= 1 }
+    i += 1
+  }
+}
+def filled(n: Int, v) = { val a = Array#empty(); mutable i = 0; while(i < n) { a.push(v); i += 1 }; a }
+record Stack<t> { items: Array<t>; name: String }
+def part1(): Unit = {
+  val a = Array#fromList([5 3 9 1 7])
+  sortRange(a, 0, a.size())
+  println(a)
+  val s = Array#fromList(["b" "a"])
+  exchange(s, 0, 1)
+  println(s)
+  println(filled(3, "z"))
+  println(filled(2, 1.5))
+  println(filled(2, Some(1)))
+  val st = #Stack(Array#empty(), "ints")
+  st.items.push(3)
+  st.items.push(4)
+  println(st)
+  st.items[0] *= 10
+  println(st.items.pop() + st.items[0])
+  val add = (x: Int) => a.push(x)
+  add(100)
+  [0 1 2].foldLeft(0, (acc, x) => { a[x] = 0; acc })
+  println(a)
+  val m = Array#new(2, %["a": 1])
+  m[1] = m[1].put("b", 2)
+  println(m)
+  println("#{a} #{a.isEmpty()}")
+}
+part1()
+
+// Inside and around other values.
+record Cell { items: Array<Array<Int>>; names: Array<String> }
+def build(n: Int): Array<Array<Int>> = {
+  val rows = Array#empty()
+  mutable i = 0
+  while(i < n) { rows.push(Array#new(n, i)); i += 1 }
+  rows
+}
+def first(xs: Array<'a>): 'a = xs[0]
+def rev(xs) = { val out = Array#empty(); foreach(x in xs) { out.push(x) }; out.toList().toString() }
+enum Tree { case Leaf; case Node(kids: Array<Tree>, v: Int) }
+def fib(n: Int): Long = { val memo = Array#new(n + 2, 0L); memo[1] = 1; mutable i = 2; while(i <= n) { memo[i] = memo[i-1] + memo[i-2]; i += 1 }; memo[n] }
+def part2(): Unit = {
+  val c = #Cell(Array#new(2, Array#empty()), Array#new(1, "a"))
+  c.items[0] = Array#fromList([1])
+  c.items[1].push(4)
+  println(c)
+  println(build(3))
+  println(first(build(2))[1])
+  println(first(Array#fromList(["q"])))
+  val m = %["k": Array#fromList([1 2])]
+  m.get("k").push(3)
+  println(m)
+  val s = %(Array#fromList([1]), Array#fromList([1]))
+  println(s)
+  mutable best = Array#empty()
+  if(build(1).size() == 1) { best = build(2) }
+  println(best)
+  println(rev([1 2]))
+  val t = Array#fromList([(1, "a") (2, "b")])
+  t[0] = (9, "z")
+  val (n, w) = t[0]
+  println(n + w)
+  println(t)
+  val leafs = Array#empty()
+  leafs.push(Leaf)
+  leafs.push(Node(Array#empty(), 3))
+  println(Node(leafs, 1))
+  println(fib(80))
+  println(Array#new(2, true) == Array#new(2, true))
+  println((Array#new(1, "a"), 1) == (Array#new(1, "b"), 1))
+  val o: Array<Option<String>> = Array#new(2, None)
+  o[0] = Some("x")
+  o[1] match { case Some(v) => println(v); case None => println("none") }
+  println(o)
+}
+part2()
+
+// Every numeric type.
+def part3(): Unit = {
+  val a: Array<Long> = Array#new(2, 0)
+  a[0] = 5
+  a[1] = 9000000000L
+  a[0] += 1
+  println(a)
+  val b = Array#new(2, 0BY)
+  b[0] = 255
+  println(b)
+  val u: Array<UInt64> = Array#empty()
+  u.push(18446744073709551615UL)
+  println(u)
+  println("#{u}")
+  val f = Array#fromList([1.5F 2.25F])
+  f[0] = 0.1F
+  println(f)
+  println(f[0] + f[1])
+  val d: Array<Double> = Array#new(2, 1)
+  println(d)
+}
+part3()
+
+// What can go wrong, and functions as elements.
+def one(): Int = { println("f"); 1 }
+def shared(a: Array<Int>): Array<Int> = { println("g"); a }
+def part4(): Unit = {
+  val a = Array#new(2, 1)
+  println(attempt(() => a[5]))
+  println(attempt(() => a[-1]))
+  println(attempt(() => Array#new(-1, 0)))
+  val e: Array<Int> = Array#empty()
+  println(attempt(() => e.pop()))
+  val fs = Array#fromList([(x: Int) => x + 1])
+  println(fs[0](3))
+  shared(a)[one()] += 5
+  println(a)
+}
+part4()
+
+// std.array.
+def part5(): Unit = {
+  val a = Array#fromList([5 3 9 1 7 3])
+  a.sort()
+  println(a)
+  a.reverse()
+  println(a)
+  a.sortWith((x, y) => x % 5 < y % 5)
+  println(a)
+  val b = a.map((x) => "v#{x}")
+  b.sort()
+  println(b.join("+"))
+  val c = b.copy()
+  c.fill("z")
+  c.swap(0, 1)
+  println(b)
+  println(c)
+  println(a.foldLeft(0, (acc, x) => acc + x))
+  println(tabulate(4, (i) => i * i))
+  val e: Array<Double> = Array#empty()
+  e.sort()
+  println(e)
+  val w = Array#fromList([(2, "b") (1, "a")])
+  w.sortBy((p) => { val (n, s) = p; n })
+  println(w)
+  mutable seed = 7
+  val big = tabulate(3000, (i) => { seed = (seed * 1103 + 12345) % 1000003; seed })
+  big.sort()
+  mutable ok = true
+  mutable i = 1
+  while(i < big.size()) { if(big[i - 1] > big[i]) { ok = false }; i += 1 }
+  println(ok)
+}
+part5()
