@@ -200,7 +200,58 @@ pub(crate) enum OsCall {
     Unmap,
     /// (address, length, advice)
     Advise,
+    // Sockets, on the systems whose kernel has them; see `Machine::net_call`.
+    /// (family, type, protocol) -> socket
+    Socket,
+    /// (socket, address, length)
+    Connect,
+    /// (socket, address, length)
+    Bind,
+    /// (socket, waiting connections)
+    Listen,
+    /// (socket, address, length cell, flags where the system has them) -> socket
+    Accept,
+    /// (socket, bytes, length, flags, address, length) -> bytes sent
+    SendTo,
+    /// (socket, buffer, length, flags, address, length cell) -> bytes received
+    ReceiveFrom,
+    /// (socket, address, length cell)
+    SocketName,
+    /// (socket, level, name, value, length)
+    SocketOption,
+    /// (socket, direction)
+    Shutdown,
 }
+
+/// What `std.net` asks of the system. The arguments are the C functions'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetCall {
+    /// (bytes) -> zeroed memory outside the managed heap
+    Allocate,
+    /// (address, bytes)
+    Release,
+    /// (version, 512 bytes to fill in): `WSAStartup`; nothing elsewhere
+    Start,
+    Socket,
+    Connect,
+    Bind,
+    Listen,
+    Accept,
+    Send,
+    Receive,
+    Name,
+    Option,
+    Shutdown,
+    Close,
+    /// `getaddrinfo`, answering its own error number. Not on Linux, where
+    /// `std.net` asks the name servers itself.
+    Lookup,
+    /// `freeaddrinfo`
+    Forget,
+}
+
+/// `PROT_READ | PROT_WRITE`.
+const MAP_READ_WRITE: u64 = 3;
 
 /// What a file is opened for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,6 +567,68 @@ pub(crate) trait Machine: Sized {
     /// is ahead of UTC then, or -1 where the system has no function for it
     /// and `std.zone` reads the time zone files.
     fn os_zone_offset(&mut self);
+
+    /// `MAP_PRIVATE | MAP_ANONYMOUS`.
+    const MAP_PRIVATE_ANONYMOUS: u64;
+    /// Flags for `OsCall::Accept`.
+    const ACCEPT_FLAGS: u64;
+
+    /// Make `call` with the `count` arguments on top of the stack, the last
+    /// one uppermost, and leave them there. x0 = the answer, or a negated
+    /// error number.
+    fn net_call(&mut self, call: NetCall, count: usize) {
+        self.unix_net_call(call, count);
+    }
+    /// `net_call` by system calls.
+    fn unix_net_call(&mut self, call: NetCall, count: usize) {
+        const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
+        let system = match call {
+            NetCall::Start => return self.mov_imm64(Reg::X0, 0),
+            NetCall::Lookup | NetCall::Forget => return self.library_net_call(call),
+            NetCall::Allocate => OsCall::Map,
+            NetCall::Release => OsCall::Unmap,
+            NetCall::Socket => OsCall::Socket,
+            NetCall::Connect => OsCall::Connect,
+            NetCall::Bind => OsCall::Bind,
+            NetCall::Listen => OsCall::Listen,
+            NetCall::Accept => OsCall::Accept,
+            NetCall::Send => OsCall::SendTo,
+            NetCall::Receive => OsCall::ReceiveFrom,
+            NetCall::Name => OsCall::SocketName,
+            NetCall::Option => OsCall::SocketOption,
+            NetCall::Shutdown => OsCall::Shutdown,
+            NetCall::Close => OsCall::Close,
+        };
+        self.add_reg_sp_imm(Reg::X9, 0);
+        for (at, &reg) in ARGUMENTS.iter().enumerate().take(count) {
+            self.ldr_imm(reg, Reg::X9, 16 * (count - 1 - at) as u32);
+        }
+        match call {
+            NetCall::Allocate => {
+                self.mov_reg(Reg::X1, Reg::X0);
+                self.mov_imm64(Reg::X0, 0);
+                self.mov_imm64(Reg::X2, MAP_READ_WRITE);
+                self.mov_imm64(Reg::X3, Self::MAP_PRIVATE_ANONYMOUS);
+                self.mov_imm64(Reg::X4, u64::MAX);
+                self.mov_imm64(Reg::X5, 0);
+            }
+            NetCall::Accept => self.mov_imm64(Reg::X3, Self::ACCEPT_FLAGS),
+            NetCall::Send | NetCall::Receive => {
+                self.mov_imm64(Reg::X4, 0);
+                self.mov_imm64(Reg::X5, 0);
+            }
+            _ => {}
+        }
+        self.os_call(system);
+        let ok = self.new_label();
+        self.os_branch_if_ok(ok);
+        self.os_error_number();
+        self.mov_imm64(Reg::X1, 0);
+        self.sub_reg(Reg::X0, Reg::X1, Reg::X0);
+        self.bind(ok);
+    }
+    /// The part of `net_call` that no kernel does.
+    fn library_net_call(&mut self, call: NetCall);
 
     /// Make a library call. Keeps no register but the frame's.
     fn native_call(&mut self, call: NativeCall);

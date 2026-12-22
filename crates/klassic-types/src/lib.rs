@@ -2800,6 +2800,13 @@ impl TypeChecker {
                     }
                     return Ok(self.fresh_var());
                 }
+                // One of the calls of `std.net`: numbers in, a number out.
+                if matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "__net") {
+                    for argument in arguments {
+                        self.infer_expr(argument)?;
+                    }
+                    return Ok(Type::Int64);
+                }
                 let callee_type = self.infer_expr(callee)?;
                 if let Some(result) =
                     self.infer_arranged_call(expr, callee, &callee_type, arguments)?
@@ -3579,6 +3586,12 @@ impl TypeChecker {
             ("__pokeByte", vec![Type::Int64, Type::Int], Type::Unit),
             ("__pokeWord", vec![Type::Int64, Type::Int64], Type::Unit),
             ("__stringAt", vec![Type::Int64], Type::String),
+            ("__bytesAt", vec![Type::Int64, Type::Int], Type::String),
+            (
+                "__pokeText",
+                vec![Type::Int64, Type::String, Type::Int, Type::Int],
+                Type::Unit,
+            ),
             ("__eventQueue", vec![], Type::Int64),
             ("__eventCallback", vec![Type::Int], Type::Int64),
             (

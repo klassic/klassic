@@ -1,0 +1,411 @@
+// ---------- every system -------------------------------------------------------
+
+val netBufferBytes: Int = 65536
+
+// ---------- memory ------------------------------------------------------------
+
+def netFail(what: String, result: Long): 'a = __fail("#{what}: #{netSystemReason(int(0L - result))}")
+
+// Memory of `bytes` zeros. What allocates it releases it.
+def netAllocate(bytes: Int): Long = {
+  val memory = __net("allocate", long(bytes))
+  if(memory < 0L) netFail("cannot get memory for the network", memory)
+  memory
+}
+
+def netRelease(memory: Long, bytes: Int): Unit = {
+  __net("release", memory, long(bytes))
+  ()
+}
+
+// The byte at `address`, and numbers of two and four bytes in the order of
+// the network.
+def netByte(address: Long): Int = __peekByte(address) & 255
+def netPoke16(address: Long, value: Int): Unit = {
+  __pokeByte(address, value >> 8)
+  __pokeByte(address + 1L, value & 255)
+}
+def netPeek16(address: Long): Int = netByte(address) * 256 + netByte(address + 1L)
+
+def netPokeBytes(address: Long, bytes: Array<Byte>): Unit = {
+  mutable i = 0
+  while(i < bytes.size()) {
+    __pokeByte(address + long(i), int(bytes[i]))
+    i += 1
+  }
+}
+
+def netPeekBytes(address: Long, count: Int): Array<Byte> = {
+  val bytes: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < count) {
+    bytes.push(uint8(netByte(address + long(i))))
+    i += 1
+  }
+  bytes
+}
+
+// ---------- addresses ---------------------------------------------------------
+
+// Fill in the socket address at `memory`, 28 zeros before; how long it is.
+def netPokeAddress(memory: Long, address: #NetAddress, port: Int): Int = {
+  val short = address.bytes.size() == 4
+  val length = if(short) 16 else 28
+  netSystemFamily(memory, if(short) netFamily4 else netFamily6, length)
+  netPoke16(memory + 2L, port)
+  netPokeBytes(memory + (if(short) 4L else 8L), address.bytes)
+  length
+}
+
+// The number of an address written like `192.168.0.1`, or `None`.
+def netParse4(text: String): Option<#NetAddress> = {
+  val bytes: Array<Byte> = Array#empty()
+  foreach(part in split(text, ".")) {
+    val size = String#byteLength(part)
+    if(size == 0 || size > 3 || bytes.size() == 4) return None
+    mutable value = 0
+    mutable i = 0
+    while(i < size) {
+      val digit = String#byteAt(part, i) - 48
+      if(digit < 0 || digit > 9) return None
+      value = value * 10 + digit
+      i += 1
+    }
+    if(value > 255) return None
+    bytes.push(uint8(value))
+  }
+  if(bytes.size() == 4) Some(#NetAddress(bytes)) else None
+}
+
+def netHexDigit(c: Int): Int =
+  if(c >= 48 && c <= 57) c - 48 else if(c >= 97 && c <= 102) c - 87 else if(c >= 65 && c <= 70) c - 55 else -1
+
+// Groups of an IPv6 address, between colons, onto `bytes`; whether they are.
+def netParseGroups(text: String, bytes: Array<Byte>): Boolean = {
+  if(text == "") return true
+  val groups = Array#fromList(split(text, ":"))
+  mutable at = 0
+  while(at < groups.size()) {
+    val group = groups[at]
+    at += 1
+    if(at == groups.size() && contains(group, ".")) {
+      netParse4(group) match {
+        case Some(last) => foreach(byte in last.bytes.toList()) { bytes.push(byte) }
+        case None => return false
+      }
+    } else {
+      val size = String#byteLength(group)
+      if(size == 0 || size > 4) return false
+      mutable value = 0
+      mutable i = 0
+      while(i < size) {
+        val digit = netHexDigit(String#byteAt(group, i))
+        if(digit < 0) return false
+        value = value * 16 + digit
+        i += 1
+      }
+      bytes.push(uint8(value >> 8))
+      bytes.push(uint8(value & 255))
+    }
+  }
+  true
+}
+
+// The number of an address written like `2001:db8::1`, or `None`.
+def netParse6(text: String): Option<#NetAddress> = {
+  val gap = String#byteIndexOf(text, "::")
+  val bytes: Array<Byte> = Array#empty()
+  val behind: Array<Byte> = Array#empty()
+  if(gap < 0) {
+    if(!netParseGroups(text, bytes)) return None
+  } else {
+    if(!netParseGroups(String#byteSlice(text, 0, gap), bytes)) return None
+    if(!netParseGroups(String#byteSlice(text, gap + 2, String#byteLength(text)), behind)) return None
+    if(bytes.size() + behind.size() > 14) return None
+    while(bytes.size() + behind.size() < 16) { bytes.push(0BY) }
+    foreach(byte in behind.toList()) { bytes.push(byte) }
+  }
+  if(bytes.size() == 16) Some(#NetAddress(bytes)) else None
+}
+
+def netParse(text: String): Option<#NetAddress> = if(contains(text, ":")) netParse6(text) else netParse4(text)
+
+def netHex(value: Int): String = {
+  val digits = "0123456789abcdef"
+  val rest = value >> 4
+  val last = String#byteSlice(digits, value & 15, (value & 15) + 1)
+  if(rest == 0) last else netHex(rest) + last
+}
+
+def netShow(address: #NetAddress): String = {
+  val bytes = address.bytes
+  if(bytes.size() == 4) return "#{bytes[0]}.#{bytes[1]}.#{bytes[2]}.#{bytes[3]}"
+  // The longest run of zeros, if it is more than one group, becomes `::`.
+  mutable best = 0
+  mutable bestAt = -1
+  mutable i = 0
+  while(i < 8) {
+    mutable n = 0
+    while(i + n < 8 && int(bytes[2 * (i + n)]) + int(bytes[2 * (i + n) + 1]) == 0) { n += 1 }
+    if(n > best && n > 1) {
+      best = n
+      bestAt = i
+    }
+    i += n + 1
+  }
+  mutable text = ""
+  mutable at = 0
+  while(at < 8) {
+    if(at == bestAt) {
+      text += "::"
+      at += best
+    } else {
+      if(at > 0 && at != bestAt + best || at > 0 && bestAt < 0) { text += ":" }
+      text += netHex(int(bytes[2 * at]) * 256 + int(bytes[2 * at + 1]))
+      at += 1
+    }
+  }
+  text
+}
+
+def netAddresses(host: String): List<#NetAddress> = {
+  netSystemStart()
+  netParse(host) match {
+    case Some(address) => [address]
+    case None => {
+      val found = netSystemLookup(host)
+      if(isEmpty(found)) __fail("cannot find the host `#{host}`")
+      found
+    }
+  }
+}
+
+// The addresses of `host`, a name or an address itself.
+def resolve(host: String): List<String> = {
+  val shown: Array<String> = Array#empty()
+  foreach(address in netAddresses(host)) { shown.push(netShow(address)) }
+  shown.toList()
+}
+
+// ---------- sockets -----------------------------------------------------------
+
+def netOption(handle: Long, level: Int, name: Int, value: Long, bytes: Int): Long = {
+  val memory = netAllocate(16)
+  __pokeWord(memory, value)
+  val result = __net("option", handle, long(level), long(name), memory, long(bytes))
+  netRelease(memory, 16)
+  result
+}
+
+def netSocket(address: #NetAddress): Long = {
+  val family = if(address.bytes.size() == 4) netFamily4 else netFamily6
+  val handle = __net("socket", long(family), long(netStream), 6L)
+  if(handle < 0L) netFail("cannot open a socket", handle)
+  handle
+}
+
+def netConnection(handle: Long): #Connection = {
+  netSystemPrepare(handle)
+  // Send at once: what is written here is whole, not single characters.
+  netOption(handle, 6, 1, 1L, 4)
+  #Connection(handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]))
+}
+
+def netCheckPort(port: Int, least: Int): Unit =
+  if(port < least || port > 65535) __fail("#{port} is not a port, which is a number up to 65535")
+
+// Connect to `port` of `host`, trying its addresses in turn.
+def connect(host: String, port: Int): #Connection = {
+  netCheckPort(port, 1)
+  mutable error = 0L
+  foreach(address in netAddresses(host)) {
+    val handle = netSocket(address)
+    val memory = netAllocate(32)
+    val length = netPokeAddress(memory, address, port)
+    val result = __net("connect", handle, memory, long(length))
+    netRelease(memory, 32)
+    if(result >= 0L) return netConnection(handle)
+    error = result
+    __net("close", handle)
+  }
+  netFail("cannot connect to #{host} at port #{port}", error)
+}
+
+// Wait for connections to `port`, or to a free one when it is 0. Programs on
+// this machine can connect; with `host = "0.0.0.0"`, those on any other too.
+def listen(port: Int, host: String = "127.0.0.1"): #Listener = {
+  netCheckPort(port, 0)
+  val address = head(netAddresses(host))
+  val handle = netSocket(address)
+  netSystemReuse(handle)
+  val memory = netAllocate(64)
+  val length = netPokeAddress(memory, address, port)
+  mutable result = __net("bind", handle, memory, long(length))
+  if(result >= 0L) { result = __net("listen", handle, 128L) }
+  if(result >= 0L) {
+    __pokeWord(memory + 32L, 32L)
+    result = __net("name", handle, memory, memory + 32L)
+  }
+  val bound = netPeek16(memory + 2L)
+  netRelease(memory, 64)
+  if(result < 0L) {
+    __net("close", handle)
+    netFail("cannot listen at port #{port} of #{host}", result)
+  }
+  #Listener(handle, bound, Array#fromList([0]))
+}
+
+def netAccept(listener: #Listener): #Connection = {
+  mutable handle = -4L
+  // A signal, or a client that left before its turn, is no failure.
+  while(handle == -4L || handle == 0L - long(netAborted)) {
+    if(listener.state[0] == 1) __fail("the listener is closed")
+    handle = __net("accept", listener.handle, 0L, 0L)
+  }
+  if(handle < 0L && listener.state[0] == 1) __fail("the listener is closed")
+  if(handle < 0L) netFail("cannot accept a connection", handle)
+  netConnection(handle)
+}
+
+def netCheckOpen(c: #Connection): Unit = if(c.state[2] == 1) __fail("the connection is closed")
+
+// Have something to read in the buffer; false at the end.
+def netFill(c: #Connection): Boolean = {
+  netCheckOpen(c)
+  if(c.state[0] < c.state[1]) return true
+  mutable n = -4L
+  while(n == -4L) { n = __net("receive", c.handle, c.buffer, long(netBufferBytes), 0L) }
+  if(n < 0L) netFail("cannot read from the connection", n)
+  c.state[0] = 0
+  c.state[1] = int(n)
+  n > 0L
+}
+
+// The next `count` bytes of the buffer.
+def netTake(c: #Connection, count: Int): String = {
+  val text = __bytesAt(c.buffer + long(c.state[0]), count)
+  c.state[0] = c.state[0] + count
+  text
+}
+
+def netRead(c: #Connection, most: Int): String = {
+  val parts: Array<String> = Array#empty()
+  mutable left = most
+  while(left > 0 && netFill(c)) {
+    val waiting = c.state[1] - c.state[0]
+    val count = if(left < waiting) left else waiting
+    parts.push(netTake(c, count))
+    left -= count
+  }
+  join(parts.toList(), "")
+}
+
+// Up to and without the next line feed, or `None` at the end or when the line
+// is longer than `most` bytes.
+def netReadLine(c: #Connection, most: Int): Option<String> = {
+  val parts: Array<String> = Array#empty()
+  mutable taken = 0
+  while(netFill(c)) {
+    val from = c.state[0]
+    val to = c.state[1]
+    mutable at = from
+    while(at < to && netByte(c.buffer + long(at)) != 10) { at += 1 }
+    taken += at - from
+    if(taken > most) return None
+    parts.push(netTake(c, at - from))
+    if(at < to) {
+      netTake(c, 1)
+      return Some(netWithoutReturn(join(parts.toList(), "")))
+    }
+  }
+  if(taken == 0) None else Some(netWithoutReturn(join(parts.toList(), "")))
+}
+
+def netWithoutReturn(line: String): String = {
+  val n = String#byteLength(line)
+  if(n > 0 && String#byteAt(line, n - 1) == 13) String#byteSlice(line, 0, n - 1) else line
+}
+
+def netWrite(c: #Connection, text: String): Unit = {
+  netCheckOpen(c)
+  val total = String#byteLength(text)
+  val room = if(total < netBufferBytes) total else netBufferBytes
+  if(total > 0) {
+    val memory = netAllocate(room)
+    mutable from = 0
+    mutable result = 0L
+    while(from < total && result >= 0L) {
+      val count = if(total - from < room) total - from else room
+      __pokeText(memory, text, from, from + count)
+      mutable sent = 0
+      while(sent < count && result >= 0L) {
+        result = __net("send", c.handle, memory + long(sent), long(count - sent), long(netSendFlags))
+        if(result == -4L) { result = 0L }
+        if(result > 0L) { sent += int(result) }
+      }
+      from += count
+    }
+    netRelease(memory, room)
+    if(result < 0L) netFail("cannot write to the connection", result)
+  }
+}
+
+extension (this: Listener) {
+  // Wait for the next connection. Several threads can wait at once.
+  def accept(): #Connection = netAccept(this)
+
+  def isClosed(): Boolean = this.state[0] == 1
+
+  // Free the port. An `accept` that is waiting fails.
+  def close(): Unit =
+    if(this.state[0] == 0) {
+      this.state[0] = 1
+      // Closing alone would leave threads that wait in `accept` there.
+      __net("shutdown", this.handle, 2L)
+      __net("close", this.handle)
+      ()
+    }
+}
+
+extension (this: Connection) {
+  // The next line without its end, or `None` when there is no more.
+  def readLine(): Option<String> = netReadLine(this, 2147483647)
+
+  // The same, but a line of more than `most` bytes is `None` too.
+  def readLineUpTo(most: Int): Option<String> = netReadLine(this, most)
+
+  // Everything up to the end.
+  def readAll(): String = netRead(this, 2147483647)
+
+  // The next `count` bytes, fewer only at the end.
+  def readBytes(count: Int): Array<Byte> = bytesOf(netRead(this, count))
+  def readText(count: Int): String = netRead(this, count)
+
+  // Wait until something arrives and return what is there, "" at the end. It
+  // may stop in the middle of a character.
+  def readSome(): String = if(netFill(this)) netTake(this, this.state[1] - this.state[0]) else ""
+
+  def write(text: String): Unit = netWrite(this, text)
+  def writeBytes(bytes: Array<Byte>): Unit = netWrite(this, rawText(bytes))
+
+  // Tell the other side that nothing more follows. Reading goes on.
+  def finish(): Unit = {
+    netCheckOpen(this)
+    __net("shutdown", this.handle, 1L)
+    ()
+  }
+
+  // Give up reading and writing after `millis` without progress; 0 is never.
+  def timeout(millis: Int): Unit = {
+    netCheckOpen(this)
+    netSystemTimeout(this.handle, millis)
+  }
+
+  def close(): Unit =
+    if(this.state[2] == 0) {
+      this.state[2] = 1
+      netRelease(this.buffer, netBufferBytes)
+      __net("close", this.handle)
+      ()
+    }
+}

@@ -1,0 +1,117 @@
+//! What `std.net` is written with: the system's socket calls, and memory
+//! outside the managed heap for their structures and data.
+//!
+//! `__net("connect", socket, address, length)` makes one call. Its arguments
+//! are numbers and its answer is the call's, or a negated error number. Other
+//! threads run and collect while it waits. The calls are system calls on
+//! Linux and macOS and functions of `ws2_32.dll` on Windows, so a program
+//! with sockets needs no more of its system than one without.
+
+use klassic_span::{Diagnostic, Span};
+use klassic_syntax::Expr;
+
+use super::{Emitter, ValueType, unsupported};
+use crate::machine::{BranchKind, Machine, NetCall, Reg};
+
+impl NetCall {
+    /// The call `__net` names, and how many arguments it takes.
+    fn named(name: &str) -> Option<(NetCall, usize)> {
+        Some(match name {
+            "allocate" => (NetCall::Allocate, 1),
+            "release" => (NetCall::Release, 2),
+            "start" => (NetCall::Start, 2),
+            "socket" => (NetCall::Socket, 3),
+            "connect" => (NetCall::Connect, 3),
+            "bind" => (NetCall::Bind, 3),
+            "listen" => (NetCall::Listen, 2),
+            "accept" => (NetCall::Accept, 3),
+            "send" => (NetCall::Send, 4),
+            "receive" => (NetCall::Receive, 4),
+            "name" => (NetCall::Name, 3),
+            "option" => (NetCall::Option, 5),
+            "shutdown" => (NetCall::Shutdown, 2),
+            "close" => (NetCall::Close, 1),
+            "lookup" => (NetCall::Lookup, 4),
+            "forget" => (NetCall::Forget, 1),
+            _ => return None,
+        })
+    }
+}
+
+impl<M: Machine> Emitter<M> {
+    /// The builtins of this module.
+    pub(super) fn net_builtin(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Option<ValueType>, Diagnostic> {
+        let ty = match (name, arguments) {
+            ("__net", [Expr::String { value: call, .. }, parameters @ ..]) => {
+                let Some((call, count)) = NetCall::named(call) else {
+                    return Err(unsupported(span, "this network call"));
+                };
+                if parameters.len() != count {
+                    return Err(unsupported(span, "this number of arguments"));
+                }
+                // Below the arguments, which the call looks for on top.
+                self.asm.save_link();
+                for parameter in parameters {
+                    self.integer(parameter)?;
+                    self.asm.push(Reg::X0);
+                }
+                self.emit_net_call(call, count);
+                ValueType::Int
+            }
+            // The `count` bytes at `address`, whatever they are.
+            ("__bytesAt", [address, count]) => {
+                self.integer(address)?;
+                self.asm.push(Reg::X0);
+                self.integer(count)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.asm.pop(Reg::X9);
+                self.emit_heap_string_from_bytes();
+                ValueType::Str
+            }
+            // Copy the bytes of `text` in `from` up to `to`, which the
+            // caller has checked, to `address`.
+            ("__pokeText", [address, text, from, to]) => {
+                for number in [address, from, to] {
+                    self.integer(number)?;
+                    self.asm.push(Reg::X0);
+                }
+                self.expression(text)?;
+                self.asm.pop(Reg::X2);
+                self.asm.pop(Reg::X1);
+                self.asm.pop(Reg::X7);
+                self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+                self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
+                self.asm.add_reg(Reg::X6, Reg::X6, Reg::X1);
+                self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(ty))
+    }
+
+    /// Make `call` with the `count` arguments on the stack, and drop them and
+    /// the link saved below them.
+    fn emit_net_call(&mut self, call: NetCall, count: usize) {
+        let threads = self.thread_routines();
+        if let Some(threads) = threads {
+            self.asm.branch(threads.block, BranchKind::Link);
+        }
+        self.asm.net_call(call, count);
+        for _ in 0..count {
+            self.asm.add_sp_imm(16);
+        }
+        if let Some(threads) = threads {
+            self.asm.push(Reg::X0);
+            self.asm.branch(threads.unblock, BranchKind::Link);
+            self.asm.pop(Reg::X0);
+        }
+        self.asm.restore_link();
+    }
+}

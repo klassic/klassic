@@ -1,0 +1,243 @@
+// ---------- Linux --------------------------------------------------------------
+
+val netFamily4: Int = 2
+val netFamily6: Int = 10
+// SOCK_STREAM and SOCK_DGRAM, with SOCK_CLOEXEC.
+val netStream: Int = 524289
+val netDatagram: Int = 524290
+// MSG_NOSIGNAL
+val netSendFlags: Int = 16384
+// ECONNABORTED
+val netAborted: Int = 103
+
+def netSystemStart(): Unit = ()
+def netSystemPrepare(handle: Long): Unit = ()
+def netSystemFamily(memory: Long, family: Int, length: Int): Unit = __pokeByte(memory, family)
+
+def netSystemReuse(handle: Long): Unit = {
+  netOption(handle, 1, 2, 1L, 4)
+  ()
+}
+
+// Seconds and microseconds, for receiving and for sending.
+def netSystemTimeout(handle: Long, millis: Int): Unit = {
+  val memory = netAllocate(16)
+  __pokeWord(memory, long(millis / 1000))
+  __pokeWord(memory + 8L, long(millis % 1000) * 1000L)
+  __net("option", handle, 1L, 20L, memory, 16L)
+  __net("option", handle, 1L, 21L, memory, 16L)
+  netRelease(memory, 16)
+}
+
+def netSystemReason(error: Int): String =
+  if(error == 11) "timed out"
+  else if(error == 13) "permission denied"
+  else if(error == 24) "too many open files"
+  else if(error == 32) "the other side closed the connection"
+  else if(error == 97) "this kind of address is not supported"
+  else if(error == 98) "the port is in use"
+  else if(error == 99) "the address is not one of this machine"
+  else if(error == 101) "the network is unreachable"
+  else if(error == 104) "the other side reset the connection"
+  else if(error == 110) "timed out"
+  else if(error == 111) "connection refused"
+  else if(error == 113) "the host is unreachable"
+  else "error #{error}"
+
+// Names are looked up in /etc/hosts and then by the name servers of
+// /etc/resolv.conf, so that a program needs no C library for it.
+
+def netWords(line: String): List<String> = {
+  // Without a comment, and with one kind of space.
+  val parts = split(line, "#")
+  val text = if(isEmpty(parts)) "" else replaceAll(replaceAll(head(parts), "\t", " "), "\r", " ")
+  filter(split(text, " "), (word) => word != "")
+}
+
+def netFileLines(path: String): List<String> = if(FileOutput#exists(path)) split(FileInput#all(path), "\n") else []
+
+def netFromHosts(name: String): List<#NetAddress> = {
+  val found: Array<#NetAddress> = Array#empty()
+  foreach(line in netFileLines("/etc/hosts")) {
+    val words = netWords(line)
+    if(!isEmpty(words) && size(filter(tail(words), (word) => toLowerCase(word) == name)) > 0) {
+      netParse(head(words)) match {
+        case Some(address) => found.push(address)
+        case None => ()
+      }
+    }
+  }
+  found.toList()
+}
+
+// The question for the addresses of `name` of one type (1 is IPv4, 28 is
+// IPv6) at `memory`; its length, or 0 for what cannot be a name.
+def netQuestion(memory: Long, id: Int, name: String, kind: Int): Int = {
+  netPoke16(memory, id)
+  netPoke16(memory + 2L, 256) // recursion desired
+  netPoke16(memory + 4L, 1)
+  mutable at = 12
+  if(String#byteLength(name) > 253) return 0
+  foreach(label in split(name, ".")) {
+    val n = String#byteLength(label)
+    if(n == 0 || n > 63) return 0
+    __pokeByte(memory + long(at), n)
+    __pokeText(memory + long(at + 1), label, 0, n)
+    at += n + 1
+  }
+  __pokeByte(memory + long(at), 0)
+  netPoke16(memory + long(at + 1), kind)
+  netPoke16(memory + long(at + 3), 1)
+  at + 5
+}
+
+// The place behind the name at `at` in the `size` bytes at `memory`.
+def netSkipName(memory: Long, at: Int, size: Int): Int = {
+  mutable i = at
+  while(i < size) {
+    val n = netByte(memory + long(i))
+    if(n == 0) return i + 1
+    if(n >= 192) return i + 2
+    i += n + 1
+  }
+  size
+}
+
+// The addresses in the answer of `size` bytes at `memory`.
+def netAnswers(memory: Long, size: Int, questionBytes: Int, kind: Int): List<#NetAddress> = {
+  val found: Array<#NetAddress> = Array#empty()
+  mutable left = netPeek16(memory + 6L)
+  mutable at = questionBytes
+  while(left > 0) {
+    left -= 1
+    at = netSkipName(memory, at, size)
+    if(at + 10 > size) return found.toList()
+    val type = netPeek16(memory + long(at))
+    val length = netPeek16(memory + long(at + 8))
+    at += 10
+    if(at + length > size) return found.toList()
+    if(type == kind && (kind == 1 && length == 4 || kind == 28 && length == 16)) {
+      found.push(#NetAddress(netPeekBytes(memory + long(at), length)))
+    }
+    at += length
+  }
+  found.toList()
+}
+
+// Ask `server`. `None` without a usable answer, `Some([])` when there is no
+// such name.
+def netAsk(server: #NetAddress, name: String, kind: Int): Option<List<#NetAddress>> = {
+  val family = if(server.bytes.size() == 4) netFamily4 else netFamily6
+  val handle = __net("socket", long(family), long(netDatagram), 0L)
+  if(handle < 0L) return None
+  val memory = netAllocate(8192)
+  val answer = memory + 4096L
+  val length = netPokeAddress(memory, server, 53)
+  mutable result = __net("connect", handle, memory, long(length))
+  netSystemTimeout(handle, 3000)
+  val question = memory + 64L
+  val id = netRandom16()
+  val questionBytes = netQuestion(question, id, name, kind)
+  mutable found: Option<List<#NetAddress>> = None
+  if(questionBytes == 0) { found = Some([]) }
+  else if(result >= 0L) {
+    result = __net("send", handle, question, long(questionBytes), long(netSendFlags))
+    mutable tries = 0
+    while(result >= 0L && tries < 8) {
+      tries += 1
+      result = __net("receive", handle, answer, 4096L, 0L)
+      if(result == -4L) { result = 0L }
+      else if(result >= long(questionBytes) && netPeek16(answer) == id && netByte(answer + 2L) >= 128 &&
+          __bytesAt(answer + 12L, questionBytes - 12) == __bytesAt(question + 12L, questionBytes - 12)) {
+        val code = netByte(answer + 3L) & 15
+        if(code == 0) { found = Some(netAnswers(answer, int(result), questionBytes, kind)) }
+        else if(code == 3) { found = Some([]) }
+        tries = 8
+      }
+    }
+  }
+  netRelease(memory, 8192)
+  __net("close", handle)
+  found
+}
+
+// A number that is hard to guess, so that nobody else can answer.
+def netRandom16(): Int = {
+  val path = "/proc/sys/kernel/random/uuid"
+  if(!FileOutput#exists(path)) return int(Time#nowMillis() % 65536L)
+  val text = FileInput#all(path)
+  mutable value = 0
+  mutable i = 0
+  while(i < 4) {
+    value = value * 16 + netHexDigit(String#byteAt(text, i))
+    i += 1
+  }
+  value
+}
+
+// `None` when no server answers.
+def netAskAll(servers: List<#NetAddress>, name: String, kind: Int): Option<List<#NetAddress>> = {
+  mutable round = 0
+  while(round < 2) {
+    round += 1
+    foreach(server in servers) {
+      netAsk(server, name, kind) match {
+        case Some(found) => return Some(found)
+        case None => ()
+      }
+    }
+  }
+  None
+}
+
+def netSystemLookup(host: String): List<#NetAddress> = {
+  val whole = endsWith(host, ".")
+  val name = toLowerCase(if(whole) String#byteSlice(host, 0, String#byteLength(host) - 1) else host)
+  val known = netFromHosts(name)
+  if(!isEmpty(known)) return known
+  if(name == "localhost") return [#NetAddress(Array#fromList([127BY, 0BY, 0BY, 1BY]))]
+  val servers: Array<#NetAddress> = Array#empty()
+  mutable endings: List<String> = []
+  mutable dots = 1
+  foreach(line in netFileLines("/etc/resolv.conf")) {
+    val words = netWords(line)
+    if(size(words) > 1) {
+      val value = head(tail(words))
+      if(head(words) == "nameserver") {
+        netParse(value) match {
+          case Some(server) => servers.push(server)
+          case None => ()
+        }
+      } else if(head(words) == "search" || head(words) == "domain") { endings = tail(words) }
+      else if(head(words) == "options") {
+        foreach(word in tail(words)) {
+          val number = if(startsWith(word, "ndots:")) String#byteSlice(word, 6, String#byteLength(word)) else ""
+          if(String#isInt(number)) { dots = String#parseInt(number) }
+        }
+      }
+    }
+  }
+  if(servers.size() == 0) { servers.push(#NetAddress(Array#fromList([127BY, 0BY, 0BY, 1BY]))) }
+  // A name with few dots is first taken as one of this network.
+  val names: Array<String> = Array#empty()
+  val direct = whole || size(split(name, ".")) > dots
+  if(direct) { names.push(name) }
+  if(!whole) { foreach(ending in endings) { names.push(name + "." + ending) } }
+  if(!direct) { names.push(name) }
+  mutable answered = false
+  foreach(candidate in names.toList()) {
+    val found: Array<#NetAddress> = Array#empty()
+    foreach(kind in [1, 28]) {
+      netAskAll(servers.toList(), candidate, kind) match {
+        case Some(addresses) => {
+          answered = true
+          foreach(address in addresses) { found.push(address) }
+        }
+        case None => ()
+      }
+    }
+    if(found.size() > 0) return found.toList()
+  }
+  if(!answered) __fail("cannot find the host `#{host}`: no name server answers")
+  []
+}

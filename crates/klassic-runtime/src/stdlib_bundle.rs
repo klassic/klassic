@@ -62,6 +62,30 @@ const STD_GUI_SOURCE: &str = if cfg!(target_os = "windows") {
     STD_GUI_GTK_SOURCE
 };
 
+/// `std.net` is one module as well: how the structures and constants of one
+/// system look, and what all of them share.
+macro_rules! net_source {
+    ($($part:literal),*) => {
+        concat!(
+            "module std.net\n",
+            include_str!("../../../stdlib/std/net/base.kl"),
+            $(include_str!(concat!("../../../stdlib/std/net/", $part)),)*
+            include_str!("../../../stdlib/std/net/common.kl")
+        )
+    };
+}
+pub const STD_NET_LINUX_SOURCE: &str = net_source!("linux.kl");
+pub const STD_NET_WINDOWS_SOURCE: &str = net_source!("windows.kl", "lookup.kl");
+pub const STD_NET_MACOS_SOURCE: &str = net_source!("macos.kl", "lookup.kl");
+const STD_NET_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_NET_WINDOWS_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_NET_MACOS_SOURCE
+} else {
+    STD_NET_LINUX_SOURCE
+};
+const STD_HTTP_SOURCE: &str = include_str!("../../../stdlib/std/http.kl");
+
 const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
 const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
 const STD_ARRAY_SOURCE: &str = include_str!("../../../stdlib/std/array.kl");
@@ -142,6 +166,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.process",
         diagnostic_name: "<stdlib std.process>",
         source: STD_PROCESS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.net",
+        diagnostic_name: "<stdlib std.net>",
+        source: STD_NET_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.http",
+        diagnostic_name: "<stdlib std.http>",
+        source: STD_HTTP_SOURCE,
     },
     EmbeddedModule {
         path: "std.gui",

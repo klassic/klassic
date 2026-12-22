@@ -1,0 +1,31 @@
+import std.net
+import std.result
+foreach(t in ["127.0.0.1", "::1", "2001:db8::8:800:200c:417a", "::", "1:2:3:4:5:6:7:8", "fe80::", "::ffff:1.2.3.4"]) { println(resolve(t)) }
+println(isEmpty(resolve("localhost")))
+val server = listen(0)
+thread(() => {
+  val c = server.accept()
+  c.timeout(5000)
+  mutable go = true
+  while(go) {
+    c.readLine() match {
+      case Some(line) => c.write("you said " + line + "\n")
+      case None => { go = false }
+    }
+  }
+  c.close()
+})
+val c = connect("127.0.0.1", server.port)
+c.write("hello\r\nこんにちは\n")
+println(c.readLine())
+println(c.readLine())
+c.write("last")
+c.finish()
+println(c.readAll())
+c.close()
+c.close()
+println(attempt(() => c.write("x")))
+server.close()
+println(attempt(() => connect("127.0.0.1", 1).close()))
+println(attempt(() => connect("127.0.0.1", 0)))
+println(attempt(() => server.accept()))

@@ -192,6 +192,21 @@ four words to a queue (`__eventCallback`, `__messageCallback`), which the
 program reads; `__handler` turns any `() => Unit` into one type that can be
 stored for it.
 
+## Sockets
+
+`std.net` does not use `extern`, which would tie a Linux program to the C
+library and work on the main thread only. `__net("connect", ...)`
+(`generator_net.rs`) makes one call of `Machine::net_call`: a system call on
+Linux and macOS, a function of `ws2_32.dll` on Windows. Its answer is a number
+or a negated error number, and other threads collect while it waits. Structures
+and data are in memory outside the managed heap (`__net("allocate", n)`,
+`__pokeText`, `__bytesAt`).
+
+The rest is Klassic: `stdlib/std/net/base.kl` and `common.kl` for every system,
+and one file per system for its constants, structures and error numbers.
+Windows and macOS look names up with `getaddrinfo`; on Linux `linux.kl` reads
+`/etc/hosts` and asks the name servers over UDP.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.

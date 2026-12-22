@@ -5161,6 +5161,8 @@ fn native_programs_give_the_expected_output() {
         "json",
         "lambda_globals",
         "strings",
+        "net",
+        "http",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -5173,9 +5175,11 @@ fn native_programs_give_the_expected_output() {
             &["--gc=legacy", "--gc-stress"],
         ] {
             // The legacy collector starts a thread only when the main program
-            // is done, and this one waits for its thread.
-            if matches!(name, "system" | "redefined_names" | "recover_threads")
-                && flags.contains(&"--gc=legacy")
+            // is done, and these wait for their threads.
+            if matches!(
+                name,
+                "system" | "redefined_names" | "recover_threads" | "net" | "http"
+            ) && flags.contains(&"--gc=legacy")
             {
                 continue;
             }

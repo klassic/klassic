@@ -21,7 +21,8 @@ use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind, ForeignArg,
-    ForeignFunction, Label, Machine, NativeCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
+    ForeignFunction, Label, Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg,
+    ThreadRoutines,
 };
 use crate::{
     Condition, DataLabel, GenerationalRuntime, NativeTarget, NativeTargetContext, Reg as R, Reloc,
@@ -387,6 +388,16 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Unlink => (87, 1),
             OsCall::TimeOfDay => (96, 2),
             OsCall::Stat => (262, 4), // newfstatat
+            OsCall::Socket => (41, 3),
+            OsCall::Connect => (42, 3),
+            OsCall::SendTo => (44, 6),
+            OsCall::ReceiveFrom => (45, 6),
+            OsCall::Shutdown => (48, 2),
+            OsCall::Bind => (49, 3),
+            OsCall::Listen => (50, 2),
+            OsCall::SocketName => (51, 3),
+            OsCall::SocketOption => (54, 5),
+            OsCall::Accept => (288, 4), // accept4
         }
     }
 
@@ -417,7 +428,17 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::Advise
             | OsCall::TimeOfDay
             | OsCall::Duplicate
-            | OsCall::Execute => {
+            | OsCall::Execute
+            | OsCall::Socket
+            | OsCall::Connect
+            | OsCall::Bind
+            | OsCall::Listen
+            | OsCall::Accept
+            | OsCall::SendTo
+            | OsCall::ReceiveFrom
+            | OsCall::SocketName
+            | OsCall::SocketOption
+            | OsCall::Shutdown => {
                 unreachable!("{call:?} is not made on Windows")
             }
         }
@@ -468,6 +489,89 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         for reg in ALL.into_iter().rev() {
             self.asm().pop_reg(reg);
         }
+    }
+}
+
+impl<const WINDOWS: bool> X64<WINDOWS> {
+    /// `Machine::net_call` by the functions of Windows, which take their
+    /// arguments as the sockets of Unix do.
+    fn windows_net_call(&mut self, call: NetCall, count: usize) {
+        const SOCKETS: &str = "ws2_32.dll";
+        let symbol = match call {
+            NetCall::Allocate | NetCall::Release => return self.windows_memory(call),
+            NetCall::Start => "WSAStartup",
+            NetCall::Socket => "socket",
+            NetCall::Connect => "connect",
+            NetCall::Bind => "bind",
+            NetCall::Listen => "listen",
+            NetCall::Accept => "accept",
+            NetCall::Send => "send",
+            NetCall::Receive => "recv",
+            NetCall::Name => "getsockname",
+            NetCall::Option => "setsockopt",
+            NetCall::Shutdown => "shutdown",
+            NetCall::Close => "closesocket",
+            NetCall::Lookup => "getaddrinfo",
+            NetCall::Forget => "freeaddrinfo",
+        };
+        self.foreign_call(&ForeignFunction {
+            library: SOCKETS,
+            symbol,
+            arguments: &[ForeignArg::Word; 6][..count],
+        });
+        // An `int`, or a socket, whose number fits one.
+        self.sxtw_reg(Reg::X0, Reg::X0);
+        if matches!(call, NetCall::Start | NetCall::Lookup | NetCall::Forget) {
+            return; // the answer is the error
+        }
+        let ok = self.new_label();
+        self.cmp_imm(Reg::X0, 0);
+        self.branch(ok, BranchKind::Conditional(Cond::Ge));
+        self.foreign_call(&ForeignFunction {
+            library: SOCKETS,
+            symbol: "WSAGetLastError",
+            arguments: &[],
+        });
+        self.sxtw_reg(Reg::X0, Reg::X0);
+        self.neg_x0();
+        self.bind(ok);
+    }
+
+    /// `NetCall::Allocate` and `NetCall::Release`.
+    fn windows_memory(&mut self, call: NetCall) {
+        const COMMIT_AND_RESERVE: u64 = 0x3000;
+        const READ_WRITE: u64 = 4;
+        const RELEASE: u64 = 0x8000;
+        const NO_MEMORY: u64 = 8; // ERROR_NOT_ENOUGH_MEMORY
+        self.add_reg_sp_imm(Reg::X9, 0);
+        // The address, or none; the size, which a release leaves out.
+        let (symbol, rest): (_, &[u64]) = if call == NetCall::Allocate {
+            self.ldr_imm(Reg::X1, Reg::X9, 0);
+            self.mov_imm64(Reg::X0, 0);
+            self.push(Reg::X0);
+            self.push(Reg::X1);
+            ("VirtualAlloc", &[COMMIT_AND_RESERVE, READ_WRITE])
+        } else {
+            self.ldr_imm(Reg::X0, Reg::X9, 16);
+            self.push(Reg::X0);
+            ("VirtualFree", &[0, RELEASE])
+        };
+        for &argument in rest {
+            self.mov_imm64(Reg::X0, argument);
+            self.push(Reg::X0);
+        }
+        let count = if call == NetCall::Allocate { 4 } else { 3 };
+        self.foreign_call(&ForeignFunction {
+            library: "kernel32.dll",
+            symbol,
+            arguments: &[ForeignArg::Word; 4][..count],
+        });
+        self.add_sp_imm(16 * count as u32);
+        let ok = self.new_label();
+        self.branch(ok, BranchKind::CompareNonZero(Reg::X0));
+        self.mov_imm64(Reg::X0, NO_MEMORY);
+        self.neg_x0();
+        self.bind(ok);
     }
 }
 
@@ -1142,6 +1246,20 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             self.asm().record_in_gs = true;
             self.foreign = true;
         }
+    }
+
+    const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
+    const ACCEPT_FLAGS: u64 = 0x8_0000; // SOCK_CLOEXEC
+
+    fn net_call(&mut self, call: NetCall, count: usize) {
+        if WINDOWS {
+            self.windows_net_call(call, count);
+        } else {
+            self.unix_net_call(call, count);
+        }
+    }
+    fn library_net_call(&mut self, _call: NetCall) {
+        unreachable!("`std.net` has its own resolver on Linux")
     }
 
     fn foreign_call(&mut self, function: &ForeignFunction) {

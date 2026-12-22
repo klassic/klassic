@@ -39,6 +39,16 @@ impl OsCall {
             OsCall::StatDescriptor => 339, // `fstat64`
             // `fstatat64`, given `AT_FDCWD` for a plain `stat`.
             OsCall::Stat => 470,
+            OsCall::ReceiveFrom => 29,
+            OsCall::Accept => 30,
+            OsCall::SocketName => 32,
+            OsCall::Socket => 97,
+            OsCall::Connect => 98,
+            OsCall::Bind => 104,
+            OsCall::SocketOption => 105,
+            OsCall::Listen => 106,
+            OsCall::SendTo => 133,
+            OsCall::Shutdown => 134,
         }
     }
 }
