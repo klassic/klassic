@@ -5075,7 +5075,7 @@ fn run_through_shared_generator(
 #[test]
 fn shared_generator_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
-    for name in ["function_values", "types", "system"] {
+    for name in ["function_values", "types", "system", "redefined_names"] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
             .expect("fixture should have an expected output")
@@ -5088,7 +5088,7 @@ fn shared_generator_programs_give_the_expected_output() {
         ] {
             // The legacy collector starts a thread only when the main program
             // is done, and this one waits for its thread.
-            if name == "system" && flags.contains(&"--gc=legacy") {
+            if matches!(name, "system" | "redefined_names") && flags.contains(&"--gc=legacy") {
                 continue;
             }
             let run = run_through_shared_generator(

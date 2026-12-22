@@ -1,0 +1,34 @@
+val length = (s: String) => 100
+println(length("abc"))
+val base = 10
+def head(xs: List<Int>): Int = if (xs == []) base else head(tail(xs)) + 1
+println(head([1, 2]))
+def reverse(s: String): String = "r" + s
+println(["abc"].map(reverse))
+println(["abc"].map((reverse) => reverse + "!"))
+println("abc".reverse())
+val trim = reverse
+println(trim(" a "))
+def isEmpty(s: String): Boolean = s == "e"
+def f(isEmpty: Int): Int = isEmpty + 1
+println(f(2))
+println(size([1, 2]))
+def split(x: Int): Int = if (x > 3) x else split(x + 1)
+println(split(0))
+println("a,b".split(","))
+typeclass Functor<'f: * => *> where {
+  map: (('a) => 'b, 'f<'a>) => 'f<'b>
+}
+instance Functor<List> where {
+  def map(f: ('a) => 'b, xs: List<'a>): List<'b> = xs.map(f)
+}
+def once<'f, 'a, 'b>(xs: 'f<'a>, f: ('a) => 'b): 'f<'b> where Functor<'f> = map(f, xs)
+println(once([1, 2, 3], (x) => x + 1))
+def liftTwice<'f, 'a, 'b, 'c>(xs: 'f<'a>, f: ('a) => 'b, g: ('b) => 'c): 'f<'c> where Functor<'f> = map(g, map(f, xs))
+println(liftTwice([1, 2, 3], (x) => x + 1, (y) => y * 2))
+def visit(o, f) = o match {
+  case Some(v) => { f(v); () }
+  case None => ()
+}
+visit(Some(9), (x) => println("got " + toString(x)))
+thread(() => println(split(2)))

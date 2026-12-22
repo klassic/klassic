@@ -358,6 +358,21 @@ pub fn clear_user_extension_methods() {
     USER_EXTENSION_METHODS.with(|registry| registry.borrow_mut().clear());
 }
 
+/// The names a program can use without declaring them.
+pub fn builtin_names() -> HashSet<String> {
+    let _scope = isolated::UserTypesGuard::enter();
+    let mut checker = TypeChecker::default();
+    checker.push_scope();
+    checker.install_builtins();
+    checker
+        .scopes
+        .into_iter()
+        .flatten()
+        .filter(|(_, binding)| binding.builtin)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 mod isolated;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.

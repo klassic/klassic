@@ -10306,6 +10306,12 @@ impl<M: Machine> Emitter<M> {
             // Typed the way the emitter types it, so an `if` with a `null`
             // branch predicts the nullable join rather than the other branch.
             Expr::Null { .. } => Some(ValueType::Null),
+            Expr::Unit { .. }
+            | Expr::Assign { .. }
+            | Expr::While { .. }
+            | Expr::Foreach { .. }
+            | Expr::VarDecl { .. }
+            | Expr::DefDecl { .. } => Some(ValueType::Unit),
             Expr::Cleanup { body, .. } => self.static_type_under(body, locals, depth + 1),
             // `#Name(a, b)`. A generic record's fields take their types from
             // the arguments, which is the same rule compiling one uses -- so
@@ -13523,7 +13529,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let expr = &resolve_builtin_module_aliases(expr);
+    let expr = &rename_redefined_builtins(resolve_builtin_module_aliases(expr));
     let mut must_box = HashSet::new();
     loop {
         let mut wants_box = HashSet::new();
@@ -13576,6 +13582,62 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
     } else {
         rename(program.clone(), &aliases)
     }
+}
+
+/// Give the top-level names of a program that are also a builtin's names of
+/// their own. The generator knows a builtin by its name, and writes calls of
+/// builtins itself, so it could not tell the two apart.
+fn rename_redefined_builtins(mut program: Expr) -> Expr {
+    let Expr::Block { expressions, .. } = &mut program else {
+        return program;
+    };
+    let builtins = klassic_types::builtin_names();
+    let mut methods = HashSet::new();
+    for expression in expressions.iter_mut() {
+        if let Expr::InstanceDeclaration { methods: own, .. } = expression {
+            for method in own {
+                if let Expr::DefDecl { name, .. } = method
+                    && builtins.contains(name)
+                {
+                    methods.insert(name.clone());
+                    *name = format!("{name}$own");
+                }
+            }
+        }
+    }
+    for from in methods {
+        for expression in expressions.iter_mut() {
+            let to = format!("{from}$own");
+            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
+        }
+    }
+    for index in 0..expressions.len() {
+        let (from, in_scope_from) = match &expressions[index] {
+            // An extension method kept under its plain name is found by it.
+            Expr::DefDecl { name, params, .. }
+                if params.first().is_none_or(|param| param != "this") =>
+            {
+                (name.clone(), 0)
+            }
+            Expr::VarDecl {
+                name,
+                mutable: false,
+                ..
+            } => (name.clone(), index + 1),
+            _ => continue,
+        };
+        if !builtins.contains(&from) {
+            continue;
+        }
+        let to = format!("{from}$own{index}");
+        if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &mut expressions[index] {
+            name.clone_from(&to);
+        }
+        for expression in &mut expressions[in_scope_from..] {
+            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
+        }
+    }
+    program
 }
 
 /// Compile the program with the `mutable` bindings named in `must_box` boxed,
