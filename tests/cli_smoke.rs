@@ -193,7 +193,7 @@ fn an_assignment_yields_unit() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "enum KM { case KMNil; case KMCons(k: Int, rest: KM) }\nmutable cur: KM = KMCons(1, KMNil)\nmutable go = true\nmutable seen = 0\nwhile (go) {\n  cur match {\n    case KMNil => go = false\n    case KMCons(k, rest) => { seen = seen + k; cur = rest }\n  }\n}\nprintln(seen)\nmutable x = 1\nprintln(x = 5)\nprintln(x)",
+            "enum KM { case KMNil; case KMCons(k: Int, rest: KM) }\nmutable cur: KM = KMCons(1, KMNil)\nmutable go = true\nmutable seen = 0\nwhile (go) {\n  cur match {\n    case KMNil => go = false\n    case KMCons(k, rest) => { seen = seen + k; cur = rest }\n  }\n}\nprintln(seen)\nmutable x = 1\nprintln({ x = 5 })\nprintln(x)",
         ])
         .output()
         .expect("binary should run");
@@ -5087,6 +5087,7 @@ fn native_programs_give_the_expected_output() {
         "exits",
         "tuples",
         "arrays",
+        "named_arguments",
         "default_arguments",
         "empty_collections",
         "recover_threads",
@@ -17071,7 +17072,7 @@ fn builds_native_executable_for_static_string_collection_runtime_membership() {
         std::env::temp_dir().join(format!("klassic-native-runtime-membership-{unique}"));
     fs::write(
         &source_path,
-        "val keyword = head(args())\nval op = head(tail(args()))\nval kind = head(tail(tail(args())))\nval keywordLen = length(keyword)\nval keywordKnown = keyword == \"if\"\nval keywords = %(\"if\", \"else\", \"while\")\nval precedence = %[\"+\": 10, \"*\": 20]\nval kinds = %[\"if\": \"keyword\", \"+\": \"operator\"]\nval lengthKeys = %[2: \"short\", 5: \"wide\"]\nval lengthValues = %[\"short\": 2, \"kind\": 7]\nval boolKeys = %[true: \"known\", false: \"unknown\"]\nval boolValues = %[\"known\": true]\nval keywordTruthy = %[\"if\": true, \"while\": false]\nval nullValues = %[\"if\": null, \"while\": null]\nval unitValues = %[\"if\": (), \"while\": ()]\nval sameLists = %[\"if\": [1, 2], \"while\": [1, 2]]\nval listValues = %[\"if\": [1, 2], \"+\": [3, 4]]\nval tokenRecords = %[\"if\": record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, \"+\": record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval lengthRecords = %[2: record { kind: \"short\", text: \"two\", len: 2, ok: true }, 5: record { kind: \"wide\", text: \"five\", len: 5, ok: false }]\nval tokenSet = %(record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false })\nval tokenList = [record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval token = Map#get(tokenRecords, keyword)\nval lengthRecord = Map#get(lengthRecords, keywordLen)\nval pickedList = Map#get(listValues, keyword)\nval pickedListByMethod = listValues.get(op)\nprintln(Set#contains(keywords, keyword))\nprintln(keywords.contains(keyword))\nprintln(keywords.contains(\"return\"))\nprintln(Map#containsKey(precedence, op))\nprintln(precedence.containsKey(\"/\"))\nprintln(Map#containsValue(kinds, kind))\nprintln(kinds.containsValue(kind))\nprintln([1, 2, 3].contains(keywordLen))\nprintln(%(1, 2, 3).contains(keywordLen))\nprintln(Map#containsKey(lengthKeys, keywordLen))\nprintln(Map#containsValue(lengthValues, keywordLen))\nprintln(Map#containsKey(boolKeys, keywordKnown))\nprintln(Map#containsValue(boolValues, keywordKnown))\nprintln(Map#get(precedence, op))\nprintln(kinds.get(op))\nprintln(Map#get(lengthKeys, keywordLen))\nprintln(Map#get(boolKeys, keywordKnown))\nprintln(Map#get(keywordTruthy, keyword))\nprintln(Map#get(nullValues, keyword))\nprintln(Map#get(nullValues, op))\nprintln(unitValues.get(keyword))\nprintln(Map#get(nullValues, keyword) == null)\nprintln(unitValues.get(keyword) == ())\nprintln(Map#get(sameLists, keyword))\nprintln(sameLists.containsValue(Map#get(sameLists, keyword)))\nprintln(pickedList)\nprintln(head(pickedList))\nprintln(pickedListByMethod)\nprintln(pickedListByMethod.contains(4))\nprintln(token)\nprintln(token.kind)\nprintln(lengthRecord.kind)\nprintln(Map#containsValue(tokenRecords, token))\nprintln(tokenRecords.containsValue(token))\nprintln(Set#contains(tokenSet, token))\nprintln(tokenSet.contains(token))\nprintln(tokenList.contains(token))\nprintln(tokenList.contains(lengthRecord))\nprintln(Map#get(lengthKeys, keyword))\nprintln(Map#get(kinds, keywordLen))\nassert(Set#contains(keywords, keyword))\nassert(keywords.contains(keyword))\nassert(!keywords.contains(\"return\"))\nassert(Map#containsKey(precedence, op))\nassert(!precedence.containsKey(\"/\"))\nassert(Map#containsValue(kinds, kind))\nassert(kinds.containsValue(kind))\nassert([1, 2, 3].contains(keywordLen))\nassert(%(1, 2, 3).contains(keywordLen))\nassert(Map#containsKey(lengthKeys, keywordLen))\nassert(Map#containsValue(lengthValues, keywordLen))\nassert(Map#containsKey(boolKeys, keywordKnown))\nassert(Map#containsValue(boolValues, keywordKnown))\nassertResult(10)(Map#get(precedence, op))\nassertResult(\"operator\")(kinds.get(op))\nassertResult(\"short\")(Map#get(lengthKeys, keywordLen))\nassertResult(\"known\")(Map#get(boolKeys, keywordKnown))\nassert(Map#get(keywordTruthy, keyword))\nassertResult(null)(Map#get(nullValues, keyword))\nassertResult(null)(Map#get(nullValues, op))\nassertResult(())(unitValues.get(keyword))\nassert(Map#get(nullValues, keyword) == null)\nassert(unitValues.get(keyword) == ())\nassertResult([1, 2])(Map#get(sameLists, keyword))\nassert(sameLists.containsValue(Map#get(sameLists, keyword)))\nassertResult([1, 2])(pickedList)\nassertResult(1)(head(pickedList))\nassertResult([3, 4])(pickedListByMethod)\nassert(pickedListByMethod.contains(4))\nassertResult(record { kind: \"keyword\", text: \"if\", len: 2, ok: true })(token)\nassertResult(\"keyword\")(token.kind)\nassertResult(\"short\")(lengthRecord.kind)\nassert(Map#containsValue(tokenRecords, token))\nassert(tokenRecords.containsValue(token))\nassert(Set#contains(tokenSet, token))\nassert(tokenSet.contains(token))\nassert(tokenList.contains(token))\nassert(!tokenList.contains(lengthRecord))\nassertResult(null)(Map#get(lengthKeys, keyword))\nassertResult(null)(Map#get(kinds, keywordLen))\n",
+        "val keyword = head(args())\nval op = head(tail(args()))\nval kind = head(tail(tail(args())))\nval keywordLen = length(keyword)\nval keywordKnown = keyword == \"if\"\nval keywords = %(\"if\", \"else\", \"while\")\nval precedence = %[\"+\": 10, \"*\": 20]\nval kinds = %[\"if\": \"keyword\", \"+\": \"operator\"]\nval lengthKeys = %[2: \"short\", 5: \"wide\"]\nval lengthValues = %[\"short\": 2, \"kind\": 7]\nval boolKeys = %[true: \"known\", false: \"unknown\"]\nval boolValues = %[\"known\": true]\nval keywordTruthy = %[\"if\": true, \"while\": false]\nval nullValues = %[\"if\": null, \"while\": null]\nval unitValues = %[\"if\": (), \"while\": ()]\nval sameLists = %[\"if\": [1, 2], \"while\": [1, 2]]\nval listValues = %[\"if\": [1, 2], \"+\": [3, 4]]\nval tokenRecords = %[\"if\": record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, \"+\": record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval lengthRecords = %[2: record { kind: \"short\", text: \"two\", len: 2, ok: true }, 5: record { kind: \"wide\", text: \"five\", len: 5, ok: false }]\nval tokenSet = %(record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false })\nval tokenList = [record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval token = Map#get(tokenRecords, keyword)\nval lengthRecord = Map#get(lengthRecords, keywordLen)\nval pickedList = Map#get(listValues, keyword)\nval pickedListByMethod = listValues.get(op)\nprintln(Set#contains(keywords, keyword))\nprintln(keywords.contains(keyword))\nprintln(keywords.contains(\"return\"))\nprintln(Map#containsKey(precedence, op))\nprintln(precedence.containsKey(\"/\"))\nprintln(Map#containsValue(kinds, kind))\nprintln(kinds.containsValue(kind))\nprintln([1, 2, 3].contains(keywordLen))\nprintln(%(1, 2, 3).contains(keywordLen))\nprintln(Map#containsKey(lengthKeys, keywordLen))\nprintln(Map#containsValue(lengthValues, keywordLen))\nprintln(Map#containsKey(boolKeys, keywordKnown))\nprintln(Map#containsValue(boolValues, keywordKnown))\nprintln(Map#get(precedence, op))\nprintln(kinds.get(op))\nprintln(Map#get(lengthKeys, keywordLen))\nprintln(Map#get(boolKeys, keywordKnown))\nprintln(Map#get(keywordTruthy, keyword))\nprintln(Map#get(nullValues, keyword))\nprintln(Map#get(nullValues, op))\nprintln(unitValues.get(keyword))\nprintln(Map#get(nullValues, keyword) == null)\nprintln(unitValues.get(keyword) == ())\nprintln(Map#get(sameLists, keyword))\nprintln(sameLists.containsValue(Map#get(sameLists, keyword)))\nprintln(pickedList)\nprintln(head(pickedList))\nprintln(pickedListByMethod)\nprintln(pickedListByMethod.contains(4))\nprintln(token)\nprintln(token.kind)\nprintln(lengthRecord.kind)\nprintln(Map#containsValue(tokenRecords, token))\nprintln(tokenRecords.containsValue(token))\nprintln(Set#contains(tokenSet, token))\nprintln(tokenSet.contains(token))\nprintln(tokenList.contains(token))\nprintln(tokenList.contains(lengthRecord))\nprintln(Map#get(lengthKeys, keywordLen + 100))\nprintln(Map#get(kinds, keyword + \"?\"))\nassert(Set#contains(keywords, keyword))\nassert(keywords.contains(keyword))\nassert(!keywords.contains(\"return\"))\nassert(Map#containsKey(precedence, op))\nassert(!precedence.containsKey(\"/\"))\nassert(Map#containsValue(kinds, kind))\nassert(kinds.containsValue(kind))\nassert([1, 2, 3].contains(keywordLen))\nassert(%(1, 2, 3).contains(keywordLen))\nassert(Map#containsKey(lengthKeys, keywordLen))\nassert(Map#containsValue(lengthValues, keywordLen))\nassert(Map#containsKey(boolKeys, keywordKnown))\nassert(Map#containsValue(boolValues, keywordKnown))\nassertResult(10)(Map#get(precedence, op))\nassertResult(\"operator\")(kinds.get(op))\nassertResult(\"short\")(Map#get(lengthKeys, keywordLen))\nassertResult(\"known\")(Map#get(boolKeys, keywordKnown))\nassert(Map#get(keywordTruthy, keyword))\nassertResult(null)(Map#get(nullValues, keyword))\nassertResult(null)(Map#get(nullValues, op))\nassertResult(())(unitValues.get(keyword))\nassert(Map#get(nullValues, keyword) == null)\nassert(unitValues.get(keyword) == ())\nassertResult([1, 2])(Map#get(sameLists, keyword))\nassert(sameLists.containsValue(Map#get(sameLists, keyword)))\nassertResult([1, 2])(pickedList)\nassertResult(1)(head(pickedList))\nassertResult([3, 4])(pickedListByMethod)\nassert(pickedListByMethod.contains(4))\nassertResult(record { kind: \"keyword\", text: \"if\", len: 2, ok: true })(token)\nassertResult(\"keyword\")(token.kind)\nassertResult(\"short\")(lengthRecord.kind)\nassert(Map#containsValue(tokenRecords, token))\nassert(tokenRecords.containsValue(token))\nassert(Set#contains(tokenSet, token))\nassert(tokenSet.contains(token))\nassert(tokenList.contains(token))\nassert(!tokenList.contains(lengthRecord))\nassertResult(null)(Map#get(lengthKeys, keywordLen + 100))\nassertResult(null)(Map#get(kinds, keyword + \"?\"))\n",
     )
     .expect("source should write");
 
@@ -26793,6 +26794,20 @@ fn string_parse_double_or() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "3.14\n1.5\n()\n");
 }
 
+/// Rust's shortest digits, with an exponent where Klassic has one.
+fn display_double(value: f64) -> String {
+    let scientific = format!("{value:e}");
+    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let point = if digits.contains('.') { "" } else { ".0" };
+    if value != 0.0 && !(-4..16).contains(&exponent.parse::<i32>().unwrap()) {
+        format!("{digits}{point}e{exponent}")
+    } else if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
 /// Text read at run time goes through `double_parse.rs`; Rust's own parser,
 /// which folds a literal's, says what it has to answer.
 #[test]
@@ -26845,8 +26860,7 @@ fn run_time_text_parses_to_the_nearest_double() {
     let expected: String = lines
         .iter()
         .map(|line| match line.trim().parse::<f64>() {
-            Ok(value) if value.is_finite() && value.fract() == 0.0 => format!("{value:.1}\n"),
-            Ok(value) => format!("{value}\n"),
+            Ok(value) => format!("{}\n", display_double(value)),
             Err(_) => "no\n".to_string(),
         })
         .collect();
@@ -31020,14 +31034,7 @@ fn deprecated_module_export_warns_through_imports() {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn runtime_doubles_print_like_rust_display() {
-    fn display(value: f64) -> String {
-        if value.is_finite() && value.fract() == 0.0 {
-            format!("{value:.1}")
-        } else {
-            value.to_string()
-        }
-    }
+fn runtime_doubles_print_their_shortest_digits() {
     const COUNT: i64 = 20_000;
     let mut expected = String::new();
     let mut s: i64 = 12345;
@@ -31045,7 +31052,7 @@ fn runtime_doubles_print_like_rust_display() {
             4 => x * 7.0e200,
             _ => a as f64 * 0.001,
         };
-        expected.push_str(&display(value));
+        expected.push_str(&display_double(value));
         expected.push('\n');
     }
     let source = format!(

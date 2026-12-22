@@ -31,15 +31,20 @@ takes the same path:
 2. Imports are inlined, each module's names kept apart by a prefix.
    `source_view.rs` lets a span name one place in one file, so an error inside
    a module is reported there.
-3. The checker runs on the whole program.
-4. `monomorphize.rs` makes a copy of each recursive generic function per
+3. `own_names.rs` renames the program's functions and variables that are named
+   like a builtin. `arguments.rs` puts named arguments in order and fills in
+   default values; for methods, `arrange_method_calls` in `klassic-types` does
+   it by the type of the receiver.
+4. The checker runs on the whole program. `check_order.rs` has it check a
+   function when something first needs its type.
+5. `monomorphize.rs` makes a copy of each recursive generic function per
    concrete use and expresses the sized numeric types through `Int` and
    `Double`; `local_functions.rs` moves nested functions to the top level;
    `function_values.rs` expands functions that return lambdas;
    `builtin_helpers.rs` adds helpers written in Klassic for builtins a program
    uses.
-5. Extension methods become plain functions.
-6. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
+6. Extension methods become plain functions.
+7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
 
 ## One generator, three targets
@@ -128,7 +133,7 @@ Details worth knowing:
   compatible types merge (`ListElem::Other`).
 - A type class instance is picked while compiling, by the first argument that
   mentions the class's type, `'f<'a>` included.
-- `rename_redefined_builtins` gives a user's function that is named like a
+- `rename_instance_methods` gives an instance method that is named like a
   builtin a name of its own first. A call that no instance method of that name
   fits still means the builtin (`builtin_behind_instance`).
 - A run-time error names its place, `file:line:column: message`
