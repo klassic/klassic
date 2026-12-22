@@ -7192,8 +7192,8 @@ impl<M: Machine> Emitter<M> {
     /// emitted. It is written like any other program output (blocked when
     /// mutators can spawn), then the process exits.
     fn emit_runtime_error(&mut self, message: &str) {
-        let position = self.source.position(self.error_site.span);
-        let line = format!("{position}: {message}\n");
+        let prefix = self.source.error_prefix(self.error_site.span);
+        let line = format!("{prefix}{message}\n");
         self.emit_native_output(STDERR_FD, line.as_bytes());
         self.asm.emit_exit(1);
     }
@@ -9238,9 +9238,9 @@ impl<M: Machine> Emitter<M> {
                     self.emit_runtime_error("assertResult failed");
                     return Ok(Some(ValueType::Never));
                 }
-                let position = self.source.position(span);
+                let prefix = self.source.error_prefix(span);
                 let labels = [
-                    format!("{position}: assertResult failed: expected "),
+                    format!("{prefix}assertResult failed: expected "),
                     " but got ".to_owned(),
                 ];
                 for (argument, label) in arguments.iter().zip(labels) {

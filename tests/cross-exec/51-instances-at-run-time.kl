@@ -1,0 +1,32 @@
+// Cross-target fixture: type class methods chosen by the type of a value
+// known only at run time, called directly and through generic functions.
+
+typeclass Show2<a> where { sh: (a) => String }
+instance Show2<Int> where { def sh(x: Int): String = "I" + x }
+instance Show2<Boolean> where { def sh(x: Boolean): String = "B" + x }
+instance Show2<List<Int>> where { def sh(x: List<Int>): String = "L" + size(x) }
+instance Show2<List<String>> where { def sh(x: List<String>): String = "S" + join(x, "|") }
+def twice<a>(x: a): String where Show2<a> = sh(x) + sh(x)
+def all<a>(xs: List<a>): String where Show2<a> = foldLeft(xs)("")((acc, x) => acc + sh(x))
+val n = args().size()
+println(twice(n))
+println(twice(n == 0))
+println(twice([n, 1]))
+println(twice(["a", "b" + n]))
+println(all([1, n, 3]))
+println(all([[n], [1, 2]]))
+println(all([["p" + n], ["q"]]))
+typeclass Monoid2<a> where {
+  empty2: () => a
+  plus2: (a, a) => a
+}
+instance Monoid2<Int> where {
+  def empty2(): Int = 0
+  def plus2(x: Int, y: Int): Int = x + y
+}
+instance Monoid2<String> where {
+  def empty2(): String = ""
+  def plus2(x: String, y: String): String = x + y
+}
+println(plus2(n, 3))
+println(plus2("a" + n, "b"))

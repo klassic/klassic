@@ -733,6 +733,20 @@ pub fn parse_source(source: &SourceFile) -> Result<Expr, Diagnostic> {
     Parser::new(tokens).parse_program()
 }
 
+/// Parse `source` as if it began `base` bytes into a longer text: every span,
+/// including that of an error, is moved by `base`.
+pub fn parse_source_at(source: &SourceFile, base: usize) -> Result<Expr, Diagnostic> {
+    let moved = |span: Span| Span::new(span.start + base, span.end + base);
+    let mut tokens = Lexer::new(source).lex().map_err(|mut diagnostic| {
+        diagnostic.span = diagnostic.span.map(moved);
+        diagnostic
+    })?;
+    for token in &mut tokens {
+        token.span = moved(token.span);
+    }
+    Parser::new(tokens).parse_program()
+}
+
 pub fn parse_inline_expression(name: &str, text: &str) -> Result<Expr, Diagnostic> {
     let source = SourceFile::new(name, text);
     parse_source(&source)

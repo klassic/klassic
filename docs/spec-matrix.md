@@ -176,6 +176,5 @@ The repository contains a Rust-native language implementation with:
 
 Required behavior identified in this matrix is implemented and backed by Cargo tests.
 The native compiler is intentionally marked partial until it covers all
-required non-Java-FFI language features (the former evaluator's surface; the
-remaining gaps are the `#[ignore]`d `*_native_gaps` lists in
-`tests/language_regressions.rs`).
+required non-Java-FFI language features on every target (the remaining AArch64
+gaps are the cases marked `aarch64_gap` in `tests/language_regressions.rs`).

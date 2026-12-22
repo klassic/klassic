@@ -141,9 +141,9 @@ program.
   - `tests/sample_programs.rs` — builds and runs every program in
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
-    `klassic -e`, with the expected value or diagnostic pinned. `*_native_gaps`
-    tests are `#[ignore]`d lists of programs the native compiler does not handle
-    yet; making one pass means moving its case into the main test.
+    `klassic -e`, with the expected value or diagnostic pinned. `aarch64_gap:
+    true` marks a case AArch64 does not build yet; it has to fail there, so the
+    mark goes when the case starts working.
   - `tests/cross-exec/` — cross-target execution fixtures.
 - Klassic sample programs live under `test-programs/` and `examples/`.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os

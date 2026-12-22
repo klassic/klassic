@@ -506,7 +506,10 @@ fn arity_diagnostic_pluralizes() {
 /// line count plus one, from `SourceFile::line_col`'s out-of-range
 /// clamp) with the innermost builtin's own diagnostic text.
 #[test]
-#[ignore = "native gap: recursive generic stdlib list functions"]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: runtime errors do not report the user line"
+)]
 fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -543,7 +546,10 @@ fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
 /// against that module's own source (issue #450's fix is not
 /// stdlib-specific: any separately-evaluated SourceFile qualifies).
 #[test]
-#[ignore = "native gap: runtime errors name the module source"]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: runtime errors do not report the user line"
+)]
 fn runtime_error_inside_local_module_reports_module_source() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -582,7 +588,10 @@ fn runtime_error_inside_local_module_reports_module_source() {
 /// (`head`). `def last(xs) = if(isEmpty(tail(xs))) head(xs) else
 /// last(tail(xs))` calls `head` internally on an empty list.
 #[test]
-#[ignore = "native gap: recursive generic stdlib list functions"]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: runtime errors do not report the user line"
+)]
 fn runtime_error_names_the_function_the_user_called() {
     let output = Command::new(klassic_bin())
         .args(["-e", "import std.list.{last}\nlast([])"])
@@ -592,7 +601,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:31:52: last: head expects a non-empty list"
+        "<stdlib std.list>:30:52: last: head expects a non-empty list"
     );
 }
 
@@ -618,7 +627,10 @@ fn runtime_error_bare_builtin_call_has_no_call_name_prefix() {
 /// user's own wrapper (`wrapper`) — matching the "innermost def wins"
 /// rule the source-attribution half of #450 already established.
 #[test]
-#[ignore = "native gap: recursive generic stdlib list functions"]
+#[cfg_attr(
+    target_arch = "aarch64",
+    ignore = "aarch64 native gap: runtime errors do not report the user line"
+)]
 fn runtime_error_through_wrapper_names_innermost_def() {
     let output = Command::new(klassic_bin())
         .args([
@@ -631,7 +643,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:31:52: last: head expects a non-empty list"
+        "<stdlib std.list>:30:52: last: head expects a non-empty list"
     );
 }
 
@@ -18280,7 +18292,6 @@ fn evaluates_higher_kinded_constrained_functions_via_cli() {
 }
 
 #[test]
-#[ignore = "native gap: calling a theorem as a value"]
 fn evaluates_forward_proof_references_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
@@ -31583,4 +31594,36 @@ fn builds_collections_known_only_at_run_time() {
         checked += 1;
     }
     assert_eq!(checked, 6);
+}
+
+/// The programs in `tests/cross-exec/` whose meaning is easy to get wrong
+/// rather than hard to compile, with the output written out.
+#[test]
+fn functions_moved_out_of_their_scope_keep_their_variables() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross-exec");
+    for (name, expected) in [
+        (
+            "50-local-functions.kl",
+            "8\ntrue\n108\n[2, 4, 6]\n7\n[4, 2, 1]\n[b, a]\n17\n16\n",
+        ),
+        (
+            "51-instances-at-run-time.kl",
+            "I0I0\nBtrueBtrue\nL2L2\nSa|b0Sa|b0\nI1I0I3\nL1L2\nSp0Sq\n3\na0b\n",
+        ),
+        (
+            "52-functions-that-make-functions.kl",
+            "103\n11\n103\n[101, 102]\n103\nv3!\n16\n7\n21\n21\n",
+        ),
+    ] {
+        let output = Command::new(klassic_bin())
+            .arg(directory.join(name))
+            .output()
+            .expect("binary should run");
+        assert!(
+            output.status.success(),
+            "{name}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}");
+    }
 }

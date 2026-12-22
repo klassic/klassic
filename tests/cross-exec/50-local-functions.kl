@@ -1,0 +1,57 @@
+// Cross-target fixture: `def`s written inside other functions.
+//
+// A backend compiles functions at the top level, so a local one is moved
+// there with the variables it reads as extra parameters. The `n` a call is
+// given must be the one the function was written next to, not one the caller
+// has in scope, and a `mutable` variable must stay shared.
+
+def f(n: Int): Int = {
+  def g(k: Int): Int = if (k <= 0) n else g(k - 1) + n
+  g(3)
+}
+println(f(args().size() + 2))
+def isEven(n: Int): Boolean = {
+  def even(k) = if (k == 0) true else odd(k - 1)
+  def odd(k) = if (k == 0) false else even(k - 1)
+  even(n)
+}
+println(isEven(10))
+def shadow(n: Int): Int = {
+  def g(k: Int): Int = k + n
+  val r = { val n = 100
+    g(n) }
+  r + n
+}
+println(shadow(f(1)))
+def nested(a: Int, xs: List<Int>): List<Int> = {
+  def outer(b: Int): Int = {
+    def inner(c: Int): Int = if (c == 0) a + b else inner(c - 1) + 1
+    inner(b)
+  }
+  xs.map(outer)
+}
+println(nested(f(0), [1, 2, 3]))
+def total(xs: List<Int>): Int = {
+  mutable t = 0
+  def add(x: Int): Unit = { t = t + x }
+  foreach (x in xs) { add(x) }
+  t
+}
+println(total([1, 2, f(1)]))
+def rev<a>(xs: List<a>): List<a> = {
+  def go(rest: List<a>, acc: List<a>): List<a> = if (rest.isEmpty()) acc else go(rest.tail(), cons(rest.head())(acc))
+  go(xs, [])
+}
+println(rev([1, 2, f(1)]))
+println(rev(["a", "b"]))
+def counting(xs: List<Int>): Int = {
+  mutable t = 0
+  def add(x: Int): Unit = { t = t + x }
+  def twice(x: Int): Int = { add(x)
+    add(x)
+    t }
+  foreach (x in xs) { add(x) }
+  println(twice(5) + 1)
+  t
+}
+println(counting([1, 2, 3]))

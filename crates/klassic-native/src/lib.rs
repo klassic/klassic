@@ -22,6 +22,7 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
     ArithOp, BinaryOp, EnumVariant, Expr, FloatLiteralKind, IntLiteralKind, MatchArm, NarrowKind,
     Pattern, RecordField, StringPart, TypeAnnotation, TypeClassConstraint, UnaryOp, parse_source,
+    parse_source_at,
 };
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 use klassic_types::proof::{ProofConfig, analyze_proofs};
@@ -470,14 +471,6 @@ impl NativeEndianness {
     }
 }
 
-/// Optional view that lets the compiler report user-facing line numbers
-/// when the source has a stdlib prelude prepended in front of user code.
-#[derive(Clone, Debug)]
-struct UserSourceView {
-    source: SourceFile,
-    prelude_byte_offset: usize,
-}
-
 /// The text a run-time error's position refers to.
 #[derive(Clone, Debug)]
 struct ProgramSource {
@@ -501,25 +494,19 @@ impl Default for ProgramSource {
 }
 
 impl ProgramSource {
-    /// `file:line:column` of the start of `span`.
-    fn position(&self, span: Span) -> String {
+    /// `file:line:column: ` of the start of `span`, followed by the innermost
+    /// function it is written in.
+    fn error_prefix(&self, span: Span) -> String {
         if let Some(view) = &self.user_view
-            && span.start >= view.prelude_byte_offset
+            && let Some(place) = view.locate(span)
         {
-            let user_start = span.start - view.prelude_byte_offset;
-            // An inlined stdlib module was parsed against its own source, so
-            // its spans are offsets into *that* file. Subtracting the prelude
-            // offset from one lands somewhere arbitrary, and past the end of
-            // the user's text it named a line the program does not have --
-            // `r8.kl:9:1` for an eight-line file. A position outside the text
-            // is not a position in it.
-            if user_start < view.source.text().len() {
-                let (line, column) = view.source.line_col(user_start);
-                return format!("{}:{line}:{column}", view.source.name());
-            }
+            return match view.function_at(span) {
+                Some(function) => format!("{place}: {function}: "),
+                None => format!("{place}: "),
+            };
         }
         let (line, column) = self.source.line_col(span.start);
-        format!("{}:{line}:{column}", self.source.name())
+        format!("{}:{line}:{column}: ", self.source.name())
     }
 }
 
@@ -551,28 +538,13 @@ impl NativeCompileError {
 impl fmt::Display for NativeCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let (Some(view), Some(span)) = (&self.user_view, self.diagnostic.span)
-            && span.start >= view.prelude_byte_offset
+            && let Some(place) = view.locate(span)
         {
-            let user_start = span.start - view.prelude_byte_offset;
-            let (line, column) = view.source.line_col(user_start);
-            return match self.diagnostic.severity {
-                klassic_span::Severity::Error => write!(
-                    f,
-                    "{}:{}:{}: {}",
-                    view.source.name(),
-                    line,
-                    column,
-                    self.diagnostic.message
-                ),
-                klassic_span::Severity::Warning => write!(
-                    f,
-                    "{}:{}:{}: warning: {}",
-                    view.source.name(),
-                    line,
-                    column,
-                    self.diagnostic.message
-                ),
+            let severity = match self.diagnostic.severity {
+                klassic_span::Severity::Error => "",
+                klassic_span::Severity::Warning => "warning: ",
             };
+            return write!(f, "{place}: {severity}{}", self.diagnostic.message);
         }
         write!(f, "{}", self.diagnostic.render(&self.source))
     }
@@ -599,12 +571,14 @@ mod deprecation;
 mod double_format;
 mod double_parse;
 mod expr_walk;
+mod function_values;
 mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod heap_collections;
 mod heap_values;
 mod legacy_gc;
+mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
@@ -615,6 +589,8 @@ mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
+mod source_view;
+use source_view::UserSourceView;
 mod x64_machine;
 
 /// Heap bounds for a direct generational build
@@ -703,10 +679,7 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     let prelude_byte_offset = bundled.len();
     bundled.push_str(user_text);
     let source = SourceFile::new("<bundled>", bundled);
-    let user_view = UserSourceView {
-        source: SourceFile::new(name, user_text),
-        prelude_byte_offset,
-    };
+    let user_view = UserSourceView::new(SourceFile::new(name, user_text), prelude_byte_offset);
     compile_internal(source, Some(user_view), user_modules, config).map(|(bytes, _)| bytes)
 }
 
@@ -742,10 +715,7 @@ pub fn compile_source_with_prelude_and_modules_typed(
     let prelude_byte_offset = bundled.len();
     bundled.push_str(user_text);
     let source = SourceFile::new("<bundled>", bundled);
-    let user_view = UserSourceView {
-        source: SourceFile::new(name, user_text),
-        prelude_byte_offset,
-    };
+    let user_view = UserSourceView::new(SourceFile::new(name, user_text), prelude_byte_offset);
     compile_internal(source, Some(user_view), user_modules, config)
         .map(|(bytes, ty)| (bytes, ty.unwrap_or_else(|| "Unit".to_owned())))
 }
@@ -871,6 +841,7 @@ fn compile_internal(
             Diagnostic::compile(Span::new(0, 0), message),
         )
     })?;
+    let mut user_view = user_view;
     let expr = parse_source(&source).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
@@ -884,7 +855,13 @@ fn compile_internal(
         );
     }
     let expr = rewrite_expression(expr);
-    let expr = inline_module_imports(expr, prelude_offset, user_modules).map_err(|diagnostic| {
+    let mut view = user_view
+        .take()
+        .unwrap_or_else(|| UserSourceView::new(source.clone(), 0));
+    view.note_functions(&expr);
+    let inlined = inline_module_imports(expr, prelude_offset, user_modules, &mut view);
+    let user_view = Some(view);
+    let expr = inlined.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
     let mut final_type = None;
@@ -953,6 +930,7 @@ fn compile_internal(
     .map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    let expr = function_values::declare_proofs_used_as_values(expr);
     let program = ProgramSource {
         source: source.clone(),
         user_view: user_view.clone(),
@@ -1162,6 +1140,9 @@ struct RenameScope {
     /// Alias -> mangled module path prefix, for aliases that name a
     /// mangled module: `M.func` / `M#func` collapse to `__mod_<path>_func`.
     user_aliases: HashMap<String, String>,
+    /// `module.path#name` for each free def of an imported module -> its
+    /// mangled form.
+    qualified: HashMap<String, String>,
     /// Aliases that name a module which is *not* mangled (none today; kept
     /// as a defensive path so an aliased import of a future non-mangled
     /// inlinable module still collapses `M.func` to a bare `func`).
@@ -1196,6 +1177,7 @@ fn build_rename_scope(
     let mut imported: HashMap<String, String> = HashMap::new();
     let mut user_aliases: HashMap<String, String> = HashMap::new();
     let mut stdlib_aliases: HashSet<String> = HashSet::new();
+    let mut qualified: HashMap<String, String> = HashMap::new();
     for import in imports {
         let Some(defs) = mangled_modules.get(&import.path) else {
             // Importing an unmangled (stdlib) module: an alias collapses
@@ -1208,6 +1190,12 @@ fn build_rename_scope(
         if let Some(alias) = &import.alias {
             user_aliases.insert(alias.clone(), import.path.clone());
         }
+        qualified.extend(defs.iter().map(|name| {
+            (
+                format!("{}#{name}", import.path),
+                mangled_def_name(&import.path, name),
+            )
+        }));
         // Selected names: explicit members, or every free def minus
         // excludes for a bulk import. Aliased imports do not bind bare
         // names (only `alias.name` access), matching the evaluator.
@@ -1230,6 +1218,7 @@ fn build_rename_scope(
         own,
         imported,
         user_aliases,
+        qualified,
         stdlib_aliases,
         inlined: inlined.to_vec(),
     }
@@ -1268,6 +1257,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         // A bare identifier. The `#` form (`M#func`) is one identifier;
         // resolve it against the scope's aliases first.
         Expr::Identifier { name, span } => {
+            if let Some(mangled) = scope.qualified.get(&name) {
+                return Expr::Identifier {
+                    name: mangled.clone(),
+                    span,
+                };
+            }
             if let Some((prefix, member)) = name.split_once('#') {
                 if let Some(target) = scope.user_aliases.get(prefix) {
                     return Expr::Identifier {
@@ -1734,7 +1729,16 @@ fn inline_module_imports(
     expr: Expr,
     prelude_offset: usize,
     user_modules: &[UserModuleSource],
+    view: &mut UserSourceView,
 ) -> Result<Expr, Diagnostic> {
+    // Spans of a module follow those of everything before it.
+    let mut parse_module = |name: String, text: String| {
+        let file = SourceFile::new(name, text);
+        let base = view.add_module(file.clone());
+        let parsed = rewrite_expression(parse_source_at(&file, base)?);
+        view.note_functions(&parsed);
+        Ok::<_, Diagnostic>(parsed)
+    };
     let mut main_imports = Vec::new();
     collect_inlinable_imports(&expr, user_modules, &mut main_imports);
     // Parse every user module once up front. Their parsed ASTs feed both
@@ -1747,8 +1751,7 @@ fn inline_module_imports(
     let mut user_parsed: Vec<(String, Expr)> = Vec::with_capacity(user_modules.len());
     let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::new();
     for module in user_modules {
-        let file = SourceFile::new(&module.path, module.source.clone());
-        let parsed = rewrite_expression(parse_source(&file)?);
+        let parsed = parse_module(module.path.clone(), module.source.clone())?;
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, user_modules, &mut own);
         module_imports.insert(module.path.clone(), own);
@@ -1802,8 +1805,7 @@ fn inline_module_imports(
             continue;
         }
         let source = stdlib_module_source(&path).expect("inlinable module has a source");
-        let file = SourceFile::new(&path, source.to_string());
-        let parsed = rewrite_expression(parse_source(&file)?);
+        let parsed = parse_module(format!("<stdlib {path}>"), source.to_string())?;
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, user_modules, &mut own);
         for import in &own {
@@ -40014,7 +40016,7 @@ impl NativeCodeGenerator {
     }
 
     fn runtime_error_prefix(&self, span: Span) -> String {
-        format!("{}: ", self.program.position(span))
+        self.program.error_prefix(span)
     }
 
     fn emit_runtime_error(&mut self, span: Span, message: &str) {

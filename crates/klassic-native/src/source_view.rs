@@ -1,0 +1,80 @@
+//! Where a span of the compiled program was written.
+//!
+//! The compiler works on one text: the prelude, the builtin helpers, then the
+//! user's program. The modules it imports are parsed on their own, with their
+//! spans moved past the end of that text, so every span names one place.
+
+use klassic_span::{SourceFile, Span};
+use klassic_syntax::Expr;
+
+#[derive(Clone, Debug)]
+pub(crate) struct UserSourceView {
+    pub(crate) source: SourceFile,
+    pub(crate) prelude_byte_offset: usize,
+    /// Imported modules and the offset their spans start at, ascending.
+    modules: Vec<(usize, SourceFile)>,
+    /// Every `def` of the user's program and its modules.
+    functions: Vec<(Span, String)>,
+}
+
+impl UserSourceView {
+    pub(crate) fn new(source: SourceFile, prelude_byte_offset: usize) -> Self {
+        Self {
+            source,
+            prelude_byte_offset,
+            modules: Vec::new(),
+            functions: Vec::new(),
+        }
+    }
+
+    /// Add an imported module, and return the offset to parse it at.
+    pub(crate) fn add_module(&mut self, source: SourceFile) -> usize {
+        let base = match self.modules.last() {
+            Some((base, last)) => base + last.text().len() + 1,
+            None => self.prelude_byte_offset + self.source.text().len() + 1,
+        };
+        self.modules.push((base, source));
+        base
+    }
+
+    /// `file:line:column` of a position in the user's program or a module;
+    /// `None` for one in the prelude.
+    pub(crate) fn locate(&self, span: Span) -> Option<String> {
+        let after = self
+            .modules
+            .partition_point(|(base, _)| *base <= span.start);
+        let (base, source) = match after.checked_sub(1) {
+            Some(index) => {
+                let (base, source) = &self.modules[index];
+                (*base, source)
+            }
+            None => (self.prelude_byte_offset, &self.source),
+        };
+        let (line, column) = source.line_col(span.start.checked_sub(base)?);
+        Some(format!("{}:{line}:{column}", source.name()))
+    }
+
+    /// Record where the functions of the program or a module were written,
+    /// before they are renamed or moved.
+    pub(crate) fn note_functions(&mut self, expr: &Expr) {
+        fn visit(expr: &mut Expr, first: usize, out: &mut Vec<(Span, String)>) {
+            if let Expr::DefDecl { name, span, .. } = &*expr
+                && span.start >= first
+            {
+                out.push((*span, name.clone()));
+            }
+            expr.for_each_child_mut(&mut |child| visit(child, first, out));
+        }
+        let first = self.prelude_byte_offset;
+        visit(&mut expr.clone(), first, &mut self.functions);
+    }
+
+    /// The innermost function `span` is written in.
+    pub(crate) fn function_at(&self, span: Span) -> Option<&str> {
+        self.functions
+            .iter()
+            .filter(|(function, _)| function.start <= span.start && span.start < function.end)
+            .min_by_key(|(function, _)| function.end - function.start)
+            .map(|(_, name)| name.as_str())
+    }
+}
