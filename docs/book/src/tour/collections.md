@@ -103,7 +103,7 @@ its zero-based index into a list of `{item, index}` records:
 import std.list.{zipWithIndex, maxBy}
 
 println(maxBy([3, 1, 4, 1, 5], (x) => x))        // 5
-foreach (p in zipWithIndex(["a", "b", "c"])) {
+foreach(p in zipWithIndex(["a", "b", "c"])) {
   println(toString(p.index) + ": " + p.item)     // 0: a / 1: b / 2: c
 }
 ```
@@ -132,7 +132,7 @@ println(ages.getOrElse("dave", 0))       // 0 — the default
 println(ages.containsKey("dave"))        // false
 println(ages.size())                     // 3
 
-foreach (name in ages.keys()) {
+foreach(name in ages.keys()) {
   println(name + " is " + toString(ages.getOrElse(name, 0)))
 }
 ```

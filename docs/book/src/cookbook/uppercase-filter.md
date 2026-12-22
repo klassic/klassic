@@ -5,7 +5,7 @@ to stdout. Pairs nicely with `cat`, pipes, and shell redirection.
 
 ```kl,norun
 val lines = StandardInput#lines()
-foreach (line in lines) {
+foreach(line in lines) {
   println(line.toUpperCase())
 }
 ```
@@ -27,7 +27,7 @@ echo -e "hello\nworld" | ./upper
 ```kl,norun
 mutable n = 1
 val lines = StandardInput#lines()
-foreach (line in lines) {
+foreach(line in lines) {
   println("#{n}: #{line.toUpperCase()}")
   n += 1
 }

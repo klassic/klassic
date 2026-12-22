@@ -11,7 +11,7 @@ order — perfect for showing the moving parts without a full grammar.
 
 ```kl,norun
 val args = CommandLine#args()
-if (size(args) != 1) {
+if(size(args) != 1) {
   printlnError("usage: calc \"2 + 3 * 4\"")
   Process#exit(1)
 }
@@ -19,27 +19,27 @@ if (size(args) != 1) {
 val tokens = split(head(args), " ")
 val n = size(tokens)
 
-if (n == 0 || n - (n / 2) * 2 == 0) {
+if(n == 0 || n - (n / 2) * 2 == 0) {
   printlnError("expected: NUM (OP NUM)*")
   Process#exit(2)
 }
 
 mutable acc = String#parseInt(head(tokens))
 mutable rest = tail(tokens)
-while (!isEmpty(rest)) {
+while(!isEmpty(rest)) {
   val op = head(rest)
   val rhs = String#parseInt(head(tail(rest)))
-  if (op == "+") {
+  if(op == "+") {
     acc = acc + rhs
   } else {
-    if (op == "-") {
+    if(op == "-") {
       acc = acc - rhs
     } else {
-      if (op == "*") {
+      if(op == "*") {
         acc = acc * rhs
       } else {
-        if (op == "/") {
-          if (rhs == 0) {
+        if(op == "/") {
+          if(rhs == 0) {
             printlnError("division by zero")
             Process#exit(3)
           }

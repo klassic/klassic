@@ -556,6 +556,63 @@ if(exists("config.txt")) {
 writeLines("out.txt", ["hello", "world"])
 ```
 
+## std.bytes
+
+Files, streams and network formats that are not text. Bytes are an
+`Array<Byte>`, so everything [arrays](../tour/collections.md#arrays) can do
+works on them.
+
+| Member | Behaviour |
+| --- | --- |
+| `readBytes(path)`, `writeBytes(path, bytes)`, `appendBytes(path, bytes)` | Whole files |
+| `stdinBytes()`, `printBytes(bytes)` | All of standard input; to standard output, with no line end |
+| `text.toBytes()` | The UTF-8 encoding of a string |
+| `bytes.toText()` | The string that UTF-8 bytes encode; a run-time error if they are not UTF-8 |
+| `bytes.isText()` | Whether `toText` would succeed |
+| `bytes.slice(start, end)` | A new array; `end` may be left out |
+| `bytes.addAll(more)` | Append in place |
+
+```kl
+import std.bytes
+
+writeBytes("pixel.bin", Array#fromList([255BY 0BY 127BY]))
+val bytes = readBytes("pixel.bin")
+println(bytes[0])               // 255
+println("あ".toBytes())         // [227, 129, 130]
+println(bytes.isText())         // false
+FileOutput#delete("pixel.bin")
+```
+
+## std.encoding
+
+Bytes written as text: `toHex` / `fromHex`, `toBase64` / `fromBase64`, and
+`toBase64Url`, which uses `-` and `_` and no padding. `fromBase64` reads both
+kinds of Base64. Text that is not in the format is a run-time error, which
+[`attempt`](#recovering-from-errors) receives.
+
+```kl
+import std.bytes
+import std.encoding
+
+println(toHex("Hi".toBytes()))              // 4869
+println(toBase64("Hello".toBytes()))        // SGVsbG8=
+println(fromBase64("SGVsbG8=").toText())    // Hello
+```
+
+## std.hash
+
+Digests of bytes. `sha256` gives the 32 bytes and `sha256Hex` the same in
+hexadecimal; `crc32` is the checksum of zip and PNG files, as a `Long`.
+
+```kl
+import std.bytes
+import std.hash
+
+println(sha256Hex("abc".toBytes()))
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+println(crc32("123456789".toBytes()))       // 3421780262
+```
+
 ## std.cli
 
 Tiny CLI-argument helpers for scripts that read
@@ -751,3 +808,64 @@ and aliased imports all work), so `std.list`, `std.string`,
 the rest run natively. Some examples on this page use functions the
 native compiler cannot build yet; the test suite tracks them as known
 gaps.
+
+## std.regex
+
+Regular expressions. `regex(pattern)` prepares a pattern; it stops the program
+if there is a mistake in it (`attempt(() => regex(pattern))` receives that as an
+`Err`).
+
+```kl
+import std.regex
+import std.option
+
+val date = regex("(?<year>\\d{4})-(\\d\\d)-(\\d\\d)")
+
+println(date.isIn("on 2026-12-22"))         // true
+println(date.matchesAll("on 2026-12-22"))   // false
+
+date.find("on 2026-12-22") match {
+  case Some(m) => println("#{m.text()} is in #{m.named("year").getOrElse("?")}")
+  case None => println("no date")
+}
+
+println(regex("\\s*,\\s*").split("a , b,c"))            // [a, b, c]
+println(regex("\\d+").replace("1 to 10", (m) => "<#{m.text()}>"))   // <1> to <10>
+```
+
+| Method of a `Regex` | Result |
+|--------|--------|
+| `r.matchesAll(text)` | whether the whole text matches |
+| `r.isIn(text)` | whether a part of the text matches |
+| `r.find(text)` | the first match, `Option<#Match>` |
+| `r.findAll(text)` | all matches, `List<#Match>`; they do not overlap |
+| `r.replace(text, f)` | the text with each match `m` replaced by `f(m)` |
+| `r.split(text)` | the parts between the matches |
+
+| Method of a `Match` | Result |
+|--------|--------|
+| `m.text()` | the part that matched |
+| `m.start()`, `m.end()` | where it is, in characters; `end` is behind it |
+| `m.group(i)` | group `i`, counted from 1, as an `Option<String>`: `None` if the group has no part in the match |
+| `m.named(name)` | the same for a group written as `(?<name>...)` |
+
+`escapeRegex(text)` is a pattern that matches exactly `text`. The builtin
+`matches(text, pattern)`, also `text.matches(pattern)`, tells whether the whole
+text matches and needs no import. It prepares the pattern at each call, so use
+`regex` where the same one is needed many times.
+
+Patterns know:
+
+- `.` (any character but a newline), `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and
+  their opposites `\D`, `\W`, `\S`
+- `*`, `+`, `?`, `{2}`, `{2,}`, `{2,5}`, each with a `?` behind it to take as
+  little as possible
+- `a|b`, `(...)`, `(?:...)`, `(?<name>...)`
+- `^`, `$`, `\b`, `\B`
+- `(?i)`: ignore the case of the letters A to Z, `(?s)`: `.` takes newlines,
+  `(?m)`: `^` and `$` hold at every line; also for a part, `(?i:...)`
+- `\n`, `\t`, `\r`, `\x41`, `\u3042`, `\u{1F600}`, and `\` in front of any sign
+
+In a string literal of Klassic, `\` has to be written twice. A pattern never
+takes more time than the length of the text times its own; the price is that it
+cannot refer back to a group (`\1`) or look ahead (`(?=...)`).

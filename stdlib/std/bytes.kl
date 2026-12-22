@@ -1,0 +1,126 @@
+module std.bytes
+
+// Bytes are an `Array<Byte>`. A `String` is UTF-8 text; what comes from
+// outside and is not text is read with `readBytes`.
+
+// ---------- files and streams ------------------------------------------------
+
+def readBytes(path: String): Array<Byte> = bytesOf(FileInput#all(path))
+
+def writeBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#write(path, rawText(bytes))
+
+def appendBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#append(path, rawText(bytes))
+
+// All of standard input.
+def stdinBytes(): Array<Byte> = bytesOf(StandardInput#all())
+
+// To standard output, and nothing else.
+def printBytes(bytes: Array<Byte>): Unit = print(rawText(bytes))
+
+// ---------- text -------------------------------------------------------------
+
+// The UTF-8 encoding of `text`.
+def bytesOf(text: String): Array<Byte> = {
+  val n = String#byteLength(text)
+  if(n == 0) Array#empty()
+  else {
+    val bytes: Array<Byte> = Array#new(n, 0BY)
+    mutable i = 0
+    while(i < n) {
+      bytes[i] = uint8(String#byteAt(text, i))
+      i += 1
+    }
+    bytes
+  }
+}
+
+// A string of any bytes, for what only passes it on.
+def rawText(bytes: Array<Byte>): String = {
+  val n = Array#size(bytes)
+  val parts: Array<String> = Array#empty()
+  mutable i = 0
+  while(i < n) {
+    val count = if(n - i < 8) n - i else 8
+    mutable word = 0L
+    mutable at = count - 1
+    while(at >= 0) {
+      word = (word << 8) | long(bytes[i + at])
+      at -= 1
+    }
+    parts.push(__stringOfBytes(word, count))
+    i += count
+  }
+  join(Array#toList(parts), "")
+}
+
+// How many bytes the character at `i` takes, or 0 if there is none.
+def characterSize(bytes: Array<Byte>, i: Int): Int = {
+  val n = Array#size(bytes)
+  val first = int(bytes[i])
+  val second = if(i + 1 < n) int(bytes[i + 1]) else 0
+  def follows(at: Int): Boolean = at < n && (int(bytes[at]) & 192) == 128
+  if(first < 128) 1
+  else if(first < 194) 0
+  else if(first < 224) { if(follows(i + 1)) 2 else 0 }
+  else if(first < 240) {
+    // Neither longer than needed nor a surrogate.
+    if(!follows(i + 1) || !follows(i + 2) || first == 224 && second < 160 || first == 237 && second > 159) 0 else 3
+  }
+  else if(first < 245) {
+    if(!follows(i + 1) || !follows(i + 2) || !follows(i + 3) || first == 240 && second < 144 || first == 244 && second > 143) 0 else 4
+  }
+  else 0
+}
+
+// The position of the first byte that is not part of UTF-8 text, or -1.
+def firstInvalid(bytes: Array<Byte>): Int = {
+  val n = Array#size(bytes)
+  mutable i = 0
+  while(i < n) {
+    val size = characterSize(bytes, i)
+    if(size == 0) return i
+    i += size
+  }
+  -1
+}
+
+// The text that `bytes` encode. Fails if they are not UTF-8.
+def textOf(bytes: Array<Byte>): String = {
+  val bad = firstInvalid(bytes)
+  if(bad >= 0) __fail("the byte at position #{bad} is not UTF-8 text")
+  rawText(bytes)
+}
+
+// ---------- parts ------------------------------------------------------------
+
+// The bytes from `start` up to `end`.
+def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
+  val part: Array<Byte> = Array#empty()
+  mutable i = start
+  while(i < end) {
+    part.push(bytes[i])
+    i += 1
+  }
+  part
+}
+
+// Add `more` behind the last byte.
+def addAll(bytes: Array<Byte>, more: Array<Byte>): Unit = {
+  val n = Array#size(more)
+  mutable i = 0
+  while(i < n) {
+    bytes.push(more[i])
+    i += 1
+  }
+}
+
+extension (this: String) {
+  def toBytes(): Array<Byte> = bytesOf(this)
+}
+
+extension (this: Array<Byte>) {
+  def toText(): String = textOf(this)
+  def isText(): Boolean = firstInvalid(this) == -1
+  def slice(start: Int, end: Int = this.size()): Array<Byte> = slice(this, start, end)
+  def addAll(more: Array<Byte>): Unit = addAll(this, more)
+}

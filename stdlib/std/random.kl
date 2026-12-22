@@ -31,7 +31,7 @@ def randomRemLong(n: Long): Int = {
 def seed(n: Int): Int = {
   val m = randomModulus() - 1
   val r = randomRem(n, m)
-  (if (r < 0) r + m else r) + 1
+  (if(r < 0) r + m else r) + 1
 }
 
 // A state seeded from the wall clock (milliseconds since the epoch).
@@ -41,11 +41,11 @@ def seedFromTime(): Int = seed(randomRemLong(Time#nowMillis()))
 def next(state: Int): Int = randomRemLong(long(state) * 48271)
 
 // A value in [0, bound) read from `state`; 0 when `bound <= 0`.
-def below(state: Int, bound: Int): Int = if (bound <= 0) 0 else randomRem(state - 1, bound)
+def below(state: Int, bound: Int): Int = if(bound <= 0) 0 else randomRem(state - 1, bound)
 
 // A value in [lo, hi] (both inclusive) read from `state`; `lo` when
 // `hi < lo`.
-def between(state: Int, lo: Int, hi: Int): Int = if (hi < lo) lo else lo + below(state, hi - lo + 1)
+def between(state: Int, lo: Int, hi: Int): Int = if(hi < lo) lo else lo + below(state, hi - lo + 1)
 
 // true with probability `percent` / 100 (clamped to 0..100).
 def chance(state: Int, percent: Int): Boolean = below(state, 100) < percent
@@ -54,7 +54,7 @@ def chance(state: Int, percent: Int): Boolean = below(state, 100) < percent
 def skip(state: Int, n: Int): Int = {
   mutable s = state
   mutable i = 0
-  while (i < n) {
+  while(i < n) {
     s = next(s)
     i = i + 1
   }

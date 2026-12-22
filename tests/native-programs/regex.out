@@ -1,0 +1,40 @@
+true
+false
+true
+2026-12-22
+Some(2026)
+Some(22)
+[5, 15]
+[abc, cab]
+[a, b, c, d]
+[あ, い, う]
+elloh igb orldw
+true
+Some(aab)
+false
+1\+1=2\?
+[one, three]
+[a
+b]
+Some([None, Some(y)])
+Some(aab)
+[ab, cd]
+-a--b-
+[[1, 2], [3, 4]]
+true
+true
+false
+[true, false]
+expected `)` at position 2 of the pattern
+a `)` without its `(` at position 1 of the pattern
+nothing to repeat at position 0 of the pattern
+a range that ends before it starts at position 4 of the pattern
+expected `]` at position 2 of the pattern
+a pattern cannot refer to a group at position 5 of the pattern
+lookaround is not supported at position 2 of the pattern
+unknown escape `\q` at position 2 of the pattern
+a repetition with its limits reversed at position 6 of the pattern
+two groups are called `n` at position 11 of the pattern
+a `\` at the end at position 1 of the pattern
+200
+7600

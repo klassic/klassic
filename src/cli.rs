@@ -80,17 +80,28 @@ pub enum RunAction {
     CheckFiles(Vec<PathBuf>),
     /// `test`: run the `@test` functions of these files and directories.
     TestFiles(Vec<PathBuf>),
+    /// `fmt`: lay out these files and directories, or with `--check` only
+    /// name the files whose layout would change.
+    FormatFiles {
+        paths: Vec<PathBuf>,
+        check: bool,
+    },
+    /// `lsp`: answer an editor over standard input and output.
+    ServeEditor,
     StartRepl,
     ListTargets,
     ShowVersion,
 }
 
 impl RunAction {
-    /// Every action except `targets` / `--version` compiles programs
+    /// Every action except `fmt` / `targets` / `--version` compiles programs
     /// natively: `build` writes the executable, `check` drops it, the others
     /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
-        !matches!(self, RunAction::ListTargets | RunAction::ShowVersion)
+        !matches!(
+            self,
+            RunAction::FormatFiles { .. } | RunAction::ListTargets | RunAction::ShowVersion
+        )
     }
 }
 
@@ -310,6 +321,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let action = match others.as_slice() {
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
+        // Editors like to say that they use standard input and output.
+        [command, rest @ ..]
+            if command == "lsp"
+                && matches!(rest, [] | [_])
+                && rest.iter().all(|flag| flag == "--stdio") =>
+        {
+            RunAction::ServeEditor
+        }
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -324,6 +343,24 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         } else {
             paths.iter().map(PathBuf::from).collect()
         }),
+        [command, flag, paths @ ..]
+            if command == "fmt" && flag == "--check" && !paths.is_empty() =>
+        {
+            RunAction::FormatFiles {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                check: true,
+            }
+        }
+        [command, paths @ ..]
+            if command == "fmt"
+                && !paths.is_empty()
+                && !paths.iter().any(|path| path.starts_with("--")) =>
+        {
+            RunAction::FormatFiles {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                check: false,
+            }
+        }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
@@ -353,7 +390,8 @@ pub fn usage() -> String {
     format!(
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
-         build <fileName> -o <output> | check <path>... | test [<path>...] | targets) [-- <script args>...]\n\
+         build <fileName> -o <output> | check <path>... | test [<path>...] | \
+         fmt [--check] <path>... | lsp | targets) [-- <script args>...]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
@@ -385,6 +423,9 @@ klassic with no external compiler, assembler, or linker\n\
 in these directories, without running anything\n\
        test [<path>...]   : run the @test functions of these files and directories \
 (default: the current directory)\n\
+       fmt <path>...      : lay out these files, and every .kl file in these \
+directories, in the standard way; with --check only name the files that would change\n\
+       lsp                : serve an editor through the Language Server Protocol\n\
        targets            : list known native targets and their support status\n\
        --                 : separates klassic flags from arguments visible to \
 the user script via CommandLine#args()\n",
