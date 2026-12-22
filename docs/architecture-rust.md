@@ -23,9 +23,9 @@ cargo run -- -e "1 + 2"
 3. `klassic-syntax`: lexer, parser, and AST
 4. `klassic-rewrite`: placeholder desugaring and syntax normalization
 5. `klassic-types`: type inference, records, typeclass constraints, and proof checks
-6. `klassic-eval`: evaluator, modules, builtins, and REPL/session state
-7. `klassic-native`: Linux x86_64 native compiler, x64 emitter, and ELF64 writer
-8. Root binary: CLI argument handling and diagnostic presentation
+6. `klassic-native`: native code generation (x86_64 ELF64/PE64, AArch64 Mach-O)
+7. Root binary: CLI argument handling, running freshly built executables, and the REPL
+   (there is no interpreter; the former `klassic-eval` crate was removed)
 
 ## Crate Layout
 
@@ -54,12 +54,6 @@ cargo run -- -e "1 + 2"
 - Contextual lambda checking for call arguments, including curried reducers
 - Typeclass and higher-kinded constraints
 - Theorem and trust-surface checks
-
-### `klassic-eval`
-- Parse -> rewrite -> typecheck -> evaluate wrapper
-- Runtime values and evaluator
-- Builtins, modules, records, typeclass dictionaries, and thread/file/dir helpers
-- REPL/session state
 
 A Double produced at compile time by a folded expression or `String#parseDouble` of a literal now also loads its bits into Rax (as the literal arm does), so an `if` merging it with a runtime-condition sibling branch no longer yields garbage.
 
@@ -1450,8 +1444,8 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   length digit string.
 
 ### `klassic-runtime`
-- Shared runtime crate scaffold for behavior that should move out of `klassic-eval`
-  as the implementation is split further.
+- Shared runtime crate scaffold for behavior shared between native
+  backends as the implementation is split further.
 
 ### `klassic-macro-peg`
 - Standalone macro PEG parser, AST, evaluator, and evaluation-strategy support
