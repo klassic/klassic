@@ -144,13 +144,23 @@ pub enum NarrowKind {
     Float32,
 }
 
-/// The four arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
+/// The arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithOp {
     Add,
     Subtract,
     Multiply,
     Divide,
+    Remainder,
+}
+
+/// What a [`BinaryOp::Shift`] shifts, and which way. The count is an `Int` of
+/// at least 0 and less than `bits`; another one stops the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShiftKind {
+    pub left: bool,
+    pub bits: u8,
+    pub signed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,12 +180,27 @@ pub enum BinaryOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// The remainder of a division that rounds toward zero, over integers.
+    Remainder,
+    /// `<<` over `Int`: bits shifted out are lost.
+    ShiftLeft,
+    /// `>>` over `Int`: copies of the sign come in from the left.
+    ShiftRight,
+    /// A shift of another integer type. Never parsed: inserted by
+    /// `klassic_types::numeric`.
+    Shift(ShiftKind),
     /// Checked arithmetic over 64-bit signed operands. The plain operators
     /// above are 32-bit (`Int32`) when their operands are integers. Never
     /// parsed: inserted by `klassic_types::numeric`.
     Long(ArithOp),
     /// Checked arithmetic over 64-bit unsigned operands.
     ULong(ArithOp),
+}
+
+impl BinaryOp {
+    pub fn is_shift(self) -> bool {
+        matches!(self, Self::ShiftLeft | Self::ShiftRight | Self::Shift(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -683,6 +708,7 @@ enum TokenKind {
     Hash,
     At,
     Percent,
+    PercentEqual,
     PlusEqual,
     MinusEqual,
     StarEqual,
@@ -946,7 +972,12 @@ impl<'a> Lexer<'a> {
             }
             Some('%') => {
                 self.bump_char();
-                TokenKind::Percent
+                if self.peek_char() == Some('=') {
+                    self.bump_char();
+                    TokenKind::PercentEqual
+                } else {
+                    TokenKind::Percent
+                }
             }
             Some('^') => {
                 self.bump_char();
@@ -1210,6 +1241,44 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    /// Read the rest of `\uXXXX` or `\u{X...}`, from the `u` on.
+    fn read_unicode_escape(&mut self) -> Result<char, Diagnostic> {
+        let start = self.position - 1;
+        self.bump_char(); // 'u'
+        let braced = self.peek_char() == Some('{');
+        if braced {
+            self.bump_char();
+        }
+        let mut digits = String::new();
+        while let Some(digit) = self.peek_char().filter(char::is_ascii_hexdigit) {
+            if digits.len() == if braced { 6 } else { 4 } {
+                break;
+            }
+            digits.push(digit);
+            self.bump_char();
+        }
+        let closed = !braced || self.peek_char() == Some('}');
+        if braced && closed {
+            self.bump_char();
+        }
+        let complete = closed
+            && (if braced {
+                !digits.is_empty()
+            } else {
+                digits.len() == 4
+            });
+        u32::from_str_radix(&digits, 16)
+            .ok()
+            .filter(|_| complete)
+            .and_then(char::from_u32)
+            .ok_or_else(|| {
+                Diagnostic::parse(
+                    Span::new(start, self.position),
+                    "expected the number of a character, as in `\\u3042` or `\\u{1F600}`",
+                )
+            })
+    }
+
     /// Read string content (decoding escapes) up to and consuming either a
     /// closing `"` or a `#{` hole opener. The opening `"` (or the prior
     /// hole's `}`) must already have been consumed.
@@ -1235,6 +1304,10 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') => {
                     self.bump_char();
+                    if self.peek_char() == Some('u') {
+                        value.push(self.read_unicode_escape()?);
+                        continue;
+                    }
                     let escaped = match self.peek_char() {
                         Some('n') => '\n',
                         Some('r') => '\r',
@@ -2643,6 +2716,7 @@ impl Parser {
             TokenKind::MinusEqual => Some(Some(BinaryOp::Subtract)),
             TokenKind::StarEqual => Some(Some(BinaryOp::Multiply)),
             TokenKind::SlashEqual => Some(Some(BinaryOp::Divide)),
+            TokenKind::PercentEqual => Some(Some(BinaryOp::Remainder)),
             _ => None,
         };
 
@@ -2765,13 +2839,44 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
-        self.parse_left_associative(Self::parse_additive, |kind| match kind {
+        self.parse_left_associative(Self::parse_shift, |kind| match kind {
             TokenKind::Less => Some(BinaryOp::Less),
             TokenKind::LessEqual => Some(BinaryOp::LessEqual),
             TokenKind::Greater => Some(BinaryOp::Greater),
             TokenKind::GreaterEqual => Some(BinaryOp::GreaterEqual),
             _ => None,
         })
+    }
+
+    /// `<<` and `>>`. The lexer keeps the two characters apart, because
+    /// `List<List<Int>>` closes two brackets with them.
+    fn parse_shift(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_additive()?;
+        loop {
+            let first = self.peek();
+            let op = match first.kind {
+                TokenKind::Less => BinaryOp::ShiftLeft,
+                TokenKind::Greater => BinaryOp::ShiftRight,
+                _ => return Ok(expr),
+            };
+            let doubled = self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|next| next.kind == first.kind && next.span.start == first.span.end);
+            if !doubled {
+                return Ok(expr);
+            }
+            self.bump();
+            self.bump();
+            self.consume_separators();
+            let rhs = self.parse_additive()?;
+            expr = Expr::Binary {
+                span: expr.span().merge(rhs.span()),
+                lhs: Box::new(expr),
+                op,
+                rhs: Box::new(rhs),
+            };
+        }
     }
 
     fn parse_additive(&mut self) -> Result<Expr, Diagnostic> {
@@ -2783,21 +2888,40 @@ impl Parser {
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
-        let result = self.parse_left_associative(Self::parse_unary, |kind| match kind {
-            TokenKind::Star => Some(BinaryOp::Multiply),
-            TokenKind::Slash => Some(BinaryOp::Divide),
-            _ => None,
-        })?;
-        // `%` is not a modulo operator in Klassic — it is the prefix for
-        // collection literals (`%[k: v]` maps, `%(x y)` sets). Catch the
-        // common mistake early with an actionable message.
-        if matches!(self.peek().kind, TokenKind::Percent) {
-            return Err(Diagnostic::parse(
-                self.peek().span,
-                "Klassic has no `%` operator; use `mod(a, b)` from `std.math` (`import std.math`)",
-            ));
+        let mut expr = self.parse_unary()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Star => BinaryOp::Multiply,
+                TokenKind::Slash => BinaryOp::Divide,
+                TokenKind::Percent if !self.at_percent_literal() => BinaryOp::Remainder,
+                _ => return Ok(expr),
+            };
+            let op_token = self.bump().span;
+            self.consume_separators();
+            let rhs = self.parse_unary()?;
+            expr = Expr::Binary {
+                span: expr.span().merge(rhs.span()).merge(op_token),
+                lhs: Box::new(expr),
+                op,
+                rhs: Box::new(rhs),
+            };
         }
-        Ok(result)
+    }
+
+    /// Whether the `%` ahead opens a set or map literal rather than being the
+    /// remainder operator: `[%(1 2) %(3 4)]` holds two sets, while `a % (b)`
+    /// and `a%(b)` are remainders.
+    fn at_percent_literal(&self) -> bool {
+        let percent = &self.tokens[self.index];
+        let spaced = self
+            .index
+            .checked_sub(1)
+            .is_some_and(|before| self.tokens[before].span.end < percent.span.start);
+        let opens = self.tokens.get(self.index + 1).is_some_and(|next| {
+            matches!(next.kind, TokenKind::LParen | TokenKind::LBracket)
+                && next.span.start == percent.span.end
+        });
+        spaced && opens
     }
 
     fn parse_left_associative(
@@ -4518,6 +4642,7 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::Hash => "#".to_string(),
         TokenKind::At => "@".to_string(),
         TokenKind::Percent => "%".to_string(),
+        TokenKind::PercentEqual => "%=".to_string(),
         TokenKind::PlusEqual => "+=".to_string(),
         TokenKind::MinusEqual => "-=".to_string(),
         TokenKind::StarEqual => "*=".to_string(),

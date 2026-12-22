@@ -1791,15 +1791,32 @@ fn enum_name_conflicts_with_builtin_collection_type_gives_clear_diagnostic() {
 }
 
 #[test]
-fn percent_as_infix_operator_gives_actionable_diagnostic() {
-    // `%` is a collection-literal prefix, not a modulo operator; the parser
-    // points to `mod(a, b)` from `std.math`.
-    for source in ["4 % 2", "val p = (x) => x % 2; p(4)", "10 % 3 == 1"] {
+fn percent_is_the_remainder_operator_and_opens_collection_literals() {
+    for (source, expected) in [
+        ("4 % 2", "0"),
+        ("val p = (x) => x % 2; p(5)", "1"),
+        ("10 % 3 == 1", "true"),
+        ("[%(1 2) %(3 4)]", "[%(1, 2), %(3, 4)]"),
+        ("[%[1: 2] %[3: 4]]", "[%[1: 2], %[3: 4]]"),
+        ("7 % (1 + 2)", "1"),
+        ("7%(1 + 2)", "1"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("5.0 % 2.0", "`%` expects integers"),
+        ("5 % 0", "division by zero"),
+        ("1 << 32", "shift count out of range"),
+        ("1 << -1", "shift count out of range"),
+        ("1.5 << 1", "shift operator expects integers"),
+        ("\"\\u12\"", "expected the number of a character"),
+        ("\"\\u{D800}\"", "expected the number of a character"),
+    ] {
         let output = run_expression(source, false);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !output.status.success() && stderr.contains("mod(a, b)") && stderr.contains("std.math"),
-            "expected modulo hint in error for {source:?}, got: {stderr}"
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
         );
     }
 }

@@ -24,6 +24,21 @@ def repeat(s: String, n: Int): String =
   else s + repeat(s, n - 1)
 ```
 
+A call whose value is the function's own value (a call in tail
+position) reuses the function's frame. Recursion written that way runs
+like a loop, however many steps it takes:
+
+```klassic
+def sumTo(n: Int, total: Long): Long =
+  if (n == 0) total
+  else sumTo(n - 1, total + long(n))
+
+println(sumTo(1000000, 0))   // 500000500000
+```
+
+Other recursion uses stack for every step, and stops with
+`klassic: stack overflow` when it runs out.
+
 ## Lambda expressions
 
 ```klassic

@@ -76,6 +76,10 @@ The generator's parts:
   lambdas it can be. At run time it is a managed object holding the lambda's
   number and its captures; a call compares the number, unless the set has one
   member.
+- `generator_tail.rs`: a call in tail position jumps instead of calling. Its
+  exit drops the frame's roots and the frame, and is written after the
+  function, when both are known. A call with more than eight arguments, or
+  whose result is represented differently from the caller's, stays a call.
 - `generator_system.rs`: directory listings, `Process#run` and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.

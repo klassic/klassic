@@ -17,7 +17,9 @@
 use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, StringPart, UnaryOp};
+use klassic_syntax::{
+    ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart, UnaryOp,
+};
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
 use crate::double_format::Precision;
@@ -39,6 +41,8 @@ mod generator_closures;
 mod generator_gc;
 #[path = "generator_system.rs"]
 mod generator_system;
+#[path = "generator_tail.rs"]
+mod generator_tail;
 #[path = "os_darwin.rs"]
 mod os;
 
@@ -47,6 +51,7 @@ use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
 use generator_gc::GenRuntime;
+use generator_tail::TailCalls;
 
 /// The one `replaceAll` pattern that is not literal text.
 const DIGIT_CLASS: &[u8] = b"[0-9]";
@@ -1139,6 +1144,8 @@ struct Emitter<M: Machine> {
     /// popped by the `scope_root_counts` bookkeeping, not by binding scopes.
     temp_cells: Vec<u32>,
     deferred_cells: Option<DeferredCells>,
+    /// Tail calls of the function being emitted; see `generator_tail.rs`.
+    tail: TailCalls,
     /// Lambda bodies interned by `val f = (x) => ...`, and the names bound to
     /// them, scoped like ordinary locals. A lambda has no runtime
     /// representation here: it is compiled where it is *called*, with the
@@ -2473,6 +2480,7 @@ impl<M: Machine> Emitter<M> {
                 .expect("deferred root cells")
                 .roots
                 .push(slot);
+            self.tail.defer_root();
             self.cell_slots.push(slot);
             self.emit_store_cell(slot);
         } else {
@@ -2560,6 +2568,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn expression_inner(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        self.tail.enter(expr);
         match expr {
             Expr::Int { value, .. } => {
                 self.asm.mov_imm64(Reg::X0, *value as u64);
@@ -3536,14 +3545,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
-    /// `O_RDONLY` and reads up to `READ_CAP` bytes
-    /// into a scratch heap buffer, closes, then copies exactly the
-    /// bytes actually read into a fresh, exact-size string object
-    /// (M14, issue #538). Every value that must survive an
-    /// `emit_alloc` call is pushed/popped explicitly rather than kept
-    /// resident in a register, since `emit_alloc` unconditionally
-    /// clobbers x6 and only preserves x0-x5 across its heap-grow
-    /// path -- the same lesson #563's bug taught for `trim`.
+    /// `O_RDONLY`, reads to the end of the file and closes it.
     fn emit_file_read_all(&mut self) {
         self.asm.os_open_arguments(OpenFor::Reading);
         self.emit_path_call(OsCall::Open, &[Reg::X0]);
@@ -3554,49 +3556,86 @@ impl<M: Machine> Emitter<M> {
     /// Read the descriptor in x0 into a fresh string, returned in x0.
     /// Close owned file descriptors and leave standard input open.
     fn emit_read_fd_to_string(&mut self, close_fd: bool) {
-        const READ_CAP: u64 = 1_048_576;
+        const FIRST_CAP: u64 = 1_048_576;
         if self.gc_gen.is_some() {
-            self.emit_generational_read_fd_to_string(READ_CAP, close_fd);
+            self.emit_generational_read_fd_to_string(FIRST_CAP, close_fd);
             return;
         }
 
+        // The read buffer is a real GC object (a header + RAW_BYTES payload
+        // the sweep can walk) shaped like a string: length slot at [x5],
+        // bytes from [x5 + 8]. It doubles whenever it is full. While reading,
+        // the stack holds, from the top: the buffer, rooted; the bytes read so
+        // far; the capacity; the descriptor.
+        const ROOTED: u32 = 0;
+        const DONE: u32 = 16;
+        const CAP: u32 = 32;
+        const FD: u32 = 48;
         self.asm.push(Reg::X0); // fd
-
-        // A megabyte is too big for the machine stack, so the read buffer is
-        // a real GC object (a header + RAW_BYTES payload the sweep can walk)
-        // shaped like a string: length slot at [x5], bytes from [x5 + 8].
-        self.asm.mov_imm64(Reg::X2, READ_CAP);
+        self.asm.mov_imm64(Reg::X2, FIRST_CAP);
+        self.asm.push(Reg::X2); // capacity
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.push(Reg::X0); // bytes read so far
         self.emit_alloc_raw_string(Reg::X2); // x5 = buffer
-        self.asm.pop(Reg::X3); // fd
+        self.push_rooted(Reg::X5);
 
-        self.asm.mov_reg(Reg::X0, Reg::X3);
-        self.asm.add_reg_imm(Reg::X1, Reg::X5, 8);
-        self.asm.mov_imm64(Reg::X2, READ_CAP);
+        let read = self.asm.new_label();
+        let full = self.asm.new_label();
+        let read_done = self.asm.new_label();
+        self.asm.bind(read);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
+        self.asm.branch(full, BranchKind::CompareZero(Reg::X2));
+        self.asm.ldr_imm(Reg::X1, Reg::X4, ROOTED);
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
         self.asm.os_call(OsCall::Read);
         self.emit_abort_if_os_failed("failed to read file");
-        // x0 = bytes actually read
-        self.asm.push(Reg::X0); // bytes_read
-        self.asm.push(Reg::X5); // scratch buffer ptr
+        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
+        self.asm.str_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(full);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.lsl_imm(Reg::X2, Reg::X2, 1);
+        self.asm.str_imm(Reg::X2, Reg::X4, CAP);
+        self.emit_alloc_raw_string(Reg::X2); // x5 = the larger buffer
+        self.pop_rooted(Reg::X6);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, 0);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.push_rooted(Reg::X5);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(read_done);
         if close_fd {
-            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.add_reg_sp_imm(Reg::X4, 0);
+            self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
             self.asm.os_call(OsCall::Close);
             self.emit_abort_if_os_failed("failed to close file");
         }
-        self.asm.pop(Reg::X5); // scratch buffer ptr
-        self.asm.pop(Reg::X2); // bytes_read (content length)
-
         // The buffer is a heap object waiting across the result's
         // allocation, so its stack slot is a root for that window.
-        self.push_rooted(Reg::X5); // read buffer
-        self.asm.push(Reg::X2); // bytes_read
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result object
-        self.asm.pop(Reg::X2); // bytes_read
         self.pop_rooted(Reg::X6); // read buffer
+        self.asm.pop(Reg::X2); // bytes read
 
         self.asm.str_imm(Reg::X2, Reg::X5, 0);
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
         self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.asm.add_sp_imm(32); // capacity, fd
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
@@ -4165,12 +4204,25 @@ impl<M: Machine> Emitter<M> {
             | BinaryOp::Subtract
             | BinaryOp::Multiply
             | BinaryOp::Divide
+            | BinaryOp::Remainder
             | BinaryOp::Long(_)
             | BinaryOp::ULong(_) => {
                 if ty != ValueType::Int {
                     return Err(unsupported(span, "arithmetic on non-Int operands"));
                 }
                 self.emit_int_arithmetic(op);
+                Ok(ValueType::Int)
+            }
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight if ty == ValueType::Int => {
+                self.emit_shift(ShiftKind {
+                    left: op == BinaryOp::ShiftLeft,
+                    bits: 32,
+                    signed: true,
+                });
+                Ok(ValueType::Int)
+            }
+            BinaryOp::Shift(kind) if ty == ValueType::Int => {
+                self.emit_shift(kind);
                 Ok(ValueType::Int)
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor if ty == ValueType::Int => {
@@ -4252,7 +4304,10 @@ impl<M: Machine> Emitter<M> {
         let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
         if matches!(
             op,
-            BinaryOp::Divide | BinaryOp::Long(ArithOp::Divide) | BinaryOp::ULong(ArithOp::Divide)
+            BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Long(ArithOp::Divide | ArithOp::Remainder)
+                | BinaryOp::ULong(ArithOp::Divide | ArithOp::Remainder)
         ) {
             // The instruction answers 0 for a division by zero.
             let ok_label = self.asm.new_label();
@@ -4264,8 +4319,15 @@ impl<M: Machine> Emitter<M> {
             BinaryOp::Add => self.asm.add_reg(x0, x0, x1),
             BinaryOp::Subtract => self.asm.sub_reg(x0, x0, x1),
             BinaryOp::Multiply => self.asm.mul_reg(x0, x0, x1),
+            BinaryOp::Remainder | BinaryOp::Long(ArithOp::Remainder) => {
+                // `i64::MIN / -1` wraps to itself, which leaves the right 0.
+                self.asm.sdiv_reg(x2, x0, x1);
+                self.asm.msub_reg(x0, x2, x1, x0);
+                return;
+            }
             BinaryOp::Long(op) => {
                 match op {
+                    ArithOp::Remainder => unreachable!("handled above"),
                     ArithOp::Add => {
                         self.asm.adds_reg(x0, x0, x1);
                         self.emit_overflow_unless(Cond::Vc);
@@ -4314,12 +4376,58 @@ impl<M: Machine> Emitter<M> {
                         self.emit_overflow_unless(Cond::Eq);
                     }
                     ArithOp::Divide => self.asm.udiv_reg(x0, x0, x1),
+                    ArithOp::Remainder => {
+                        self.asm.udiv_reg(x2, x0, x1);
+                        self.asm.msub_reg(x0, x2, x1, x0);
+                    }
                 }
                 return;
             }
             _ => self.asm.sdiv_reg(x0, x0, x1),
         }
         self.emit_int_range_check();
+    }
+
+    /// Shift x0 by the count in x1. Clobbers x2.
+    fn emit_shift(&mut self, kind: ShiftKind) {
+        let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
+        let ShiftKind { left, bits, signed } = kind;
+        let ok = self.asm.new_label();
+        self.asm.cmp_imm(x1, u32::from(bits));
+        self.asm.branch(ok, BranchKind::Conditional(Cond::Cc)); // unsigned
+        self.emit_runtime_error("shift count out of range");
+        self.asm.bind(ok);
+        // The machines' own shifts by a register fill with zeros. Turning the
+        // bits of a negative number over before and after fills with ones.
+        let flip = |asm: &mut M| {
+            asm.eor_reg(x0, x0, x2);
+        };
+        if left {
+            self.asm.shared().shl_reg_count(portable_asm::Reg::V0);
+            if bits == 64 {
+                return;
+            }
+            let rest = u32::from(64 - bits);
+            self.asm.lsl_imm(x0, x0, rest);
+            if !signed {
+                self.asm.lsr_imm(x0, x0, rest);
+                return;
+            }
+            self.asm.mov_imm64(x1, u64::from(rest));
+        }
+        if signed {
+            // x2 = all ones when negative, else 0.
+            self.asm.lsr_imm(x2, x0, 63);
+            self.asm.push(x1);
+            self.asm.mov_imm64(x1, 0);
+            self.asm.sub_reg(x2, x1, x2);
+            self.asm.pop(x1);
+            flip(&mut self.asm);
+        }
+        self.asm.shared().shr_reg_count(portable_asm::Reg::V0);
+        if signed {
+            flip(&mut self.asm);
+        }
     }
 
     /// Report an x0 outside the range of `Int`. Clobbers x2.
@@ -11073,6 +11181,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        let in_tail_position = self.tail.take(arguments);
         let GenericFunction {
             name,
             params,
@@ -11428,6 +11537,10 @@ impl<M: Machine> Emitter<M> {
             ));
         }
         self.settle_globals(index, global_params, span)?;
+        if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
+            self.pending.push(index);
+            return Ok(ret);
+        }
         self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
@@ -12556,6 +12669,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        let in_tail_position = self.tail.take(arguments);
         // rposition: a later (user) definition shadows an earlier
         // (prelude) one, matching evaluator scoping.
         //
@@ -12581,6 +12695,7 @@ impl<M: Machine> Emitter<M> {
             if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
                 generic.name == name && generic.params.len() == arguments.len()
             }) {
+                self.tail.restore(in_tail_position, arguments);
                 return self.emit_generic_function_call(generic, arguments, span);
             }
             return Err(unsupported(span, &format!("function `{name}`")));
@@ -12611,6 +12726,7 @@ impl<M: Machine> Emitter<M> {
                     if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
                         generic.name == name && generic.params.len() == arguments.len()
                     }) {
+                        self.tail.restore(in_tail_position, arguments);
                         return self.emit_generic_function_call(generic, arguments, span);
                     }
                     fallback
@@ -12654,6 +12770,10 @@ impl<M: Machine> Emitter<M> {
         let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
         let globals = self.push_globals([(names.as_slice(), &body)], &mut rooted);
         self.settle_globals(index, globals, span)?;
+        if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
+            self.pending.push(index);
+            return Ok(ret);
+        }
         self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
@@ -12688,6 +12808,7 @@ impl<M: Machine> Emitter<M> {
         let saved_cells = std::mem::take(&mut self.cell_slots);
         let saved_temps = std::mem::take(&mut self.temp_cells);
         self.push_binding_scopes();
+        let roots_below = self.scope_root_counts.iter().sum();
         self.scope_root_counts.push(0);
         for (param, lambda) in &lambda_params {
             self.lambda_bindings
@@ -12714,7 +12835,12 @@ impl<M: Machine> Emitter<M> {
         self.max_local_offset = 0;
         self.emit_receive_arguments(&params, &capture_params, &globals);
         self.emit_gen_mutator_poll();
+        let saved_tail = std::mem::replace(
+            &mut self.tail,
+            TailCalls::of_function(&body, ret, roots_below),
+        );
         let body_ty = self.expression(&body)?;
+        let tail = std::mem::replace(&mut self.tail, saved_tail);
         self.pop_binding_scopes();
         // Drop this activation's roots before returning; the result is in
         // x0, which the pop helper preserves.
@@ -12758,6 +12884,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.pop_frame_record();
         self.asm.ret();
+        self.emit_tail_exits(tail, frame_size);
         Ok(())
     }
 
@@ -12956,13 +13083,16 @@ impl<M: Machine> Emitter<M> {
         let entry = self.asm.jump_placeholder();
         let body = self.asm.new_label();
         self.asm.bind(body);
+        let id = self.tail.open_deferral();
         let outer = self.deferred_cells.replace(DeferredCells {
+            id,
             depth,
             roots: Vec::new(),
         });
         let result = emit(self);
         let cells =
             std::mem::replace(&mut self.deferred_cells, outer).expect("deferred root cells");
+        self.tail.close_deferral(cells.id, cells.roots.len());
         let result = result?;
         if !cells.roots.is_empty() {
             let init = self.asm.new_label();
@@ -13324,6 +13454,8 @@ impl<M: Machine> Emitter<M> {
 }
 
 struct DeferredCells {
+    /// Tells this run apart from the others of one function.
+    id: usize,
     depth: usize,
     roots: Vec<u32>,
 }

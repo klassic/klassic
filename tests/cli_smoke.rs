@@ -589,7 +589,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:30:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list"
     );
 }
 
@@ -627,7 +627,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:30:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list"
     );
 }
 
@@ -5014,6 +5014,48 @@ fn build_and_run(
     run
 }
 
+/// Lists, recursion and input of a size that real data has: nothing may use
+/// stack in proportion to it, and no input may be cut off.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn programs_handle_large_input() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-large-{unique}.kl"));
+    fs::write(
+        &source_path,
+        r#"import std.list
+val text = stdin()
+println(length(text))
+FileOutput#write("copy.txt", text)
+println(size(FileInput#readLines("copy.txt")))
+val xs = range(0, 100000)
+println(size(xs.map((x) => x + 1).filter((x) => x % 2 == 0)))
+println(sort(xs.reverse()).last())
+def count(n: Int, acc: Int): Int = if (n == 0) acc else count(n - 1, acc + 1)
+println(count(2000000, 0))
+"#,
+    )
+    .expect("source should be writable");
+    let line = "0123456789abcde\n";
+    let input = line.repeat(3 * 65536);
+    for flags in [&[][..], &["--gc=legacy"]] {
+        let run = build_and_run(&source_path, flags, &[], &input);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "3145728\n196608\n50000\n99999\n2000000\n",
+            "{flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = fs::remove_file(&source_path);
+}
+
 /// The programs in `tests/native-programs`: functions kept in variables,
 /// lists, maps and records, values of types put together at run time, and
 /// calls to the operating system.
@@ -5031,6 +5073,9 @@ fn native_programs_give_the_expected_output() {
         "redefined_names",
         "assigned_by_functions",
         "shared_chains",
+        "tail_calls",
+        "operators",
+        "list_module",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))

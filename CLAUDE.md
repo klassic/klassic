@@ -149,9 +149,8 @@ program.
   the description when the design changes; it is not a log.
 - `docs/native-coverage.md`, `docs/native-backend-strategy.md` — native scope.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
-- `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
-  direction. Read it before touching the native target abstraction, the stdlib
-  module layout, or the builtin registry.
+- `docs/roadmap.md` — what is missing for practical use, in the order it is being
+  done. Remove an item when it is done.
 - `docs/book/` — the user-facing Klassic Book.
 
 ## Native Compiler Development Pattern
@@ -201,7 +200,9 @@ When adding syntax or semantics:
   `Double`=`Float64` (there is no `Short`). Literal suffixes `BY` / `U` / `UL` /
   `L` / `F`; an unsuffixed literal adapts to the type its context expects.
   Integer arithmetic is overflow-checked in every width; conversions are explicit
-  calls (`long(x)`, `uint8(x)`) that fail when the value does not fit.
+  calls (`long(x)`, `uint8(x)`) that fail when the value does not fit. `%` is the
+  remainder, `<<` / `>>` shift; all three take integers only.
+- A call in tail position reuses the frame, so recursion can stand for a loop.
 - `def f(x) = ...` and `(x) => ...` lambdas; placeholders like `_ + 1`. Top-level
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.

@@ -29,7 +29,9 @@ def collapseSpaceRuns(s: String): String = {
 }
 
 // Local list helpers for `lines()`, so this module needs no other import.
-def stringTakePieces(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(stringTakePieces(tail(xs), n - 1))
+def stringTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else stringTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
+
+def stringTakePieces(xs, n) = foldLeft(stringTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
 
 def stringLastPiece(xs) = if(isEmpty(tail(xs))) head(xs) else stringLastPiece(tail(xs))
 
@@ -120,7 +122,7 @@ def unlines(xs: List<String>): String =
 // ---------- indent ----------------------------------------------------------
 
 // Build a string of `n` space characters.
-def stringSpaces(n: Int): String = if((n <= 0)) "" else " " + stringSpaces(n - 1)
+def stringSpaces(n: Int): String = "".padStart(n, " ")
 
 // Join a non-empty list of lines with newline separators, prefixing
 // each line with `prefix`.

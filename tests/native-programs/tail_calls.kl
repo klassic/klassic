@@ -1,0 +1,29 @@
+import std.list
+def f(n: Int): Int = if(n == 0) 0 else f(n - 1)
+println(f(300000))
+def ev(n: Int): Boolean = if(n == 0) true else od(n - 1)
+def od(n: Int): Boolean = if(n == 0) false else ev(n - 1)
+println(ev(100001))
+mutable total = 0
+def g(xs: List<String>, acc: String): String = xs match { 
+  case _ if isEmpty(xs) => acc + total
+  case _ => { val h = head(xs)
+    total = total + 1
+    val a2 = if(length(acc) > 5) h else acc + h
+    g(tail(xs), a2) }
+}
+println(g(map(range(0, 3000), (i) => "s" + i), ""))
+enum L { case N case C(h: Int, t: L) }
+def sum2(l: L, acc: Int): Int = l match { case N => acc case C(h, t) => sum2(t, acc + h) }
+def mk(n: Int, l: L): L = if(n == 0) l else mk(n - 1, C(n, l))
+println(sum2(mk(3000, N), 0))
+def rep(n: Int, x: 'a, acc: List<'a>): List<'a> = if(n == 0) acc else rep(n - 1, x, cons(x)(acc))
+println(size(rep(3000, "q", [])))
+println(size(rep(3000, 1, [])))
+def later(n: Int, s: String): String = {
+  mutable t = s
+  val add = () => { t = t + n }
+  add()
+  if(n == 0) t else later(n - 1, if(length(t) > 20) "" else t)
+}
+println(later(3000, "z"))

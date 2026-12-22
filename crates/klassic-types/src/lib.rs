@@ -2550,9 +2550,14 @@ impl TypeChecker {
             Expr::Binary { lhs, op, rhs, span } => {
                 let left = self.infer_expr(lhs)?;
                 let right = self.infer_expr(rhs)?;
-                let right = self.fit_sibling(rhs, right, &left)?;
-                let left = self.fit_sibling(lhs, left, &right)?;
                 use klassic_syntax::BinaryOp;
+                // How far to shift is an `Int`, whatever is shifted.
+                let (left, right) = if op.is_shift() {
+                    (left, right)
+                } else {
+                    let right = self.fit_sibling(rhs, right, &left)?;
+                    (self.fit_sibling(lhs, left, &right)?, right)
+                };
                 match op {
                     BinaryOp::Long(_) | BinaryOp::ULong(_) => self.unify(left, right, *span),
                     BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
@@ -2593,13 +2598,29 @@ impl TypeChecker {
                             )),
                         }
                     }
-                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                    BinaryOp::Shift(_) => Ok(left),
+                    BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                        let resolved = self.default_unresolved_type(left, Type::Int);
+                        if !resolved.is_integral() && !resolved.is_dynamic_like() {
+                            return Err(type_error(*span, "shift operator expects integers"));
+                        }
+                        self.unify(Type::Int, right, rhs.span())?;
+                        Ok(resolved)
+                    }
+                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Remainder => {
                         let unified = self.unify(left, right, *span)?;
                         let resolved = self.default_unresolved_type(unified, Type::Int);
                         if resolved.is_integral() || resolved.is_dynamic_like() {
                             Ok(resolved)
                         } else {
-                            Err(type_error(*span, "bitwise operator expects integers"))
+                            Err(type_error(
+                                *span,
+                                if matches!(op, BinaryOp::Remainder) {
+                                    "`%` expects integers"
+                                } else {
+                                    "bitwise operator expects integers"
+                                },
+                            ))
                         }
                     }
                     BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
@@ -4029,7 +4050,7 @@ impl TypeChecker {
                 // not inlined by the current backend (e.g. `std.json` natively).
                 format!(
                     "module `{path}` is part of the standard library but is not yet \
-                     available in native builds (see docs/roadmap-targets-stdlib.md)."
+                     available in native builds (see docs/roadmap.md)."
                 )
             } else {
                 format!("unknown module `{path}`")
