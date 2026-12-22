@@ -1,0 +1,38 @@
+def count(words: List<String>): Map<String, Int> = {
+  mutable m = %[]
+  foreach (w in words) { m = m.put(w, m.getOrElse(w, 0) + 1) }
+  m
+}
+def build(n: Int): Map<Int, String> = if (n == 0) %[] else build(n - 1).put(n, "v" + n)
+def inc(m: Map<String, Int>, k: String): Map<String, Int> =
+  if (m.containsKey(k)) m.put(k, m.get(k) + 1) else m.put(k, 1)
+val s = "a b c a b a d"
+val m = count(s.split(" "))
+println(m)
+val b = build(60)
+println(b.size())
+println(b.get(33))
+mutable i = 0
+mutable t = %()
+mutable d = %[]
+while (i < 40) {
+  t = t.add(i / 3)
+  d = d.put(i / 7, 1.5 * i)
+  i = i + 1
+}
+println(t)
+println(d)
+println(inc(inc(m, "zz"), "a"))
+val ys = foldLeft([3, 1, 3, 2])(%[])((acc, x) => acc.put(x, Map#getOrElse(acc, x, 0) + x))
+println(ys)
+val nested = foldLeft(["x", "y", "x"])(%[])((acc, x) => acc.put(x, cons(length(s))(Map#getOrElse(acc, x, []))))
+println(nested)
+record P { x: Int; y: Map<String, Int> }
+def mk(n: Int): P = #P(n, %["k": n])
+println(mk(i))
+println(mk(i).y.get("k") + 1)
+println([m, inc(m, "a")])
+println(if (i > 3) m else %[])
+val o = Some(m)
+println(o)
+o match { case Some(q) => println(q.get("a")); case None => println("no") }

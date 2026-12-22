@@ -1,0 +1,10 @@
+def g(n: Int): List<Int> = if (n == 0) [] else cons(n)(g(n - 1))
+println([g(2), g(3)])
+println(%[1: g(2)])
+println(%(g(2), g(3)))
+println(head([g(2), g(3)]))
+foreach (x in [g(1), g(2)]) { println(x) }
+println([g(2), g(3)].map((x) => size(x)))
+println(foldLeft([g(2), g(3)])(0)((a, x) => a + size(x)))
+println([g(2), g(3)] == [g(2), g(3)])
+println(contains([g(2)], g(2)))

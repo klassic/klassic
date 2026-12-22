@@ -94,11 +94,7 @@ fn klassic_blocks(text: &str, file: &str) -> Vec<Block> {
 
 /// Book blocks (`page#index`) the x86_64 backend (ELF and PE) does not handle yet but
 /// the separate AArch64 backend does.
-const X86_64_ONLY_NATIVE_GAPS: &[&str] = &[
-    "reference/stdlib-modules.md#19",
-    "reference/stdlib-modules.md#30",
-    "reference/stdlib-modules.md#31",
-];
+const X86_64_ONLY_NATIVE_GAPS: &[&str] = &["reference/stdlib-modules.md#31"];
 
 /// Further gaps of the AArch64 backend (Mach-O) that the x86_64 backend
 /// already builds.

@@ -31368,3 +31368,45 @@ fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
         String::from_utf8_lossy(&absent.stderr)
     );
 }
+
+/// Maps, sets and nested lists whose contents are known only at run time, in
+/// `tests/native-collections/`. `--gc-stress` moves every object between any
+/// two allocations, so an unrooted map entry shows up as wrong output.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn builds_collections_known_only_at_run_time() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-collections");
+    let mut checked = 0;
+    for entry in fs::read_dir(&directory).expect("fixtures should be readable") {
+        let path = entry.expect("fixture should be readable").path();
+        if path.extension().is_none_or(|extension| extension != "kl") {
+            continue;
+        }
+        let expected = fs::read_to_string(path.with_extension("out"))
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
+        for flags in [&[][..], &["--gc-stress"][..]] {
+            let output = Command::new(klassic_bin())
+                .args(flags)
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("binary should run");
+            assert!(
+                output.status.success(),
+                "{} {flags:?}\n{}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{} {flags:?}",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}

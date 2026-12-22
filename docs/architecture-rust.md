@@ -1707,23 +1707,12 @@ seen.
 #### A map grown while the program runs, on every target
 
 `Map#empty()` followed by `Map#put` in a loop -- the word counter as anyone
-would write it -- builds on all three targets now. A map created that way is
-lowered onto a chain of GC cells and the helpers in
-`crates/klassic-native/src/map_chain.rs`, which are Klassic source prepended
-to the prelude and compiled like any other definition: a generic
-self-referential enum and `while`-loop helpers, so nothing recurses and every
-backend can compile them (`tests/cross-exec/32-map-chain-helpers.kl` runs
-them on their own, `33-builtin-map-grown-in-a-loop.kl` runs the counter).
-
-The pass is all-or-nothing per program. A map is lowered only when it is
-created by `Map#empty()` and *every* use of it is one of put, `getOrElse`,
-`containsKey`, size, emptiness or printing -- in either the function or the
-method spelling. A map that is handed to a function, asked for its keys or
-walked as entries leaves the whole program alone, so what compiled before
-still compiles the way it did. The walk that decides this enumerates every
-kind of expression rather than falling back to a wildcard: an unlisted one
-would report "no children" and let a use slip past, which is exactly how the
-first version of it half-lowered a program that used `toPairs`.
+would write it -- builds on all three targets. AArch64 keeps every map as a
+chain of cells; x86-64 does so when the contents are known only at run time
+(`heap_collections.rs`, see the end of this document). A key/value store
+written in Klassic itself, as a generic self-referential enum with
+`while`-loop helpers, also compiles everywhere
+(`tests/cross-exec/32-map-chain-helpers.kl`).
 
 Three backend holes had to be closed to make the helpers compilable at all,
 one per concern:
@@ -1978,11 +1967,9 @@ side of a branch.
   either keyword, which is why a whole target refusing them went unnoticed for
   a release (issue #625).
 - An assignment is typed `Unit` and evaluates to unit, on every path: the
-  checker, the evaluator, and both native backends. It used to take the
+  checker and both native backends. It used to take the
   assigned value's type, so two `match` arms that both ended in an assignment
-  disagreed unless the values happened to share a type -- which is why every
-  loop-shaped helper in `map_chain.rs` ended its arms with a throwaway `0`.
-  Those eight are gone. aarch64 also gained an expression-position assignment
+  disagreed unless the values happened to share a type. aarch64 also gained an expression-position assignment
   and printing of unit as `()` (issue #610).
 - Floating-point division by zero follows IEEE 754 -- `1.0 / 0.0` is infinity
   and `0.0 / 0.0` is NaN -- in the evaluator and in the static fold both
@@ -3433,3 +3420,9 @@ A call that is expanded where it is written binds its arguments to fresh names f
 On x86-64 the string builtins (`repeat`, `matches`, `replace`, `replaceAll`, `join`, `contains`) take heap strings, which is what a `String` parameter holds, in every operand. `replace` and the display of a constant with a run-time part start from an empty buffer on each execution; before, a second execution appended to the first one's result.
 
 AArch64 compares, prints and concatenates strings that may be `null`, mixes `Int` and `Double` operands, and appends any printable value to a string. Under `--gc=legacy` it refuses a `thread` that is not a statement of the program itself, because its queue is drawn up while compiling and cannot follow control flow.
+
+On x86-64 maps and sets whose contents are known only at run time live on the managed heap as `HeapType::Map` and `HeapType::Set` (`heap_collections.rs`): insertion-ordered chains with a linear search, copied by `put`, `add` and `remove`. Every `Map#...`/`Set#...` builtin and method is compiled over the constant forms first and rolled back onto the heap when those refuse. `Map#get` there yields `HeapType::Nullable`, a boxed value or a zero pointer, which prints as `null`, compares with `null`, and stops with "null was used where a value is needed" where a plain value is required. Looking up a run-time key in a constant map takes the same path for scalar and string values; for list, record and unit values a missing key still stops the program. This replaced the whole-program rewrite of `Map#empty()` onto a generated enum.
+
+Which top-level names a function refers to is now computed from its free names (`expr_walk::free_names`), so a parameter or lambda argument that shares a function's name no longer makes unrelated functions recursive.
+
+A closure captures the innermost binding of a name: a parameter known as a constant hides a run-time variable of the same name further out.

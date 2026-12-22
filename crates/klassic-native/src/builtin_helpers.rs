@@ -15,7 +15,7 @@
 use klassic_span::Span;
 use klassic_syntax::{Expr, MatchArm, Pattern};
 
-use crate::map_chain::map_children;
+use crate::expr_walk::map_children;
 
 /// The helper definitions, prepended to the prelude of every native build.
 /// The `klassicNumeric` functions are what `klassic_types::numeric::lower`

@@ -49,6 +49,13 @@ pub(super) enum HeapType {
     /// A lowered enum value, with its shape when that is known.
     Enum(Option<ConcreteEnumShape>),
     List(HeapTypeId),
+    /// A list of `[key][value]` records, one per key (`heap_collections.rs`).
+    Map(HeapTypeId, HeapTypeId),
+    /// A list without repeated elements.
+    Set(HeapTypeId),
+    /// The reference of a value of this type, or null. Never a string, which
+    /// has a null of its own, nor a list, whose null is the empty one.
+    Nullable(HeapTypeId),
     /// A record whose fields were read off a value.
     Record {
         name: String,
@@ -83,21 +90,40 @@ impl NativeCodeGenerator {
         HeapTypeId(types.len() - 1)
     }
 
-    fn heap_type(&self, id: HeapTypeId) -> HeapType {
+    pub(super) fn heap_type(&self, id: HeapTypeId) -> HeapType {
         self.heap_types.borrow()[id.0].clone()
     }
 
-    fn heap_list_of(&self, element: HeapTypeId) -> HeapTypeId {
+    pub(super) fn heap_list_of(&self, element: HeapTypeId) -> HeapTypeId {
         self.intern_heap_type(HeapType::List(element))
     }
 
-    pub(super) fn heap_type_is_list(&self, id: HeapTypeId) -> bool {
-        self.heap_list_element(id).is_some()
-    }
-
-    fn heap_list_element(&self, id: HeapTypeId) -> Option<HeapTypeId> {
+    pub(super) fn heap_list_element(&self, id: HeapTypeId) -> Option<HeapTypeId> {
         match self.heap_type(id) {
             HeapType::List(element) => Some(element),
+            _ => None,
+        }
+    }
+
+    /// What the cells of a list, map or set refer to.
+    fn heap_chain_element(&self, id: HeapTypeId) -> Option<HeapTypeId> {
+        match self.heap_type(id) {
+            HeapType::List(element) | HeapType::Set(element) => Some(element),
+            HeapType::Map(key, value) => Some(self.heap_map_entry(key, value)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn heap_type_is_collection(&self, id: HeapTypeId) -> bool {
+        self.heap_chain_element(id).is_some()
+    }
+
+    /// The type name an extension of a list, map or set is declared on.
+    pub(super) fn heap_collection_kind(&self, id: HeapTypeId) -> Option<&'static str> {
+        match self.heap_type(id) {
+            HeapType::List(_) => Some("List"),
+            HeapType::Map(..) => Some("Map"),
+            HeapType::Set(_) => Some("Set"),
             _ => None,
         }
     }
@@ -133,22 +159,29 @@ impl NativeCodeGenerator {
                     HeapType::Enum(Some(shape))
                 } else {
                     let (head, arguments) = parse_applied_annotation(applied)?;
-                    let ("List", [element]) = (head, arguments.as_slice()) else {
-                        return None;
-                    };
-                    let element = self.heap_type_from_annotation(element)?;
-                    HeapType::List(element)
+                    match (head, arguments.as_slice()) {
+                        ("List", [element]) => {
+                            HeapType::List(self.heap_type_from_annotation(element)?)
+                        }
+                        ("Set", [element]) => {
+                            HeapType::Set(self.heap_type_from_annotation(element)?)
+                        }
+                        ("Map", [key, value]) => HeapType::Map(
+                            self.heap_type_from_annotation(key)?,
+                            self.heap_type_from_annotation(value)?,
+                        ),
+                        _ => return None,
+                    }
                 }
             }
         };
         Some(self.intern_heap_type(ty))
     }
 
-    /// `heap_type_from_annotation` for the types that are references
-    /// themselves: a list or a record.
-    pub(super) fn heap_list_type_from_annotation(&self, text: &str) -> Option<HeapTypeId> {
+    /// `heap_type_from_annotation` for a list, map or set.
+    pub(super) fn heap_collection_type_from_annotation(&self, text: &str) -> Option<HeapTypeId> {
         let ty = self.heap_type_from_annotation(text)?;
-        self.heap_list_element(ty).map(|_| ty)
+        self.heap_chain_element(ty).map(|_| ty)
     }
 
     fn named_record_is_representable(&self, name: &str) -> bool {
@@ -177,7 +210,10 @@ impl NativeCodeGenerator {
     }
 
     /// The display name and fields of a record type.
-    fn heap_record_fields(&self, id: HeapTypeId) -> Option<(String, Vec<(String, HeapTypeId)>)> {
+    pub(super) fn heap_record_fields(
+        &self,
+        id: HeapTypeId,
+    ) -> Option<(String, Vec<(String, HeapTypeId)>)> {
         match self.heap_type(id) {
             HeapType::Record { name, fields } => Some((name, fields)),
             HeapType::Named(name) => {
@@ -205,6 +241,25 @@ impl NativeCodeGenerator {
             (HeapType::Unknown, _) => return Some(b),
             (_, HeapType::Unknown) => return Some(a),
             (HeapType::List(a), HeapType::List(b)) => HeapType::List(self.unify_heap_types(a, b)?),
+            (HeapType::Set(a), HeapType::Set(b)) => HeapType::Set(self.unify_heap_types(a, b)?),
+            (HeapType::Map(a_key, a_value), HeapType::Map(b_key, b_value)) => HeapType::Map(
+                self.unify_heap_types(a_key, b_key)?,
+                self.unify_heap_types(a_value, b_value)?,
+            ),
+            (HeapType::Nullable(a), HeapType::Nullable(b)) => {
+                HeapType::Nullable(self.unify_heap_types(a, b)?)
+            }
+            (HeapType::Nullable(inner), other) | (other, HeapType::Nullable(inner)) => {
+                let other = self.intern_heap_type(other);
+                if self.heap_type_is_collection(other) {
+                    return None;
+                }
+                let inner = self.unify_heap_types(inner, other)?;
+                match self.heap_type(inner) {
+                    HeapType::Str => return Some(inner),
+                    _ => HeapType::Nullable(inner),
+                }
+            }
             (HeapType::Enum(None), HeapType::Enum(_)) => return Some(b),
             (HeapType::Enum(_), HeapType::Enum(None)) => return Some(a),
             (HeapType::Enum(Some(a)), HeapType::Enum(Some(b))) => {
@@ -229,11 +284,13 @@ impl NativeCodeGenerator {
                     }
                     fields.push((a_field, self.unify_heap_types(a_ty, b_ty)?));
                 }
-                if matches!(self.heap_type(a), HeapType::Named(_)) {
-                    return Some(a);
-                }
-                if matches!(self.heap_type(b), HeapType::Named(_)) {
-                    return Some(b);
+                // A declared record keeps its declaration, which has to have
+                // room for the nulls the other one may hold.
+                for (declared, other) in [(a, b), (b, a)] {
+                    if matches!(self.heap_type(declared), HeapType::Named(_)) {
+                        return (!self.heap_type_loses_null(declared, other, 0))
+                            .then_some(declared);
+                    }
                 }
                 HeapType::Record {
                     name: a_name,
@@ -245,7 +302,7 @@ impl NativeCodeGenerator {
         Some(self.intern_heap_type(ty))
     }
 
-    fn unify_heap_types_or(
+    pub(super) fn unify_heap_types_or(
         &self,
         a: HeapTypeId,
         b: HeapTypeId,
@@ -518,13 +575,13 @@ impl NativeCodeGenerator {
 
     // ----- moving values in and out of the heap -----
 
-    fn emit_test_rax_zero(&mut self) {
+    pub(super) fn emit_test_rax_zero(&mut self) {
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
     }
 
     /// Rax = a record or cons cell; load its pointer slot at `offset`
     /// through the load barrier.
-    fn emit_load_heap_field(&mut self, offset: i32) {
+    pub(super) fn emit_load_heap_field(&mut self, offset: i32) {
         if offset != 0 {
             self.asm.add_reg_imm32(Reg::Rax, offset);
         }
@@ -549,7 +606,7 @@ impl NativeCodeGenerator {
     }
 
     /// Allocate a pointer record holding `slots` in order; Rax = the record.
-    fn emit_heap_record_from_slots(&mut self, slots: &[VarSlot]) {
+    pub(super) fn emit_heap_record_from_slots(&mut self, slots: &[VarSlot]) {
         self.push_scope();
         // A record without fields still needs a payload to be an object.
         let bytes = (slots.len().max(1) * 8) as u64;
@@ -566,7 +623,7 @@ impl NativeCodeGenerator {
     }
 
     /// A rooted temporary holding the reference in Rax.
-    fn spill_heap_reference(&mut self) -> VarSlot {
+    pub(super) fn spill_heap_reference(&mut self) -> VarSlot {
         let slot = self.allocate_anonymous_slot(NativeValue::HeapPointer);
         self.store_var_slot(slot, Reg::Rax);
         slot
@@ -595,6 +652,20 @@ impl NativeCodeGenerator {
         }
         match value {
             NativeValue::Heap { ty } => Ok(ty),
+            NativeValue::Null => {
+                self.asm.mov_imm64(Reg::Rax, 0);
+                let unknown = self.intern_heap_type(HeapType::Unknown);
+                Ok(self.intern_heap_type(HeapType::Nullable(unknown)))
+            }
+            NativeValue::StaticSet { label } => {
+                let elements = self.static_sets[label.0].elements.clone();
+                let ty = self.emit_static_values_to_heap_list(&elements, span)?;
+                Ok(self.heap_set_of(ty))
+            }
+            NativeValue::StaticMap { label } => {
+                let entries = self.static_maps[label.0].entries.clone();
+                self.emit_static_map_to_heap(&entries, span)
+            }
             NativeValue::HeapPointer => {
                 let shape = self.pending_enum_shape.take();
                 Ok(self.intern_heap_type(HeapType::Enum(shape)))
@@ -610,26 +681,11 @@ impl NativeCodeGenerator {
             }
             NativeValue::StaticList { label } => {
                 let elements = self.static_lists[label.0].elements.clone();
-                self.push_scope();
-                let rest = self.allocate_anonymous_slot(NativeValue::HeapPointer);
-                let mut element_ty = self.intern_heap_type(HeapType::Unknown);
-                for element in elements.iter().rev() {
-                    let value = self.emit_static_value(element);
-                    let ty = self.emit_to_heap(value, span)?;
-                    element_ty = self.unify_heap_types_or(
-                        element_ty,
-                        ty,
-                        span,
-                        "a run-time list whose elements are laid out differently",
-                    )?;
-                    self.emit_push_front(rest);
-                }
-                self.load_var_slot(Reg::Rax, rest);
-                self.pop_scope();
-                Ok(self.heap_list_of(element_ty))
+                let ty = self.emit_static_values_to_heap_list(&elements, span)?;
+                Ok(self.heap_list_of(ty))
             }
             NativeValue::RuntimeList { label }
-                if self.runtime_list_kind(label) == RuntimeListKind::List =>
+                if self.runtime_list_kind(label) != RuntimeListKind::Map =>
             {
                 let elements = self.runtime_list_elements(label).unwrap_or_default();
                 self.push_scope();
@@ -650,6 +706,11 @@ impl NativeCodeGenerator {
                 }
                 self.load_var_slot(Reg::Rax, rest);
                 self.pop_scope();
+                if self.runtime_list_kind(label) == RuntimeListKind::Set {
+                    // The fixed form may hold an element more than once.
+                    self.emit_heap_list_to_set(element_ty);
+                    return Ok(self.heap_set_of(element_ty));
+                }
                 Ok(self.heap_list_of(element_ty))
             }
             NativeValue::RuntimeLinesList { data, len } => {
@@ -678,6 +739,65 @@ impl NativeCodeGenerator {
                 "a value of this type inside a list or record built at run time",
             )),
         }
+    }
+
+    /// Rax = a list of the constants in `elements`; their type.
+    fn emit_static_values_to_heap_list(
+        &mut self,
+        elements: &[StaticValue],
+        span: Span,
+    ) -> Result<HeapTypeId, Diagnostic> {
+        self.push_scope();
+        let rest = self.allocate_anonymous_slot(NativeValue::HeapPointer);
+        let mut element_ty = self.intern_heap_type(HeapType::Unknown);
+        for element in elements.iter().rev() {
+            let value = self.emit_static_value(element);
+            let ty = self.emit_to_heap(value, span)?;
+            element_ty = self.unify_heap_types_or(
+                element_ty,
+                ty,
+                span,
+                "a run-time list whose elements are laid out differently",
+            )?;
+            self.emit_push_front(rest);
+        }
+        self.load_var_slot(Reg::Rax, rest);
+        self.pop_scope();
+        Ok(element_ty)
+    }
+
+    /// Rax = a map of the constants in `entries`, whose keys are distinct;
+    /// its type.
+    fn emit_static_map_to_heap(
+        &mut self,
+        entries: &[(StaticValue, StaticValue)],
+        span: Span,
+    ) -> Result<HeapTypeId, Diagnostic> {
+        let unknown = self.intern_heap_type(HeapType::Unknown);
+        let mut types = [unknown, unknown];
+        self.push_scope();
+        let rest = self.allocate_anonymous_slot(NativeValue::HeapPointer);
+        for (key, value) in entries.iter().rev() {
+            self.push_scope();
+            let mut slots = Vec::with_capacity(2);
+            for (half, ty) in [key, value].into_iter().zip(&mut types) {
+                let compiled = self.emit_static_value(half);
+                let half_ty = self.emit_to_heap(compiled, span)?;
+                *ty = self.unify_heap_types_or(
+                    *ty,
+                    half_ty,
+                    span,
+                    "a run-time map whose entries are laid out differently",
+                )?;
+                slots.push(self.spill_heap_reference());
+            }
+            self.emit_heap_record_from_slots(&slots);
+            self.pop_scope();
+            self.emit_push_front(rest);
+        }
+        self.load_var_slot(Reg::Rax, rest);
+        self.pop_scope();
+        Ok(self.heap_map_of(types[0], types[1]))
     }
 
     fn emit_closure_to_heap(
@@ -784,7 +904,7 @@ impl NativeCodeGenerator {
     }
 
     /// Append the element reference in Rax to the list `first`..`last`.
-    fn emit_push_back(&mut self, first: VarSlot, last: VarSlot) {
+    pub(super) fn emit_push_back(&mut self, first: VarSlot, last: VarSlot) {
         self.push_scope();
         let element = self.spill_heap_reference();
         let nothing = self.allocate_anonymous_slot(NativeValue::HeapPointer);
@@ -909,7 +1029,11 @@ impl NativeCodeGenerator {
 
     /// Rax = a reference read out of a heap slot of type `ty`; turn it into
     /// the value it stands for.
-    fn emit_from_heap(&mut self, ty: HeapTypeId, span: Span) -> Result<NativeValue, Diagnostic> {
+    pub(super) fn emit_from_heap(
+        &mut self,
+        ty: HeapTypeId,
+        span: Span,
+    ) -> Result<NativeValue, Diagnostic> {
         self.pending_enum_shape = None;
         let scalar = match self.heap_type(ty) {
             HeapType::Int => Some(NativeValue::Int),
@@ -927,9 +1051,12 @@ impl NativeCodeGenerator {
                 self.pending_enum_shape = shape;
                 Ok(NativeValue::HeapPointer)
             }
-            HeapType::List(_) | HeapType::Record { .. } | HeapType::Named(_) => {
-                Ok(NativeValue::Heap { ty })
-            }
+            HeapType::List(_)
+            | HeapType::Map(..)
+            | HeapType::Set(_)
+            | HeapType::Nullable(_)
+            | HeapType::Record { .. }
+            | HeapType::Named(_) => Ok(NativeValue::Heap { ty }),
             HeapType::Closure { callable, captures } => {
                 self.emit_closure_from_heap(&callable, captures, span)
             }
@@ -947,14 +1074,19 @@ impl NativeCodeGenerator {
         expected: HeapTypeId,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        const OTHER: &str = "a list or record laid out differently from its declared type";
+        let mut value = value;
+        if let NativeValue::Heap { ty } = value
+            && self.heap_type_loses_null(expected, ty, 0)
+        {
+            value = self.emit_unwrap_nullable(value, span)?;
+        }
         let actual = self.emit_to_heap(value, span)?;
-        self.unify_heap_types_or(
-            expected,
-            actual,
-            span,
-            "a list or record laid out differently from its declared type",
-        )
-        .map(|_| ())
+        if self.heap_type_loses_null(expected, actual, 0) {
+            return Err(unsupported(span, OTHER));
+        }
+        self.unify_heap_types_or(expected, actual, span, OTHER)
+            .map(|_| ())
     }
 
     /// Bind the value in Rax to a fresh name and return a reference to it.
@@ -1093,11 +1225,13 @@ impl NativeCodeGenerator {
                 | NativeValue::StaticList { .. }
                 | NativeValue::RuntimeList { .. }
                 | NativeValue::RuntimeLinesList { .. }
+                | NativeValue::StaticMap { .. }
+                | NativeValue::StaticSet { .. }
         ) {
             return value;
         }
         let annotated = match annotation {
-            Some(annotation) => match self.heap_list_type_from_annotation(&annotation.text) {
+            Some(annotation) => match self.heap_collection_type_from_annotation(&annotation.text) {
                 Some(ty) => Some(ty),
                 None => return value,
             },
@@ -1127,7 +1261,7 @@ impl NativeCodeGenerator {
         let value = self.compile_expr(list)?;
         let ty = self.emit_to_heap(value, span)?;
         let element = self
-            .heap_list_element(ty)
+            .heap_chain_element(ty)
             .ok_or_else(|| unsupported(span, "a list operation on this value"))?;
         Ok((self.spill_heap_reference(), element))
     }
@@ -1465,6 +1599,12 @@ impl NativeCodeGenerator {
         field: &str,
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
+        if let HeapType::Nullable(inner) = self.heap_type(ty)
+            && self.heap_record_fields(inner).is_some()
+        {
+            self.emit_unwrap_nullable(NativeValue::Heap { ty }, span)?;
+            return self.emit_heap_field_access(inner, field, span);
+        }
         let Some((_, fields)) = self.heap_record_fields(ty) else {
             return Err(Diagnostic::compile(
                 span,
@@ -1620,7 +1760,7 @@ impl NativeCodeGenerator {
     /// Rax = whether the values in slots `a` and `b`, both of type `ty`, are
     /// equal. Lists are walked in a loop, so their length does not cost
     /// stack; Doubles compare as numbers rather than as bits.
-    fn emit_heap_equal(&mut self, ty: HeapTypeId, a: VarSlot, b: VarSlot, depth: usize) {
+    pub(super) fn emit_heap_equal(&mut self, ty: HeapTypeId, a: VarSlot, b: VarSlot, depth: usize) {
         match self.heap_type(ty) {
             HeapType::Double => {
                 self.load_var_slot(Reg::Rax, a);
@@ -1637,7 +1777,8 @@ impl NativeCodeGenerator {
                 self.asm.bind_text_label(done);
                 self.asm.movzx_rax_al();
             }
-            HeapType::List(element) => {
+            HeapType::List(_) | HeapType::Map(..) | HeapType::Set(_) => {
+                let element = self.heap_chain_element(ty).expect("a chain has elements");
                 self.push_scope();
                 let left = self.allocate_anonymous_slot(NativeValue::HeapPointer);
                 self.load_var_slot(Reg::Rax, a);
@@ -1700,6 +1841,32 @@ impl NativeCodeGenerator {
                 self.asm.bind_text_label(done);
                 self.pop_scope();
             }
+            HeapType::Nullable(_) | HeapType::Str => {
+                // One null is enough to tell: they are equal when both are.
+                let compare = self.asm.create_text_label();
+                let null = self.asm.create_text_label();
+                let done = self.asm.create_text_label();
+                self.load_var_slot(Reg::Rcx, b);
+                self.load_var_slot(Reg::Rax, a);
+                self.emit_test_rax_zero();
+                self.asm.jcc_label(Condition::Equal, null);
+                self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+                self.asm.jcc_label(Condition::NotEqual, compare);
+                self.asm.bind_text_label(null);
+                self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
+                self.asm.setcc_al(Condition::Equal);
+                self.asm.movzx_rax_al();
+                self.asm.jmp_label(done);
+                self.asm.bind_text_label(compare);
+                if let HeapType::Nullable(inner) = self.heap_type(ty) {
+                    self.emit_heap_equal(inner, a, b, depth);
+                } else {
+                    self.load_var_slot(Reg::Rdi, a);
+                    self.load_var_slot(Reg::Rsi, b);
+                    self.asm.call_label(self.gc_deep_equal);
+                }
+                self.asm.bind_text_label(done);
+            }
             _ => {
                 self.load_var_slot(Reg::Rdi, a);
                 self.load_var_slot(Reg::Rsi, b);
@@ -1743,14 +1910,28 @@ impl NativeCodeGenerator {
         self.emit_heap_display_at(ty, span, 0)
     }
 
-    fn emit_heap_display_at(
+    pub(super) fn emit_heap_display_at(
         &mut self,
         ty: HeapTypeId,
         span: Span,
         depth: usize,
     ) -> Result<(), Diagnostic> {
         match self.heap_type(ty) {
-            HeapType::Str => Ok(()),
+            HeapType::Str | HeapType::Nullable(_) => {
+                let null = self.asm.create_text_label();
+                let done = self.asm.create_text_label();
+                self.emit_test_rax_zero();
+                self.asm.jcc_label(Condition::Equal, null);
+                if let HeapType::Nullable(inner) = self.heap_type(ty) {
+                    self.emit_heap_display_at(inner, span, depth)?;
+                }
+                self.asm.jmp_label(done);
+                self.asm.bind_text_label(null);
+                self.emit_static_text_to_heap_string("null");
+                self.asm.bind_text_label(done);
+                Ok(())
+            }
+            HeapType::Map(key, value) => self.emit_heap_map_display(key, value, span, depth),
             HeapType::Unknown => {
                 // Only an empty list has elements of no known type, and it
                 // has none to print.
@@ -1801,7 +1982,11 @@ impl NativeCodeGenerator {
                 let text = self.emit_enum_display_runtime_string(&shape, span)?;
                 self.emit_heap_string_concat_fragment(text, span, "native enum display", false)
             }
-            HeapType::List(element) => {
+            HeapType::List(element) | HeapType::Set(element) => {
+                let open = match self.heap_type(ty) {
+                    HeapType::Set(_) => ("%(", ")"),
+                    _ => ("[", "]"),
+                };
                 self.push_scope();
                 let source = self.spill_heap_reference();
                 let first = self.allocate_anonymous_slot(NativeValue::HeapPointer);
@@ -1811,7 +1996,7 @@ impl NativeCodeGenerator {
                     this.emit_push_back(first, last);
                     Ok(())
                 })?;
-                self.emit_joined_with_brackets(first, "[", "]", span);
+                self.emit_joined_with_brackets(first, open.0, open.1, span);
                 self.pop_scope();
                 Ok(())
             }
@@ -1840,7 +2025,13 @@ impl NativeCodeGenerator {
     }
 
     /// Rax = `open` + the strings of `list` separated by `, ` + `close`.
-    fn emit_joined_with_brackets(&mut self, list: VarSlot, open: &str, close: &str, span: Span) {
+    pub(super) fn emit_joined_with_brackets(
+        &mut self,
+        list: VarSlot,
+        open: &str,
+        close: &str,
+        span: Span,
+    ) {
         self.push_scope();
         self.emit_static_text_to_heap_string(", ");
         let separator = self.spill_heap_reference();
@@ -1856,7 +2047,7 @@ impl NativeCodeGenerator {
         self.pop_scope();
     }
 
-    fn emit_static_text_to_heap_string(&mut self, text: &str) {
+    pub(super) fn emit_static_text_to_heap_string(&mut self, text: &str) {
         let label = self.asm.data_label_with_bytes(text.as_bytes());
         self.emit_static_string_to_heap_string(label, text.len());
     }
@@ -2006,6 +2197,11 @@ impl NativeCodeGenerator {
         arguments: &[Expr],
         span: Span,
     ) -> Result<Option<NativeValue>, Diagnostic> {
+        if let Some(call) = self.collection_call(callee, arguments)
+            && let Some(value) = self.compile_known_collection_call(&call, span)?
+        {
+            return Ok(Some(value));
+        }
         let Some(call) = self.heap_builtin_call(callee, arguments) else {
             return Ok(None);
         };
@@ -2055,7 +2251,7 @@ impl NativeCodeGenerator {
     }
 
     /// The builtin `name` refers to here, unless the program defines it.
-    fn heap_builtin_name(&self, name: &str) -> Option<String> {
+    pub(super) fn heap_builtin_name(&self, name: &str) -> Option<String> {
         if self.functions.contains_key(name)
             || self
                 .instance_methods
@@ -2162,6 +2358,10 @@ impl NativeCodeGenerator {
     /// is best effort (its parts are `Unknown` where it would take compiling
     /// to tell); whether there is one is what routes an operation here. A
     /// wrong answer costs a conversion or a diagnostic, never a wrong value.
+    pub(super) fn reset_heap_yield_fuel(&self) {
+        self.heap_yield_fuel.set(HEAP_YIELD_FUEL);
+    }
+
     pub(super) fn heap_yield(&self, expr: &Expr) -> Option<HeapTypeId> {
         self.heap_yield_fuel.set(HEAP_YIELD_FUEL);
         self.heap_yield_in(expr, &HashMap::new(), 0)
@@ -2174,7 +2374,7 @@ impl NativeCodeGenerator {
             .is_some_and(|ty| matches!(self.heap_type(ty), HeapType::Str))
     }
 
-    fn heap_yield_in(
+    pub(super) fn heap_yield_in(
         &self,
         expr: &Expr,
         locals: &HashMap<String, Option<HeapTypeId>>,
@@ -2197,7 +2397,7 @@ impl NativeCodeGenerator {
         Some(self.intern_heap_type(ty))
     }
 
-    fn heap_value_type(
+    pub(super) fn heap_value_type(
         &self,
         expr: &Expr,
         locals: &HashMap<String, Option<HeapTypeId>>,
@@ -2243,12 +2443,25 @@ impl NativeCodeGenerator {
             // heap list nor a heap string.
             Expr::ListLiteral { elements, .. } => elements
                 .iter()
-                .filter_map(|element| self.heap_value_type(element, locals, depth))
-                .find(|ty| {
-                    self.heap_reference_type(*ty).is_some()
-                        || matches!(self.heap_type(*ty), HeapType::Str)
-                })
+                .find_map(|element| self.heap_only_type(element, locals, depth))
                 .map(|element| self.heap_list_of(element)),
+            Expr::SetLiteral { elements, .. } => elements
+                .iter()
+                .find_map(|element| self.heap_only_type(element, locals, depth))
+                .map(|element| self.heap_set_of(element)),
+            Expr::MapLiteral { entries, .. } => {
+                let key = entries
+                    .iter()
+                    .find_map(|(key, _)| self.heap_only_type(key, locals, depth));
+                let value = entries
+                    .iter()
+                    .find_map(|(_, value)| self.heap_only_type(value, locals, depth));
+                if key.is_none() && value.is_none() {
+                    return None;
+                }
+                let unknown = self.intern_heap_type(HeapType::Unknown);
+                Some(self.heap_map_of(key.unwrap_or(unknown), value.unwrap_or(unknown)))
+            }
             Expr::RecordConstructor {
                 name, arguments, ..
             } => {
@@ -2267,7 +2480,10 @@ impl NativeCodeGenerator {
                 self.heap_record_literal_type("", fields, locals, depth)
             }
             Expr::FieldAccess { target, field, .. } => {
-                let target = self.heap_yield_in(target, locals, depth)?;
+                let mut target = self.heap_yield_in(target, locals, depth)?;
+                if let HeapType::Nullable(inner) = self.heap_type(target) {
+                    target = inner;
+                }
                 let (_, fields) = self.heap_record_fields(target)?;
                 fields
                     .into_iter()
@@ -2314,7 +2530,8 @@ impl NativeCodeGenerator {
                         return Some(self.intern_heap_type(HeapType::Enum(None)));
                     }
                 }
-                self.heap_builtin_type(callee, arguments, locals, depth)
+                self.heap_collection_type(callee, arguments, locals, depth)
+                    .or_else(|| self.heap_builtin_type(callee, arguments, locals, depth))
                     .or_else(|| match self.callee_return_value_hint(callee)? {
                         NativeValue::Heap { ty } => Some(ty),
                         _ => None,
@@ -2322,6 +2539,18 @@ impl NativeCodeGenerator {
             }
             _ => None,
         }
+    }
+
+    /// The type of `expr` when only a heap collection can hold its value.
+    fn heap_only_type(
+        &self,
+        expr: &Expr,
+        locals: &HashMap<String, Option<HeapTypeId>>,
+        depth: usize,
+    ) -> Option<HeapTypeId> {
+        self.heap_value_type(expr, locals, depth).filter(|ty| {
+            self.heap_reference_type(*ty).is_some() || matches!(self.heap_type(*ty), HeapType::Str)
+        })
     }
 
     /// The type of a record literal, when one of its fields puts it on the
@@ -2427,7 +2656,12 @@ impl NativeCodeGenerator {
     fn heap_reference_type(&self, ty: HeapTypeId) -> Option<HeapTypeId> {
         matches!(
             self.heap_type(ty),
-            HeapType::List(_) | HeapType::Record { .. } | HeapType::Named(_)
+            HeapType::List(_)
+                | HeapType::Map(..)
+                | HeapType::Set(_)
+                | HeapType::Nullable(_)
+                | HeapType::Record { .. }
+                | HeapType::Named(_)
         )
         .then_some(ty)
     }

@@ -448,6 +448,14 @@ List literal `foldLeft` reduces runtime native values into native scalar,
 string, line-list, runtime-list, or record accumulators on the same
 evaluated-elements path.
 
+## Maps And Sets Built At Run Time
+
+A map or set may be built from run-time keys, values and elements, grown in a
+loop or a recursive function, passed to and returned from functions, and held
+in lists, records, enum payloads and other maps. All `Map#` and `Set#`
+builtins, their method forms, equality, display and `foreach` over the
+entries accept them. A lookup of a missing key is `null`.
+
 ## Static Maps With Runtime Keys
 
 Static maps can return supported static records or non-string static lists

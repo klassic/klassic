@@ -1,0 +1,28 @@
+%[k0: 7, b: 2]
+%[k0: 7, b: 2, c: 3]
+2
+null
+true
+3
+v=2
+[k0, b]
+[7, 2]
+2
+false
+true
+true
+%[b: 2]
+9
+%[k0: 7, b: 2, d: 4]
+%[b: 2]
+%[k0: 7]
+%[k0: 70, b: 20]
+[#MapEntry(k0, 7), #MapEntry(b, 2)]
+k0=7
+b=2
+9
+true
+4
+%[k0: x, b: k0]
+k0
+[2]
