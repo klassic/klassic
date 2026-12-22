@@ -165,7 +165,7 @@ jobs:
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
@@ -209,7 +209,7 @@ jobs:
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
@@ -251,7 +251,7 @@ jobs:
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}

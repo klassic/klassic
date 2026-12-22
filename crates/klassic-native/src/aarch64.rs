@@ -6795,7 +6795,8 @@ impl<M: Machine> Emitter<M> {
 
     /// `emit_runtime_error` about the builtin being called.
     fn emit_call_error(&mut self, what: &str) {
-        let message = format!("{} {what}", self.error_site.call);
+        let call = crate::written_builtin_name(&self.error_site.call);
+        let message = format!("{call} {what}");
         self.emit_runtime_error(&message);
     }
 

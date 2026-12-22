@@ -2263,6 +2263,15 @@ fn collect_enum_decls(expr: &Expr, out: &mut Vec<(String, Vec<String>, Vec<EnumV
     }
 }
 
+/// The name a program calls a builtin by, for messages. Expressing the sized
+/// numeric types through `Int` and `Double` renames some calls.
+fn written_builtin_name(name: &str) -> &str {
+    match name {
+        "__parseInt64" => "String#parseLong",
+        other => other,
+    }
+}
+
 /// What `desugar_enums` hands back: the rewritten program, the names of the
 /// enums it lowered, a shape per variant name, a variant table, and each
 /// variant's field annotations as written (which is the only place a payload
@@ -17177,10 +17186,7 @@ impl NativeCodeGenerator {
         arguments: &[Expr],
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
-        let name = match builtin {
-            "__parseInt64" => "String#parseLong",
-            _ => "String#parseInt",
-        };
+        let name = written_builtin_name(builtin);
         if arguments.len() != 1 {
             return Err(Diagnostic::compile(
                 span,
