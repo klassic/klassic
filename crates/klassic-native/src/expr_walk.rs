@@ -89,7 +89,7 @@ fn collect_pattern_names<'a>(pattern: &'a Pattern, out: &mut Vec<&'a str>) {
 }
 
 /// The children of an expression.
-fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::Block { expressions, .. } => expressions.iter().collect(),
         Expr::Call {

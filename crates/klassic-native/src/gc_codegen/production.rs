@@ -211,6 +211,7 @@ pub(crate) fn hugetlb_bytes_offset() -> i32 {
 }
 
 /// Entry points and leaf subroutines, all created by the backend.
+#[derive(Clone)]
 pub(crate) struct Labels<T> {
     /// `() -> ()`: map and prepare the runtime; preserves rbx.
     pub startup: T,
@@ -551,6 +552,7 @@ pub(crate) const TOO_LARGE_TEXT: &[u8] =
 
 /// Data the routines read: the cell holding the runtime pointer and the
 /// three diagnostics above.
+#[derive(Clone)]
 pub(crate) struct Data<D> {
     pub runtime: D,
     pub fail_text: D,

@@ -6,363 +6,84 @@
 //! Generational mutator code keeps its runtime record in the callee-saved x28
 //! for TLAB, SATB, remembered-set, and barrier scratch accesses.
 //! The legacy collector keeps the plain `Assembler` implementation.
-//!
-//! Heap-reference parameters, local declarations, captured arguments of
-//! returned lambdas, and every temporary the code generator roots (frame
-//! slots of match, foreach, fold and inline-call helpers, machine-stack
-//! operands, string-routine scratch slots, a blocked write's buffer) use the
-//! shared RootCell barriers and each mutator's concurrent root scan. Spawned
-//! mutators copy the frame's cells into private cells. No raw shadow slot is
-//! left, so the `literals` hook has nothing to visit and no pause does work
-//! proportional to stack depth.
-//! Heap fields use the shared load and store barriers.
-use super::{Assembler, BranchKind, Cond, Emitter, Label, PortDataAddr, Reg};
-use crate::gc_codegen::production::{self, Data, Labels, WorkerHooks};
+use super::{Assembler, PortDataAddr};
+use crate::gc_codegen::production::{self, WorkerHooks};
+use crate::gc_options::GcOptions;
+use crate::machine::*;
 use crate::macho::ImportSymbol;
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 
 #[path = "macos_mutators.rs"]
 mod mutators;
+pub(super) use mutators::Mutators;
 
-/// Darwin `munmap`.
-const SYS_MUNMAP: u64 = 73;
-
-/// The generational routines' labels and data, present under the flag.
-pub(super) struct GenRuntime {
-    labels: Labels<Label>,
-    data: Data<PortDataAddr>,
-    mutators: Option<mutators::Mutators>,
-    /// (legacy label every call site uses, generational routine) pairs:
-    /// call sites rely on the legacy routines keeping x1-x12, which the
-    /// generational ones do not promise, so a wrapper keeps them.
-    wrapped: [(Label, Label); 3],
+/// Create the collector's labels and, for a program that can start threads,
+/// the thread routines'.
+pub(super) fn prepare(
+    asm: &mut Assembler,
+    entries: CollectorEntries,
+    can_spawn: bool,
+    options: &GcOptions,
+) -> Collector<Assembler> {
+    let mutators = can_spawn.then(|| Mutators::new(asm));
+    let host = production::Host {
+        alloc: entries.alloc,
+        field_store: entries.field_store,
+        deep_equal: entries.deep_equal,
+        mutators: mutators.map(|threads| threads.hooks),
+        separate_parks: false,
+        recommit: true,
+    };
+    let runtime = asm.reserve_cells(1);
+    let (labels, data) = production::prepare(asm, options, host, runtime);
+    asm.mutators = mutators;
+    Collector {
+        labels,
+        data,
+        threads: mutators.map(|threads| threads.routines()),
+    }
 }
 
-impl Emitter {
-    /// Create the labels and data. `alloc`, `field_store`, `deep_equal` are
-    /// the legacy labels every call site already uses.
-    pub(super) fn prepare_generational(&mut self) {
-        let legacy = [
-            self.gc_alloc_entry_label(),
-            self.gc_store_pointer_entry(),
-            self.gc_deep_equal_label(),
-        ];
-        let options = self.gc_options;
-        let asm = &mut self.asm;
-        let inner = [asm.new_label(), asm.new_label(), asm.new_label()];
-        let mutators = self
-            .box_mutable_captures
-            .then(|| mutators::Mutators::new(asm));
-        let host = production::Host {
-            alloc: inner[0],
-            field_store: inner[1],
-            deep_equal: inner[2],
-            mutators: mutators.map(|threads| threads.hooks),
-            separate_parks: false,
-            recommit: true,
-        };
-        let runtime = PortDataAddr::Bss(asm.reserve_data_cells(1));
-        let (labels, data) = production::prepare(asm, &options, host, runtime);
-        let wrapped = [0, 1, 2].map(|i| (legacy[i], inner[i]));
-        self.gc_gen = Some(GenRuntime {
-            labels,
-            data,
-            mutators,
-            wrapped,
-        });
+/// Start the collector, then find the main mutator's record and keep it in
+/// x28.
+pub(super) fn start(asm: &mut Assembler, collector: &Collector<Assembler>) {
+    asm.call_label(collector.labels.startup);
+    if let Some(threads) = asm.mutators {
+        threads.initialize_resume_event(asm);
     }
+    let PortDataAddr::Bss(runtime) = collector.data.runtime else {
+        unreachable!("generational runtime pointer lives in __bss");
+    };
+    asm.load_data_address(Reg::X28, runtime);
+    asm.ldr_imm(Reg::X28, Reg::X28, 0);
+    asm.mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
+    asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
+}
 
-    /// Startup under the flag: map the runtime and find the main mutator's
-    /// record (x28). Roots live in RootCells, so no shadow stack is mapped.
-    pub(super) fn emit_generational_startup(&mut self) {
-        let startup = self.gen_labels().startup;
-        PortableAsm::call_label(&mut self.asm, startup);
-        let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
-        if let Some(threads) = runtime.mutators {
-            threads.initialize_resume_event(&mut self.asm);
-        }
-        let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
-            unreachable!("generational runtime pointer lives in __bss");
-        };
-        self.asm.load_data_address(Reg::X28, runtime);
-        self.asm.ldr_imm(Reg::X28, Reg::X28, 0);
-        self.asm
-            .mov_imm64(Reg::X0, production::thread_offsets().threads as u64);
-        self.asm.add_reg(Reg::X28, Reg::X28, Reg::X0);
-    }
-
-    pub(super) fn gen_labels(&self) -> &Labels<Label> {
-        &self
-            .gc_gen
-            .as_ref()
-            .expect("generational runtime prepared")
-            .labels
-    }
-
-    pub(super) fn gen_thread_spawn(&self) -> Option<Label> {
-        self.gc_gen.as_ref()?.mutators.map(|threads| threads.spawn)
-    }
-
-    pub(super) fn emit_gen_thread_join(&mut self) {
-        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
-            self.asm.branch(threads.join, BranchKind::Link);
+/// The mapping leaves, the collector threads, the thread routines and the
+/// collector.
+pub(super) fn emit(asm: &mut Assembler, collector: &Collector<Assembler>, options: &GcOptions) {
+    let l = &collector.labels;
+    let runtime = collector.data.runtime;
+    emit_map(asm, l.map);
+    if let Some(uncommit) = l.uncommit {
+        emit_madvise(asm, uncommit.leaf, MADV_FREE_REUSABLE, false);
+        if let Some(recommit) = uncommit.recommit {
+            emit_madvise(asm, recommit, MADV_FREE_REUSE, true);
         }
     }
-
-    pub(super) fn emit_gen_mutator_poll(&mut self) {
-        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
-            self.asm.push_frame_record();
-            self.asm.branch(threads.hooks.poll, BranchKind::Link);
-            self.asm.pop_frame_record();
+    if let Some(hooks) = l.worker_hooks() {
+        for spawn in l.worker_spawns() {
+            emit_worker_spawn(asm, spawn.leaf, spawn.entry, spawn.minimum_cpus.into());
         }
+        emit_worker_wait(asm, hooks);
     }
-
-    pub(super) fn emit_gen_sleep_step(&mut self) {
-        if self.gen_thread_spawn().is_some() {
-            self.asm.mov_imm64(Reg::X0, 1000);
-            self.emit_gen_native_import(ImportSymbol::Usleep);
-        }
+    if let Some(threads) = asm.mutators {
+        mutators::emit_protocol(asm, threads, l, runtime);
+        mutators::emit_spawn(asm, threads, l, runtime);
+        mutators::emit_heap_write(asm, threads, l);
     }
-
-    pub(super) fn emit_gen_finish_ready(&mut self) {
-        if self.gc_gen.is_some() {
-            let finish = self.gen_labels().finish_ready;
-            self.asm.push_frame_record();
-            self.asm.branch(finish, BranchKind::Link);
-            self.asm.pop_frame_record();
-        }
-    }
-
-    pub(super) fn emit_gen_string_write(&mut self, fd: Reg) -> bool {
-        let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) else {
-            return false;
-        };
-        self.asm.mov_reg(Reg::X1, fd);
-        self.asm.push_frame_record();
-        self.asm.branch(threads.heap_write, BranchKind::Link);
-        self.asm.pop_frame_record();
-        true
-    }
-
-    /// Syscall whose arguments and live temporary values are native or rooted.
-    pub(super) fn emit_gen_native_syscall(&mut self) {
-        if let Some(threads) = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators) {
-            self.asm.push_frame_record();
-            self.asm.branch(threads.block, BranchKind::Link);
-            self.asm.svc_0x80();
-            self.asm.push(Reg::X10);
-            self.asm.word(0xd53b_420a); // mrs x10, nzcv
-            self.asm.push(Reg::X10);
-            self.asm.branch(threads.unblock, BranchKind::Link);
-            self.asm.pop(Reg::X10);
-            self.asm.word(0xd51b_420a); // msr nzcv, x10
-            self.asm.pop(Reg::X10);
-            self.asm.pop_frame_record();
-        } else {
-            self.asm.svc_0x80();
-        }
-    }
-
-    /// A native call with stack-backed arguments may run while the
-    /// mutator is outside the managed heap.
-    pub(super) fn emit_gen_native_import(&mut self, symbol: ImportSymbol) {
-        self.asm.push_frame_record();
-        let threads = self.gc_gen.as_ref().and_then(|runtime| runtime.mutators);
-        if let Some(threads) = threads {
-            self.asm.branch(threads.block, BranchKind::Link);
-        }
-        self.asm.call_import(symbol);
-        if let Some(threads) = threads {
-            self.asm.branch(threads.unblock, BranchKind::Link);
-        }
-        self.asm.pop_frame_record();
-    }
-
-    /// File operations can sleep. Copy their pathname arguments out of
-    /// the managed heap before publishing the blocked state.
-    pub(super) fn emit_path_syscall(&mut self, syscall: u16, paths: &[Reg]) {
-        if self.gen_thread_spawn().is_none() {
-            self.asm.mov_imm64(Reg::X16, u64::from(syscall));
-            self.asm.svc_0x80();
-            return;
-        }
-        // XNU's MAXLONGPATHLEN includes the final NUL. Reserve the stack
-        // space in chunks that fit the AArch64 immediate form.
-        const PATH_BYTES: u32 = 8192;
-        const STACK_CHUNK: u32 = 2048;
-        const ENAMETOOLONG: u64 = 63;
-        let chunks = paths.len() as u32 * PATH_BYTES / STACK_CHUNK;
-        for _ in 0..chunks {
-            self.asm.sub_sp_imm(STACK_CHUNK);
-        }
-        let too_long = self.asm.new_label();
-        let finished = self.asm.new_label();
-        self.asm.add_reg_sp_imm(Reg::X8, 0);
-        self.asm.mov_imm64(Reg::X11, u64::from(PATH_BYTES));
-        for (index, &path) in paths.iter().enumerate() {
-            if index != 0 {
-                self.asm.add_reg(Reg::X8, Reg::X8, Reg::X11);
-            }
-            self.asm.mov_imm64(Reg::X9, 0);
-            let copy = self.asm.new_label();
-            let ready = self.asm.new_label();
-            self.asm.bind(copy);
-            self.asm.ldrb_reg_offset(Reg::X10, path, Reg::X9);
-            self.asm.strb_reg_offset(Reg::X10, Reg::X8, Reg::X9);
-            self.asm.branch(ready, BranchKind::CompareZero(Reg::X10));
-            self.asm.add_reg_imm(Reg::X9, Reg::X9, 1);
-            self.asm.cmp_reg(Reg::X9, Reg::X11);
-            self.asm
-                .branch(copy, BranchKind::Conditional(super::Cond::Ne));
-            self.asm.branch(too_long, BranchKind::Unconditional);
-            self.asm.bind(ready);
-            self.asm.mov_reg(path, Reg::X8);
-        }
-        self.asm.mov_imm64(Reg::X16, u64::from(syscall));
-        self.emit_gen_native_syscall();
-        self.asm.branch(finished, BranchKind::Unconditional);
-        self.asm.bind(too_long);
-        self.asm.mov_imm64(Reg::X0, ENAMETOOLONG);
-        self.asm.cmp_x0_zero(); // carry set, as on a failed Darwin syscall
-        self.asm.bind(finished);
-        for _ in 0..chunks {
-            self.asm.add_sp_imm(STACK_CHUNK);
-        }
-    }
-
-    /// The heap-field load under the flag: x8 = field address, x0 = the
-    /// loaded word on entry and the payload address on exit.
-    /// The inline fast path tests the word against this mutator's
-    /// `TH_LOAD_BAD` and decodes it; only a miss calls the wrapper around
-    /// `field_load` (`Assembler::emit_field_load_fast`).
-    pub(super) fn emit_generational_field_load(&mut self) {
-        let o = production::thread_offsets();
-        let check = self
-            .gen_labels()
-            .verify_heap
-            .then(|| self.check_trampoline_label());
-        let wrapper = self.barrier_trampoline_label();
-        self.asm
-            .emit_field_load_fast(o.load_bad as u32, o.heap_base as u32, wrapper, check);
-    }
-
-    /// `emit_read_fd_to_string` under the flag (x0 = fd -> x0 = string).
-    /// The kernel reads into a native mapping rather than a heap object --
-    /// a megabyte buffer is larger than a generational page, and no managed
-    /// address should reach the kernel -- then only the bytes read are
-    /// copied into the result string and the mapping is released.
-    pub(super) fn emit_generational_read_fd_to_string(&mut self, cap: u64, close_fd: bool) {
-        let map = self.gen_labels().map;
-        self.asm.push(Reg::X0); // fd
-        self.asm.mov_imm64(Reg::X5, cap);
-        PortableAsm::call_label(&mut self.asm, map);
-        let mapped = self.asm.new_label();
-        self.asm
-            .branch(mapped, super::BranchKind::CompareNonZero(Reg::X0));
-        self.asm
-            .emit_write_rodata(super::STDERR_FD, b"klassic gc: mmap failed\n");
-        self.asm.emit_exit(1);
-        self.asm.bind(mapped);
-        self.asm.pop(Reg::X3); // fd
-        self.asm.push(Reg::X0); // buffer
-        self.asm.push(Reg::X3);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.push(Reg::X0); // bytes read so far
-        let read = self.asm.new_label();
-        let read_done = self.asm.new_label();
-        self.asm.bind(read);
-        self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
-        self.asm.mov_imm64(Reg::X2, cap);
-        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
-        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldr_imm(Reg::X0, Reg::X4, 16);
-        self.asm.ldr_imm(Reg::X1, Reg::X4, 32);
-        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
-        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_READ));
-        self.emit_gen_native_syscall();
-        self.asm
-            .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to read file\n");
-        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
-        self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
-        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
-        self.asm.str_imm(Reg::X3, Reg::X4, 0);
-        self.asm.branch(read, BranchKind::Unconditional);
-        self.asm.bind(read_done);
-        self.asm.pop(Reg::X0); // bytes read
-        self.asm.pop(Reg::X3); // fd
-        self.asm.push(Reg::X0); // bytes read
-        if close_fd {
-            self.asm.mov_reg(Reg::X0, Reg::X3);
-            self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_CLOSE));
-            self.emit_gen_native_syscall();
-            self.asm
-                .emit_abort_if_syscall_failed(b"klassic: FileInput#all failed to close file\n");
-        }
-        self.emit_gen_finish_ready();
-        self.asm.pop(Reg::X2);
-        self.asm.push(Reg::X2);
-        self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept
-        self.asm.pop(Reg::X2); // bytes read
-        self.asm.pop(Reg::X6); // buffer
-        self.asm.push(Reg::X6);
-        self.asm.str_imm(Reg::X2, Reg::X5, 0);
-        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
-        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
-        self.asm.pop(Reg::X0); // buffer
-        self.asm.mov_imm64(Reg::X1, cap);
-        self.asm.mov_imm64(Reg::X16, SYS_MUNMAP);
-        self.asm.svc_0x80();
-        self.asm.mov_reg(Reg::X0, Reg::X5);
-    }
-
-    /// Verification and statistics before a normal exit, as the flags ask.
-    pub(super) fn emit_generational_exit_report(&mut self) {
-        let runtime = self.gc_gen.as_ref().expect("generational runtime prepared");
-        production::emit_exit_report(
-            &mut self.asm,
-            &runtime.labels,
-            &runtime.data,
-            &self.gc_options,
-        );
-    }
-
-    /// Emit the runtime, the Darwin mapping leaf and the root hook.
-    pub(super) fn emit_generational_runtime(&mut self) {
-        let runtime = self.gc_gen.take().expect("generational runtime prepared");
-        let l = &runtime.labels;
-        emit_map(&mut self.asm, l.map);
-        if let Some(uncommit) = l.uncommit {
-            emit_madvise(&mut self.asm, uncommit.leaf, MADV_FREE_REUSABLE, false);
-            if let Some(recommit) = uncommit.recommit {
-                emit_madvise(&mut self.asm, recommit, MADV_FREE_REUSE, true);
-            }
-        }
-        if let Some(hooks) = l.worker_hooks() {
-            for spawn in l.worker_spawns() {
-                emit_worker_spawn(
-                    &mut self.asm,
-                    spawn.leaf,
-                    spawn.entry,
-                    spawn.minimum_cpus.into(),
-                );
-            }
-            emit_worker_wait(&mut self.asm, hooks);
-        }
-        for (legacy, inner) in runtime.wrapped {
-            emit_keep_registers(&mut self.asm, legacy, inner);
-        }
-        if let Some(threads) = runtime.mutators {
-            mutators::emit_protocol(&mut self.asm, threads, l, runtime.data.runtime);
-            mutators::emit_spawn(&mut self.asm, threads, l, runtime.data.runtime);
-            mutators::emit_heap_write(&mut self.asm, threads, l);
-        }
-        emit_root_hook(&mut self.asm, l);
-        let mut flags = FlagAsm(&mut self.asm);
-        production::emit(&mut flags, l, &runtime.data, &self.gc_options);
-        self.gc_gen = Some(runtime);
-    }
+    production::emit(&mut FlagAsm(asm), l, &collector.data, options);
 }
 
 fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, minimum_cpus: u32) {
@@ -462,36 +183,6 @@ fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
     asm.ret();
 }
 
-/// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
-/// kept by the target).
-fn emit_keep_registers(asm: &mut Assembler, entry: Label, target: Label) {
-    const KEPT: [Reg; 12] = [
-        Reg::X1,
-        Reg::X2,
-        Reg::X3,
-        Reg::X4,
-        Reg::X5,
-        Reg::X6,
-        Reg::X7,
-        Reg::X8,
-        Reg::X9,
-        Reg::X10,
-        Reg::X11,
-        Reg::X12,
-    ];
-    asm.bind(entry);
-    asm.push_frame_record();
-    for reg in KEPT {
-        asm.push(reg);
-    }
-    asm.branch(target, super::BranchKind::Link);
-    for reg in KEPT.into_iter().rev() {
-        asm.pop(reg);
-    }
-    asm.pop_frame_record();
-    asm.ret();
-}
-
 /// `(x5 = bytes) -> x0 = zeroed anonymous mapping, or 0`. Darwin reports a
 /// failed `mmap` with the carry flag. Preserves x3 (the runtime pointer the
 /// caller may hold).
@@ -505,8 +196,7 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.mov_imm64(Reg::X3, super::MMAP_ANON_PRIVATE);
     asm.mov_imm64(Reg::X4, u64::MAX);
     asm.mov_imm64(Reg::X5, 0);
-    asm.mov_imm64(Reg::X16, u64::from(super::SYS_MMAP));
-    asm.svc_0x80();
+    asm.os_call(OsCall::Map);
     asm.branch(ok, super::BranchKind::Conditional(super::Cond::Cc));
     asm.mov_imm64(Reg::X0, 0);
     asm.bind(ok);
@@ -514,7 +204,6 @@ fn emit_map(asm: &mut Assembler, entry: Label) {
     asm.ret();
 }
 
-const SYS_MADVISE: u64 = 75;
 /// Darwin `MADV_FREE_REUSABLE` / `MADV_FREE_REUSE`: release the pages from
 /// the process footprint, and account them again before reuse.
 const MADV_FREE_REUSABLE: u64 = 7;
@@ -532,8 +221,7 @@ fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
     asm.bind(entry);
     asm.mov_reg(Reg::X0, Reg::X5);
     asm.mov_imm64(Reg::X2, advice);
-    asm.mov_imm64(Reg::X16, SYS_MADVISE);
-    asm.svc_0x80();
+    asm.os_call(OsCall::Advise);
     if !always {
         asm.branch(ok, super::BranchKind::Conditional(super::Cond::Cc));
         asm.mov_imm64(Reg::X0, 0);
@@ -548,11 +236,6 @@ fn emit_madvise(asm: &mut Assembler, entry: Label, advice: u64, always: bool) {
 /// `literals`: the Mach-O backend has no literal root cells and no raw
 /// shadow slots (every root is a RootCell, scanned concurrently), so the
 /// pause hook returns at once.
-fn emit_root_hook(asm: &mut Assembler, l: &Labels<Label>) {
-    asm.bind_text_label(l.literals);
-    PortableAsm::ret(asm);
-}
-
 /// `PortableAsm` with x86 flag semantics after arithmetic, for the
 /// generational routines (see the module comment). `sub` is preceded by the
 /// equivalent `cmp`, so every condition matches x86; `add`, logic ops and
@@ -822,16 +505,16 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
         emit_weak_chunk_boundary, harness_labels,
     };
 
-    let mut emitter = Emitter {
+    let mut emitter = super::Emitter::<Assembler> {
         box_mutable_captures: true,
-        ..Emitter::default()
+        ..super::Emitter::default()
     };
     emitter.prepare_generational();
     emitter.emit_generational_startup();
     let runtime = emitter.gc_gen.as_ref().unwrap();
-    let threads = runtime.mutators.unwrap();
-    let labels = harness_labels(&runtime.labels);
-    let PortDataAddr::Bss(runtime) = runtime.data.runtime else {
+    let threads = emitter.asm.mutators.unwrap();
+    let labels = harness_labels(&runtime.collector.labels);
+    let PortDataAddr::Bss(runtime) = runtime.collector.data.runtime else {
         unreachable!()
     };
     let a = &mut emitter.asm;
@@ -966,16 +649,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.emit_exit(1);
 
     emitter.emit_generational_runtime();
-    emitter.asm.finish();
-    let a = emitter.asm;
-    let image = crate::macho::write_executable(
-        a.code,
-        a.rodata,
-        &a.fixups,
-        "klassic-pthread-attach",
-        a.bss_len as u64,
-        &a.imports,
-    );
+    let image = emitter.asm.into_executable();
     assert_eq!(&image[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {

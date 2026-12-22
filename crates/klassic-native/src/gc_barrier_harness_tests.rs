@@ -543,7 +543,7 @@ fn run_built(
     let source = SourceFile::new("<gc-harness>", source_text);
     let expr = klassic_syntax::parse_inline_expression("<gc-harness>", source_text)
         .expect("harness source");
-    let mut generator = NativeCodeGenerator::new(source, None, target.platform);
+    let mut generator = NativeCodeGenerator::new(source.into(), target.platform);
     generator.gc_generational = true;
     generator.gc_options.verify = verify;
     generator.gc_discard_retired = discard;

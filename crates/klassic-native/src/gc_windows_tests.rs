@@ -456,8 +456,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
     let source = "thread(() => ())";
     let expr = klassic_syntax::parse_inline_expression("<win-attach>", source).unwrap();
     let mut generator = NativeCodeGenerator::new(
-        SourceFile::new("<win-attach>", source),
-        None,
+        SourceFile::new("<win-attach>", source).into(),
         target.platform,
     );
     generator.gc_generational = true;
@@ -485,8 +484,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
 #[test]
 fn gc_windows_gc_clock_uses_native_shim() {
     let mut g = NativeCodeGenerator::new(
-        crate::SourceFile::new("<gc-windows-clock>", ""),
-        None,
+        crate::SourceFile::new("<gc-windows-clock>", "").into(),
         crate::TargetPlatform::for_target(crate::NativeTarget::WindowsX86_64),
     );
     let before = g.asm.text.len();

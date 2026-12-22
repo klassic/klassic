@@ -194,9 +194,10 @@ fn side_effect_sample_guard(program: &str) -> Option<std::sync::MutexGuard<'stat
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn run_native_program(path: &Path, output_path: &Path) -> std::process::Output {
+fn run_native_program(path: &Path, output_path: &Path, flags: &[&str]) -> std::process::Output {
     let build = Command::new(klassic_bin())
         .current_dir(repo_root())
+        .args(flags)
         .args([
             "build",
             path.to_string_lossy().as_ref(),
@@ -281,6 +282,19 @@ fn top_level_sample_programs_succeed() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_top_level_sample_programs_match_expected_outputs() {
+    check_native_samples(&[]);
+}
+
+/// The generator AArch64 uses, writing x86-64 code.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn shared_generator_samples_match_expected_outputs() {
+    check_native_samples(&["--shared-generator"]);
+    check_native_samples(&["--shared-generator", "--gc-stress", "--gc-verify"]);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn check_native_samples(flags: &[&str]) {
     let root = repo_root().join("test-programs");
     let mut failures = Vec::new();
 
@@ -295,7 +309,7 @@ fn native_top_level_sample_programs_match_expected_outputs() {
             "klassic-native-sample-{}-{unique}",
             program.replace(['/', '.'], "-")
         ));
-        let output = run_native_program(&path, &output_path);
+        let output = run_native_program(&path, &output_path, flags);
         let _ = std::fs::remove_file(&output_path);
 
         if !output.status.success() {
@@ -357,7 +371,7 @@ fn native_promoted_future_and_typeclass_examples_build_and_run() {
             .as_nanos();
         let output_path =
             std::env::temp_dir().join(format!("klassic-native-promoted-{index}-{unique}"));
-        let output = run_native_program(path, &output_path);
+        let output = run_native_program(path, &output_path, &[]);
         let _ = std::fs::remove_file(&output_path);
         if !output.status.success() {
             failures.push(format!(

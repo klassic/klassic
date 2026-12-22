@@ -40,6 +40,7 @@ const PAGE_SHIFT: u8 = 17;
 const ASSIST_MARGIN_PAGES: i32 = 8;
 
 /// Backend leaves the worker needs (platform threads and futexes).
+#[derive(Clone)]
 pub(crate) struct WorkerHooks<T> {
     /// `() -> V0 = 1` when a thread now runs `entry` on its own stack,
     /// else 0. Preserves V3.
@@ -72,6 +73,7 @@ pub(crate) struct WorkerHooks<T> {
     pub lock_wake: T,
 }
 
+#[derive(Clone)]
 pub(super) struct WorkerLabels<T> {
     pub(super) hooks: WorkerHooks<T>,
     pub(super) entry: T,

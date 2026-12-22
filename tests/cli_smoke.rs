@@ -4772,6 +4772,82 @@ fn native_refuses_recursive_capture_of_mutable_global() {
     );
 }
 
+/// The shared generator compiles every function out of line and passes the
+/// program's own bindings it reads as hidden arguments, so a recursive
+/// function assigns the real variable and any number of arguments works.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn shared_generator_functions_use_top_level_bindings() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-shared-globals-{unique}.kl"));
+    let output_path = std::env::temp_dir().join(format!("klassic-shared-globals-{unique}"));
+    fs::write(
+        &source_path,
+        r#"mutable counter = 0
+val base = 10
+val name = "kl"
+def bump(n) = { counter = counter + n; counter }
+def rec(n: Int): Int = if (n == 0) counter else { counter = counter + 1; rec(n - 1) }
+def label(base: Int) = name + base
+def many(a: Int, b: Int, c: Int, d: String, e: Int, f: Int, g: Int, h: Int, i: String) =
+  d + i + (a + b + c + e + f + g + h + base)
+println(bump(3))
+println(rec(5))
+counter = 100
+println(rec(2))
+println(counter)
+println(label(4))
+println(many(1, 2, 3, "x" + base, 4, 5, 6, 7, "y" + base))
+println([1 2 3].map((x) => x + base + counter))
+mutable text = "a"
+def append(t: String) = { text = text + t; text }
+foreach (x in ["b" "c"]) { append(x) }
+println(text)
+def total(t: List<Int>, acc: Int): Int = if (isEmpty(t)) acc else total(tail(t), acc + head(t))
+def twice(r) = r.n + r.n
+println(total([1 2], 0))
+println(twice(record { n: 4 }))
+val t = [3 4]
+val acc = 1
+val n = 9
+println(total(t, acc))
+println(twice(record { n: n }))
+"#,
+    )
+    .expect("source should write");
+    for flags in [
+        &["--shared-generator"][..],
+        &["--shared-generator", "--gc-stress"],
+    ] {
+        let build = Command::new(klassic_bin())
+            .args(flags)
+            .arg("build")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&output_path)
+            .output()
+            .expect("klassic build should run");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&output_path)
+            .output()
+            .expect("program should run");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "3\n8\n102\n102\nkl4\nx10y1038\n[113, 114, 115]\nabc\n3\n8\n8\n18\n"
+        );
+        assert!(run.status.success());
+    }
+    let _ = fs::remove_file(&source_path);
+    let _ = fs::remove_file(&output_path);
+}
+
 /// A nominal record type annotation (`p: Point`) accepts the corresponding
 /// `#Point(...)` constructor. The annotation used to stay a `Named` type
 /// while the constructor produced a `Record` type, so they failed to unify

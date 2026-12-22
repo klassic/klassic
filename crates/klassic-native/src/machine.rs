@@ -1,0 +1,641 @@
+//! The machine a code generator writes for: a register file, an instruction
+//! set and an operating system, without saying which.
+//!
+//! The generator in `aarch64.rs` is generic over `Machine`. Registers,
+//! conditions and branches have AArch64 names and AArch64 semantics, because
+//! that is the machine they were first written for; an implementation maps
+//! them onto its own. What an implementation has to keep:
+//!
+//! - Only `cmp_*`, `tst_reg`, `adds_reg`, `subs_reg`, `fcmp_d` and a system
+//!   call set the condition flags for the generator to read. Other operations
+//!   may destroy them, so the test follows the comparison directly; `cset`,
+//!   branches, moves and loads in between must leave them alone.
+//! - The stack grows by 16 bytes for each `push`, `save_link` and
+//!   `push_frame_record`, so the generator can count slots.
+//! - No operation changes a register it was not given, except as documented.
+
+use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
+use crate::gc_options::GcOptions;
+use crate::portable_asm::PortableAsm;
+
+pub(crate) const STDOUT_FD: u64 = 1;
+pub(crate) const STDERR_FD: u64 = 2;
+/// AArch64 general-purpose registers used by the subset. The numeric
+/// value is the register number in instruction encodings; 31 encodes
+/// `xzr` or `sp` depending on position and is handled inside the
+/// emission helpers rather than exposed here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reg {
+    X0 = 0,
+    X1 = 1,
+    X2 = 2,
+    X3 = 3,
+    X4 = 4,
+    X5 = 5,
+    X6 = 6,
+    X7 = 7,
+    X8 = 8,
+    X9 = 9,
+    X10 = 10,
+    X11 = 11,
+    X12 = 12,
+    /// Darwin syscall number register.
+    X16 = 16,
+    /// Intra-procedure scratch: the `--gc-verify` load fast path keeps the
+    /// loaded word here (`emit_field_load_fast`), and the store fast path
+    /// builds the new word here (`emit_field_store_fast`). Never live
+    /// elsewhere.
+    X17 = 17,
+    /// Reserved (formerly the bump allocator's next/end pointers, which
+    /// the garbage collector's `gc_alloc` and its `__DATA` cells replaced).
+    #[allow(dead_code)]
+    X19 = 19,
+    /// Reserved; see `X19`.
+    #[allow(dead_code)]
+    X20 = 20,
+    /// Callee-saved: `argc`, captured from dyld's `LC_MAIN` entry.
+    X21 = 21,
+    /// Callee-saved: `argv`, captured from dyld's `LC_MAIN` entry.
+    X22 = 22,
+    /// Callee-saved: `envp`, captured from dyld's `LC_MAIN` entry.
+    X23 = 23,
+    /// Callee-saved: GC load-barrier colour-strip mask (`ColorStrip`).
+    /// Seeded once at startup; the portable collector keeps it live.
+    #[allow(dead_code)]
+    X24 = 24,
+    /// Callee-saved: GC current good colour (`GoodColor`).
+    #[allow(dead_code)]
+    X25 = 25,
+    /// Callee-saved: GC bad-colour test mask (`BadMask`).
+    #[allow(dead_code)]
+    X26 = 26,
+    /// Callee-saved: current mutator record in generational code.
+    X28 = 28,
+    /// The frame pointer, as a base register for the GC's rbp-relative
+    /// frame slots (`[x29, #-offset]`). The rest of the backend addresses
+    /// the frame through the local-slot helpers and `mov_fp_sp`.
+    #[allow(dead_code)]
+    X29 = 29,
+}
+
+/// AAPCS64 integer argument registers, in order.
+pub(crate) const ARG_REGS: [Reg; 8] = [
+    Reg::X0,
+    Reg::X1,
+    Reg::X2,
+    Reg::X3,
+    Reg::X4,
+    Reg::X5,
+    Reg::X6,
+    Reg::X7,
+];
+
+/// AArch64 condition codes (B.cond / CSINC encodings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cond {
+    Eq = 0,
+    Ne = 1,
+    /// Unsigned "higher or same" (carry set). Also the GC port's
+    /// `AboveOrEqual`. Same encoding as ARM `CS`. Inert until the
+    /// PortableAsm condition mapping (M4) constructs it.
+    #[allow(dead_code)]
+    Hs = 2,
+    /// Carry clear. Darwin's `svc #0x80` convention signals a
+    /// *successful* syscall this way (carry set = failure, x0 holds
+    /// the positive errno) — the mirror image of Linux's
+    /// negative-rax convention. Also the GC port's unsigned `Below`.
+    Cc = 3,
+    /// After `fcmp`: strictly less, unordered fails — the float `<`.
+    Mi = 4,
+    /// No signed overflow.
+    Vc = 7,
+    /// Unsigned "higher" (strictly greater). The GC port's `Above`.
+    /// Inert until the PortableAsm condition mapping (M4).
+    #[allow(dead_code)]
+    Hi = 8,
+    /// After `fcmp`: less-or-equal, unordered fails — the float `<=`.
+    Ls = 9,
+    Ge = 10,
+    Lt = 11,
+    Gt = 12,
+    Le = 13,
+}
+
+impl Cond {
+    /// The AArch64 condition encoding flips the polarity in the low
+    /// bit, which `cset` (alias of `csinc` with the inverted
+    /// condition) relies on.
+    pub(crate) fn inverted_bits(self) -> u32 {
+        (self as u32) ^ 1
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Label(pub(crate) usize);
+
+pub(crate) enum BranchKind {
+    /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).
+    Address(Reg),
+    /// Position-independent address using a signed 32-bit displacement.
+    FarAddress(Reg),
+    /// `b label` — 26-bit signed word offset.
+    Unconditional,
+    /// `bl label` — 26-bit signed word offset, link register.
+    Link,
+    /// `b.cond label` — 19-bit signed word offset.
+    Conditional(Cond),
+    /// `cbz xreg, label`.
+    CompareZero(Reg),
+    /// `cbnz xreg, label`.
+    CompareNonZero(Reg),
+}
+
+/// An operating-system call. Arguments go in `x0..` in the order given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OsCall {
+    /// (status)
+    Exit,
+    /// (fd, buffer, length) -> bytes read
+    Read,
+    /// (fd, bytes, length) -> bytes written
+    Write,
+    /// (path, flags, mode) -> fd; see `os_open_arguments`
+    Open,
+    /// (fd)
+    Close,
+    /// (path)
+    Unlink,
+    /// (path, 0), succeeding when the path exists
+    Access,
+    /// (path)
+    Rmdir,
+    /// (path, mode); see `os_mkdir_arguments`
+    Mkdir,
+    /// See `os_stat_arguments`
+    Stat,
+    /// (fd, buffer)
+    StatDescriptor,
+    /// (from, to)
+    Rename,
+    /// See `os_wall_clock_millis`
+    TimeOfDay,
+    /// (address, length, protection, flags, fd, offset) -> address
+    Map,
+    /// (address, length)
+    Unmap,
+    /// (address, length, advice)
+    Advise,
+}
+
+/// What a file is opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenFor {
+    Reading,
+    /// Create the file, or empty an existing one.
+    Writing,
+    /// Create the file, or write after what it already holds.
+    Appending,
+}
+
+/// A failure the generator treats differently from the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OsError {
+    NotFound,
+    AlreadyExists,
+}
+
+/// The type a path stats to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    Directory,
+    Regular,
+}
+
+/// Work the operating system does through a library rather than a call the
+/// kernel numbers. Arguments go in `x0..`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeCall {
+    /// (buffer, length) -> the buffer, or null
+    CurrentDirectory,
+    /// (microseconds)
+    Sleep,
+}
+
+/// The managed-thread routines call sites use.
+#[derive(Clone, Copy)]
+pub(crate) struct ThreadRoutines {
+    /// Start a thread: x0 = parent frame, x1 = its size, x2 = body, x3 =
+    /// `u64::MAX`-terminated offsets of the root cells it takes, or null.
+    pub spawn: Label,
+    /// Wait for every thread.
+    pub join: Label,
+    /// Leave and re-enter managed execution around a call that may sleep.
+    pub block: Label,
+    pub unblock: Label,
+    /// x0 = string, x1 = fd; fails like a system call.
+    pub heap_write: Label,
+    pub hooks: MutatorHooks<Label>,
+}
+
+/// How a machine's shared routines address data.
+pub(crate) type Address<M> = <<M as Machine>::Shared as PortableAsm>::DataLabel;
+
+/// The labels generated code calls for the collector's main entry points.
+pub(crate) struct CollectorEntries {
+    pub alloc: Label,
+    pub field_store: Label,
+    pub deep_equal: Label,
+}
+
+/// One program's collector.
+pub(crate) struct Collector<M: Machine> {
+    pub labels: Labels<Label>,
+    pub data: Data<Address<M>>,
+    /// The thread routines, when the program can start threads.
+    pub threads: Option<ThreadRoutines>,
+}
+
+pub(crate) trait Machine: Sized {
+    /// The interface run-time routines shared between the backends are
+    /// written for.
+    type Shared: PortableAsm<TextLabel = Label>;
+
+    /// Bytes `OsCall::Stat` fills in.
+    const STAT_BUFFER_BYTES: u32;
+    /// Longest path the operating system accepts, final NUL included.
+    const PATH_BYTES: u32;
+    fn shared(&mut self) -> &mut Self::Shared;
+
+    // ---- labels and control flow
+
+    fn new_label(&mut self) -> Label;
+    fn bind(&mut self, label: Label);
+    fn branch(&mut self, label: Label, kind: BranchKind);
+    /// Leave room for a jump that `patch_jump` may write later; until then
+    /// execution falls through.
+    fn jump_placeholder(&mut self) -> usize;
+    fn patch_jump(&mut self, at: usize, label: Label);
+    fn ret(&mut self);
+
+    // ---- integers
+
+    fn mov_imm64(&mut self, reg: Reg, value: u64);
+    fn mov_reg(&mut self, dst: Reg, src: Reg);
+    fn add_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32);
+    fn sub_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn sub_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32);
+    fn mul_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// Truncating division. The generator has already excluded a zero
+    /// divisor; `i64::MIN / -1` wraps.
+    fn sdiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn udiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// `dst = acc - lhs * rhs`
+    fn msub_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg, acc: Reg);
+    /// Addition that sets the overflow and carry conditions.
+    fn adds_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// Subtraction that sets the conditions `cmp_reg(lhs, rhs)` would.
+    fn subs_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// High half of the signed 128-bit product.
+    fn smulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// High half of the unsigned 128-bit product.
+    fn umulh_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    /// Sign-extend the low 32 bits.
+    fn sxtw_reg(&mut self, dst: Reg, src: Reg);
+    /// `x0 = -x0`
+    fn neg_x0(&mut self);
+    fn and_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn orr_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn eor_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
+    fn lsl_imm(&mut self, dst: Reg, src: Reg, shift: u32);
+    /// Logical shift right.
+    fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32);
+    fn cmp_reg(&mut self, lhs: Reg, rhs: Reg);
+    fn cmp_imm(&mut self, reg: Reg, imm: u32);
+    fn cmp_x0_zero(&mut self);
+    /// Compare `lhs` with the sign of `rhs`: 0, or -1 when it is negative.
+    fn cmp_reg_sign_of(&mut self, lhs: Reg, rhs: Reg);
+    /// Compare `lhs & rhs` with zero.
+    fn tst_reg(&mut self, lhs: Reg, rhs: Reg);
+    /// `dst = 1` when `cond` holds, else 0.
+    fn cset(&mut self, dst: Reg, cond: Cond);
+
+    // ---- floating point; registers are numbered from 0
+
+    fn fmov_d_from_x(&mut self, d: u32, x: Reg);
+    fn fmov_x_from_d(&mut self, x: Reg, d: u32);
+    fn fadd_d(&mut self, dd: u32, dn: u32, dm: u32);
+    fn fsub_d(&mut self, dd: u32, dn: u32, dm: u32);
+    fn fmul_d(&mut self, dd: u32, dn: u32, dm: u32);
+    fn fdiv_d(&mut self, dd: u32, dn: u32, dm: u32);
+    fn fsqrt_d(&mut self, dd: u32, dn: u32);
+    fn fneg_d(&mut self, dd: u32, dn: u32);
+    fn fabs_d(&mut self, dd: u32, dn: u32);
+    fn scvtf_d_from_x(&mut self, dd: u32, x: Reg);
+    /// Truncate to an integer: saturating, and 0 for a NaN.
+    fn fcvtzs_x_from_d(&mut self, x: Reg, dn: u32);
+    /// Round towards positive infinity.
+    fn frintp_d(&mut self, dd: u32, dn: u32);
+    /// Round to nearest, ties away from zero.
+    fn frinta_d(&mut self, dd: u32, dn: u32);
+    /// Round towards zero.
+    fn frintz_d(&mut self, dd: u32, dn: u32);
+    fn fcvt_s_from_d(&mut self, sd: u32, dn: u32);
+    fn fcvt_d_from_s(&mut self, dd: u32, sn: u32);
+    /// Compare. Unordered operands satisfy only `Ne`, `Ge` and `Hs`-like
+    /// conditions as on AArch64: `Eq`, `Mi`, `Ls`, `Gt` are false for a NaN.
+    fn fcmp_d(&mut self, dn: u32, dm: u32);
+
+    // ---- memory
+
+    fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32);
+    fn str_imm(&mut self, src: Reg, base: Reg, imm: u32);
+    fn ldr_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg);
+    fn str_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg);
+    fn ldr_post_increment(&mut self, dst: Reg, base: Reg);
+    fn str_post_increment(&mut self, src: Reg, base: Reg);
+    /// Byte loads zero-extend.
+    fn ldrb(&mut self, dst: Reg, base: Reg);
+    fn ldrb_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg);
+    fn strb_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg);
+    fn ldrb_post_increment(&mut self, dst: Reg, base: Reg);
+    fn strb_post_increment(&mut self, src: Reg, base: Reg);
+    fn store_byte_pre_decrement(&mut self, src: Reg, base: Reg);
+
+    // ---- stack and frame
+
+    fn push(&mut self, reg: Reg);
+    fn pop(&mut self, reg: Reg);
+    fn sub_sp_imm(&mut self, imm: u32);
+    fn add_sp_imm(&mut self, imm: u32);
+    /// `dst = sp + imm`
+    fn add_reg_sp_imm(&mut self, dst: Reg, imm: u32);
+    /// A `sub_sp_imm` whose size `patch_sub_sp` fills in.
+    fn sub_sp_placeholder(&mut self) -> usize;
+    fn patch_sub_sp(&mut self, at: usize, imm: u32);
+    /// Point the frame register (`Reg::X29`) at the stack top.
+    fn mov_fp_sp(&mut self);
+    /// Function prologue: save the caller's frame and the return address.
+    fn push_frame_record(&mut self);
+    fn pop_frame_record(&mut self);
+    /// Keep the current return address across a call made from the middle of
+    /// a function. The frame register is unchanged.
+    fn save_link(&mut self);
+    fn restore_link(&mut self);
+    fn load_local(&mut self, reg: Reg, offset: u32);
+    fn store_local(&mut self, reg: Reg, offset: u32);
+    /// Push the condition flags. May use x10, whose value is kept.
+    fn push_flags(&mut self);
+    fn pop_flags(&mut self);
+
+    // ---- data
+
+    fn load_rodata_address(&mut self, reg: Reg, data_offset: usize);
+    /// The address of `data_offset` in the constant data, for a shared routine.
+    fn rodata_address(&mut self, data_offset: usize) -> Address<Self>;
+    /// Reserve zeroed, writable 8-byte cells.
+    fn reserve_cells(&mut self, count: usize) -> Address<Self>;
+
+    // ---- operating system
+
+    /// Name the call the next `os_trap` makes.
+    fn os_select(&mut self, call: OsCall);
+    /// Enter the kernel.
+    fn os_trap(&mut self);
+    /// Branch when the preceding call succeeded.
+    fn os_branch_if_ok(&mut self, ok: Label);
+    /// Branch when the preceding call, known to have failed, did so with
+    /// `error`.
+    fn os_branch_if_error(&mut self, error: OsError, target: Label);
+    /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
+    fn cset_syscall_succeeded(&mut self);
+    /// Leave the state a call given an overlong path would have left.
+    fn os_fail_path_too_long(&mut self);
+    /// The arguments of `OsCall::Open` after the path in x0.
+    fn os_open_arguments(&mut self, purpose: OpenFor);
+    /// The arguments of `OsCall::Mkdir` after the path in x0.
+    fn os_mkdir_arguments(&mut self);
+    /// The arguments of `OsCall::Stat`: fill the `STAT_BUFFER_BYTES` at
+    /// `buffer` in for `path`. Returns the register the path ends up in.
+    fn os_stat_arguments(&mut self, path: Reg, buffer: Reg) -> Reg;
+    /// Compare the type in the stat result at `buffer` with `kind`;
+    /// `Cond::Eq` holds when they match. Clobbers x0.
+    fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind);
+    /// x0 = milliseconds since the epoch; aborts with `message` on failure.
+    fn os_wall_clock_millis(&mut self, message: &[u8]);
+
+    /// Make a library call. Keeps no register but the frame's.
+    fn native_call(&mut self, call: NativeCall);
+
+    // ---- the program's surroundings
+
+    /// At the entry point: put the argument count, the arguments and the
+    /// environment where the three methods below find them.
+    fn capture_entry_arguments(&mut self);
+    /// The register holding the argument count: one that always does, or
+    /// `scratch` after loading it.
+    fn argument_count(&mut self, scratch: Reg) -> Reg;
+    fn arguments(&mut self, scratch: Reg) -> Reg;
+    fn environment(&mut self, scratch: Reg) -> Reg;
+
+    /// Constant data emitted so far.
+    fn rodata(&mut self) -> &mut Vec<u8>;
+    /// Resolve every branch and wrap the program in an executable file.
+    fn into_executable(self) -> Vec<u8>;
+
+    // ---- the generational collector
+
+    /// Create the collector's labels and diagnostics around the entry points
+    /// in `host`, and the thread routines when `can_spawn`.
+    fn prepare_collector(
+        &mut self,
+        host: CollectorEntries,
+        can_spawn: bool,
+        options: &GcOptions,
+    ) -> Collector<Self>;
+    /// Start the collector and make the main thread's record the current one.
+    fn start_collector(&mut self, collector: &Collector<Self>);
+    /// Start a thread at `entry` on a copy of the first `frame_bytes` of the
+    /// current frame. The slots at `cells` hold RootCell pointers; the new
+    /// thread gets cells of its own holding the same values.
+    fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]);
+    /// First thing at a thread's entry point: make the copied frame the
+    /// current one, so that what follows is an ordinary function body whose
+    /// return ends the thread.
+    fn begin_thread(&mut self, frame_bytes: u32);
+    /// At a function's entry: abort when the stack is nearly used up. A
+    /// machine without a known stack limit does nothing.
+    fn check_stack(&mut self) {}
+    /// `dst` = the address `offset` bytes into the current thread's record.
+    fn mutator_field_address(&mut self, dst: Reg, offset: u32);
+    /// The generational heap-field load: x8 = field address, x0 = payload
+    /// address or null on return. `slow` is the wrapper around `field_load`.
+    fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>);
+    /// The generational heap-field store: x5 = field address, x4 = payload
+    /// address or null. `heap_pages` is the heap size less one page; `slow`
+    /// is the wrapper around `field_store`.
+    fn emit_heap_field_store(&mut self, heap_pages: u32, slow: Label, check: Option<Label>);
+    /// The collector, the thread routines and the leaves they stand on.
+    fn emit_collector(&mut self, collector: &Collector<Self>, options: &GcOptions);
+
+    // ---- built from the operations above
+
+    fn intern_rodata(&mut self, bytes: &[u8]) -> usize {
+        let offset = self.rodata().len();
+        self.rodata().extend_from_slice(bytes);
+        offset
+    }
+
+    /// Intern a string literal as a `[len: u64][bytes]` object —
+    /// byte-identical to what the bump allocator produces, so every
+    /// string value is one pointer regardless of where it lives.
+    fn intern_string_object(&mut self, text: &str) -> usize {
+        while !self.rodata().len().is_multiple_of(8) {
+            self.rodata().push(0);
+        }
+        let offset = self.rodata().len();
+        self.rodata()
+            .extend_from_slice(&(text.len() as u64).to_le_bytes());
+        self.rodata().extend_from_slice(text.as_bytes());
+        offset
+    }
+
+    /// Intern a NUL-terminated C string — the shape every Darwin
+    /// path-taking syscall (`access`, and later `open`/`unlink`/...)
+    /// requires, distinct from `intern_string_object`'s length-prefixed
+    /// Klassic string layout.
+    fn intern_nul_terminated(&mut self, text: &str) -> usize {
+        let offset = self.rodata().len();
+        self.rodata().extend_from_slice(text.as_bytes());
+        self.rodata().push(0);
+        offset
+    }
+
+    /// Decompose the signed integer in x0 into decimal digits at the
+    /// tail of a 32-byte stack buffer the caller has reserved
+    /// (`sub sp, #32`). Leaves x1 = first byte, sp+32 = one past the
+    /// end. Clobbers x0/x2-x5.
+    fn emit_int_digits(&mut self, include_newline: bool) {
+        self.add_reg_sp_imm(Reg::X1, 32); // one past the buffer end
+        if include_newline {
+            self.mov_imm64(Reg::X3, b'\n' as u64);
+            self.store_byte_pre_decrement(Reg::X3, Reg::X1);
+        }
+        // x5 = 1 when negative, then continue with |value|.
+        self.cmp_x0_zero();
+        self.cset(Reg::X5, Cond::Lt);
+        let non_negative = self.new_label();
+        self.branch(non_negative, BranchKind::Conditional(Cond::Ge));
+        self.neg_x0();
+        self.bind(non_negative);
+        // Digit loop: do { x4 = x0 / 10; digit = x0 - x4*10; } while x0.
+        let digit_loop = self.new_label();
+        self.bind(digit_loop);
+        // Unsigned: |i64::MIN| only fits as an unsigned magnitude.
+        self.mov_imm64(Reg::X3, 10);
+        self.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
+        self.msub_reg(Reg::X2, Reg::X4, Reg::X3, Reg::X0);
+        self.add_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
+        self.store_byte_pre_decrement(Reg::X2, Reg::X1);
+        self.mov_reg(Reg::X0, Reg::X4);
+        self.branch(digit_loop, BranchKind::CompareNonZero(Reg::X0));
+        let no_sign = self.new_label();
+        self.branch(no_sign, BranchKind::CompareZero(Reg::X5));
+        self.mov_imm64(Reg::X3, b'-' as u64);
+        self.store_byte_pre_decrement(Reg::X3, Reg::X1);
+        self.bind(no_sign);
+    }
+
+    /// Format a signed integer and newline in a native stack buffer
+    /// and prepare the write arguments.
+    fn prepare_int_line_write(&mut self) {
+        self.sub_sp_imm(32);
+        self.emit_int_digits(true);
+        // write(1, x1, (sp+32) - x1)
+        self.add_reg_sp_imm(Reg::X2, 32);
+        self.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+        self.mov_imm64(Reg::X0, STDOUT_FD);
+    }
+
+    /// `dst = 1` if the byte in `byte_reg` is ASCII whitespace
+    /// (space/tab/LF/CR/VT/FF, matching the x86_64 backend's
+    /// `emit_jump_if_ascii_whitespace` set), `0` otherwise.
+    fn is_ascii_whitespace_into(&mut self, byte_reg: Reg, dst: Reg) {
+        let is_ws = self.new_label();
+        let done = self.new_label();
+        for byte in [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c] {
+            self.cmp_imm(byte_reg, u32::from(byte));
+            self.branch(is_ws, BranchKind::Conditional(Cond::Eq));
+        }
+        self.mov_imm64(dst, 0);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(is_ws);
+        self.mov_imm64(dst, 1);
+        self.bind(done);
+    }
+
+    /// `dst = 1` if the `len` bytes at `a_ptr` equal the `len` bytes
+    /// at `b_ptr`, `0` otherwise. Consumes `len`/`a_ptr`/`b_ptr`
+    /// (post-increments through them) -- callers that need the
+    /// originals intact afterward should pass working copies.
+    /// `scratch1`/`scratch2` hold one byte from each side per
+    /// iteration.
+    fn bytes_equal(
+        &mut self,
+        len: Reg,
+        a_ptr: Reg,
+        b_ptr: Reg,
+        dst: Reg,
+        scratch1: Reg,
+        scratch2: Reg,
+    ) {
+        let differ = self.new_label();
+        let same = self.new_label();
+        let done = self.new_label();
+        let loop_start = self.new_label();
+        self.bind(loop_start);
+        self.branch(same, BranchKind::CompareZero(len));
+        self.ldrb_post_increment(scratch1, a_ptr);
+        self.ldrb_post_increment(scratch2, b_ptr);
+        self.cmp_reg(scratch1, scratch2);
+        self.branch(differ, BranchKind::Conditional(Cond::Ne));
+        self.sub_reg_imm(len, len, 1);
+        self.branch(loop_start, BranchKind::Unconditional);
+        self.bind(same);
+        self.mov_imm64(dst, 1);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(differ);
+        self.mov_imm64(dst, 0);
+        self.bind(done);
+    }
+
+    /// write(fd, <rodata bytes>, len) — clobbers x0/x1/x2/x16.
+    fn emit_write_rodata(&mut self, fd: u64, bytes: &[u8]) {
+        let data_offset = self.intern_rodata(bytes);
+        self.mov_imm64(Reg::X0, fd);
+        self.load_rodata_address(Reg::X1, data_offset);
+        self.mov_imm64(Reg::X2, bytes.len() as u64);
+        self.os_call(OsCall::Write);
+    }
+
+    fn emit_exit(&mut self, status: u64) {
+        self.mov_imm64(Reg::X0, status);
+        self.os_call(OsCall::Exit);
+    }
+
+    fn os_call(&mut self, call: OsCall) {
+        self.os_select(call);
+        self.os_trap();
+    }
+
+    /// Print `message` to stderr and exit with status 1 if the preceding
+    /// call failed: for the collector and the machine's own calls, which
+    /// have no place in the program to name.
+    fn emit_abort_if_syscall_failed(&mut self, message: &[u8]) {
+        let ok = self.new_label();
+        self.os_branch_if_ok(ok);
+        self.emit_write_rodata(STDERR_FD, message);
+        self.emit_exit(1);
+        self.bind(ok);
+    }
+}
