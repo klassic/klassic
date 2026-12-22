@@ -369,6 +369,9 @@ pub(crate) struct StoreFast {
     pub(crate) field_store: TextLabel,
     /// `--gc-verify`: `field_store_check`, called on every hit.
     pub(crate) check: Option<TextLabel>,
+    /// The slot is an empty one of an object no other thread has seen, so
+    /// filling it needs no CAS. A store is a release on this processor.
+    pub(crate) fresh: bool,
 }
 
 /// `TEB.TlsSlots` on x86-64 Windows.
@@ -961,8 +964,12 @@ impl Assembler {
             self.fs_u64(0x0b, Reg::Rcx, field_color);
         }
         self.bind_text_label(cas);
-        self.lock_cmpxchg(Reg::Rdi, Reg::Rcx);
-        self.jcc_label(Condition::NotEqual, miss);
+        if fast.fresh {
+            self.store_ptr_disp32(Reg::Rdi, 0, Reg::Rcx);
+        } else {
+            self.lock_cmpxchg(Reg::Rdi, Reg::Rcx);
+            self.jcc_label(Condition::NotEqual, miss);
+        }
         if in_register {
             self.pop_reg(RECORD);
         }

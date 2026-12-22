@@ -168,20 +168,20 @@ fn uncommit_recommits_released_pages_before_reuse() {
 }
 
 /// A soft max of a quarter of the hard max scales the first Young mark
-/// trigger from 64 pages to 16. The program allocates about 8 MiB and
+/// trigger from 64 pages to 16. The program allocates about 10 MiB and
 /// never flips, so each run starts exactly one mark, at the trigger.
 #[test]
 fn soft_max_starts_marks_earlier() {
     let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                   def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), build(n - 1))\n\
                   def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
-                  println(total(build(15)))\n";
-    let default = run_stats("soft_max_off", &[], source, "32768\n");
+                  println(total(build(16)))\n";
+    let default = run_stats("soft_max_off", &[], source, "65536\n");
     let soft = run_stats(
         "soft_max_on",
         &["--gc-soft-max=50331648"],
         source,
-        "32768\n",
+        "65536\n",
     );
     for stats in [&default, &soft] {
         assert_eq!(stats["collections"], 0, "{stats:?}");

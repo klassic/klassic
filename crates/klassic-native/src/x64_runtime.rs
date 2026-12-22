@@ -3788,6 +3788,7 @@ impl X64Runtime {
                 .labels
                 .verify_heap
                 .then_some(runtime.labels.field_store_check),
+            fresh: false,
         }
     }
 }
