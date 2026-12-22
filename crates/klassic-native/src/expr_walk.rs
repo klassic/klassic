@@ -1,6 +1,6 @@
 //! Walks over the syntax tree that the lowerings share.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart};
 
@@ -85,6 +85,104 @@ fn collect_pattern_names<'a>(pattern: &'a Pattern, out: &mut Vec<&'a str>) {
             }
         }
         _ => {}
+    }
+}
+
+fn bind(name: &mut String, scope: &mut HashMap<String, String>, taken: &mut HashSet<String>) {
+    let original = name.clone();
+    let mut copy = 2;
+    while !taken.insert(name.clone()) {
+        *name = format!("{original}__{copy}");
+        copy += 1;
+    }
+    scope.insert(original, name.clone());
+}
+
+fn bind_pattern(
+    pattern: &mut Pattern,
+    scope: &mut HashMap<String, String>,
+    taken: &mut HashSet<String>,
+) {
+    match pattern {
+        Pattern::Variable { name, .. } => bind(name, scope, taken),
+        Pattern::Constructor { args, .. } => {
+            for arg in args {
+                bind_pattern(arg, scope, taken);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Give each binding inside `expr` a name that is not in `taken`, and add it
+/// there. Code can then move between scopes without one variable standing in
+/// for another. `scope` holds the names already changed around `expr`.
+pub(crate) fn make_names_unique(
+    expr: &mut Expr,
+    scope: &HashMap<String, String>,
+    taken: &mut HashSet<String>,
+) {
+    match expr {
+        Expr::Identifier { name, .. } => {
+            if let Some(unique) = scope.get(name) {
+                name.clone_from(unique);
+            }
+        }
+        Expr::Assign { name, value, .. } => {
+            if let Some(unique) = scope.get(name) {
+                name.clone_from(unique);
+            }
+            make_names_unique(value, scope, taken);
+        }
+        Expr::Block { expressions, .. } => {
+            let mut scope = scope.clone();
+            // A `def` may be called above the line it is on.
+            for expression in expressions.iter_mut() {
+                if let Expr::DefDecl { name, .. } = expression {
+                    bind(name, &mut scope, taken);
+                }
+            }
+            for expression in expressions {
+                make_names_unique(expression, &scope, taken);
+                if let Expr::VarDecl { name, .. } = expression {
+                    bind(name, &mut scope, taken);
+                }
+            }
+        }
+        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
+            let mut scope = scope.clone();
+            for param in params {
+                bind(param, &mut scope, taken);
+            }
+            make_names_unique(body, &scope, taken);
+        }
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
+            ..
+        } => {
+            make_names_unique(iterable, scope, taken);
+            let mut scope = scope.clone();
+            bind(binding, &mut scope, taken);
+            make_names_unique(body, &scope, taken);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            make_names_unique(scrutinee, scope, taken);
+            for arm in arms {
+                let mut scope = scope.clone();
+                bind_pattern(&mut arm.pattern, &mut scope, taken);
+                if let Some(guard) = &mut arm.guard {
+                    make_names_unique(guard, &scope, taken);
+                }
+                make_names_unique(&mut arm.body, &scope, taken);
+            }
+        }
+        other => {
+            other.for_each_child_mut(&mut |child| make_names_unique(child, scope, taken));
+        }
     }
 }
 

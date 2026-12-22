@@ -551,12 +551,14 @@ mod deprecation;
 mod double_format;
 mod double_parse;
 mod expr_walk;
+mod function_values;
 mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod heap_collections;
 mod heap_values;
 mod legacy_gc;
+mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;

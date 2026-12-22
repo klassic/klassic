@@ -199,6 +199,8 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// functions copied where they have to be, and every numeric type expressed
 /// through `Int` and `Double` (see `klassic_types::numeric`).
 pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnostic> {
+    let expr = crate::local_functions::lift_local_functions(expr);
+    let expr = crate::function_values::expand_function_makers(expr);
     let expr = uncurry_recursive_functions(expr);
     let expr = specialize_generic_functions(expr)?;
     let mut expr = annotate_mutable_lists(expr);
@@ -341,9 +343,21 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let sized_candidates: HashMap<&str, &Expr> = definitions()
         .filter(|(name, _)| used_at_sized_type.contains(name))
         .collect();
-    // Worth a copy at any concrete type.
+    let class_methods: Vec<&str> = expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::TypeClassDeclaration { methods, .. } => Some(methods),
+            _ => None,
+        })
+        .flatten()
+        .map(|method| method.name.as_str())
+        .collect();
+    // Worth a copy at any concrete type: the type picks the instance whose
+    // methods a function calls.
     let mut candidates: HashMap<&str, &Expr> = definitions()
-        .filter(|(_, definition)| is_candidate(definition))
+        .filter(|(_, definition)| {
+            is_candidate(definition) || calls_class_method(definition, &class_methods)
+        })
         .collect();
     if candidates.is_empty() && sized_candidates.is_empty() {
         return None;
@@ -367,6 +381,14 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         let Some(original) = candidate else {
             continue;
         };
+        // The arithmetic classes need no copy: the operators work on the
+        // values as they are.
+        if usage.constrained
+            && !usage.generic_at_sized_type
+            && !calls_class_method(original, &class_methods)
+        {
+            continue;
+        }
         if usage.enclosing_def.as_deref() == Some(usage.name.as_str()) {
             continue;
         }
@@ -408,7 +430,9 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     }
     let mut method_copies = Vec::new();
     for usage in &uses.methods {
-        if !methods.contains(usage.name.as_str()) {
+        if !methods.contains(usage.name.as_str())
+            || (usage.constrained && !usage.generic_at_sized_type)
+        {
             continue;
         }
         let Some(method) = extension_method_for(&extensions, usage) else {
@@ -639,6 +663,17 @@ fn is_candidate(def: &Expr) -> bool {
         return false;
     };
     is_specializable(def) && refers_to(body, name, &params.iter().cloned().collect())
+}
+
+fn calls_class_method(def: &Expr, class_methods: &[&str]) -> bool {
+    let Expr::DefDecl { params, body, .. } = def else {
+        return false;
+    };
+    let locals: HashSet<String> = params.iter().cloned().collect();
+    is_specializable(def)
+        && class_methods
+            .iter()
+            .any(|method| refers_to(body, method, &locals))
 }
 
 /// A `def` a copy with concrete annotations can be made of.

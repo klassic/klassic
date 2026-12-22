@@ -252,6 +252,47 @@ impl TypeChecker {
         }
     }
 
+    /// Whether part of `ty` is not known.
+    fn is_open(&self, ty: &Type) -> bool {
+        match self.resolve(ty) {
+            Type::Var(_) | Type::RowVar(_) | Type::Generic(_) | Type::Dynamic | Type::Null => true,
+            Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
+                self.is_open(&inner)
+            }
+            Type::Map(first, second) | Type::RowExtend(_, first, second) => {
+                self.is_open(&first) || self.is_open(&second)
+            }
+            Type::Function(params, result) => {
+                params.iter().any(|param| self.is_open(param)) || self.is_open(&result)
+            }
+            Type::Applied(head, args) => {
+                self.is_open(&head) || args.iter().any(|arg| self.is_open(arg))
+            }
+            Type::Record(_, args) | Type::Enum(_, args) => args.iter().any(|arg| self.is_open(arg)),
+            _ => false,
+        }
+    }
+
+    /// Whether the first parameter of a type class method is a value of the
+    /// class's own type, so that its type names the instance.
+    fn dispatches_on_first_argument(&self, class_name: &str, method: &str) -> bool {
+        let Some(class) = self.typeclasses.get(class_name) else {
+            return false;
+        };
+        let [type_param] = class.type_params.as_slice() else {
+            return false;
+        };
+        class
+            .methods
+            .iter()
+            .find(|candidate| candidate.name == method)
+            .is_some_and(|candidate| {
+                matches!(&candidate.ty, Type::Function(params, _)
+                    if matches!(params.first(), Some(Type::Generic(name))
+                        if name.trim_start_matches('\'') == type_param.trim_start_matches('\'')))
+            })
+    }
+
     pub(super) fn mentions_sized_type(&self, ty: &Type) -> bool {
         self.mentions(ty, is_sized)
     }
@@ -804,6 +845,11 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     };
     let mut methods = HashMap::new();
     let mut existing = HashSet::new();
+    // A method whose name is also bound by the program is left alone.
+    let mut shadowed = HashSet::new();
+    for expression in expressions.iter_mut() {
+        collect_bound_names(expression, &mut shadowed);
+    }
     for (index, declaration) in expressions.iter().enumerate() {
         match declaration {
             Expr::ExtensionDeclaration {
@@ -833,6 +879,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                             (receiver.clone(), method),
                             vec![Candidate {
                                 index,
+                                any_receiver: false,
                                 receiver: None,
                                 function,
                             }],
@@ -861,11 +908,15 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                         let receiver = checker.normalize_constraint_type(
                             parse_schema_type_annotation(&for_type_annotation.text, &[]),
                         );
+                        let method_name = method.clone();
                         methods
                             .entry((String::new(), method))
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
+                                any_receiver: checker
+                                    .dispatches_on_first_argument(class_name, &method_name)
+                                    && !shadowed.contains(&method_name),
                                 receiver: Some(checker.resolve(&receiver)),
                                 function,
                             });
@@ -901,12 +952,59 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     Ok(changed)
 }
 
+/// The names `expr` binds, except those of instance and extension methods.
+fn collect_bound_names(expr: &mut Expr, out: &mut HashSet<String>) {
+    fn collect_pattern(pattern: &klassic_syntax::Pattern, out: &mut HashSet<String>) {
+        match pattern {
+            klassic_syntax::Pattern::Variable { name, .. } => {
+                out.insert(name.clone());
+            }
+            klassic_syntax::Pattern::Constructor { args, .. } => {
+                args.iter().for_each(|arg| collect_pattern(arg, out));
+            }
+            _ => {}
+        }
+    }
+    match expr {
+        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
+            for method in methods {
+                if let Expr::DefDecl { params, body, .. } = method {
+                    out.extend(params.iter().cloned());
+                    collect_bound_names(body, out);
+                }
+            }
+            return;
+        }
+        Expr::DefDecl { name, params, .. } => {
+            out.insert(name.clone());
+            out.extend(params.iter().cloned());
+        }
+        Expr::Lambda { params, .. } => out.extend(params.iter().cloned()),
+        Expr::VarDecl { name, .. } => {
+            out.insert(name.clone());
+        }
+        Expr::Foreach { binding, .. } => {
+            out.insert(binding.clone());
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                collect_pattern(&arm.pattern, out);
+            }
+        }
+        _ => {}
+    }
+    expr.for_each_child_mut(&mut |child| collect_bound_names(child, out));
+}
+
 struct Candidate {
     /// Position of the declaration the method comes from.
     index: usize,
     /// The instance's type; `None` for an extension method, whose receiver
     /// was already matched by name.
     receiver: Option<Type>,
+    /// Whether to use it for receivers of every type, not only for those a
+    /// backend would mistake for another.
+    any_receiver: bool,
     function: Expr,
 }
 
@@ -961,13 +1059,13 @@ impl Dispatch<'_> {
     }
 
     fn find(&self, key: String, method: &str, receiver: &Type) -> Option<(usize, Expr)> {
-        if !self.checker.mentions_sized_type(receiver) {
-            return None;
-        }
+        let sized = self.checker.mentions_sized_type(receiver);
+        let known = !self.checker.is_open(receiver);
         self.methods
             .get(&(key, method.to_string()))?
             .iter()
             .rev()
+            .filter(|candidate| sized || (known && candidate.any_receiver))
             .find(|candidate| {
                 candidate.receiver.as_ref().is_none_or(|expected| {
                     match_type_pattern(expected, receiver, &mut HashMap::new())

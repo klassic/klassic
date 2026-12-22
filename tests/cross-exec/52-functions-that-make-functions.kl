@@ -1,0 +1,30 @@
+// Cross-target fixture: functions that return functions, over values known
+// only at run time. A captured name is the one next to the lambda, whatever
+// the caller has under that name.
+
+val n = args().size() + 3
+def adder(n: Int) = (x) => x + n
+val c = adder(100)
+println(c(n))
+val d = adder(n + 5)
+println(d(n))
+println(adder(100)(n))
+println([1, 2].map(adder(100)))
+val captures = { val n = 100
+  (x) => x + n }
+println(captures(n))
+def compose<a, b, c>(f: (b) => c, g: (a) => b): (a) => c = (x) => f(g(x))
+val s = compose((x: String) => x + "!", (y: Int) => "v" + y)
+println(s(n))
+println(compose(compose(adder(1), adder(2)), adder(n))(10))
+def flip(f) = (a, b) => f(b, a)
+println(flip((a, b) => a - b)(n, 10))
+def local(k: Int): Int = {
+  val h = compose(adder(k), (y: Int) => y * 2)
+  mutable t = 0
+  foreach (i in [1, 2, 3]) { t = t + h(i) }
+  t
+}
+println(local(n))
+def applyTwice(f: (Int) => Int): (Int) => Int = (x) => f(f(x))
+println(applyTwice(compose(adder(n), (y: Int) => y * 2))(n))

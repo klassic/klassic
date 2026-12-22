@@ -380,6 +380,8 @@ pub struct FunctionUse {
     /// `Int` and `Double`. The backends expand a generic body for the
     /// operand kinds they can see, which are only those two.
     pub generic_at_sized_type: bool,
+    /// Whether its type carries type class constraints.
+    pub constrained: bool,
 }
 
 /// Every use of a function or extension method at concrete types.
@@ -1664,9 +1666,6 @@ impl TypeChecker {
                 } = usage;
                 let ty = self.resolve(&ty);
                 let sized = generic && self.mentions_sized_type(&ty);
-                if constrained && !sized {
-                    return None;
-                }
                 let Type::Function(params, result) = ty else {
                     return None;
                 };
@@ -1680,6 +1679,7 @@ impl TypeChecker {
                         .collect::<Option<Vec<_>>>()?,
                     result: concrete_annotation(&result)?,
                     generic_at_sized_type: sized,
+                    constrained,
                 })
             })
             .collect()

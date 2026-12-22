@@ -31414,3 +31414,35 @@ fn builds_collections_known_only_at_run_time() {
     }
     assert_eq!(checked, 6);
 }
+
+/// The programs in `tests/cross-exec/` whose meaning is easy to get wrong
+/// rather than hard to compile, with the output written out.
+#[test]
+fn functions_moved_out_of_their_scope_keep_their_variables() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross-exec");
+    for (name, expected) in [
+        (
+            "50-local-functions.kl",
+            "8\ntrue\n108\n[2, 4, 6]\n7\n[4, 2, 1]\n[b, a]\n17\n16\n",
+        ),
+        (
+            "51-instances-at-run-time.kl",
+            "I0I0\nBtrueBtrue\nL2L2\nSa|b0Sa|b0\nI1I0I3\nL1L2\nSp0Sq\n3\na0b\n",
+        ),
+        (
+            "52-functions-that-make-functions.kl",
+            "103\n11\n103\n[101, 102]\n103\nv3!\n16\n7\n21\n21\n",
+        ),
+    ] {
+        let output = Command::new(klassic_bin())
+            .arg(directory.join(name))
+            .output()
+            .expect("binary should run");
+        assert!(
+            output.status.success(),
+            "{name}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}");
+    }
+}
