@@ -1,0 +1,29 @@
+// A foreign call while another thread allocates, and one from that thread.
+import std.result.{attempt}
+
+extern "libc.so.6" def strlen(s: String): Long
+extern "libc.so.6" def usleep(us: Int): Int
+
+def work(n: Int): Int = {
+  mutable xs: List<String> = []
+  mutable i = 0
+  while(i < n) {
+    xs = cons("item #{i}")(xs)
+    i += 1
+  }
+  size(xs)
+}
+
+thread(() => {
+  println("in thread #{work(20000)}")
+  println(attempt(() => strlen("x")))
+})
+mutable i = 0
+mutable t = 0L
+while(i < 300) {
+  t += strlen("abcdefgh #{i}") + strlen("zz")
+  i += 1
+  work(20)
+}
+usleep(1000)
+assert(t == 4090L)

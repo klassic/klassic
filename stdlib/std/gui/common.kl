@@ -1,0 +1,353 @@
+// Windows with the operating system's own widgets: GTK 3 on Linux, Win32 on
+// Windows, AppKit on macOS.
+//
+// A widget is made inside its parent and belongs to it: closing a window
+// destroys everything in it, and there is nothing else to free. Handlers run
+// on the main thread, one at a time, from `run` or `step`. Using a widget of a
+// closed window is an error.
+//
+// This file is the part every system shares; the file for the target system
+// follows it in the same module.
+
+record Widget { id: Int }
+
+// What a widget is.
+val guiWindowKind = 0
+val guiColumnKind = 1
+val guiRowKind = 2
+val guiLabelKind = 3
+val guiButtonKind = 4
+val guiTextFieldKind = 5
+val guiCheckboxKind = 6
+val guiSliderKind = 7
+
+def guiNothing(): Unit = ()
+
+// One entry per widget, at the widget's id.
+val guiKinds: Array<Int> = Array#empty()
+val guiHandles: Array<Long> = Array#empty()
+val guiOwners: Array<Int> = Array#empty()
+val guiParents: Array<Int> = Array#empty()
+val guiAlive: Array<Boolean> = Array#empty()
+val guiHandlers = Array#new(0, __handler(guiNothing))
+
+mutable guiStarted = false
+mutable guiQuitting = false
+// How much of the event queue has been read.
+mutable guiRead = 0L
+
+def guiStart(): Unit = if(!guiStarted) {
+  guiStarted = true
+  backendStart()
+}
+
+def guiAdd(kind: Int, owner: Int, parent: Int): Int = {
+  val id = Array#size(guiKinds)
+  guiKinds.push(kind)
+  guiHandles.push(0L)
+  guiOwners.push(if(owner < 0) id else owner)
+  guiParents.push(parent)
+  guiAlive.push(true)
+  guiHandlers.push(__handler(guiNothing))
+  id
+}
+
+def guiCheck(widget: Widget): Int = {
+  val id = widget.id
+  if(!guiAlive[id]) {
+    __fail("gui: the widget's window has been closed")
+  }
+  id
+}
+
+// A new widget inside `parent`, which must be able to hold one.
+def guiChild(kind: Int, parent: Widget): Int = {
+  val into = guiCheck(parent)
+  if(guiKinds[into] > guiRowKind) {
+    __fail("gui: only a window, a column or a row can hold widgets")
+  }
+  guiAdd(kind, guiOwners[into], into)
+}
+
+def guiChildren(id: Int): List<Int> = {
+  mutable found: List<Int> = []
+  mutable i = Array#size(guiKinds) - 1
+  while(i > id) {
+    if(guiParents[i] == id && guiAlive[i]) {
+      found = cons(i)(found)
+    }
+    i -= 1
+  }
+  found
+}
+
+def guiWidgetAt(handle: Long): Int = {
+  mutable found = -1
+  mutable i = 0
+  while(i < Array#size(guiHandles)) {
+    if(guiHandles[i] == handle && guiAlive[i]) {
+      found = i
+    }
+    i += 1
+  }
+  found
+}
+
+// The events of a setter are not the user's, so what arrives during one is
+// dropped.
+def guiMark(): Long = __peekWord(__eventQueue())
+def guiDropSince(mark: Long): Unit = __pokeWord(__eventQueue(), mark)
+
+def guiHandle(id: Int, handler: () => Unit): Unit = {
+  guiHandlers[id] = __handler(handler)
+}
+
+// Run the handler of every queued event. A handler may itself step, so each
+// event is taken off the queue before its handler runs.
+def guiDeliver(): Unit = {
+  val queue = __eventQueue()
+  while(guiRead < __peekWord(queue)) {
+    val at = queue + 8L + guiRead * 32L
+    guiRead += 1L
+    val id = backendEvent(__peekWord(at), __peekWord(at + 8L), __peekWord(at + 16L), __peekWord(at + 24L))
+    if(id >= 0) {
+      if(guiAlive[id]) {
+        val handler = guiHandlers[id]
+        handler()
+      }
+    }
+  }
+  guiRead = 0L
+  __pokeWord(queue, 0L)
+}
+
+// ---- windows and containers
+
+// A window, not yet on screen. It holds its widgets from top to bottom.
+def window(title: String, width: Int, height: Int): Widget = {
+  guiStart()
+  val id = guiAdd(guiWindowKind, -1, -1)
+  guiHandles[id] = backendWindow(title, width, height)
+  guiHandlers[id] = __handler(() => close(#Widget(id)))
+  backendWatchWindow(id)
+  #Widget(id)
+}
+
+// Widgets of a column are stacked, widgets of a row are side by side.
+def column(parent: Widget): Widget = {
+  val id = guiChild(guiColumnKind, parent)
+  guiHandles[id] = backendContainer(id, true)
+  #Widget(id)
+}
+
+def row(parent: Widget): Widget = {
+  val id = guiChild(guiRowKind, parent)
+  guiHandles[id] = backendContainer(id, false)
+  #Widget(id)
+}
+
+// ---- controls
+
+def label(parent: Widget, text: String): Widget = {
+  val id = guiChild(guiLabelKind, parent)
+  guiHandles[id] = backendLabel(id, text)
+  #Widget(id)
+}
+
+def button(parent: Widget, text: String, onClick: () => Unit): Widget = {
+  val id = guiChild(guiButtonKind, parent)
+  guiHandles[id] = backendButton(id, text)
+  guiHandle(id, onClick)
+  backendWatch(id)
+  #Widget(id)
+}
+
+// A line of text the user can edit. `onChange` gets the text after each edit.
+def textField(parent: Widget, text: String, onChange: (String) => Unit): Widget = {
+  val id = guiChild(guiTextFieldKind, parent)
+  guiHandles[id] = backendTextField(id, text)
+  guiHandle(id, () => onChange(backendText(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
+def checkbox(parent: Widget, text: String, checked: Boolean, onToggle: (Boolean) => Unit): Widget = {
+  val id = guiChild(guiCheckboxKind, parent)
+  guiHandles[id] = backendCheckbox(id, text, checked)
+  guiHandle(id, () => onToggle(backendChecked(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
+// A slider over the whole numbers from `low` to `high`.
+def slider(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit): Widget = {
+  val id = guiChild(guiSliderKind, parent)
+  guiHandles[id] = backendSlider(id, low, high, value)
+  guiHandle(id, () => onChange(backendValue(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
+// ---- what a widget shows
+
+// The text of a label, button, checkbox or text field, or a window's title.
+def setText(widget: Widget, text: String): Unit = {
+  val id = guiCheck(widget)
+  val mark = guiMark()
+  backendSetText(id, text)
+  guiDropSince(mark)
+}
+
+def text(widget: Widget): String = backendText(guiCheck(widget))
+
+def setChecked(widget: Widget, checked: Boolean): Unit = {
+  val id = guiCheck(widget)
+  val mark = guiMark()
+  backendSetChecked(id, checked)
+  guiDropSince(mark)
+}
+
+def isChecked(widget: Widget): Boolean = backendChecked(guiCheck(widget))
+
+def setValue(widget: Widget, value: Int): Unit = {
+  val id = guiCheck(widget)
+  val mark = guiMark()
+  backendSetValue(id, value)
+  guiDropSince(mark)
+}
+
+def value(widget: Widget): Int = backendValue(guiCheck(widget))
+
+def setEnabled(widget: Widget, enabled: Boolean): Unit = backendSetEnabled(guiCheck(widget), enabled)
+
+// What the user would do: press a button or flip a checkbox. The handler runs
+// at the next `step` or in `run`.
+def click(widget: Widget): Unit = backendClick(guiCheck(widget))
+
+// ---- the program's life
+
+// Called when the user closes the window, in place of closing it.
+def onClose(window: Widget, handler: () => Unit): Unit = guiHandle(guiCheck(window), handler)
+
+def guiForget(id: Int): Unit = {
+  foreach(child in guiChildren(id)) {
+    guiForget(child)
+  }
+  guiAlive[id] = false
+  guiHandlers[id] = __handler(guiNothing)
+}
+
+def close(window: Widget): Unit = {
+  val id = window.id
+  if(guiAlive[id]) {
+    val handle = guiHandles[id]
+    guiForget(id)
+    backendClose(id, handle)
+  }
+}
+
+def isOpen(window: Widget): Boolean = guiAlive[window.id]
+
+def openWindows(): Int = {
+  mutable count = 0
+  mutable i = 0
+  while(i < Array#size(guiKinds)) {
+    if(guiKinds[i] == guiWindowKind && guiAlive[i]) {
+      count += 1
+    }
+    i += 1
+  }
+  count
+}
+
+def show(window: Widget): Unit = {
+  val id = guiCheck(window)
+  backendShow(id)
+}
+
+// Deliver what has happened. With `wait`, first sleep until something does.
+def step(wait: Boolean): Unit = {
+  guiStart()
+  backendStep(wait && guiRead >= __peekWord(__eventQueue()))
+  guiDeliver()
+}
+
+// Make `run` return once the handler that calls this is done.
+def quit(): Unit = {
+  guiQuitting = true
+}
+
+// Show every window and deliver events until all windows are closed or
+// `quit` is called.
+def run(): Unit = {
+  guiQuitting = false
+  mutable i = 0
+  while(i < Array#size(guiKinds)) {
+    if(guiKinds[i] == guiWindowKind && guiAlive[i]) {
+      backendShow(i)
+    }
+    i += 1
+  }
+  while(!guiQuitting && openWindows() > 0) {
+    step(true)
+  }
+}
+
+// ---- where the system leaves the layout to the program
+
+val guiSpacing = 8
+val guiMargin = 10
+
+def guiHeight(id: Int): Int = {
+  val kind = guiKinds[id]
+  if(kind == guiColumnKind) {
+    val children = guiChildren(id)
+    mutable total = 0
+    foreach(child in children) {
+      total += guiHeight(child) + guiSpacing
+    }
+    if(total > 0) total - guiSpacing else 0
+  } else if(kind == guiRowKind) {
+    mutable tallest = 0
+    foreach(child in guiChildren(id)) {
+      val height = guiHeight(child)
+      if(height > tallest) {
+        tallest = height
+      }
+    }
+    tallest
+  } else if(kind == guiLabelKind) {
+    20
+  } else if(kind == guiButtonKind) {
+    30
+  } else if(kind == guiSliderKind) {
+    30
+  } else {
+    24
+  }
+}
+
+// Put widget `id` and what it holds at (x, y), `width` wide.
+def guiPlace(id: Int, x: Int, y: Int, width: Int): Unit = {
+  val kind = guiKinds[id]
+  if(kind == guiColumnKind || kind == guiWindowKind) {
+    mutable top = y
+    foreach(child in guiChildren(id)) {
+      guiPlace(child, x, top, width)
+      top += guiHeight(child) + guiSpacing
+    }
+  } else if(kind == guiRowKind) {
+    val children = guiChildren(id)
+    val count = size(children)
+    if(count > 0) {
+      val each = (width - guiSpacing * (count - 1)) / count
+      mutable left = x
+      foreach(child in children) {
+        guiPlace(child, left, y, each)
+        left += each + guiSpacing
+      }
+    }
+  } else {
+    backendPlace(id, x, y, width, guiHeight(id))
+  }
+}

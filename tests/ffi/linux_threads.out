@@ -1,0 +1,2 @@
+in thread 20000
+Err(a foreign function can be called from the main thread only)

@@ -276,6 +276,26 @@ pub(crate) struct Collector<M: Machine> {
     pub threads: Option<ThreadRoutines>,
 }
 
+/// How a C function takes an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForeignArg {
+    /// An integer or a pointer.
+    Word,
+    Double,
+}
+
+/// A function of a C library.
+pub(crate) struct ForeignFunction<'a> {
+    pub library: &'a str,
+    pub symbol: &'a str,
+    pub arguments: &'a [ForeignArg],
+}
+
+/// Words the event queue holds after its count: `EVENT_CAPACITY` events of
+/// four.
+pub(crate) const EVENT_CAPACITY: u32 = 1024;
+pub(crate) const EVENT_QUEUE_CELLS: usize = 1 + 4 * EVENT_CAPACITY as usize;
+
 pub(crate) trait Machine: Sized {
     /// The interface run-time routines shared between the backends are
     /// written for.
@@ -499,6 +519,38 @@ pub(crate) trait Machine: Sized {
 
     /// Make a library call. Keeps no register but the frame's.
     fn native_call(&mut self, call: NativeCall);
+
+    // ---- C libraries
+
+    /// Whether the executable can import a library's functions.
+    fn calls_libraries(&self) -> bool {
+        true
+    }
+
+    /// Called first of all for a program with `extern` declarations.
+    fn use_foreign_libraries(&mut self) {}
+
+    /// Call a C function. Argument `i` of `n` is the word `16 * (n - 1 - i)`
+    /// bytes above the stack top, as `push` leaves them. The answer is in x0,
+    /// or in the first floating point register; keeps no register but the
+    /// frame's.
+    fn foreign_call(&mut self, function: &ForeignFunction);
+
+    /// A C function, bound to `entry`, that only notes that it ran: it adds
+    /// its first four arguments to the queue at `queue` (a count, then the
+    /// events) and returns `result`. A full queue drops the event.
+    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64);
+
+    /// A window procedure, bound to `entry`: messages listed in `messages`
+    /// are queued and answered with 0, all others go to the function whose
+    /// address is in the cell at `fallback`.
+    fn emit_message_callback(
+        &mut self,
+        entry: Label,
+        queue: Address<Self>,
+        fallback: Address<Self>,
+        messages: &[u32],
+    );
 
     // ---- the program's surroundings
 

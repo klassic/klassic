@@ -29,7 +29,7 @@ pub(crate) struct Assembler {
     pub(super) code: Vec<u8>,
     pub(super) rodata: Vec<u8>,
     pub(super) fixups: Vec<DataFixup>,
-    pub(super) imports: Vec<macho::ImportSymbol>,
+    pub(super) imports: Vec<macho::Import>,
     pub(super) labels: Vec<Option<usize>>,
     /// Where the label bound last points.
     pub(super) last_bound: usize,
@@ -212,14 +212,37 @@ impl Assembler {
     }
     /// Eager libSystem import through a GOT slot. IP0/x16 is caller-saved;
     /// callers preserve LR and any live volatile registers before this call.
+    /// Add the four arguments of a C callback to the queue, using only
+    /// registers a function need not keep and that pass no arguments.
+    fn emit_queue_event(&mut self, queue: PortDataAddr) {
+        let full = self.new_label();
+        portable_asm::PortableAsm::mov_data_addr(self, portable_asm::Reg::V11, queue); // x9
+        self.ldr_imm(Reg::X10, Reg::X9, 0);
+        self.mov_imm64(Reg::X11, u64::from(EVENT_CAPACITY));
+        self.cmp_reg(Reg::X10, Reg::X11);
+        self.branch(full, BranchKind::Conditional(Cond::Hs));
+        self.lsl_imm(Reg::X11, Reg::X10, 5);
+        self.add_reg(Reg::X11, Reg::X11, Reg::X9);
+        for (at, argument) in [Reg::X0, Reg::X1, Reg::X2, Reg::X3].into_iter().enumerate() {
+            self.str_imm(argument, Reg::X11, 8 + 8 * at as u32);
+        }
+        self.add_reg_imm(Reg::X10, Reg::X10, 1);
+        self.str_imm(Reg::X10, Reg::X9, 0);
+        self.bind(full);
+    }
+
     pub(super) fn call_import(&mut self, symbol: macho::ImportSymbol) {
         if self.linux {
             return self.linux_call_library(symbol);
         }
+        self.call_slot(symbol.into());
+    }
+
+    fn call_slot(&mut self, symbol: macho::Import) {
         let slot = self
             .imports
             .iter()
-            .position(|&s| s == symbol)
+            .position(|s| *s == symbol)
             .unwrap_or_else(|| {
                 self.imports.push(symbol);
                 self.imports.len() - 1
@@ -1800,6 +1823,87 @@ impl Machine for Assembler {
             NativeCall::CurrentDirectory => macho::ImportSymbol::Getcwd,
             NativeCall::Sleep => macho::ImportSymbol::Usleep,
         });
+    }
+
+    /// AAPCS64 as Darwin has it: integers in x0-x7, doubles in d0-d7, the
+    /// rest in 8-byte slots of the stack.
+    /// A program for Linux on arm64 is static and depends on the kernel alone.
+    fn calls_libraries(&self) -> bool {
+        !self.linux
+    }
+
+    fn foreign_call(&mut self, function: &ForeignFunction) {
+        let count = function.arguments.len();
+        let (mut general, mut double, mut stacked) = (0_u32, 0_u32, 0_u32);
+        let places: Vec<(Option<u32>, u32)> = function
+            .arguments
+            .iter()
+            .map(|kind| match kind {
+                ForeignArg::Word if general < 8 => {
+                    general += 1;
+                    (None, general - 1)
+                }
+                ForeignArg::Double if double < 8 => {
+                    double += 1;
+                    (Some(1), double - 1)
+                }
+                _ => {
+                    stacked += 8;
+                    (Some(0), stacked - 8)
+                }
+            })
+            .collect();
+        let room = stacked.next_multiple_of(16);
+        if room > 0 {
+            self.sub_sp_imm(room);
+        }
+        let from = |at: usize| room + 16 * (count - 1 - at) as u32;
+        // Stacked and floating point arguments first: they pass through x9.
+        for (at, &(class, number)) in places.iter().enumerate() {
+            match class {
+                Some(0) => {
+                    self.add_reg_sp_imm(Reg::X9, 0);
+                    self.ldr_imm(Reg::X10, Reg::X9, from(at));
+                    self.str_imm(Reg::X10, Reg::X9, number);
+                }
+                Some(_) => {
+                    self.add_reg_sp_imm(Reg::X9, 0);
+                    self.ldr_imm(Reg::X10, Reg::X9, from(at));
+                    self.fmov_d_from_x(number, Reg::X10);
+                }
+                None => {}
+            }
+        }
+        self.add_reg_sp_imm(Reg::X9, 0);
+        for (at, &(class, number)) in places.iter().enumerate() {
+            if class.is_none() {
+                self.ldr_imm(ARG_REGS[number as usize], Reg::X9, from(at));
+            }
+        }
+        self.call_slot(macho::Import {
+            symbol: format!("_{}", function.symbol),
+            library: function.library.to_owned(),
+        });
+        if room > 0 {
+            self.add_sp_imm(room);
+        }
+    }
+
+    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
+        self.bind(entry);
+        self.emit_queue_event(queue);
+        self.mov_imm64(Reg::X0, result);
+        self.ret();
+    }
+
+    fn emit_message_callback(
+        &mut self,
+        _entry: Label,
+        _queue: Address<Self>,
+        _fallback: Address<Self>,
+        _messages: &[u32],
+    ) {
+        unreachable!("window procedures are a Windows thing")
     }
 
     /// dyld calls the `LC_MAIN` entry as a plain AAPCS64 call: x0 = argc,

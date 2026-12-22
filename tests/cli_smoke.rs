@@ -5159,6 +5159,7 @@ fn native_programs_give_the_expected_output() {
         "empty_collections",
         "recover_threads",
         "json",
+        "lambda_globals",
         "strings",
     ] {
         let source_path = directory.join(format!("{name}.kl"));

@@ -628,7 +628,12 @@ impl X64Runtime {
                     self.emit_windows_mutator_tls_startup(tls);
                 } else {
                     let ready = self.asm.create_text_label();
-                    self.asm.mov_imm64(Reg::Rdi, 0x1002); // ARCH_SET_FS
+                    let set = if self.asm.record_in_gs {
+                        0x1001 // ARCH_SET_GS
+                    } else {
+                        0x1002 // ARCH_SET_FS
+                    };
+                    self.asm.mov_imm64(Reg::Rdi, set);
                     self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
                     self.asm.syscall();
                     self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -3144,7 +3149,15 @@ impl X64Runtime {
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
         } else {
-            self.asm.mov_imm64(Reg::Rdi, FLAGS);
+            // Without CLONE_SETTLS the child keeps the caller's FS and sets
+            // its GS itself.
+            const CLONE_SETTLS: u64 = 0x0008_0000;
+            let flags = if self.asm.record_in_gs {
+                FLAGS & !CLONE_SETTLS
+            } else {
+                FLAGS
+            };
+            self.asm.mov_imm64(Reg::Rdi, flags);
             self.asm.mov_reg_reg(Reg::Rsi, Reg::R8);
             self.asm.mov_imm64(Reg::Rdx, 0);
             self.asm.mov_imm64(Reg::R10, 0);
@@ -3192,6 +3205,12 @@ impl X64Runtime {
             self.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
             self.asm.rep_movsb();
         } else {
+            if self.asm.record_in_gs {
+                self.asm.mov_imm64(Reg::Rdi, 0x1001); // ARCH_SET_GS
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
+                self.asm.mov_imm64(Reg::Rax, 158); // arch_prctl
+                self.asm.syscall();
+            }
             // Linux clone starts on the staging stack itself.
             self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
             self.asm.sub_reg_reg(Reg::Rsp, Reg::R13);
@@ -3291,8 +3310,11 @@ impl X64Runtime {
 
         if let (Some((attach, detach)), Some(h)) = (t.foreign, hooks) {
             const ARCH_PRCTL: u64 = 158;
-            const ARCH_SET_FS: u64 = 0x1002;
-            const ARCH_GET_FS: u64 = 0x1003;
+            let (arch_set, arch_get): (u64, u64) = if self.asm.record_in_gs {
+                (0x1001, 0x1004) // ARCH_SET_GS, ARCH_GET_GS
+            } else {
+                (0x1002, 0x1003) // ARCH_SET_FS, ARCH_GET_FS
+            };
             let unavailable = self.asm.create_text_label();
             let cells_ready = self.asm.create_text_label();
             let returned = self.asm.create_text_label();
@@ -3325,13 +3347,13 @@ impl X64Runtime {
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
                 self.asm.call_label(tls.bind);
             } else {
-                self.asm.mov_imm64(Reg::Rdi, ARCH_GET_FS);
+                self.asm.mov_imm64(Reg::Rdi, arch_get);
                 self.asm.lea_disp32(Reg::Rsi, Reg::R15, o.native_fs);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
                 self.asm.jcc_label(Condition::NotEqual, unavailable);
-                self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
+                self.asm.mov_imm64(Reg::Rdi, arch_set);
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
@@ -3364,7 +3386,7 @@ impl X64Runtime {
                 self.asm.call_label(tls.bind);
             } else {
                 self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.native_fs);
-                self.asm.mov_imm64(Reg::Rdi, ARCH_SET_FS);
+                self.asm.mov_imm64(Reg::Rdi, arch_set);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);

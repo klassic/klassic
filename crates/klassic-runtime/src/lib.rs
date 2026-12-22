@@ -15,5 +15,7 @@ pub mod system;
 
 pub use error::{RuntimeError, RuntimeErrorKind};
 pub use fs::FileSystemInterface;
-pub use stdlib_bundle::{EmbeddedModule, STDLIB_MODULES};
+pub use stdlib_bundle::{
+    EmbeddedModule, STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STDLIB_MODULES,
+};
 pub use system::SystemInterface;

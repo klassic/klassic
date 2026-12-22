@@ -1,0 +1,190 @@
+// ---- GTK 3, which lays out its boxes itself
+
+extern "libgtk-3.so.0" def gtkInitCheck(argc: Long, argv: Long): Int = "gtk_init_check"
+extern "libgtk-3.so.0" def gtkWindowNew(kind: Int): Long = "gtk_window_new"
+extern "libgtk-3.so.0" def gtkWindowSetTitle(window: Long, title: String): Unit = "gtk_window_set_title"
+extern "libgtk-3.so.0" def gtkWindowGetTitle(window: Long): String = "gtk_window_get_title"
+extern "libgtk-3.so.0" def gtkWindowSetDefaultSize(window: Long, width: Int, height: Int): Unit = "gtk_window_set_default_size"
+extern "libgtk-3.so.0" def gtkContainerSetBorderWidth(container: Long, width: Int): Unit = "gtk_container_set_border_width"
+extern "libgtk-3.so.0" def gtkContainerAdd(container: Long, child: Long): Unit = "gtk_container_add"
+extern "libgtk-3.so.0" def gtkBoxNew(orientation: Int, spacing: Int): Long = "gtk_box_new"
+extern "libgtk-3.so.0" def gtkBoxPackStart(box: Long, child: Long, expand: Int, fill: Int, padding: Int): Unit = "gtk_box_pack_start"
+extern "libgtk-3.so.0" def gtkBoxSetHomogeneous(box: Long, same: Int): Unit = "gtk_box_set_homogeneous"
+extern "libgtk-3.so.0" def gtkLabelNew(text: String): Long = "gtk_label_new"
+extern "libgtk-3.so.0" def gtkLabelSetText(label: Long, text: String): Unit = "gtk_label_set_text"
+extern "libgtk-3.so.0" def gtkLabelGetText(label: Long): String = "gtk_label_get_text"
+extern "libgtk-3.so.0" def gtkButtonNewWithLabel(text: String): Long = "gtk_button_new_with_label"
+extern "libgtk-3.so.0" def gtkButtonSetLabel(button: Long, text: String): Unit = "gtk_button_set_label"
+extern "libgtk-3.so.0" def gtkButtonGetLabel(button: Long): String = "gtk_button_get_label"
+extern "libgtk-3.so.0" def gtkButtonClicked(button: Long): Unit = "gtk_button_clicked"
+extern "libgtk-3.so.0" def gtkEntryNew(): Long = "gtk_entry_new"
+extern "libgtk-3.so.0" def gtkEntrySetText(entry: Long, text: String): Unit = "gtk_entry_set_text"
+extern "libgtk-3.so.0" def gtkEntryGetText(entry: Long): String = "gtk_entry_get_text"
+extern "libgtk-3.so.0" def gtkCheckButtonNewWithLabel(text: String): Long = "gtk_check_button_new_with_label"
+extern "libgtk-3.so.0" def gtkToggleButtonSetActive(button: Long, active: Int): Unit = "gtk_toggle_button_set_active"
+extern "libgtk-3.so.0" def gtkToggleButtonGetActive(button: Long): Int = "gtk_toggle_button_get_active"
+extern "libgtk-3.so.0" def gtkScaleNewWithRange(orientation: Int, low: Double, high: Double, step: Double): Long = "gtk_scale_new_with_range"
+extern "libgtk-3.so.0" def gtkRangeSetValue(range: Long, value: Double): Unit = "gtk_range_set_value"
+extern "libgtk-3.so.0" def gtkRangeGetValue(range: Long): Double = "gtk_range_get_value"
+extern "libgtk-3.so.0" def gtkWidgetSetSensitive(widget: Long, sensitive: Int): Unit = "gtk_widget_set_sensitive"
+extern "libgtk-3.so.0" def gtkWidgetShow(widget: Long): Unit = "gtk_widget_show"
+extern "libgtk-3.so.0" def gtkWidgetShowAll(widget: Long): Unit = "gtk_widget_show_all"
+extern "libgtk-3.so.0" def gtkWidgetDestroy(widget: Long): Unit = "gtk_widget_destroy"
+extern "libgtk-3.so.0" def gtkMainIterationDo(blocking: Int): Int = "gtk_main_iteration_do"
+extern "libgtk-3.so.0" def gtkEventsPending(): Int = "gtk_events_pending"
+extern "libgobject-2.0.so.0" def gSignalConnect(object: Long, signal: String, handler: Long, data: Long, destroy: Long, flags: Int): Long = "g_signal_connect_data"
+
+def backendStart(): Unit = if(gtkInitCheck(0L, 0L) == 0) {
+  __fail("gui: cannot open a display")
+}
+
+def guiBool(value: Boolean): Int = if(value) 1 else 0
+
+// With the flag "swapped" a signal hands its data to the callback first.
+def guiConnect(id: Int, signal: String, result: Long): Unit = {
+  gSignalConnect(guiHandles[id], signal, result, long(id), 0L, 2)
+  ()
+}
+
+def backendWindow(title: String, width: Int, height: Int): Long = {
+  val window = gtkWindowNew(0)
+  gtkWindowSetTitle(window, title)
+  gtkWindowSetDefaultSize(window, width, height)
+  gtkContainerSetBorderWidth(window, guiMargin)
+  window
+}
+
+// A GTK window holds one child: a column of what is put in it.
+val guiBoxes: Array<Long> = Array#empty()
+
+def guiBoxOf(id: Int): Long = {
+  while(Array#size(guiBoxes) <= id) {
+    guiBoxes.push(0L)
+  }
+  guiBoxes[id]
+}
+
+// `true` from `delete-event` keeps GTK from destroying the window.
+def backendWatchWindow(id: Int): Unit = {
+  val box = gtkBoxNew(1, guiSpacing)
+  gtkContainerAdd(guiHandles[id], box)
+  guiBoxOf(id)
+  guiBoxes[id] = box
+  guiConnect(id, "delete-event", __eventCallback(1))
+}
+
+def guiInsert(id: Int, widget: Long): Long = {
+  val parent = guiParents[id]
+  val into = if(guiKinds[parent] == guiWindowKind) guiBoxOf(parent) else guiHandles[parent]
+  gtkBoxPackStart(into, widget, 0, 1, 0)
+  if(guiShown(guiOwners[id])) {
+    gtkWidgetShow(widget)
+  }
+  widget
+}
+
+val guiOnScreen: Array<Int> = Array#empty()
+
+def guiShown(id: Int): Boolean = {
+  mutable shown = false
+  mutable i = 0
+  while(i < Array#size(guiOnScreen)) {
+    if(guiOnScreen[i] == id) {
+      shown = true
+    }
+    i += 1
+  }
+  shown
+}
+
+def backendContainer(id: Int, vertical: Boolean): Long = {
+  val box = gtkBoxNew(guiBool(vertical), guiSpacing)
+  if(!vertical) {
+    gtkBoxSetHomogeneous(box, 1)
+  }
+  guiInsert(id, box)
+}
+
+def backendLabel(id: Int, text: String): Long = guiInsert(id, gtkLabelNew(text))
+def backendButton(id: Int, text: String): Long = guiInsert(id, gtkButtonNewWithLabel(text))
+
+def backendTextField(id: Int, text: String): Long = {
+  val entry = gtkEntryNew()
+  gtkEntrySetText(entry, text)
+  guiInsert(id, entry)
+}
+
+def backendCheckbox(id: Int, text: String, checked: Boolean): Long = {
+  val box = gtkCheckButtonNewWithLabel(text)
+  gtkToggleButtonSetActive(box, guiBool(checked))
+  guiInsert(id, box)
+}
+
+def backendSlider(id: Int, low: Int, high: Int, value: Int): Long = {
+  val scale = gtkScaleNewWithRange(0, double(low), double(high), 1.0)
+  gtkRangeSetValue(scale, double(value))
+  guiInsert(id, scale)
+}
+
+def backendWatch(id: Int): Unit = {
+  val kind = guiKinds[id]
+  val signal = if(kind == guiButtonKind) "clicked"
+    else if(kind == guiTextFieldKind) "changed"
+    else if(kind == guiCheckboxKind) "toggled"
+    else "value-changed"
+  guiConnect(id, signal, __eventCallback(0))
+}
+
+def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = int(data)
+
+def backendSetText(id: Int, text: String): Unit = {
+  val kind = guiKinds[id]
+  val handle = guiHandles[id]
+  if(kind == guiWindowKind) gtkWindowSetTitle(handle, text)
+  else if(kind == guiLabelKind) gtkLabelSetText(handle, text)
+  else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
+  else gtkButtonSetLabel(handle, text)
+}
+
+def backendText(id: Int): String = {
+  val kind = guiKinds[id]
+  val handle = guiHandles[id]
+  if(kind == guiWindowKind) gtkWindowGetTitle(handle)
+  else if(kind == guiLabelKind) gtkLabelGetText(handle)
+  else if(kind == guiTextFieldKind) gtkEntryGetText(handle)
+  else gtkButtonGetLabel(handle)
+}
+
+def backendChecked(id: Int): Boolean = gtkToggleButtonGetActive(guiHandles[id]) != 0
+def backendSetChecked(id: Int, checked: Boolean): Unit = gtkToggleButtonSetActive(guiHandles[id], guiBool(checked))
+
+// The slider moves in fractions; the value is the nearest whole number.
+def backendValue(id: Int): Int = int(floor(gtkRangeGetValue(guiHandles[id]) + 0.5))
+def backendSetValue(id: Int, value: Int): Unit = gtkRangeSetValue(guiHandles[id], double(value))
+
+def backendSetEnabled(id: Int, enabled: Boolean): Unit = gtkWidgetSetSensitive(guiHandles[id], guiBool(enabled))
+
+def backendClick(id: Int): Unit = gtkButtonClicked(guiHandles[id])
+
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = ()
+
+def backendShow(id: Int): Unit = {
+  if(!guiShown(id)) {
+    guiOnScreen.push(id)
+  }
+  gtkWidgetShowAll(guiHandles[id])
+}
+
+def backendClose(id: Int, handle: Long): Unit = {
+  gtkWidgetDestroy(handle)
+  backendStep(false)
+}
+
+def backendStep(wait: Boolean): Unit = {
+  if(wait) {
+    gtkMainIterationDo(1)
+  }
+  while(gtkEventsPending() != 0) {
+    gtkMainIterationDo(0)
+  }
+}

@@ -1844,6 +1844,15 @@ impl Parser {
             TokenKind::Extension => self.parse_extension_declaration(),
             TokenKind::Enum => self.parse_enum_declaration(),
             TokenKind::Rule => self.parse_peg_rule_block(),
+            TokenKind::Identifier(ref word)
+                if word == "extern"
+                    && matches!(
+                        self.tokens.get(self.index + 1).map(|token| &token.kind),
+                        Some(TokenKind::String(_))
+                    ) =>
+            {
+                self.parse_extern_declaration()
+            }
             TokenKind::Val => self.parse_variable_declaration(false),
             TokenKind::Mutable => self.parse_variable_declaration(true),
             TokenKind::Def => self.parse_function_declaration(),
@@ -3006,6 +3015,110 @@ impl Parser {
             param_annotations,
             return_annotation,
             span: start.merge(name_span).merge(body.span()),
+            body: Box::new(body),
+            deprecated: None,
+            test: false,
+        })
+    }
+
+    /// `extern "library" def name(a: Long, b: String): Int`, optionally
+    /// followed by `= "symbol"`: a function of a C library. It becomes a
+    /// `def` whose body is a call of `__extern`, which names the library,
+    /// the symbol and the C types.
+    fn parse_extern_declaration(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span;
+        let TokenKind::String(library) = self.peek().kind.clone() else {
+            unreachable!("the caller saw the library's name");
+        };
+        self.bump();
+        if !matches!(self.peek().kind, TokenKind::Def) {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "expected `def` after the library of an `extern`",
+            ));
+        }
+        self.bump();
+        let (name, name_span) = self.expect_identifier()?;
+        self.expect_lparen()?;
+        let Parameters {
+            names: params,
+            annotations: param_annotations,
+            parts,
+            defaults,
+        } = self.parse_parameters()?;
+        if !parts.is_empty() || !defaults.is_empty() {
+            return Err(Diagnostic::parse(
+                name_span,
+                "a parameter of an `extern` is a name and its type",
+            ));
+        }
+        let return_annotation = self.parse_optional_type_annotation(&[
+            TokenMarker::Assign,
+            TokenMarker::Newline,
+            TokenMarker::Semicolon,
+        ])?;
+        let mut signature = String::new();
+        for annotation in &param_annotations {
+            match annotation
+                .as_ref()
+                .and_then(|a| extern_type_letter(&a.text))
+            {
+                Some(letter) if letter != 'v' => signature.push(letter),
+                _ => {
+                    return Err(Diagnostic::parse(
+                        name_span,
+                        "each parameter of an `extern` needs one of the types Int, Long, Double and String",
+                    ));
+                }
+            }
+        }
+        let Some(result) = return_annotation
+            .as_ref()
+            .and_then(|a| extern_type_letter(&a.text))
+        else {
+            return Err(Diagnostic::parse(
+                name_span,
+                "an `extern` needs one of the result types Unit, Int, Long, Double and String",
+            ));
+        };
+        signature.push('>');
+        signature.push(result);
+        let mut symbol = name.clone();
+        let mut end = name_span;
+        if matches!(self.peek().kind, TokenKind::Assign) {
+            self.bump();
+            let TokenKind::String(text) = self.peek().kind.clone() else {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    "expected the symbol's name as a string",
+                ));
+            };
+            end = self.bump().span;
+            symbol = text;
+        }
+        let span = start.merge(end);
+        let text = |value: String| Expr::String { value, span };
+        let mut arguments = vec![text(library), text(symbol), text(signature)];
+        arguments.extend(params.iter().map(|param| Expr::Identifier {
+            name: param.clone(),
+            span,
+        }));
+        let body = Expr::Call {
+            callee: Box::new(Expr::Identifier {
+                name: "__extern".to_string(),
+                span,
+            }),
+            arguments,
+            span,
+        };
+        Ok(Expr::DefDecl {
+            name,
+            type_params: Vec::new(),
+            constraints: Vec::new(),
+            params,
+            param_annotations,
+            return_annotation,
+            span,
             body: Box::new(body),
             deprecated: None,
             test: false,
@@ -5692,6 +5805,18 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::Block { expressions, .. } => Expr::Block { expressions, span },
+    }
+}
+
+/// How `__extern` writes the C type of an annotation.
+fn extern_type_letter(annotation: &str) -> Option<char> {
+    match annotation.trim() {
+        "Int" | "Int32" => Some('i'),
+        "Long" | "Int64" => Some('l'),
+        "Double" | "Float64" => Some('d'),
+        "String" => Some('s'),
+        "Unit" => Some('v'),
+        _ => None,
     }
 }
 

@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use klassic_rewrite::rewrite_expression;
-use klassic_runtime::STDLIB_MODULES;
+use klassic_runtime::{
+    STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STDLIB_MODULES,
+};
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
     Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
@@ -833,6 +835,7 @@ fn resolve_program(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
+    target: NativeTarget,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
@@ -844,7 +847,7 @@ fn resolve_program(
     ));
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
-    let expr = inline_module_imports(expr, prelude_offset, user_modules, view)?;
+    let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
 }
@@ -902,7 +905,13 @@ fn compile_internal(
     })?;
     let prelude_offset = user_view.prelude_byte_offset;
     let mut found = Vec::new();
-    let resolved = resolve_program(&source, &mut user_view, user_modules, &mut found);
+    let resolved = resolve_program(
+        &source,
+        &mut user_view,
+        user_modules,
+        config.target,
+        &mut found,
+    );
     warnings.extend(
         found.into_iter().map(|warning| {
             NativeCompileError::with_view(source.clone(), user_view.clone(), warning)
@@ -1740,6 +1749,7 @@ fn inline_module_imports(
     prelude_offset: usize,
     user_modules: &[UserModuleSource],
     view: &mut UserSourceView,
+    target: NativeTarget,
 ) -> Result<Expr, Diagnostic> {
     // Spans of a module follow those of everything before it.
     let mut parse_module = |name: String, text: String| {
@@ -1814,7 +1824,15 @@ fn inline_module_imports(
         if parsed_by_path.contains_key(&path) {
             continue;
         }
-        let source = stdlib_module_source(&path).expect("inlinable module has a source");
+        // `std.gui` is written per system.
+        let source = match (path.as_str(), target) {
+            ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
+                STD_GUI_GTK_SOURCE
+            }
+            ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
+            ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
+            _ => stdlib_module_source(&path).expect("inlinable module has a source"),
+        };
         let parsed = parse_module(format!("<stdlib {path}>"), source.to_string())?;
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, user_modules, &mut own);

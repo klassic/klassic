@@ -5,8 +5,8 @@ use klassic_span::{Diagnostic, Severity, Span};
 use klassic_types::{ProgramNotes, TypeNote, program_notes};
 
 use crate::{
-    NativeCompileError, NativeCompilerConfig, UserModuleSource, bundle, compile_internal,
-    resolve_program,
+    NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, bundle,
+    compile_internal, resolve_program,
 };
 
 /// An error or a warning.
@@ -70,7 +70,9 @@ pub fn notes_for(
 ) -> ProgramNotes {
     let (source, mut view) = bundle("", prelude_text, user_text, user_modules);
     let offset = view.prelude_byte_offset;
-    let Ok(expr) = resolve_program(&source, &mut view, user_modules, &mut Vec::new()) else {
+    let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
+    let Ok(expr) = resolve_program(&source, &mut view, user_modules, target, &mut Vec::new())
+    else {
         return ProgramNotes::default();
     };
     let notes = program_notes(&expr, members_at.map(|at| at + offset));

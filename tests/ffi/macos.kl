@@ -1,0 +1,29 @@
+extern "/usr/lib/libSystem.B.dylib" def abs(x: Int): Int
+extern "/usr/lib/libSystem.B.dylib" def strlen(s: String): Long
+extern "/usr/lib/libSystem.B.dylib" def getenv(name: String): String
+extern "/usr/lib/libSystem.B.dylib" def pow(a: Double, b: Double): Double
+extern "/usr/lib/libSystem.B.dylib" def toUpper(c: Int): Int = "toupper"
+extern "/usr/lib/libSystem.B.dylib" def malloc(n: Long): Long
+extern "/usr/lib/libSystem.B.dylib" def memcpy(to: Long, from: String, n: Long): Long
+extern "/usr/lib/libSystem.B.dylib" def free(p: Long): Unit
+extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
+println(abs(-5))
+println(strlen("héllo"))
+println(getenv("KLASSIC_FFI"))
+println(getenv("NOPE_NOT_SET") == "")
+println(pow(2.0, 10.0))
+println(toUpper(97))
+val buf = malloc(128L)
+memcpy(buf, "from memcpy", 12L)
+println(__stringAt(buf))
+__pokeByte(buf, 88)
+println(__stringAt(buf))
+println(__peekByte(buf + 2L))
+free(buf)
+println(objcClass("NSObject") != 0L)
+// Another thread exists while the calls below are made.
+thread(() => assert(size([1 2 3]) == 3))
+mutable i = 0
+mutable t = 0L
+while(i < 2000) { t += strlen("abcdefgh #{i}"); i += 1 }
+println(t)

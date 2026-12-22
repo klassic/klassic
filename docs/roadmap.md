@@ -9,6 +9,11 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## Reach
 
+- `std.gui`: multi-line text, lists, menus, file and message dialogs, images,
+  timers; resizing on macOS; high-density displays on Windows; a Windows
+  program without a console window; a macOS application bundle.
+- Foreign functions: Linux on arm64; callbacks from C, variadic functions,
+  structures by value.
 - Sockets, then HTTP.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).

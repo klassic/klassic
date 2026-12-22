@@ -208,6 +208,9 @@ pub(crate) enum RelocTarget {
     /// for the symbol; `elf::patch_relocations` never sees one since
     /// the Linux backend never calls `call_import`.
     Import(ImportSymbol),
+    /// A function an `extern` names: its place in `ObjectFile::foreign`,
+    /// reached through a slot the dynamic loader fills in.
+    Foreign(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +227,8 @@ pub(crate) struct ObjectFile {
     pub(crate) text_labels: Vec<usize>,
     pub(crate) data_labels: Vec<usize>,
     pub(crate) relocs: Vec<Reloc>,
+    /// The (library, symbol) pairs `extern` declarations name.
+    pub(crate) foreign: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +338,10 @@ pub(crate) struct Assembler {
     pub(crate) data_labels: Vec<usize>,
     pub(crate) windows_current_mutator: Option<TextLabel>,
     pub(crate) relocs: Vec<Reloc>,
+    pub(crate) foreign: Vec<(String, String)>,
+    /// Linux: the thread record is reached through GS, because the C
+    /// libraries of a program with `extern` declarations own FS.
+    pub(crate) record_in_gs: bool,
 }
 
 /// Where the x86 generational load fast path finds the current mutator's
@@ -419,6 +428,7 @@ impl Assembler {
                 .map(|offset| offset.unwrap_or(usize::MAX))
                 .collect(),
             data_labels: self.data_labels,
+            foreign: self.foreign,
             relocs: self.relocs,
         }
     }
@@ -663,7 +673,8 @@ impl Assembler {
     }
 
     fn fs_u64(&mut self, opcode: u8, reg: Reg, offset: i32) {
-        self.byte(0x64); // FS segment: the direct Linux runtime owns its TLS block
+        // FS, or GS when a C library's own thread block is in FS.
+        self.byte(if self.record_in_gs { 0x65 } else { 0x64 });
         self.rex_w(reg, Reg::Rsp);
         self.byte(opcode);
         self.byte((((reg as u8) & 7) << 3) | 4);
@@ -1269,6 +1280,39 @@ impl Assembler {
             kind: RelocKind::Rel32,
             target: RelocTarget::Import(symbol),
         });
+    }
+
+    /// `call [rip+slot]` of a function of another library.
+    pub(crate) fn call_foreign(&mut self, library: &str, symbol: &str) {
+        let index = self
+            .foreign
+            .iter()
+            .position(|(known, name)| known == library && name == symbol)
+            .unwrap_or_else(|| {
+                self.foreign.push((library.to_owned(), symbol.to_owned()));
+                self.foreign.len() - 1
+            });
+        self.bytes(&[0xff, 0x15]);
+        let pos = self.text.len();
+        self.imm32(0);
+        self.relocs.push(Reloc {
+            pos,
+            kind: RelocKind::Rel32,
+            target: RelocTarget::Foreign(index as u32),
+        });
+    }
+
+    /// `mov dst32, src32`, which clears the upper half. Low registers only.
+    pub(crate) fn mov_reg_reg32(&mut self, dst: Reg, src: Reg) {
+        assert!((dst as u8) < 8 && (src as u8) < 8);
+        self.byte(0x89);
+        self.modrm(src as u8, dst as u8);
+    }
+
+    /// `jmp reg`, for a low register.
+    pub(crate) fn jmp_reg(&mut self, reg: Reg) {
+        assert!((reg as u8) < 8);
+        self.bytes(&[0xff, 0xe0 | reg as u8]);
     }
 
     pub(crate) fn inc_reg(&mut self, reg: Reg) {

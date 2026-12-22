@@ -18,13 +18,20 @@ use klassic_syntax::{Expr, IntLiteralKind};
 
 use super::generator_calls::global_key;
 use super::{
-    Emitter, GenericFunction, ListElem, ValueType, is_heap_pointer, list_elem_of, unsupported,
+    Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_heap_pointer, list_elem_of,
+    unsupported,
 };
 use crate::machine::{BranchKind, Cond, Machine, Reg};
 
 const FUNCTION_PREFIX: &str = "$closure";
 const SELF: &str = "$self";
 const IS: &str = "__closure_is";
+const CLOSURE_ID: &str = "__closure_id";
+const CALL_HANDLER: &str = "__closure_call_handler";
+/// The set of a value `__handler` made: a function that takes nothing and
+/// answers nothing, whichever it is. Every lambda passed to `__handler` can be
+/// behind it, so values of this one type go into one array, map or field.
+const ANY_HANDLER: u32 = u32::MAX;
 const CAPTURE: &str = "__closure_capture";
 
 /// The lambdas a value can be, in increasing order.
@@ -379,8 +386,98 @@ impl<M: Machine> Emitter<M> {
         Ok(true)
     }
 
+    /// The type of a value `__handler` answers with.
+    pub(super) fn handler_type() -> ValueType {
+        ValueType::Closure(closure_set(vec![ANY_HANDLER]))
+    }
+
+    /// `__handler(f)`: `f` as a value that no longer says which lambda it is.
+    /// Each lambda it can be gets a function that calls it, which the shared
+    /// dispatcher jumps to by the lambda's number.
+    pub(super) fn emit_handler(&mut self, value: &Expr) -> Result<ValueType, Diagnostic> {
+        let span = value.span();
+        let is_lambda = matches!(value, Expr::Lambda { .. })
+            || matches!(value, Expr::Identifier { name, .. } if self.lookup(name).is_none());
+        let ty = if is_lambda {
+            self.emit_function_value(value)?
+        } else {
+            self.expression(value)?
+        };
+        let Some(set) = functions_of(ty) else {
+            return Err(unsupported(span, "this value as an event handler"));
+        };
+        for &id in set {
+            if id == ANY_HANDLER || self.handlers.iter().any(|(known, _)| *known == id) {
+                continue;
+            }
+            let call = crate::en_call(
+                &format!("{FUNCTION_PREFIX}{id}"),
+                vec![crate::en_ident(SELF, span)],
+                span,
+            );
+            let body = crate::en_block(vec![call, Expr::Unit { span }], span);
+            let label = self.asm.new_label();
+            self.handlers.push((id, label));
+            self.functions.push((
+                format!("$handler{id}"),
+                FunctionInfo {
+                    label,
+                    params: vec![(SELF.to_owned(), Self::handler_type())],
+                    lambda_params: Vec::new(),
+                    dict_params: Vec::new(),
+                    capture_params: Vec::new(),
+                    global_params: Some(Vec::new()),
+                    ret: ValueType::Unit,
+                    body,
+                },
+            ));
+            self.pending.push(self.functions.len() - 1);
+        }
+        Ok(Self::handler_type())
+    }
+
+    /// `__closure_call_handler(function, number)`.
+    fn emit_call_handler(&mut self, function: &Expr, number: &Expr) -> Result<(), Diagnostic> {
+        let mut rooted = Vec::with_capacity(2);
+        self.expression(function)?;
+        self.push_argument(true, &mut rooted);
+        self.expression(number)?;
+        self.push_argument(false, &mut rooted);
+        let dispatcher = match self.handler_dispatcher {
+            Some(label) => label,
+            None => *self.handler_dispatcher.insert(self.asm.new_label()),
+        };
+        self.emit_call_with_pushed(dispatcher, &rooted);
+        Ok(())
+    }
+
+    /// The dispatcher, once every handler is known: x0 = the function value,
+    /// x1 = its lambda's number.
+    pub(super) fn emit_handler_dispatcher(&mut self) {
+        let Some(dispatcher) = self.handler_dispatcher else {
+            return;
+        };
+        self.asm.bind(dispatcher);
+        for &(id, label) in &self.handlers {
+            self.asm.mov_imm64(Reg::X2, u64::from(id));
+            self.asm.cmp_reg(Reg::X1, Reg::X2);
+            self.asm.branch(label, BranchKind::Conditional(Cond::Eq));
+        }
+        self.asm.ret();
+    }
+
     /// The type of a call to one of this module's primitives.
     pub(super) fn closure_primitive_type(&self, call: &Expr) -> Option<ValueType> {
+        if let Expr::Call { callee, .. } = call
+            && let Expr::Identifier { name, .. } = callee.as_ref()
+        {
+            match name.as_str() {
+                CLOSURE_ID => return Some(ValueType::Int),
+                CALL_HANDLER => return Some(ValueType::Unit),
+                "__handler" => return Some(Self::handler_type()),
+                _ => {}
+            }
+        }
         if let Some((id, at)) = closure_capture(call) {
             return Some(self.closures[id].captures[at].1);
         }
@@ -395,6 +492,20 @@ impl<M: Machine> Emitter<M> {
         name: &str,
         arguments: &[Expr],
     ) -> Result<Option<ValueType>, Diagnostic> {
+        match (name, arguments) {
+            ("__handler", [value]) => return self.emit_handler(value).map(Some),
+            (CALL_HANDLER, [function, number]) => {
+                self.emit_call_handler(function, number)?;
+                return Ok(Some(ValueType::Unit));
+            }
+            (CLOSURE_ID, [value]) => {
+                self.expression(value)?;
+                self.emit_gc_load_ptr(Reg::X0, 0);
+                self.emit_unbox_scalar();
+                return Ok(Some(ValueType::Int));
+            }
+            _ => {}
+        }
         let (IS, [value, Expr::Int { value: id, .. }]) = (name, arguments) else {
             return Ok(None);
         };
@@ -444,7 +555,7 @@ impl<M: Machine> Emitter<M> {
                 let receiver = self.fresh_name();
                 let function = self.fresh_name();
                 let mut all = arguments.to_vec();
-                if self.closures[set[0] as usize].params.len() == arguments.len() + 1 {
+                if self.closure_arity(set[0]) == arguments.len() + 1 {
                     all.insert(0, crate::en_ident(&receiver, span));
                 }
                 let read = Expr::FieldAccess {
@@ -483,6 +594,11 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Expr {
+        if set.contains(&ANY_HANDLER) {
+            let value = crate::en_ident(function, span);
+            let number = crate::en_call(CLOSURE_ID, vec![value.clone()], span);
+            return crate::en_call(CALL_HANDLER, vec![value, number], span);
+        }
         let mut expressions = Vec::new();
         let mut passed = vec![crate::en_ident(function, span)];
         for argument in arguments {
@@ -524,7 +640,14 @@ impl<M: Machine> Emitter<M> {
         depth: u32,
     ) -> Option<usize> {
         let set = functions_of(self.static_type_under(expr, locals, depth + 1)?)?;
-        Some(self.closures[set[0] as usize].params.len())
+        Some(self.closure_arity(set[0]))
+    }
+
+    fn closure_arity(&self, id: u32) -> usize {
+        match id {
+            ANY_HANDLER => 0,
+            _ => self.closures[id as usize].params.len(),
+        }
     }
 
     /// The function value `name` holds, as the lambda that calls it.
@@ -535,7 +658,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Option<(Vec<String>, Expr)> {
         let set = functions_of(ty)?;
-        let params: Vec<String> = (0..self.closures[set[0] as usize].params.len())
+        let params: Vec<String> = (0..self.closure_arity(set[0]))
             .map(|at| format!("__arg{at}"))
             .collect();
         let arguments = params
@@ -590,7 +713,13 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_closure_to_str(&mut self, set: ClosureSet) {
         let texts: Vec<(u32, String)> = set
             .iter()
-            .map(|id| (*id, self.closures[*id as usize].text.clone()))
+            .map(|id| {
+                let text = match self.closures.get(*id as usize) {
+                    Some(closure) => closure.text.clone(),
+                    None => "<function>".to_owned(),
+                };
+                (*id, text)
+            })
             .collect();
         let first = texts[0].1.clone();
         if texts.iter().all(|(_, text)| *text == first) {

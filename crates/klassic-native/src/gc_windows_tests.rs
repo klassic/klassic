@@ -191,6 +191,7 @@ fn gc_windows_worker_pe_imports_and_relocations() {
                 );
                 iat_rva + slot
             }
+            RelocTarget::Foreign(_) => panic!("unexpected foreign import"),
             RelocTarget::Data(_) => panic!("unexpected fixture data"),
         };
         assert_eq!(actual_rva, expected_rva, "relocation at {}", r.pos);
@@ -213,6 +214,7 @@ fn gc_windows_worker_emitted_code() {
         let target = match r.target {
             RelocTarget::Text(t) => object.text_labels[t.0],
             RelocTarget::Import(i) => iat + i.iat_index() * 8,
+            RelocTarget::Foreign(_) => panic!("unexpected foreign import"),
             RelocTarget::Data(_) => panic!("fixture must not use absolute data"),
         };
         let delta = i32::try_from(target as i64 - (r.pos + 4) as i64).unwrap();

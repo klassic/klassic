@@ -64,7 +64,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The thread routines, when the program can start threads.
-    fn thread_routines(&self) -> Option<ThreadRoutines> {
+    pub(super) fn thread_routines(&self) -> Option<ThreadRoutines> {
         self.gc_gen.as_ref()?.collector.threads
     }
 

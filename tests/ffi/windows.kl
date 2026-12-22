@@ -1,0 +1,22 @@
+extern "msvcrt.dll" def abs(x: Int): Int
+extern "kernel32.dll" def lstrlenA(s: String): Int
+extern "msvcrt.dll" def pow(a: Double, b: Double): Double
+extern "msvcrt.dll" def getenv(name: String): String
+extern "msvcrt.dll" def sprintf(buf: Long, fmt: String, a: Int, b: Int, c: Int, d: Int, e: Int): Int
+extern "kernel32.dll" def HeapAlloc(heap: Long, flags: Int, n: Long): Long
+extern "kernel32.dll" def GetProcessHeap(): Long
+extern "user32.dll" def GetSystemMetrics(i: Int): Int
+println(abs(-5))
+println(lstrlenA("héllo"))
+println(pow(2.0, 10.0))
+println(getenv("NOPE_NOT_SET") == "")
+val buf = HeapAlloc(GetProcessHeap(), 0, 128L)
+sprintf(buf, "%d %d %d %d %d", 1, 2, 3, 4, 5)
+println(__stringAt(buf))
+println(GetSystemMetrics(0) >= 0)
+// Another thread exists while the calls below are made.
+thread(() => assert(size([1 2 3]) == 3))
+mutable i = 0
+mutable t = 0
+while(i < 2000) { t += lstrlenA("abcdefgh #{i}"); i += 1 }
+println(t)

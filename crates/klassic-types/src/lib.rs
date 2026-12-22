@@ -2792,6 +2792,14 @@ impl TypeChecker {
                     let _ = self.unify(sides[0].1.clone(), sides[1].1.clone(), *span)?;
                     return Ok(Type::Unit);
                 }
+                // The body of an `extern`: the declaration around it says
+                // the types, which the parser has checked.
+                if matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "__extern") {
+                    for argument in arguments {
+                        self.infer_expr(argument)?;
+                    }
+                    return Ok(self.fresh_var());
+                }
                 let callee_type = self.infer_expr(callee)?;
                 if let Some(result) =
                     self.infer_arranged_call(expr, callee, &callee_type, arguments)?
@@ -3563,6 +3571,35 @@ impl TypeChecker {
                 vec![Type::Function(vec![], Box::new(Type::Dynamic))],
                 Box::new(Type::String),
             ),
+        );
+        // What `std.ffi` and the libraries over it are written with.
+        for (name, params, result) in [
+            ("__peekByte", vec![Type::Int64], Type::Int),
+            ("__peekWord", vec![Type::Int64], Type::Int64),
+            ("__pokeByte", vec![Type::Int64, Type::Int], Type::Unit),
+            ("__pokeWord", vec![Type::Int64, Type::Int64], Type::Unit),
+            ("__stringAt", vec![Type::Int64], Type::String),
+            ("__eventQueue", vec![], Type::Int64),
+            ("__eventCallback", vec![Type::Int], Type::Int64),
+            (
+                "__messageCallback",
+                vec![Type::Int64, Type::Int, Type::Int, Type::Int, Type::Int],
+                Type::Int64,
+            ),
+        ] {
+            self.declare_poly(
+                name.to_string(),
+                false,
+                Type::Function(params, Box::new(result)),
+            );
+        }
+        // A callback kept for later: the same function, in a representation
+        // that does not depend on which one it is.
+        let handler = Type::Function(vec![], Box::new(Type::Unit));
+        self.declare_poly(
+            "__handler".to_string(),
+            false,
+            Type::Function(vec![handler.clone()], Box::new(handler)),
         );
         self.declare_poly(
             "__fail".to_string(),
