@@ -89,6 +89,11 @@ Details worth knowing:
   allocates one string (`emit_joined_text`).
 - A `match` reads the tag once. Patterns, guards and enums are compiled
   directly; there is no lowering to records before the generator.
+- An enum value is one object: the tag as a plain number, then the fields as
+  references (`BuiltinShape::PointerList`). A record has only the fields.
+- Lists, sets and maps are chains of two-field cells. Builtins that make a new
+  chain append to it (`ChainSlots`), so no cell is written twice. `Map#put` and
+  `Map#remove` copy the entries before the key and share those after it.
 - Keys of maps and elements of sets compare by content. A lookup that finds
   nothing gives null, which prints as `null`.
 - Elements of a list, map or set may have any type; elements of different but
@@ -96,7 +101,8 @@ Details worth knowing:
 - A type class instance is picked while compiling, by the first argument that
   mentions the class's type, `'f<'a>` included.
 - `rename_redefined_builtins` gives a user's function that is named like a
-  builtin a name of its own first.
+  builtin a name of its own first. A call that no instance method of that name
+  fits still means the builtin (`builtin_behind_instance`).
 - A run-time error names its place, `file:line:column: message`
   (`ErrorSite`). Recursion past the end of the stack stops with
   `klassic: stack overflow`, on every thread.

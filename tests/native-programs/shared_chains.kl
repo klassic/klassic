@@ -1,0 +1,40 @@
+// Maps and sets share what they can with the one they were made from, and
+// none of them may see the others change.
+enum Shape { case Dot; case Box(w: Int, inner: Shape) }
+
+val m = %["a": 1, "b": 2, "c": 3]
+val first = m.put("a", 9)
+val middle = Map#put(m, "b", 9)
+val last = m.put("c", 9)
+val added = m.put("d", 9)
+println(first)
+println(middle)
+println(last)
+println(added)
+println(Map#put(first, "e", 5))
+println(Map#remove(m, "a"))
+println(Map#remove(m, "b"))
+println(Map#remove(m, "c"))
+println(Map#remove(m, "z"))
+println(m)
+println(Map#keys(added))
+println(Map#values(middle))
+
+val s = %(1, 2)
+println(Set#add(s, 3))
+println(Set#add(s, 1))
+println(s)
+println(map([1, 2, 3])((x) => Box(x, Dot)))
+
+mutable grown = %["k0": Box(0, Dot)]
+mutable i = 1
+mutable slot = 1
+while (i < 200) {
+  grown = grown.put("k#{slot}", Box(i, Box(i + 1, Dot)))
+  i += 1
+  slot = if (slot == 49) 0 else slot + 1
+}
+println(grown.size())
+println(grown.get("k7"))
+println(Box(1, Dot) == Box(1, Dot))
+println(Box(1, Dot) == Box(1, Box(2, Dot)))

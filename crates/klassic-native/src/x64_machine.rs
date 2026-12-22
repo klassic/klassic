@@ -1241,9 +1241,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.ldr_imm(Reg::X0, Reg::X8, 0);
         self.asm().emit_field_load_fast(&fast);
     }
-    fn emit_heap_field_store(&mut self, _heap_pages: u32, slow: Label, check: Option<Label>) {
+    fn emit_heap_field_store(
+        &mut self,
+        _heap_pages: u32,
+        slow: Label,
+        check: Option<Label>,
+        fresh: bool,
+    ) {
         let mut fast = self.generator.store_fast();
         fast.field_store = slow;
+        fast.fresh = fresh;
         fast.check = check;
         self.asm().emit_field_store_fast(&fast);
     }

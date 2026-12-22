@@ -1816,7 +1816,13 @@ impl Machine for Assembler {
         let o = thread_offsets();
         self.emit_field_load_fast(o.load_bad as u32, o.heap_base as u32, slow, check);
     }
-    fn emit_heap_field_store(&mut self, heap_pages: u32, slow: Label, check: Option<Label>) {
+    fn emit_heap_field_store(
+        &mut self,
+        heap_pages: u32,
+        slow: Label,
+        check: Option<Label>,
+        _fresh: bool,
+    ) {
         let o = thread_offsets();
         self.emit_field_store_fast(
             o.store_bad as u32,

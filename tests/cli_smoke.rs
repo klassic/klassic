@@ -5030,6 +5030,7 @@ fn native_programs_give_the_expected_output() {
         "system",
         "redefined_names",
         "assigned_by_functions",
+        "shared_chains",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -29915,7 +29916,7 @@ fn native_enum_collection_element_survives_evacuation() {
            }\n\
            n\n\
          }\n\
-         println([Sm(1) Nn Sm(churn(300000))])\n";
+         println([Sm(1) Nn Sm(churn(900000))])\n";
     fs::write(&source_path, program).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
@@ -29945,7 +29946,7 @@ fn native_enum_collection_element_survives_evacuation() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "[Sm(1), Nn, Sm(300000)]\n",
+        "[Sm(1), Nn, Sm(900000)]\n",
         "the rooted cells must still name the right objects after evacuation"
     );
     let stderr = String::from_utf8_lossy(&run.stderr);

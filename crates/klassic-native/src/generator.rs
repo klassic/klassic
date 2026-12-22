@@ -908,6 +908,13 @@ fn list_elem_of(ty: ValueType) -> Option<ListElem> {
 /// callee prologue (which is what makes recursion per-frame safe).
 /// A def whose signature is not fully concrete, kept whole so each call site
 /// can specialise it.
+/// The two rooted frame slots of a chain being built front to back.
+#[derive(Clone, Copy)]
+struct ChainSlots {
+    first: u32,
+    last: u32,
+}
+
 #[derive(Clone)]
 struct GenericFunction {
     name: String,
@@ -1050,7 +1057,7 @@ struct Emitter<M: Machine> {
     /// evaluator's own generator starts.
     random_state_cell: Option<Address<M>>,
     /// Lazily emitted set helpers (called via `bl`): scalar / string
-    /// membership scans and a cons-list reverse.
+    /// membership scans.
     member_scalar_label: Option<Label>,
     /// The shared run-time Double formatter's entry and the rodata offset
     /// of its table, created on first use and emitted once at the end.
@@ -1078,7 +1085,6 @@ struct Emitter<M: Machine> {
     /// are one value, so the scalar scan -- which compares the boxed word,
     /// i.e. the address -- let a set keep both.
     member_deep_label: Option<Label>,
-    list_reverse_label: Option<Label>,
     /// Label of the GC load barrier's slow path (`gc_load_barrier_slow`).
     /// Created lazily so the first user -- a barriered read or
     /// `prepare_legacy_gc`, whichever comes first -- owns it; the routine
@@ -1663,9 +1669,6 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
-        self.asm.mov_imm64(Reg::X0, tag as u64);
-        self.emit_box_scalar();
-        self.push_rooted(Reg::X0);
         let mut payload = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let ty = self.expression(argument)?;
@@ -1678,7 +1681,18 @@ impl<M: Machine> Emitter<M> {
             self.push_rooted(Reg::X0);
             payload.push(ty);
         }
-        self.emit_record_object(arguments.len() + 1);
+        // The tag, a plain number, and then the fields: a shape whose first
+        // word the collector does not follow.
+        self.emit_gc_alloc_object(
+            arguments.len() + 1,
+            crate::gc_shape::BuiltinShape::PointerList,
+        );
+        for position in (1..=arguments.len()).rev() {
+            self.pop_rooted(Reg::X1);
+            self.emit_gc_init_field(Reg::X0, (position * 8) as u32, Reg::X1);
+        }
+        self.asm.mov_imm64(Reg::X1, tag as u64);
+        self.asm.str_imm(Reg::X1, Reg::X0, 0);
         // An enum with no type parameters has one shape for every value, taken
         // from its declaration; only a generic one varies per value.
         if !self.enum_is_generic[enum_index]
@@ -2174,8 +2188,7 @@ impl<M: Machine> Emitter<M> {
     /// Load the tag of the enum value in `slot` into x0.
     fn emit_enum_tag(&mut self, slot: u32) {
         self.load_slot(Reg::X0, slot);
-        self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-        self.emit_unbox_scalar();
+        self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
     }
 
     /// `foreach (x in xs) { ... }`: walk a cons chain, binding each element and
@@ -4484,7 +4497,7 @@ impl<M: Machine> Emitter<M> {
         self.emit_gc_alloc_object(1, crate::gc_shape::BuiltinShape::PointerRecord);
         self.pop_rooted(Reg::X1);
         self.asm.mov_reg(Reg::X2, Reg::X0);
-        self.emit_gc_store_field(Reg::X2, 0, Reg::X1);
+        self.emit_gc_init_field(Reg::X2, 0, Reg::X1);
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
 
@@ -4524,6 +4537,15 @@ impl<M: Machine> Emitter<M> {
     /// The legacy store routine never polls or allocates, so temporary raw
     /// addresses remain valid across this call.
     fn emit_gc_store_field(&mut self, base: Reg, offset: u32, value: Reg) {
+        self.emit_gc_store_field_in(base, offset, value, false);
+    }
+
+    /// The same for a field of the object just allocated, which is empty.
+    fn emit_gc_init_field(&mut self, base: Reg, offset: u32, value: Reg) {
+        self.emit_gc_store_field_in(base, offset, value, true);
+    }
+
+    fn emit_gc_store_field_in(&mut self, base: Reg, offset: u32, value: Reg, fresh: bool) {
         assert!(base != Reg::X5 && value != Reg::X5);
         let entry = self.store_trampoline_label();
         self.asm.save_link();
@@ -4532,7 +4554,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_imm64(Reg::X5, offset as u64);
         self.asm.add_reg(Reg::X5, base, Reg::X5);
         self.asm.mov_reg(Reg::X4, value);
-        self.emit_gc_store_call(entry);
+        self.emit_gc_store_call(entry, fresh);
         self.asm.pop(Reg::X5);
         self.asm.pop(Reg::X4);
         self.asm.restore_link();
@@ -4541,7 +4563,7 @@ impl<M: Machine> Emitter<M> {
     /// The field store at a site (x5 = field address, x4 = value): under
     /// `--gc=generational` the inline fast path, whose miss calls `slow`;
     /// otherwise a plain call.
-    fn emit_gc_store_call(&mut self, slow: Label) {
+    fn emit_gc_store_call(&mut self, slow: Label, fresh: bool) {
         if self.gc_gen.is_none() {
             self.asm.branch(slow, BranchKind::Link);
             return;
@@ -4552,7 +4574,8 @@ impl<M: Machine> Emitter<M> {
             .gen_labels()
             .verify_heap
             .then(|| self.store_check_trampoline_label());
-        self.asm.emit_heap_field_store(heap_pages, slow, check);
+        self.asm
+            .emit_heap_field_store(heap_pages, slow, check, fresh);
     }
 
     fn shadow_push_routine_label(&mut self) -> Label {
@@ -6508,7 +6531,7 @@ impl<M: Machine> Emitter<M> {
         for position in (0..count).rev() {
             // The caller parked each field as a rooted machine-stack slot.
             self.pop_rooted(Reg::X1);
-            self.emit_gc_store_field(Reg::X0, (position * 8) as u32, Reg::X1);
+            self.emit_gc_init_field(Reg::X0, (position * 8) as u32, Reg::X1);
         }
     }
 
@@ -6530,9 +6553,9 @@ impl<M: Machine> Emitter<M> {
         self.push_rooted(Reg::X0); // `next`
         self.emit_gc_alloc_object(2, crate::gc_shape::BuiltinShape::PointerRecord); // x0 = user ptr
         self.pop_rooted(Reg::X1);
-        self.emit_gc_store_field(Reg::X0, 8, Reg::X1); // next
+        self.emit_gc_init_field(Reg::X0, 8, Reg::X1); // next
         self.pop_rooted(Reg::X1);
-        self.emit_gc_store_field(Reg::X0, 0, Reg::X1); // head
+        self.emit_gc_init_field(Reg::X0, 0, Reg::X1); // head
     }
 
     /// Compare the element in x0 against the one in x1 -> x0 = Bool, where
@@ -6591,32 +6614,51 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    fn reverse_label(&mut self) -> Label {
-        match self.list_reverse_label {
-            Some(label) => label,
-            None => {
-                let label = self.asm.new_label();
-                self.list_reverse_label = Some(label);
-                label
-            }
+    /// An empty chain to append to. Its roots go with the open temporaries.
+    fn open_chain(&mut self) -> ChainSlots {
+        let first = self.reserve_locals(16);
+        let chain = ChainSlots {
+            first,
+            last: first + 8,
+        };
+        self.asm.mov_imm64(Reg::X0, 0);
+        for slot in [chain.first, chain.last] {
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
         }
+        chain
     }
 
-    /// Compile a `%(...)` set literal: each element is added to a
-    /// cons-list accumulator only if a membership scan does not find
-    /// it, so duplicates collapse to their first occurrence. The
-    /// accumulator ends up in reverse-insertion order, so a final
-    /// reverse restores insertion order for printing.
+    /// Append the element on top of the machine stack, a rooted pointer.
+    fn emit_chain_append(&mut self, chain: ChainSlots) {
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.emit_cons_cell();
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.emit_chain_link(chain);
+        self.store_slot(Reg::X1, chain.last);
+    }
+
+    /// Make the chain in x1 follow what has been appended. Nothing can be
+    /// appended after it. Preserves x1.
+    fn emit_chain_link(&mut self, chain: ChainSlots) {
+        let empty = self.asm.new_label();
+        let linked = self.asm.new_label();
+        self.load_slot(Reg::X0, chain.last);
+        self.asm.branch(empty, BranchKind::CompareZero(Reg::X0));
+        // The last cell's empty field, which no other thread has seen.
+        self.emit_gc_init_field(Reg::X0, 8, Reg::X1);
+        self.asm.branch(linked, BranchKind::Unconditional);
+        self.asm.bind(empty);
+        self.store_slot(Reg::X1, chain.first);
+        self.asm.bind(linked);
+    }
+
+    /// Compile a `%(...)` set literal: each element is appended to a chain
+    /// only if a membership scan does not find it there, so duplicates
+    /// collapse to their first occurrence.
     fn set_literal(&mut self, elements: &[Expr], span: Span) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        // Frame slot for the partial set; survives the bl calls below.
-        // It holds a heap reference across the cons allocations, so it is
-        // rooted like a named binding (its root is dropped with the
-        // enclosing scope; the slot is never reused).
-        let acc = self.reserve_locals(8);
-        self.asm.mov_imm64(Reg::X0, 0); // nil
-        self.store_slot(Reg::X0, acc);
-        self.emit_root_frame_slot(acc);
+        let chain = self.open_chain();
 
         let mut elem_ty = None;
         for element in elements {
@@ -6630,12 +6672,12 @@ impl<M: Machine> Emitter<M> {
             // Is the candidate (x0) already in the partial set?
             self.asm.mov_reg(Reg::X1, Reg::X0);
             self.push_rooted(Reg::X1); // candidate survives the bl
-            self.load_slot(Reg::X0, acc);
+            self.load_slot(Reg::X0, chain.first);
             let member = self.member_label(this);
             self.asm.branch(member, BranchKind::Link);
             let skip = self.asm.new_label();
             self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-            // Absent: prepend the candidate to the accumulator. Box a
+            // Absent: append the candidate. Box a
             // scalar candidate so the cons cell's head slot is a pointer.
             self.pop_rooted(Reg::X1);
             self.asm.mov_reg(Reg::X0, Reg::X1);
@@ -6643,9 +6685,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_box_scalar();
             }
             self.push_rooted(Reg::X0); // head for emit_cons_cell
-            self.load_slot(Reg::X0, acc);
-            self.emit_cons_cell();
-            self.store_slot(Reg::X0, acc);
+            self.emit_chain_append(chain);
             let after = self.asm.new_label();
             self.asm.branch(after, BranchKind::Unconditional);
             self.asm.bind(skip);
@@ -6653,9 +6693,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(after);
         }
 
-        self.load_slot(Reg::X0, acc);
-        let reverse = self.reverse_label();
-        self.asm.branch(reverse, BranchKind::Link);
+        self.load_slot(Reg::X0, chain.first);
         self.close_temp_roots(mark);
         Ok(match elem_ty {
             Some(elem) => ValueType::Set(elem),
@@ -6700,12 +6738,7 @@ impl<M: Machine> Emitter<M> {
             }
         }
 
-        // Frame slot for the partial map, rooted like the set literal's: it
-        // holds a heap reference across every allocation below.
-        let acc = self.reserve_locals(8);
-        self.asm.mov_imm64(Reg::X0, 0); // nil
-        self.store_slot(Reg::X0, acc);
-        self.emit_root_frame_slot(acc);
+        let chain = self.open_chain();
 
         let mut key_elem = None;
         let mut value_elem = None;
@@ -6738,14 +6771,10 @@ impl<M: Machine> Emitter<M> {
             }
             self.emit_cons_cell(); // entry = [key][value]
             self.push_rooted(Reg::X0);
-            self.load_slot(Reg::X0, acc);
-            self.emit_cons_cell(); // chain cell = [entry][rest]
-            self.store_slot(Reg::X0, acc);
+            self.emit_chain_append(chain);
         }
 
-        self.load_slot(Reg::X0, acc);
-        let reverse = self.reverse_label();
-        self.asm.branch(reverse, BranchKind::Link);
+        self.load_slot(Reg::X0, chain.first);
         self.close_temp_roots(mark);
         Ok(match (key_elem, value_elem) {
             (Some(key), Some(value)) => ValueType::Map(key, value),
@@ -6772,17 +6801,14 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
 
-    /// Prepend a fresh `[key][value]` entry, taken from those two slots, to
-    /// the chain in `acc`.
-    fn emit_put_entry(&mut self, key_slot: u32, value_slot: u32, acc: u32) {
+    /// Append a fresh `[key][value]` entry, taken from those two slots.
+    fn emit_put_entry(&mut self, key_slot: u32, value_slot: u32, chain: ChainSlots) {
         self.load_slot(Reg::X0, key_slot);
         self.push_rooted(Reg::X0);
         self.load_slot(Reg::X0, value_slot);
         self.emit_cons_cell(); // entry = [key][value]
         self.push_rooted(Reg::X0);
-        self.load_slot(Reg::X0, acc);
-        self.emit_cons_cell(); // chain cell = [entry][rest]
-        self.store_slot(Reg::X0, acc);
+        self.emit_chain_append(chain);
     }
 
     /// x0 = the entry for `key` in the map pushed as a root, or 0. Keys of
@@ -7058,46 +7084,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.ret();
     }
 
-    /// `bl`-called cons-list reverse: x0 = list → x0 = fresh reversed
-    /// list. Needs a frame record because it allocates (which can
-    /// `bl` the heap-grow routine).
-    fn emit_list_reverse_routine(&mut self, label: Label) {
-        self.asm.bind(label);
-        self.asm.push_frame_record();
-        self.asm.mov_imm64(Reg::X1, 0); // acc = nil
-        let loop_start = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.asm.bind(loop_start);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        // Both cell slots are heap pointers: read them through the barrier,
-        // holding the cursor in x9 (which the barrier preserves).
-        self.asm.mov_reg(Reg::X9, Reg::X0); // cursor
-        self.emit_gc_load_ptr(Reg::X9, 0); // x0 = head
-        self.asm.mov_reg(Reg::X2, Reg::X0); // head
-        self.emit_gc_load_ptr(Reg::X9, 8); // x0 = next -- advance input
-        // Build the reversed cell. All three live values -- the input cursor
-        // (x0), the accumulator (x1) and the head being moved (x2) -- are
-        // heap references that have to survive an allocation that can
-        // collect, so each is parked as a root and taken back afterwards
-        // (which also picks up their post-relocation addresses).
-        self.push_rooted(Reg::X0);
-        self.push_rooted(Reg::X1);
-        self.push_rooted(Reg::X2);
-        self.emit_gc_alloc_object(2, crate::gc_shape::BuiltinShape::PointerRecord);
-        self.asm.mov_reg(Reg::X3, Reg::X0); // the fresh cell
-        self.pop_rooted(Reg::X2); // head
-        self.pop_rooted(Reg::X1); // acc
-        self.pop_rooted(Reg::X0); // cursor
-        self.emit_gc_store_field(Reg::X3, 0, Reg::X2); // head
-        self.emit_gc_store_field(Reg::X3, 8, Reg::X1); // next = acc
-        self.asm.mov_reg(Reg::X1, Reg::X3); // acc = the new cell (raw)
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.asm.mov_reg(Reg::X0, Reg::X1);
-        self.asm.pop_frame_record();
-        self.asm.ret();
-    }
-
     /// Print one element value in x0 without a newline; clobbers
     /// x0-x5/x16.
     fn emit_print_elem(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
@@ -7230,7 +7216,7 @@ impl<M: Machine> Emitter<M> {
 
     /// The evaluator's rendering of an enum value in x0 -- `Some(3)`, `None`,
     /// `Ok(1)` -- without a newline, so it reads the same alone, inside a list,
-    /// or inside a record. The value is `[boxed tag][payload...]`, so this is a
+    /// or inside a record. The value is `[tag][payload...]`, so this is a
     /// comparison per variant against the tag the constructor stored.
     fn emit_print_enum_inline(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
         if self.printing_enums.contains(&shape) {
@@ -7258,8 +7244,7 @@ impl<M: Machine> Emitter<M> {
             let next = self.asm.new_label();
             self.pop_rooted(Reg::X0);
             self.push_rooted(Reg::X0);
-            self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-            self.emit_unbox_scalar();
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
             self.emit_native_output(STDOUT_FD, variant.as_bytes());
@@ -8210,15 +8195,10 @@ impl<M: Machine> Emitter<M> {
                     ValueType::EmptyMap => None,
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                let cursor = self.reserve_locals(24);
-                let acc = cursor + 8;
-                let replaced = cursor + 16;
+                let cursor = self.reserve_locals(8);
                 self.store_slot(Reg::X0, cursor);
                 self.emit_root_frame_slot(cursor);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
-                self.store_slot(Reg::X0, replaced);
+                let chain = self.open_chain();
 
                 // The key and value are rooted for the whole walk: every entry
                 // copied along the way allocates.
@@ -8260,7 +8240,7 @@ impl<M: Machine> Emitter<M> {
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
                 let keep = self.asm.new_label();
-                let next = self.asm.new_label();
+                let finish = self.asm.new_label();
                 self.asm.bind(loop_start);
                 self.load_slot(Reg::X0, cursor);
                 self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
@@ -8274,33 +8254,26 @@ impl<M: Machine> Emitter<M> {
                 self.emit_elem_eq_boxed_rhs(key_elem);
                 self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
                 self.pop_rooted(Reg::X1); // the old entry, replaced
-                self.asm.mov_imm64(Reg::X0, 1);
-                self.store_slot(Reg::X0, replaced);
-                self.emit_put_entry(key_slot, value_slot, acc);
-                self.asm.branch(next, BranchKind::Unconditional);
+                self.emit_put_entry(key_slot, value_slot, chain);
+                // The entries after it are the old map's own.
+                self.load_slot(Reg::X0, cursor);
+                self.emit_gc_load_ptr(Reg::X0, 8);
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.emit_chain_link(chain);
+                self.asm.branch(finish, BranchKind::Unconditional);
                 self.asm.bind(keep);
                 self.pop_rooted(Reg::X0); // the entry, kept as it is
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
-                self.asm.bind(next);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, cursor);
                 self.emit_gc_load_ptr(Reg::X0, 8);
                 self.store_slot(Reg::X0, cursor);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                // A key that was not there goes on the end, which is the front
-                // of the accumulator before it is reversed.
-                let appended = self.asm.new_label();
-                self.load_slot(Reg::X0, replaced);
-                self.asm
-                    .branch(appended, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_put_entry(key_slot, value_slot, acc);
-                self.asm.bind(appended);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                // A key that was not there goes on the end.
+                self.emit_put_entry(key_slot, value_slot, chain);
+                self.asm.bind(finish);
+                self.load_slot(Reg::X0, chain.first);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Map(key_elem, value_elem)))
             }
@@ -8369,9 +8342,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Bool))
             }
             // `Map#remove(m, key)`: the same walk `Map#put` does, keeping every
-            // entry whose key differs and dropping the one that matches. The
-            // accumulator is built front-to-back and reversed, so insertion
-            // order survives.
+            // entry before the one whose key matches and sharing those after it.
             ("Map#remove", 2) | ("remove", 2) => {
                 let mark = self.open_temp_roots();
                 let map_ty = self.present_expression(&arguments[0])?;
@@ -8381,12 +8352,12 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 let cursor = self.reserve_locals(16);
-                let acc = cursor + 8;
+                let source = cursor + 8;
                 self.store_slot(Reg::X0, cursor);
                 self.emit_root_frame_slot(cursor);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                self.store_slot(Reg::X0, source);
+                self.emit_root_frame_slot(source);
+                let chain = self.open_chain();
                 let key_ty = self.expression(&arguments[1])?;
                 let Some(key_elem) = list_elem_of(key_ty) else {
                     return Err(unsupported(arguments[1].span(), "a map key of this type"));
@@ -8409,7 +8380,7 @@ impl<M: Machine> Emitter<M> {
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
                 let keep = self.asm.new_label();
-                let next = self.asm.new_label();
+                let finish = self.asm.new_label();
                 self.asm.bind(loop_start);
                 self.load_slot(Reg::X0, cursor);
                 self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
@@ -8423,22 +8394,24 @@ impl<M: Machine> Emitter<M> {
                 self.emit_elem_eq_boxed_rhs(key_elem);
                 self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
                 self.pop_rooted(Reg::X1); // the matching entry, dropped
-                self.asm.branch(next, BranchKind::Unconditional);
+                self.load_slot(Reg::X0, cursor);
+                self.emit_gc_load_ptr(Reg::X0, 8);
+                self.asm.mov_reg(Reg::X1, Reg::X0); // the entries after it stay
+                self.emit_chain_link(chain);
+                self.load_slot(Reg::X0, chain.first);
+                self.asm.branch(finish, BranchKind::Unconditional);
                 self.asm.bind(keep);
                 self.pop_rooted(Reg::X0);
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
-                self.asm.bind(next);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, cursor);
                 self.emit_gc_load_ptr(Reg::X0, 8);
                 self.store_slot(Reg::X0, cursor);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                // Nothing to remove: the map is its own answer.
+                self.load_slot(Reg::X0, source);
+                self.asm.bind(finish);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Map(existing_key, existing_value)))
             }
@@ -8459,13 +8432,10 @@ impl<M: Machine> Emitter<M> {
                 let wants_keys = name.ends_with("keys");
                 let field = if wants_keys { 0 } else { 8 };
                 let elem = if wants_keys { key_elem } else { value_elem };
-                let cursor = self.reserve_locals(16);
-                let acc = cursor + 8;
+                let cursor = self.reserve_locals(8);
                 self.store_slot(Reg::X0, cursor);
                 self.emit_root_frame_slot(cursor);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                let chain = self.open_chain();
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
                 self.asm.bind(loop_start);
@@ -8474,17 +8444,13 @@ impl<M: Machine> Emitter<M> {
                 self.emit_gc_load_ptr(Reg::X0, 0); // entry
                 self.emit_gc_load_ptr(Reg::X0, field); // its key or value
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, cursor);
                 self.emit_gc_load_ptr(Reg::X0, 8);
                 self.store_slot(Reg::X0, cursor);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                self.load_slot(Reg::X0, chain.first);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::List(elem)))
             }
@@ -8599,16 +8565,11 @@ impl<M: Machine> Emitter<M> {
             // evaluator's script arguments do.
             // `Environment#vars()`: every `KEY=VALUE` entry of the `envp`
             // array captured at entry, as a list of heap strings. The same
-            // walk `Environment#get` does, without a key to match, and built
-            // the way `CommandLine#args` builds its list -- prepend, then
-            // reverse, so the order is the environment's own.
+            // walk `Environment#get` does, without a key to match.
             ("Environment#vars", 0) => {
-                let acc = self.reserve_locals(16);
-                let cursor = acc + 8;
+                let cursor = self.reserve_locals(8);
                 let mark = self.open_temp_roots();
-                self.asm.mov_imm64(Reg::X0, 0); // nil
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                let chain = self.open_chain();
                 let environment = self.asm.environment(Reg::X0);
                 self.asm.mov_reg(Reg::X0, environment);
                 self.store_slot(Reg::X0, cursor);
@@ -8620,26 +8581,19 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
                 self.emit_heap_string_from_cstring();
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, cursor);
                 self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
                 self.store_slot(Reg::X0, cursor);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                self.load_slot(Reg::X0, chain.first);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
             ("CommandLine#args", 0) => {
-                let acc = self.reserve_locals(8);
                 let mark = self.open_temp_roots();
-                self.asm.mov_imm64(Reg::X0, 0); // nil
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                let chain = self.open_chain();
                 let index = self.reserve_locals(8);
                 self.asm.mov_imm64(Reg::X0, 1);
                 self.store_slot(Reg::X0, index);
@@ -8657,17 +8611,13 @@ impl<M: Machine> Emitter<M> {
                 self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                 self.emit_heap_string_from_cstring();
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, index);
                 self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
                 self.store_slot(Reg::X0, index);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                self.load_slot(Reg::X0, chain.first);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
@@ -9054,9 +9004,7 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             // `Set#add(s, x)`: the same set when `x` is already in it, and
-            // otherwise a fresh chain holding `x` last -- built by copying the
-            // old one backwards, prepending `x`, and reversing, so insertion
-            // order comes out the way the evaluator prints it.
+            // otherwise a copy of the chain with `x` appended.
             ("Set#add", 2) => {
                 let mark = self.open_temp_roots();
                 let set_ty = self.present_expression(&arguments[0])?;
@@ -9097,10 +9045,7 @@ impl<M: Machine> Emitter<M> {
                 // while compiling, so a root pushed on one path only leaves the
                 // other path popping one that was never pushed -- which is what
                 // `Set#add(s, x)` did when `x` was already there.
-                let acc = self.reserve_locals(8);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                let chain = self.open_chain();
                 let cursor = self.reserve_locals(8);
                 self.load_slot(Reg::X0, source);
                 self.store_slot(Reg::X0, cursor);
@@ -9118,9 +9063,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
                 self.emit_gc_load_ptr(Reg::X0, 0); // the element, already boxed
                 self.push_rooted(Reg::X0); // head for the cons below
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                self.store_slot(Reg::X0, acc);
+                self.emit_chain_append(chain);
                 self.load_slot(Reg::X0, cursor);
                 self.emit_gc_load_ptr(Reg::X0, 8);
                 self.store_slot(Reg::X0, cursor);
@@ -9128,10 +9071,8 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(copied);
                 self.load_slot(Reg::X0, boxed);
                 self.push_rooted(Reg::X0);
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell();
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                self.emit_chain_append(chain);
+                self.load_slot(Reg::X0, chain.first);
                 self.asm.branch(end, BranchKind::Unconditional);
                 self.asm.bind(present);
                 self.load_slot(Reg::X0, source);
@@ -9156,10 +9097,7 @@ impl<M: Machine> Emitter<M> {
                 let cursor = self.reserve_locals(8);
                 self.store_slot(Reg::X0, cursor);
                 self.emit_root_frame_slot(cursor);
-                let acc = self.reserve_locals(8);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.store_slot(Reg::X0, acc);
-                self.emit_root_frame_slot(acc);
+                let chain = self.open_chain();
                 let loop_start = self.asm.new_label();
                 let done = self.asm.new_label();
                 self.asm.bind(loop_start);
@@ -9171,15 +9109,13 @@ impl<M: Machine> Emitter<M> {
                     self.emit_unbox_scalar();
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
-                self.load_slot(Reg::X0, acc);
+                self.load_slot(Reg::X0, chain.first);
                 let member = self.member_label(elem);
                 self.asm.branch(member, BranchKind::Link);
                 let skip = self.asm.new_label();
                 let after = self.asm.new_label();
                 self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-                self.load_slot(Reg::X0, acc);
-                self.emit_cons_cell(); // takes the parked head
-                self.store_slot(Reg::X0, acc);
+                self.emit_chain_append(chain);
                 self.asm.branch(after, BranchKind::Unconditional);
                 self.asm.bind(skip);
                 self.pop_rooted(Reg::X0); // a duplicate: drop the parked head
@@ -9189,9 +9125,7 @@ impl<M: Machine> Emitter<M> {
                 self.store_slot(Reg::X0, cursor);
                 self.asm.branch(loop_start, BranchKind::Unconditional);
                 self.asm.bind(done);
-                self.load_slot(Reg::X0, acc);
-                let reverse = self.reverse_label();
-                self.asm.branch(reverse, BranchKind::Link);
+                self.load_slot(Reg::X0, chain.first);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
             }
@@ -9778,8 +9712,7 @@ impl<M: Machine> Emitter<M> {
             }
             let next = self.asm.new_label();
             self.load_slot(Reg::X0, value);
-            self.emit_gc_load_ptr(Reg::X0, 0); // the boxed tag
-            self.emit_unbox_scalar();
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
             self.emit_append_literal(acc, variant);
@@ -10223,9 +10156,7 @@ impl<M: Machine> Emitter<M> {
     /// The lambda's body is compiled *once*, inside the loop, with its
     /// parameter bound to the current element -- so this is a real runtime
     /// map rather than an unrolling, and it works for a list of any length
-    /// including one whose length is not known until run time. The result is
-    /// built by prepending and then reversed, reusing the cons-list machinery
-    /// the set literal already shares.
+    /// including one whose length is not known until run time.
     fn emit_list_map(
         &mut self,
         list: &Expr,
@@ -10246,14 +10177,11 @@ impl<M: Machine> Emitter<M> {
         // references across the allocations the body and the cons perform, so
         // both are rooted; the parameter slot is rooted only when its type is
         // a reference.
-        let cursor = self.reserve_locals(24);
-        let acc = cursor + 8;
-        let param_slot = acc + 8;
+        let cursor = self.reserve_locals(16);
+        let param_slot = cursor + 8;
         self.store_slot(Reg::X0, cursor);
         self.emit_root_frame_slot(cursor);
-        self.asm.mov_imm64(Reg::X0, 0); // acc = nil
-        self.store_slot(Reg::X0, acc);
-        self.emit_root_frame_slot(acc);
+        let chain = self.open_chain();
 
         let elem_ty = elem_value_type(elem);
         let loop_start = self.asm.new_label();
@@ -10283,11 +10211,8 @@ impl<M: Machine> Emitter<M> {
         if is_boxed_scalar(mapped) {
             self.emit_box_scalar();
         }
-        // acc = cons(mapped, acc)
         self.push_rooted(Reg::X0);
-        self.load_slot(Reg::X0, acc);
-        self.emit_cons_cell();
-        self.store_slot(Reg::X0, acc);
+        self.emit_chain_append(chain);
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
@@ -10298,12 +10223,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
 
-        // Prepending reversed the order; put it back.
-        self.load_slot(Reg::X0, acc);
-        let reverse = self.reverse_label();
-        self.asm.save_link();
-        self.asm.branch(reverse, BranchKind::Link);
-        self.asm.restore_link();
+        self.load_slot(Reg::X0, chain.first);
         self.close_temp_roots(mark);
         let _ = span;
         Ok(ValueType::List(mapped_elem))
@@ -13934,8 +13854,6 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.emit_function(index)?;
         }
     }
-    // Set helpers before heap-grow: the reverse routine allocates, so
-    // it can be what first references the heap-grow routine.
     if let Some(label) = emitter.member_scalar_label {
         emitter.emit_member_scalar_routine(label);
     }
@@ -13958,9 +13876,6 @@ fn emit_program_boxing<M: Machine + Default>(
     }
     if let Some(label) = emitter.member_deep_label {
         emitter.emit_member_deep_routine(label);
-    }
-    if let Some(label) = emitter.list_reverse_label {
-        emitter.emit_list_reverse_routine(label);
     }
     // The shadow-stack helpers the mutator's root pushes call. Under
     // `--gc=generational` every root is a RootCell and nothing walks a
