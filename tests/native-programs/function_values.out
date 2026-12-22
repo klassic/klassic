@@ -25,3 +25,6 @@ m=%[a: [1, 2], b: [3]] u=()
 0
 AB<builtin:toUpperCase>
 got 7
+ok1!ok2! 2
+no1no2 12
+ok7!

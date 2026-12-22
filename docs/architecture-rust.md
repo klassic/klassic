@@ -9,6 +9,8 @@ documents, starting at [gc/README.md](gc/README.md).
 
 1. `klassic-span`: source files, spans, diagnostics.
 2. `klassic-syntax`: lexer, recursive-descent parser, untyped syntax tree.
+   Tuples are gone after it: values, types and patterns name the `__TupleN`
+   enums of the prelude.
 3. `klassic-rewrite`: placeholder desugaring and normalization.
 4. `klassic-types`: Hindley-Milner inference, records, type classes, proof
    and trust checks, sized numeric types.
@@ -76,6 +78,19 @@ The generator's parts:
   lambdas it can be. At run time it is a managed object holding the lambda's
   number and its captures; a call compares the number, unless the set has one
   member.
+- `generator_tail.rs`: a call in tail position jumps instead of calling. Its
+  exit drops the frame's roots and the frame, and is written after the
+  function, when both are known. A call with more than eight arguments, or
+  whose result is represented differently from the caller's, stays a call.
+- `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
+  an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
+  of the roots in the frame; an exit goes back to both and jumps to the
+  target's end. A `cleanup` clause in between is a target too: it runs, then
+  leaves again.
+- `generator_recover.rs`: `attempt` keeps a record in its frame of how to come
+  back, and the thread points to the innermost one. A run-time error drops the
+  frames and roots above it; a `cleanup` clause in between has a record of its
+  own. A program without `attempt` contains none of this.
 - `generator_system.rs`: directory listings, `Process#run` and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.
@@ -91,9 +106,15 @@ Details worth knowing:
   directly; there is no lowering to records before the generator.
 - An enum value is one object: the tag as a plain number, then the fields as
   references (`BuiltinShape::PointerList`). A record has only the fields.
-- Lists, sets and maps are chains of two-field cells. Builtins that make a new
-  chain append to it (`ChainSlots`), so no cell is written twice. `Map#put` and
-  `Map#remove` copy the entries before the key and share those after it.
+- Lists are chains of two-field cells. Builtins that make a new chain append to
+  it (`ChainSlots`), so no cell is written twice.
+- Maps and sets are persistent hash tables that keep insertion order. They are
+  written in Klassic, in `tables.kl`, on a few operations on raw objects that
+  `generator_tables.rs` provides; the generator compiles those functions for
+  each key type a program uses. Whatever needs all of a table (printing,
+  iteration, equality) lists its items first. After a removal two equal tables
+  may differ in structure, so types that contain one are compared by functions
+  of their own rather than by `gc_deep_equal`.
 - Keys of maps and elements of sets compare by content. A lookup that finds
   nothing gives null, which prints as `null`.
 - Elements of a list, map or set may have any type; elements of different but

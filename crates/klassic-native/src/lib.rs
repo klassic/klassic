@@ -21,7 +21,7 @@ use klassic_rewrite::rewrite_expression;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    BinaryOp, Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
+    Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{typecheck_program, typecheck_program_isolated_typed};
@@ -55,7 +55,7 @@ pub struct NativeCompilerConfig {
     /// epochs just below their wrap points (`production/epoch_wrap.rs`).
     pub gc_epoch_stress: bool,
     /// `--gc-hard-max`: the direct generational heap's size in bytes (0:
-    /// the default 192 MiB). Validated against the supported range
+    /// the default, 1 GiB). Validated against the supported range
     /// (`gc_codegen::production::HeapGeometry`).
     pub gc_hard_max: u64,
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark
@@ -530,18 +530,30 @@ impl NativeCompileError {
     }
 }
 
-impl fmt::Display for NativeCompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let (Some(view), Some(span)) = (&self.user_view, self.diagnostic.span)
+impl NativeCompileError {
+    fn write_one(&self, f: &mut fmt::Formatter<'_>, diagnostic: &Diagnostic) -> fmt::Result {
+        if let (Some(view), Some(span)) = (&self.user_view, diagnostic.span)
             && let Some(place) = view.locate(span)
         {
-            let severity = match self.diagnostic.severity {
+            let severity = match diagnostic.severity {
                 klassic_span::Severity::Error => "",
                 klassic_span::Severity::Warning => "warning: ",
             };
-            return write!(f, "{place}: {severity}{}", self.diagnostic.message);
+            return write!(f, "{place}: {severity}{}", diagnostic.message);
         }
-        write!(f, "{}", self.diagnostic.render(&self.source))
+        write!(f, "{}", diagnostic.render(&self.source))
+    }
+}
+
+/// One line for each error.
+impl fmt::Display for NativeCompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_one(f, &self.diagnostic)?;
+        for further in &self.diagnostic.further {
+            writeln!(f)?;
+            self.write_one(f, further)?;
+        }
+        Ok(())
     }
 }
 
@@ -1269,6 +1281,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         }
         Expr::DefDecl {
             deprecated: _,
+            test: _,
             name,
             type_params,
             constraints,
@@ -1289,6 +1302,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
             Expr::DefDecl {
                 deprecated: None,
+                test: false,
                 name: mangled,
                 type_params,
                 constraints,
@@ -1400,6 +1414,16 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         },
         Expr::Assign { name, value, span } => Expr::Assign {
             name,
+            value: Box::new(rename_scope_expr(*value, scope, locals)),
+            span,
+        },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(rename_scope_expr(*body, scope, locals)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
             value: Box::new(rename_scope_expr(*value, scope, locals)),
             span,
         },
@@ -1538,6 +1562,7 @@ fn rename_method(
     match method {
         Expr::DefDecl {
             deprecated: _,
+            test: _,
             name,
             type_params,
             constraints,
@@ -1556,6 +1581,7 @@ fn rename_method(
             }
             Expr::DefDecl {
                 deprecated: None,
+                test: false,
                 name,
                 type_params,
                 constraints,
@@ -1923,15 +1949,6 @@ fn en_if(condition: Expr, then_branch: Expr, else_branch: Expr, span: Span) -> E
     }
 }
 
-fn en_binary(lhs: Expr, op: BinaryOp, rhs: Expr, span: Span) -> Expr {
-    Expr::Binary {
-        lhs: Box::new(lhs),
-        op,
-        rhs: Box::new(rhs),
-        span,
-    }
-}
-
 fn desugar_extensions(expr: Expr) -> Expr {
     let mut registry: HashMap<String, Vec<String>> = HashMap::new();
     collect_extension_methods(&expr, &mut registry);
@@ -2105,6 +2122,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -2115,6 +2133,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -2222,6 +2241,16 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             value: Box::new(desugar_extensions_with(*value, registry)),
             span,
         },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(desugar_extensions_with(*body, registry)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
+            value: Box::new(desugar_extensions_with(*value, registry)),
+            span,
+        },
         Expr::Cleanup {
             body,
             cleanup,
@@ -2301,6 +2330,7 @@ fn desugar_extension_method(
 ) -> Option<Expr> {
     let Expr::DefDecl {
         deprecated: _,
+        test: _,
         name,
         type_params,
         constraints,
@@ -2322,6 +2352,7 @@ fn desugar_extension_method(
     new_annotations.extend(param_annotations);
     Some(Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: mangled,
         type_params,
         constraints,
@@ -2399,6 +2430,9 @@ fn expr_references_any_name_with_shadowing(
         Expr::Assign { name, value, .. } => {
             (names.contains(name) && !shadowed.contains(name))
                 || expr_references_any_name_with_shadowing(value, names, shadowed)
+        }
+        Expr::ExitTarget { body: value, .. } | Expr::Exit { value, .. } => {
+            expr_references_any_name_with_shadowing(value, names, shadowed)
         }
         Expr::Cleanup { body, cleanup, .. } => {
             expr_references_any_name_with_shadowing(body, names, shadowed)
@@ -2556,6 +2590,8 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "sleep"
         | "thread"
         | "stopwatch"
+        | "__attempt"
+        | "__fail"
         | "assert"
         | "toString"
         | "trim"

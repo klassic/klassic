@@ -7,6 +7,7 @@
 - [Installing Klassic](./getting-started/install.md)
 - [Hello, World](./getting-started/hello-world.md)
 - [The REPL](./getting-started/repl.md)
+- [Checking and Testing](./getting-started/checking-and-testing.md)
 
 # Language Tour
 
@@ -15,6 +16,7 @@
 - [Control Flow](./tour/control-flow.md)
 - [Strings](./tour/strings.md)
 - [Collections](./tour/collections.md)
+- [Tuples](./tour/tuples.md)
 - [Records](./tour/records.md)
 - [Modules and Imports](./tour/modules.md)
 - [Type Classes](./tour/type-classes.md)

@@ -1,0 +1,183 @@
+//! `klassic check` and `klassic test`: commands over many files.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use klassic_native::NativeCompilerConfig;
+use klassic_span::SourceFile;
+use klassic_syntax::{Expr, parse_source};
+
+use crate::{TemporaryExecutable, compile_and_report, read_program, user_modules_for};
+
+/// Tells a program built by `klassic test` which of its tests to run.
+const TEST_VARIABLE: &str = "KLASSIC_TEST";
+
+/// How `std.test` reports a check that did not hold. It goes on after one, so
+/// the program's exit status does not show it.
+const FAILED_CHECK: &str = "[FAIL] ";
+
+/// Report the errors of `paths`.
+pub fn check(paths: &[PathBuf], config: NativeCompilerConfig) -> Result<(), u8> {
+    let mut failed = false;
+    for path in source_files(paths)? {
+        failed |= build(&path, &read_program(&path)?, config).is_err();
+    }
+    if failed { Err(1) } else { Ok(()) }
+}
+
+/// Run the `@test` functions of `paths`, each in a process of its own.
+pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) -> Result<(), u8> {
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut broken = 0usize;
+    for path in source_files(paths)? {
+        let text = read_program(&path)?;
+        if !text.contains("@test") {
+            continue;
+        }
+        let tests = match test_names(&path, &text) {
+            Some(tests) if tests.is_empty() => continue,
+            Some(tests) => tests,
+            None => Vec::new(), // Building it reports the syntax error.
+        };
+        println!("{}", path.display());
+        let Ok(bytes) = build(&path, &with_test_calls(&text, &tests), config) else {
+            broken += 1;
+            println!("  FAIL  does not compile");
+            continue;
+        };
+        let executable = TemporaryExecutable::write(&bytes)?;
+        for (index, name) in tests.iter().enumerate() {
+            match run_test(&executable, index, args)? {
+                None => {
+                    passed += 1;
+                    println!("  ok    {name}");
+                }
+                Some(output) => {
+                    failed += 1;
+                    println!("  FAIL  {name}");
+                    for line in output.lines() {
+                        println!("        {line}");
+                    }
+                }
+            }
+        }
+    }
+    if passed + failed + broken == 0 {
+        eprintln!("error: no `@test` functions found");
+        return Err(1);
+    }
+    let mut summary = format!("{passed} passed, {failed} failed");
+    if broken > 0 {
+        let files = if broken == 1 { "file does" } else { "files do" };
+        let _ = write!(summary, ", {broken} {files} not compile");
+    }
+    println!("{summary}");
+    if failed + broken == 0 { Ok(()) } else { Err(1) }
+}
+
+fn build(path: &Path, text: &str, config: NativeCompilerConfig) -> Result<Vec<u8>, u8> {
+    let modules = user_modules_for(path, text)?;
+    compile_and_report(&path.display().to_string(), text, &modules, config)
+}
+
+/// The names of the `@test` functions in `text`, or `None` if it has a syntax
+/// error.
+fn test_names(path: &Path, text: &str) -> Option<Vec<String>> {
+    let source = SourceFile::new(path.display().to_string(), text);
+    let expressions = match parse_source(&source).ok()? {
+        Expr::Block { expressions, .. } => expressions,
+        single => vec![single],
+    };
+    Some(
+        expressions
+            .into_iter()
+            .filter_map(|expression| match expression {
+                Expr::DefDecl {
+                    name, test: true, ..
+                } => Some(name),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// The program `text`, which ends by calling the test it is asked for. The
+/// calls come last, so everything before keeps its line number.
+fn with_test_calls(text: &str, tests: &[String]) -> String {
+    let mut program = format!("{text}\n");
+    for (index, name) in tests.iter().enumerate() {
+        let _ = writeln!(
+            program,
+            "if(Environment#get(\"{TEST_VARIABLE}\") == \"{index}\") {{ {name}(); () }}"
+        );
+    }
+    program
+}
+
+/// What a test had to say if it failed.
+fn run_test(
+    executable: &TemporaryExecutable,
+    index: usize,
+    args: &[String],
+) -> Result<Option<String>, u8> {
+    let output = Command::new(&executable.0)
+        .args(args)
+        .env(TEST_VARIABLE, index.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            eprintln!("error: failed to run the compiled program: {error}");
+            1
+        })?;
+    let errors = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() && !errors.lines().any(|line| line.starts_with(FAILED_CHECK)) {
+        return Ok(None);
+    }
+    let mut said = format!("{}{errors}", String::from_utf8_lossy(&output.stdout));
+    if errors.is_empty() {
+        let _ = writeln!(said, "{}", output.status);
+    }
+    Ok(Some(said))
+}
+
+/// The files among `paths` and every `.kl` file in the directories among
+/// them, without hidden directories.
+fn source_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, u8> {
+    let mut files = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let before = files.len();
+            add_directory(path, &mut files)?;
+            files[before..].sort();
+        } else {
+            files.push(path.clone());
+        }
+    }
+    Ok(files)
+}
+
+fn add_directory(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), u8> {
+    let report = |error| {
+        eprintln!("{}: {error}", directory.display());
+        1
+    };
+    for entry in std::fs::read_dir(directory).map_err(report)? {
+        let entry = entry.map_err(report)?;
+        // `./a.kl` is written `a.kl`, the way one would name it.
+        let path = match entry.path().strip_prefix(".") {
+            Ok(path) => path.to_path_buf(),
+            Err(_) => entry.path(),
+        };
+        // Not through links, which can lead in circles.
+        if entry.file_type().map_err(report)?.is_dir() {
+            if !entry.file_name().to_string_lossy().starts_with('.') {
+                add_directory(&path, files)?;
+            }
+        } else if path.extension().is_some_and(|extension| extension == "kl") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}

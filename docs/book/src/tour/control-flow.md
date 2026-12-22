@@ -68,6 +68,49 @@ foreach (name in ["alice", "bob"]) {
 The native compiler unrolls `foreach` over static integer lists, so
 small loops have zero per-iteration overhead.
 
+## Leaving early
+
+`break` ends the innermost loop around it, and `continue` goes on with that
+loop's next round. `return` ends the `def` around it with a value, or without
+one when the function returns `Unit`:
+
+```klassic
+def firstLong(words: List<String>, limit: Int): String = {
+  foreach (word in words) {
+    if (word.length() <= limit) continue
+    return word
+  }
+  "none"
+}
+println(firstLong(["a", "to", "three", "seven"], 2))   // three
+
+mutable n = 0
+while (true) {
+  n += 1
+  if (n * n > 50) break
+}
+println(n)   // 8
+```
+
+They are expressions that have no value, so they can stand wherever one is
+expected:
+
+```klassic
+def next(o: Option<Int>): Int = {
+  val n = o match {
+    case Some(n) => n
+    case None => return -1
+  }
+  n + 1
+}
+println([next(Some(1)), next(None)])   // [2, -1]
+```
+
+None of them can leave a lambda, and only a `def` can be returned from: the
+value of a lambda is its last expression. A [`cleanup`](cleanup.md) clause that
+is left this way runs first. A returned call is a call in tail position, so
+`return f(n - 1)` does not use up the stack, unless it stands in a loop.
+
 ## Blocks as expressions
 
 Curly braces make a block. The last expression in the block becomes

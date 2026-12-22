@@ -17,7 +17,10 @@
 use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{ArithOp, BinaryOp, Expr, MatchArm, NarrowKind, Pattern, StringPart, UnaryOp};
+use klassic_syntax::{
+    ArithOp, BinaryOp, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart,
+    UnaryOp, is_tuple_name,
+};
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
 use crate::double_format::Precision;
@@ -35,10 +38,18 @@ mod gc_macos;
 mod generator_calls;
 #[path = "generator_closures.rs"]
 mod generator_closures;
+#[path = "generator_exits.rs"]
+mod generator_exits;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_recover.rs"]
+mod generator_recover;
 #[path = "generator_system.rs"]
 mod generator_system;
+#[path = "generator_tables.rs"]
+mod generator_tables;
+#[path = "generator_tail.rs"]
+mod generator_tail;
 #[path = "os_darwin.rs"]
 mod os;
 
@@ -46,7 +57,11 @@ pub(crate) use asm::Assembler as Darwin;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
+use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
+use generator_recover::RecoverRoutines;
+use generator_tables::{ITEMS, KEYS, VALUES};
+use generator_tail::TailCalls;
 
 /// The one `replaceAll` pattern that is not literal text.
 const DIGIT_CLASS: &[u8] = b"[0-9]";
@@ -317,14 +332,9 @@ enum ValueType {
     /// The type of `[]` before any element pins it down; assignable
     /// to every list type (it is the null pointer).
     EmptyList,
-    /// An insertion-ordered, de-duplicated set, stored as the same
-    /// cons-cell list as `List` (membership and dedup are linear
-    /// scans).
+    /// An insertion-ordered set (`tables.kl`).
     Set(ListElem),
-    /// An insertion-ordered map, stored as a cons-cell chain of two-slot
-    /// entries `[key][value]` -- the same shape as a cons cell, so the
-    /// collector traces an entry with no new case. Lookup is a linear scan,
-    /// like `Set`'s membership.
+    /// An insertion-ordered map (`tables.kl`).
     Map(ListElem, ListElem),
     /// The type of `%[]` before any entry pins it down.
     EmptyMap,
@@ -435,11 +445,6 @@ const INSTANCE_METHOD_SUFFIX: &str = "$own";
 struct RecordInfo {
     name: String,
     fields: Vec<(String, ValueType)>,
-    /// Fields whose type is a function, as (name, position among *all* the
-    /// declared fields). A function has no runtime representation here, so such
-    /// a field is not part of the object -- it is resolved at compile time from
-    /// the binding that constructed it, exactly like a dictionary's.
-    lambda_fields: Vec<(String, usize)>,
     /// False when the declaration could not be typed (generics,
     /// function-typed fields): the entry stays so `Record` indices
     /// remain stable, but every lookup skips it.
@@ -504,6 +509,11 @@ fn is_heap_pointer(ty: ValueType) -> bool {
 /// spelling of these is an emitter table index and a nesting depth --
 /// `Record(0)`, `Nested { depth: 1, base: Int }` -- which says nothing to
 /// someone reading their own program.
+/// How values of a variant begin when they are printed.
+fn shown_variant(name: &str) -> &str {
+    if is_tuple_name(name) { "" } else { name }
+}
+
 fn type_display_name(ty: ValueType) -> String {
     match ty {
         ValueType::Int => "Int".to_string(),
@@ -657,7 +667,8 @@ fn collect_assignments(expr: &Expr, name: &str, out: &mut Vec<Expr>) {
 /// A binding around an assignment.
 #[derive(Clone, Copy)]
 enum AssignmentScope<'a> {
-    Declared(&'a Expr),
+    /// The declaration and what follows it in its block.
+    Declared(&'a Expr, &'a [Expr]),
     Element(&'a str, &'a Expr),
     Arm(&'a Expr, &'a MatchArm),
 }
@@ -676,10 +687,23 @@ fn collect_scoped_assignments<'a>(
             ..
         } => {
             if target == name {
-                out.push(under_scope(value, scope));
+                out.push(under_scope(value, scope, name));
             }
             collect_scoped_assignments(value, name, scope, out);
         }
+        Expr::Exit {
+            kind: ExitKind::Return,
+            value,
+            ..
+        } if name == RETURNED => {
+            out.push(under_scope(value, scope, name));
+            collect_scoped_assignments(value, name, scope, out);
+        }
+        // Another function's.
+        Expr::ExitTarget {
+            kind: ExitKind::Return,
+            ..
+        } if name == RETURNED => {}
         Expr::Block { expressions, .. } => {
             collect_block_assignments(expressions, name, scope, out);
         }
@@ -722,19 +746,22 @@ fn collect_block_assignments<'a>(
     scope: &mut Vec<AssignmentScope<'a>>,
     out: &mut Vec<Expr>,
 ) {
-    for expression in expressions {
+    for (position, expression) in expressions.iter().enumerate() {
         collect_scoped_assignments(expression, name, scope, out);
         match expression {
             // From here on the name is another variable.
             Expr::VarDecl { name: declared, .. } if declared == name => break,
-            Expr::VarDecl { .. } => scope.push(AssignmentScope::Declared(expression)),
+            Expr::VarDecl { .. } => scope.push(AssignmentScope::Declared(
+                expression,
+                &expressions[position + 1..],
+            )),
             _ => {}
         }
     }
 }
 
 /// `value` inside those of the bindings that it mentions.
-fn under_scope(value: &Expr, scope: &[AssignmentScope]) -> Expr {
+fn under_scope(value: &Expr, scope: &[AssignmentScope], of: &str) -> Expr {
     let mut value = value.clone();
     for binding in scope.iter().rev() {
         let free = crate::expr_walk::free_names(&value);
@@ -743,10 +770,22 @@ fn under_scope(value: &Expr, scope: &[AssignmentScope]) -> Expr {
         }
         let span = value.span();
         value = match binding {
-            AssignmentScope::Declared(declaration @ Expr::VarDecl { name, .. })
+            AssignmentScope::Declared(declaration @ Expr::VarDecl { name, mutable, .. }, after)
                 if free.contains(name) =>
             {
-                crate::en_block(vec![(*declaration).clone(), value], span)
+                let mut block = vec![(*declaration).clone()];
+                // What is assigned to it can say more about its type.
+                if *mutable && of == RETURNED {
+                    let mut assigned = Vec::new();
+                    collect_block_assignments(after, name, &mut Vec::new(), &mut assigned);
+                    block.extend(assigned.into_iter().map(|value| Expr::Assign {
+                        name: name.clone(),
+                        value: Box::new(value),
+                        span,
+                    }));
+                }
+                block.push(value);
+                crate::en_block(block, span)
             }
             AssignmentScope::Element(name, iterable) if free.contains(*name) => {
                 let element = crate::en_call("head", vec![(*iterable).clone()], span);
@@ -831,18 +870,6 @@ fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
         return None;
     }
     Some((&text[..open], arguments))
-}
-
-/// The compile-time identity of a literal map key, if the expression is one.
-/// Only used to resolve duplicate keys in a map literal, so it just has to
-/// tell two different keys apart.
-fn literal_key(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Int { value, .. } => Some(format!("i{value}")),
-        Expr::String { value, .. } => Some(format!("s{value}")),
-        Expr::Bool { value, .. } => Some(format!("b{value}")),
-        _ => None,
-    }
 }
 
 /// The value a nullable join carries, if this type can be one half of one.
@@ -1080,6 +1107,18 @@ struct Emitter<M: Machine> {
     expansion: Option<ErrorSite>,
     source: crate::ProgramSource,
     member_string_label: Option<Label>,
+    /// Whether the functions of `tables.kl` are among `generic_functions`.
+    table_functions: bool,
+    /// The routine that hashes a string for a map or a set.
+    string_hash_label: Option<Label>,
+    /// Whether the program can recover from a failure.
+    uses_attempt: bool,
+    recover: Option<RecoverRoutines>,
+    /// `--gc=legacy`: the pointer to the innermost record to come back to.
+    recover_cell: Option<Address<M>>,
+    /// What `break`, `continue` and `return` can leave from here, innermost
+    /// last.
+    exits: Vec<ExitFrame>,
     /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
@@ -1139,6 +1178,8 @@ struct Emitter<M: Machine> {
     /// popped by the `scope_root_counts` bookkeeping, not by binding scopes.
     temp_cells: Vec<u32>,
     deferred_cells: Option<DeferredCells>,
+    /// Tail calls of the function being emitted; see `generator_tail.rs`.
+    tail: TailCalls,
     /// Lambda bodies interned by `val f = (x) => ...`, and the names bound to
     /// them, scoped like ordinary locals. A lambda has no runtime
     /// representation here: it is compiled where it is *called*, with the
@@ -1374,7 +1415,6 @@ impl<M: Machine> Emitter<M> {
             self.records.push(RecordInfo {
                 name: String::new(),
                 fields: typed,
-                lambda_fields: Vec::new(),
                 usable: true,
             });
             return Ok(ValueType::Record((self.records.len() - 1) as u32));
@@ -1442,7 +1482,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: name.to_string(),
             fields: typed,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         Ok(ValueType::Record((self.records.len() - 1) as u32))
@@ -1672,9 +1711,6 @@ impl<M: Machine> Emitter<M> {
         let mut payload = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let ty = self.expression(argument)?;
-            if ty == ValueType::Unit || ty == ValueType::Never {
-                return Err(unsupported(argument.span(), "an enum field of this type"));
-            }
             if is_boxed_scalar(ty) {
                 self.emit_box_scalar();
             }
@@ -1892,9 +1928,32 @@ impl<M: Machine> Emitter<M> {
     fn fits(&mut self, actual: ValueType, expected: ValueType) -> bool {
         assignable(actual, expected)
             || (!matches!(expected, ValueType::Nullable(_))
-                && self
-                    .merge_types(actual, expected)
-                    .is_some_and(|merged| self.same_shape(merged, expected)))
+                && self.merge_types(actual, expected).is_some_and(|merged| {
+                    self.same_shape(merged, expected) || self.same_payloads(merged, expected, 0)
+                }))
+    }
+
+    /// Whether two enum shapes differ only in payloads that one of them says
+    /// may be null: `Some(Map#get(m, k))` where an `Option<Int>` belongs. A
+    /// payload is a reference either way, and reading a scalar one checks it.
+    fn same_payloads(&self, actual: ValueType, expected: ValueType, depth: u32) -> bool {
+        match (actual, expected) {
+            (ValueType::Enum(actual), ValueType::Enum(expected)) if depth < 8 => {
+                let (actual_enum, actual) = &self.enum_shapes[actual as usize];
+                let (expected_enum, expected) = &self.enum_shapes[expected as usize];
+                actual_enum == expected_enum
+                    && actual.iter().zip(expected).all(|(actual, expected)| {
+                        actual.len() == expected.len()
+                            && actual.iter().zip(expected).all(|(actual, expected)| {
+                                self.same_payloads(*actual, *expected, depth + 1)
+                            })
+                    })
+            }
+            (ValueType::Nullable(elem), expected) => {
+                elem_value_type(elem) == expected || actual == expected
+            }
+            _ => self.same_shape(actual, expected),
+        }
     }
 
     /// Turn the record in x0 into one with just the fields of `expected`, when
@@ -2163,7 +2222,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, slot);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
                     let field_slot = self.reserve_locals(8);
                     self.store_slot(Reg::X0, field_slot);
@@ -2206,7 +2265,11 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
         let elem = match self.present_expression(iterable)? {
-            ValueType::List(elem) | ValueType::Set(elem) => elem,
+            ValueType::List(elem) => elem,
+            ValueType::Set(elem) => {
+                self.emit_table_list(KEYS, span)?;
+                elem
+            }
             // Nothing to walk, but the iterable still had to be evaluated.
             ValueType::EmptyList | ValueType::EmptySet => {
                 self.close_temp_roots(mark);
@@ -2253,7 +2316,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
         self.close_temp_roots(mark);
-        let _ = span;
         Ok(())
     }
 
@@ -2391,7 +2453,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: "Point".to_string(),
             fields,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         (self.records.len() - 1) as u32
@@ -2408,7 +2469,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: String::new(),
             fields,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         (self.records.len() - 1) as u32
@@ -2473,6 +2533,7 @@ impl<M: Machine> Emitter<M> {
                 .expect("deferred root cells")
                 .roots
                 .push(slot);
+            self.tail.defer_root();
             self.cell_slots.push(slot);
             self.emit_store_cell(slot);
         } else {
@@ -2560,6 +2621,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn expression_inner(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        self.tail.enter(expr);
         match expr {
             Expr::Int { value, .. } => {
                 self.asm.mov_imm64(Reg::X0, *value as u64);
@@ -2584,12 +2646,16 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
             }
+            Expr::ExitTarget { kind, body, span } => {
+                self.with_deferred_cells(|emitter| emitter.emit_exit_target(*kind, body, *span))
+            }
+            Expr::Exit { kind, value, span } => self.emit_exit(*kind, value, *span),
             // `expr cleanup { ... }`: the clause runs after the expression it
             // is attached to, and the expression's value is still the value.
             // A heap result is parked as a root, because the clause can
             // allocate.
             Expr::Cleanup { body, cleanup, .. } => {
-                let body_ty = self.expression(body)?;
+                let body_ty = self.emit_guarded(body, cleanup)?;
                 let rooted = is_heap_pointer(body_ty);
                 if rooted {
                     self.push_rooted(Reg::X0);
@@ -2727,6 +2793,11 @@ impl<M: Machine> Emitter<M> {
                 let mut elem = None;
                 for element in elements {
                     let ty = self.expression(element)?;
+                    if ty == ValueType::Never {
+                        // The program does not get past this element.
+                        self.push_rooted(Reg::X0);
+                        continue;
+                    }
                     let Some(this_elem) = list_elem_of(ty) else {
                         return Err(unsupported(element.span(), "a list element of this type"));
                     };
@@ -2759,7 +2830,7 @@ impl<M: Machine> Emitter<M> {
                 arms,
                 span,
             } => self.emit_match(scrutinee, arms, *span),
-            Expr::MapLiteral { entries, span } => self.map_literal(entries, *span),
+            Expr::MapLiteral { entries, .. } => self.map_literal(entries),
             // Nominal construction `#Point(3, 4)`.
             Expr::RecordConstructor {
                 name,
@@ -2820,7 +2891,6 @@ impl<M: Machine> Emitter<M> {
                                 self.records.push(RecordInfo {
                                     name: name.clone(),
                                     fields: typed,
-                                    lambda_fields: Vec::new(),
                                     usable: true,
                                 });
                                 self.records.len() - 1
@@ -2850,27 +2920,17 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(*span, &format!("record `{name}`")));
                 };
                 let fields = self.records[index].fields.clone();
-                let lambda_fields = self.records[index].lambda_fields.clone();
-                let declared = fields.len() + lambda_fields.len();
-                if declared != arguments.len() {
+                if fields.len() != arguments.len() {
                     return Err(Diagnostic::compile(
                         *span,
                         format!(
-                            "{name} expects {declared} fields but got {}",
+                            "{name} expects {} fields but got {}",
+                            fields.len(),
                             arguments.len()
                         ),
                     ));
                 }
-                // The function-typed fields are not part of the object; they
-                // are resolved from the binding that constructed it, so only
-                // the stored fields are evaluated here -- in declaration order,
-                // with the compile-time ones skipped.
-                let stored = arguments
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, _)| !lambda_fields.iter().any(|(_, at)| at == position))
-                    .map(|(_, argument)| argument);
-                for (argument, (_, expected)) in stored.zip(fields.iter()) {
+                for (argument, (_, expected)) in arguments.iter().zip(fields.iter()) {
                     let ty = self.expression(argument)?;
                     let ty = self.unbox_nullable_for(ty, *expected);
                     if !assignable(ty, *expected) {
@@ -3536,14 +3596,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
-    /// `O_RDONLY` and reads up to `READ_CAP` bytes
-    /// into a scratch heap buffer, closes, then copies exactly the
-    /// bytes actually read into a fresh, exact-size string object
-    /// (M14, issue #538). Every value that must survive an
-    /// `emit_alloc` call is pushed/popped explicitly rather than kept
-    /// resident in a register, since `emit_alloc` unconditionally
-    /// clobbers x6 and only preserves x0-x5 across its heap-grow
-    /// path -- the same lesson #563's bug taught for `trim`.
+    /// `O_RDONLY`, reads to the end of the file and closes it.
     fn emit_file_read_all(&mut self) {
         self.asm.os_open_arguments(OpenFor::Reading);
         self.emit_path_call(OsCall::Open, &[Reg::X0]);
@@ -3554,49 +3607,86 @@ impl<M: Machine> Emitter<M> {
     /// Read the descriptor in x0 into a fresh string, returned in x0.
     /// Close owned file descriptors and leave standard input open.
     fn emit_read_fd_to_string(&mut self, close_fd: bool) {
-        const READ_CAP: u64 = 1_048_576;
+        const FIRST_CAP: u64 = 1_048_576;
         if self.gc_gen.is_some() {
-            self.emit_generational_read_fd_to_string(READ_CAP, close_fd);
+            self.emit_generational_read_fd_to_string(FIRST_CAP, close_fd);
             return;
         }
 
+        // The read buffer is a real GC object (a header + RAW_BYTES payload
+        // the sweep can walk) shaped like a string: length slot at [x5],
+        // bytes from [x5 + 8]. It doubles whenever it is full. While reading,
+        // the stack holds, from the top: the buffer, rooted; the bytes read so
+        // far; the capacity; the descriptor.
+        const ROOTED: u32 = 0;
+        const DONE: u32 = 16;
+        const CAP: u32 = 32;
+        const FD: u32 = 48;
         self.asm.push(Reg::X0); // fd
-
-        // A megabyte is too big for the machine stack, so the read buffer is
-        // a real GC object (a header + RAW_BYTES payload the sweep can walk)
-        // shaped like a string: length slot at [x5], bytes from [x5 + 8].
-        self.asm.mov_imm64(Reg::X2, READ_CAP);
+        self.asm.mov_imm64(Reg::X2, FIRST_CAP);
+        self.asm.push(Reg::X2); // capacity
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.push(Reg::X0); // bytes read so far
         self.emit_alloc_raw_string(Reg::X2); // x5 = buffer
-        self.asm.pop(Reg::X3); // fd
+        self.push_rooted(Reg::X5);
 
-        self.asm.mov_reg(Reg::X0, Reg::X3);
-        self.asm.add_reg_imm(Reg::X1, Reg::X5, 8);
-        self.asm.mov_imm64(Reg::X2, READ_CAP);
+        let read = self.asm.new_label();
+        let full = self.asm.new_label();
+        let read_done = self.asm.new_label();
+        self.asm.bind(read);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
+        self.asm.branch(full, BranchKind::CompareZero(Reg::X2));
+        self.asm.ldr_imm(Reg::X1, Reg::X4, ROOTED);
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
         self.asm.os_call(OsCall::Read);
         self.emit_abort_if_os_failed("failed to read file");
-        // x0 = bytes actually read
-        self.asm.push(Reg::X0); // bytes_read
-        self.asm.push(Reg::X5); // scratch buffer ptr
+        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
+        self.asm.str_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(full);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.lsl_imm(Reg::X2, Reg::X2, 1);
+        self.asm.str_imm(Reg::X2, Reg::X4, CAP);
+        self.emit_alloc_raw_string(Reg::X2); // x5 = the larger buffer
+        self.pop_rooted(Reg::X6);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, 0);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.push_rooted(Reg::X5);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(read_done);
         if close_fd {
-            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.add_reg_sp_imm(Reg::X4, 0);
+            self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
             self.asm.os_call(OsCall::Close);
             self.emit_abort_if_os_failed("failed to close file");
         }
-        self.asm.pop(Reg::X5); // scratch buffer ptr
-        self.asm.pop(Reg::X2); // bytes_read (content length)
-
         // The buffer is a heap object waiting across the result's
         // allocation, so its stack slot is a root for that window.
-        self.push_rooted(Reg::X5); // read buffer
-        self.asm.push(Reg::X2); // bytes_read
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result object
-        self.asm.pop(Reg::X2); // bytes_read
         self.pop_rooted(Reg::X6); // read buffer
+        self.asm.pop(Reg::X2); // bytes read
 
         self.asm.str_imm(Reg::X2, Reg::X5, 0);
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
         self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.asm.add_sp_imm(32); // capacity, fd
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
@@ -4165,12 +4255,25 @@ impl<M: Machine> Emitter<M> {
             | BinaryOp::Subtract
             | BinaryOp::Multiply
             | BinaryOp::Divide
+            | BinaryOp::Remainder
             | BinaryOp::Long(_)
             | BinaryOp::ULong(_) => {
                 if ty != ValueType::Int {
                     return Err(unsupported(span, "arithmetic on non-Int operands"));
                 }
                 self.emit_int_arithmetic(op);
+                Ok(ValueType::Int)
+            }
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight if ty == ValueType::Int => {
+                self.emit_shift(ShiftKind {
+                    left: op == BinaryOp::ShiftLeft,
+                    bits: 32,
+                    signed: true,
+                });
+                Ok(ValueType::Int)
+            }
+            BinaryOp::Shift(kind) if ty == ValueType::Int => {
+                self.emit_shift(kind);
                 Ok(ValueType::Int)
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor if ty == ValueType::Int => {
@@ -4200,7 +4303,15 @@ impl<M: Machine> Emitter<M> {
                 // is what the evaluator says and what `assertResult([1 2 3])(xs)`
                 // in the sample programs relies on. Comparing the pointers
                 // would call two separately built lists different.
-                if let ValueType::List(elem) | ValueType::Set(elem) = ty {
+                if self.holds_table(ty) {
+                    self.emit_values_same(ty, span)?;
+                    if op == BinaryOp::NotEqual {
+                        self.asm.cmp_imm(Reg::X0, 0);
+                        self.asm.cset(Reg::X0, Cond::Eq);
+                    }
+                    return Ok(ValueType::Bool);
+                }
+                if let ValueType::List(elem) = ty {
                     self.emit_list_eq(elem)?;
                     if op == BinaryOp::NotEqual {
                         self.asm.cmp_imm(Reg::X0, 0);
@@ -4213,13 +4324,9 @@ impl<M: Machine> Emitter<M> {
                 // nothing that *could* differ, so comparing the pointers
                 // called both of them unequal. `gc_deep_equal` is what x86-64
                 // has always used here.
-                // A map is a chain of two-slot entries, and its equality is
-                // insertion-ordered (`%[1: 2 3: 4] == %[3: 4 1: 2]` is false
-                // in the evaluator), so the structural walk is exactly right
-                // for one.
                 if matches!(
                     ty,
-                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Map(..) | ValueType::Ptr
+                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Ptr
                 ) {
                     let deep_equal = self.gc_deep_equal_label();
                     self.asm.mov_reg(Reg::X5, Reg::X0);
@@ -4252,7 +4359,10 @@ impl<M: Machine> Emitter<M> {
         let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
         if matches!(
             op,
-            BinaryOp::Divide | BinaryOp::Long(ArithOp::Divide) | BinaryOp::ULong(ArithOp::Divide)
+            BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Long(ArithOp::Divide | ArithOp::Remainder)
+                | BinaryOp::ULong(ArithOp::Divide | ArithOp::Remainder)
         ) {
             // The instruction answers 0 for a division by zero.
             let ok_label = self.asm.new_label();
@@ -4264,8 +4374,15 @@ impl<M: Machine> Emitter<M> {
             BinaryOp::Add => self.asm.add_reg(x0, x0, x1),
             BinaryOp::Subtract => self.asm.sub_reg(x0, x0, x1),
             BinaryOp::Multiply => self.asm.mul_reg(x0, x0, x1),
+            BinaryOp::Remainder | BinaryOp::Long(ArithOp::Remainder) => {
+                // `i64::MIN / -1` wraps to itself, which leaves the right 0.
+                self.asm.sdiv_reg(x2, x0, x1);
+                self.asm.msub_reg(x0, x2, x1, x0);
+                return;
+            }
             BinaryOp::Long(op) => {
                 match op {
+                    ArithOp::Remainder => unreachable!("handled above"),
                     ArithOp::Add => {
                         self.asm.adds_reg(x0, x0, x1);
                         self.emit_overflow_unless(Cond::Vc);
@@ -4314,12 +4431,58 @@ impl<M: Machine> Emitter<M> {
                         self.emit_overflow_unless(Cond::Eq);
                     }
                     ArithOp::Divide => self.asm.udiv_reg(x0, x0, x1),
+                    ArithOp::Remainder => {
+                        self.asm.udiv_reg(x2, x0, x1);
+                        self.asm.msub_reg(x0, x2, x1, x0);
+                    }
                 }
                 return;
             }
             _ => self.asm.sdiv_reg(x0, x0, x1),
         }
         self.emit_int_range_check();
+    }
+
+    /// Shift x0 by the count in x1. Clobbers x2.
+    fn emit_shift(&mut self, kind: ShiftKind) {
+        let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
+        let ShiftKind { left, bits, signed } = kind;
+        let ok = self.asm.new_label();
+        self.asm.cmp_imm(x1, u32::from(bits));
+        self.asm.branch(ok, BranchKind::Conditional(Cond::Cc)); // unsigned
+        self.emit_runtime_error("shift count out of range");
+        self.asm.bind(ok);
+        // The machines' own shifts by a register fill with zeros. Turning the
+        // bits of a negative number over before and after fills with ones.
+        let flip = |asm: &mut M| {
+            asm.eor_reg(x0, x0, x2);
+        };
+        if left {
+            self.asm.shared().shl_reg_count(portable_asm::Reg::V0);
+            if bits == 64 {
+                return;
+            }
+            let rest = u32::from(64 - bits);
+            self.asm.lsl_imm(x0, x0, rest);
+            if !signed {
+                self.asm.lsr_imm(x0, x0, rest);
+                return;
+            }
+            self.asm.mov_imm64(x1, u64::from(rest));
+        }
+        if signed {
+            // x2 = all ones when negative, else 0.
+            self.asm.lsr_imm(x2, x0, 63);
+            self.asm.push(x1);
+            self.asm.mov_imm64(x1, 0);
+            self.asm.sub_reg(x2, x1, x2);
+            self.asm.pop(x1);
+            flip(&mut self.asm);
+        }
+        self.asm.shared().shr_reg_count(portable_asm::Reg::V0);
+        if signed {
+            flip(&mut self.asm);
+        }
     }
 
     /// Report an x0 outside the range of `Int`. Clobbers x2.
@@ -4512,11 +4675,17 @@ impl<M: Machine> Emitter<M> {
             ValueType::Nullable(elem)
                 if is_boxed_scalar(expected) && elem_value_type(elem) == expected =>
             {
-                self.emit_unbox_scalar();
+                self.emit_unbox_present();
                 expected
             }
             _ => ty,
         }
+    }
+
+    /// Unbox the scalar in x0, stopping the program if it is null.
+    fn emit_unbox_present(&mut self) {
+        self.emit_require_present(Reg::X0, "null used as a value");
+        self.emit_unbox_scalar();
     }
 
     fn emit_unbox_scalar(&mut self) {
@@ -6214,6 +6383,12 @@ impl<M: Machine> Emitter<M> {
         // allocate (which can collect) and copy from the re-derived slice.
         self.asm.sub_reg(Reg::X2, Reg::X3, Reg::X0);
         self.asm.sub_reg(Reg::X1, Reg::X0, Reg::X9); // slice offset
+        self.emit_copy_slice();
+    }
+
+    /// x0 = a fresh string of the x2 bytes at offset x1 of the string object
+    /// in x9.
+    fn emit_copy_slice(&mut self) {
         self.asm.push(Reg::X1); // a scalar
         self.push_rooted(Reg::X9); // the source object
         self.emit_alloc_raw_string(Reg::X2);
@@ -6334,7 +6509,10 @@ impl<M: Machine> Emitter<M> {
             // A collection renders the way `println` renders it, through the
             // same builder.
             ValueType::List(elem) => self.emit_list_to_str(elem, "[", "]", span)?,
-            ValueType::Set(elem) => self.emit_list_to_str(elem, "%(", ")", span)?,
+            ValueType::Set(elem) => {
+                self.emit_table_list(KEYS, span)?;
+                self.emit_list_to_str(elem, "%(", ")", span)?;
+            }
             ValueType::EmptyList => self.emit_interned_string("[]"),
             ValueType::EmptySet => self.emit_interned_string("%()"),
             ValueType::EmptyMap => self.emit_interned_string("%[]"),
@@ -6409,6 +6587,7 @@ impl<M: Machine> Emitter<M> {
         value: ListElem,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        self.emit_table_list(ITEMS, span)?;
         let mark = self.open_temp_roots();
         let (cursor, acc) = self.open_text("%[");
         let entry = self.asm.new_label();
@@ -6558,39 +6737,6 @@ impl<M: Machine> Emitter<M> {
         self.emit_gc_init_field(Reg::X0, 0, Reg::X1); // head
     }
 
-    /// Compare the element in x0 against the one in x1 -> x0 = Bool, where
-    /// the right side is still boxed. Shared by the map builtins' scans, which
-    /// all had the same shape and all compared a heap element by address:
-    /// `Map#containsValue(%[1: Sm(1)], Sm(1))` answered false because the two
-    /// `Sm(1)`s were two allocations.
-    fn emit_elem_eq_boxed_rhs(&mut self, elem: ListElem) {
-        if elem == ListElem::Str {
-            self.emit_str_eq();
-            return;
-        }
-        let elem_ty = elem_value_type(elem);
-        if is_boxed_scalar(elem_ty) {
-            self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
-        }
-        if matches!(
-            elem_ty,
-            ValueType::Enum(_)
-                | ValueType::Record(_)
-                | ValueType::List(_)
-                | ValueType::Set(_)
-                | ValueType::Map(..)
-                | ValueType::Ptr
-        ) {
-            let deep_equal = self.gc_deep_equal_label();
-            self.asm.mov_reg(Reg::X5, Reg::X0);
-            self.asm.mov_reg(Reg::X4, Reg::X1);
-            self.asm.branch(deep_equal, BranchKind::Link);
-            return;
-        }
-        self.asm.cmp_reg(Reg::X0, Reg::X1);
-        self.asm.cset(Reg::X0, Cond::Eq);
-    }
-
     /// Get/create the lazily-emitted membership-scan routine label for
     /// an element type. Both the routines take `x0` = list head and
     /// `x1` = candidate and return a Bool in `x0`.
@@ -6653,13 +6799,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(linked);
     }
 
-    /// Compile a `%(...)` set literal: each element is appended to a chain
-    /// only if a membership scan does not find it there, so duplicates
-    /// collapse to their first occurrence.
+    /// Compile a `%(...)` set literal: a duplicate collapses to its first
+    /// occurrence.
     fn set_literal(&mut self, elements: &[Expr], span: Span) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let chain = self.open_chain();
-
+        let set = self.open_table();
         let mut elem_ty = None;
         for element in elements {
             let ty = self.expression(element)?;
@@ -6669,31 +6813,9 @@ impl<M: Machine> Emitter<M> {
             if *elem_ty.get_or_insert(this) != this {
                 return Err(unsupported(span, "mixed set element types"));
             }
-            // Is the candidate (x0) already in the partial set?
-            self.asm.mov_reg(Reg::X1, Reg::X0);
-            self.push_rooted(Reg::X1); // candidate survives the bl
-            self.load_slot(Reg::X0, chain.first);
-            let member = self.member_label(this);
-            self.asm.branch(member, BranchKind::Link);
-            let skip = self.asm.new_label();
-            self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-            // Absent: append the candidate. Box a
-            // scalar candidate so the cons cell's head slot is a pointer.
-            self.pop_rooted(Reg::X1);
-            self.asm.mov_reg(Reg::X0, Reg::X1);
-            if is_boxed_scalar(elem_value_type(this)) {
-                self.emit_box_scalar();
-            }
-            self.push_rooted(Reg::X0); // head for emit_cons_cell
-            self.emit_chain_append(chain);
-            let after = self.asm.new_label();
-            self.asm.branch(after, BranchKind::Unconditional);
-            self.asm.bind(skip);
-            self.pop_rooted(Reg::X1); // discard the candidate
-            self.asm.bind(after);
+            self.emit_set_add(set, ty, span)?;
         }
-
-        self.load_slot(Reg::X0, chain.first);
+        self.load_slot(Reg::X0, set);
         self.close_temp_roots(mark);
         Ok(match elem_ty {
             Some(elem) => ValueType::Set(elem),
@@ -6701,89 +6823,107 @@ impl<M: Machine> Emitter<M> {
         })
     }
 
-    /// `%["a": 1 "b": 2]`: an insertion-ordered chain of entries, each entry a
-    /// two-slot cell `[key][value]`.
-    ///
-    /// Keys have to be literals. That is a semantic limit rather than a
-    /// representational one: the evaluator lets a later entry overwrite an
-    /// earlier one's value while keeping the earlier one's *position*, and with
-    /// literal keys that resolution happens here at compile time instead of
-    /// needing to mutate an entry. A computed key is reported as unsupported
-    /// rather than quietly dropping the overwrite.
-    fn map_literal(
-        &mut self,
-        entries: &[(Expr, Expr)],
-        span: Span,
-    ) -> Result<ValueType, Diagnostic> {
-        if entries.iter().any(|(key, _)| literal_key(key).is_none()) {
-            let built = entries.iter().fold(
-                crate::en_call("Map#empty", Vec::new(), span),
-                |map, (key, value)| {
-                    crate::en_call("Map#put", vec![map, key.clone(), value.clone()], span)
-                },
-            );
-            return self.expression(&built);
-        }
+    /// `%["a": 1 "b": 2]`: a later entry with the same key gives an earlier
+    /// one its value.
+    fn map_literal(&mut self, entries: &[(Expr, Expr)]) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let mut ordered: Vec<(&Expr, &Expr)> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
+        let map = self.open_table();
+        let mut map_ty = ValueType::EmptyMap;
         for (key, value) in entries {
-            let literal = literal_key(key).expect("every key is a literal");
-            match seen.iter().position(|previous| *previous == literal) {
-                Some(at) => ordered[at].1 = value,
-                None => {
-                    seen.push(literal);
-                    ordered.push((key, value));
-                }
-            }
+            map_ty = self.emit_put(map, map_ty, key, value)?;
         }
-
-        let chain = self.open_chain();
-
-        let mut key_elem = None;
-        let mut value_elem = None;
-        for (key, value) in ordered {
-            let key_ty = self.expression(key)?;
-            let Some(this_key) = list_elem_of(key_ty) else {
-                return Err(unsupported(key.span(), "a map key of this type"));
-            };
-            if *key_elem.get_or_insert(this_key) != this_key {
-                return Err(unsupported(span, "mixed map key types"));
-            }
-            if is_boxed_scalar(key_ty) {
-                self.emit_box_scalar();
-            }
-            // The key waits on the machine stack as a root while the value is
-            // evaluated, then becomes the entry's head.
-            self.push_rooted(Reg::X0);
-            let value_ty = self.expression(value)?;
-            let Some(this_value) = list_elem_of(value_ty) else {
-                return Err(unsupported(value.span(), "a map value of this type"));
-            };
-            value_elem = Some(match value_elem {
-                None => this_value,
-                Some(known) => self
-                    .merge_elements(known, this_value)
-                    .ok_or_else(|| unsupported(span, "mixed map value types"))?,
-            });
-            if is_boxed_scalar(value_ty) {
-                self.emit_box_scalar();
-            }
-            self.emit_cons_cell(); // entry = [key][value]
-            self.push_rooted(Reg::X0);
-            self.emit_chain_append(chain);
-        }
-
-        self.load_slot(Reg::X0, chain.first);
+        self.load_slot(Reg::X0, map);
         self.close_temp_roots(mark);
-        Ok(match (key_elem, value_elem) {
-            (Some(key), Some(value)) => ValueType::Map(key, value),
-            _ => ValueType::EmptyMap,
-        })
+        Ok(map_ty)
     }
 
-    /// The length of the cons-cell chain in x0 -> x0. Lists, sets and maps are
-    /// all the same chain, so they all count the same way.
+    /// A slot that holds the empty table, a root until the open temporaries go.
+    fn open_table(&mut self) -> u32 {
+        let table = self.reserve_locals(8);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, table);
+        self.emit_root_frame_slot(table);
+        table
+    }
+
+    /// Put an entry into the map of type `map_ty` in the rooted slot `map`,
+    /// and answer the type it then has.
+    fn emit_put(
+        &mut self,
+        map: u32,
+        map_ty: ValueType,
+        key: &Expr,
+        value: &Expr,
+    ) -> Result<ValueType, Diagnostic> {
+        let key_ty = self.expression(key)?;
+        let Some(key_elem) = list_elem_of(key_ty) else {
+            return Err(unsupported(key.span(), "a map key of this type"));
+        };
+        if matches!(map_ty, ValueType::Map(existing, _) if existing != key_elem) {
+            return Err(unsupported(key.span(), "mixed map key types"));
+        }
+        // The key waits on the machine stack while the value is evaluated.
+        let rooted = is_heap_pointer(key_ty);
+        self.push_value(rooted);
+        let value_ty = self.expression(value)?;
+        // `Map#get` answers the value *or nothing*, and rebuilding a map is
+        // written as `Map#put(acc, k, Map#get(m, k))` -- so a value that may
+        // be null is a value of its own element type. It is already one boxed
+        // word either way.
+        let Some(mut value_elem) = map_value_elem(value_ty) else {
+            return Err(unsupported(value.span(), "a map value of this type"));
+        };
+        if let ValueType::Map(_, existing) = map_ty {
+            value_elem = self
+                .merge_elements(existing, value_elem)
+                .ok_or_else(|| unsupported(value.span(), "mixed map value types"))?;
+        }
+        if is_boxed_scalar(value_ty) {
+            self.emit_box_scalar();
+        }
+        let slots = self.reserve_locals(16);
+        self.store_slot(Reg::X0, slots + 8);
+        self.pop_value(rooted, Reg::X0);
+        self.store_slot(Reg::X0, slots);
+        self.emit_map_put(map, (slots, key_ty), slots + 8, value.span())?;
+        Ok(ValueType::Map(key_elem, value_elem))
+    }
+
+    /// x0 = whether the list of `elem` in x0 holds the value in x1. Equal
+    /// values of types that never are cannot be asked for here.
+    fn emit_list_contains(
+        &mut self,
+        elem: ListElem,
+        candidate_ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let absent = self.asm.new_label();
+        let done = self.asm.new_label();
+        if matches!(candidate_ty, ValueType::Nullable(_)) {
+            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
+            if is_boxed_scalar(elem_value_type(elem)) {
+                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            }
+        }
+        if self.holds_table(elem_value_type(elem)) {
+            let slots = self.reserve_locals(16);
+            self.store_slot(Reg::X0, slots);
+            self.store_slot(Reg::X1, slots + 8);
+            let list = (slots, ValueType::List(elem));
+            let wanted = (slots + 8, elem_value_type(elem));
+            self.call_table_function("klassicListHas", &[list, wanted], span)?;
+        } else {
+            let member = self.member_label(elem);
+            self.asm.branch(member, BranchKind::Link);
+        }
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(absent);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// The length of the list in x0 -> x0.
     fn emit_chain_length(&mut self) {
         let count_loop = self.asm.new_label();
         let done = self.asm.new_label();
@@ -6799,88 +6939,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(count_loop, BranchKind::Unconditional);
         self.asm.bind(done);
         self.asm.mov_reg(Reg::X0, Reg::X2);
-    }
-
-    /// Append a fresh `[key][value]` entry, taken from those two slots.
-    fn emit_put_entry(&mut self, key_slot: u32, value_slot: u32, chain: ChainSlots) {
-        self.load_slot(Reg::X0, key_slot);
-        self.push_rooted(Reg::X0);
-        self.load_slot(Reg::X0, value_slot);
-        self.emit_cons_cell(); // entry = [key][value]
-        self.push_rooted(Reg::X0);
-        self.emit_chain_append(chain);
-    }
-
-    /// x0 = the entry for `key` in the map pushed as a root, or 0. Keys of
-    /// another type than the map's equal none of them.
-    fn emit_map_entry(&mut self, key: &Expr, key_elem: ListElem) -> Result<(), Diagnostic> {
-        let key_ty = self.expression(key)?;
-        if list_elem_of(key_ty) != Some(key_elem) {
-            if !never_equal(key_ty, elem_value_type(key_elem)) {
-                return Err(unsupported(
-                    key.span(),
-                    "a key of a different type than the map's keys",
-                ));
-            }
-            self.pop_rooted(Reg::X0);
-            self.asm.mov_imm64(Reg::X0, 0);
-            return Ok(());
-        }
-        if is_boxed_scalar(key_ty) {
-            self.emit_box_scalar();
-        }
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.pop_rooted(Reg::X0);
-        self.emit_map_lookup(key_elem);
-        Ok(())
-    }
-
-    /// The entry whose key equals the one in x1, or 0 when there is none:
-    /// x0 = map chain, x1 = key (a boxed scalar or a string pointer)
-    /// -> x0 = entry pointer or 0.
-    ///
-    /// The wanted key, the cursor and the candidate entry all live in a
-    /// machine-stack scratch frame because the string comparison clobbers the
-    /// low registers; they are rooted, since a comparison of string keys can
-    /// be reached across a load barrier that relocates.
-    fn emit_map_lookup(&mut self, key: ListElem) {
-        let loop_start = self.asm.new_label();
-        let found = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.push_rooted(Reg::X1); // wanted key
-        self.push_rooted(Reg::X0); // cursor
-        self.asm.bind(loop_start);
-        self.pop_rooted(Reg::X2);
-        self.push_rooted(Reg::X2); // peek the cursor
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
-        self.emit_gc_load_ptr(Reg::X2, 0); // x0 = entry (barriered)
-        self.push_rooted(Reg::X0); // the entry is the answer if the key matches
-        self.emit_gc_load_ptr(Reg::X0, 0); // x0 = this entry's key
-        if is_boxed_scalar(elem_value_type(key)) {
-            self.emit_unbox_scalar();
-        }
-        // The wanted key sits two rooted slots below the entry, and each
-        // pushed slot is 16 bytes wide here.
-        self.asm.add_reg_sp_imm(Reg::X1, 32);
-        self.load_rooted_field(Reg::X1, Reg::X1, 0);
-        self.emit_elem_eq_boxed_rhs(key);
-        self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-        self.pop_rooted(Reg::X2); // discard this entry
-        self.pop_rooted(Reg::X2); // the cursor
-        self.emit_gc_load_ptr(Reg::X2, 8); // x0 = next (barriered)
-        self.push_rooted(Reg::X0);
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(found);
-        self.pop_rooted(Reg::X0); // the matching entry
-        self.pop_rooted(Reg::X2); // the cursor
-        self.pop_rooted(Reg::X2); // the wanted key
-        let end = self.asm.new_label();
-        self.asm.branch(end, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.pop_rooted(Reg::X2); // the cursor
-        self.pop_rooted(Reg::X2); // the wanted key
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.bind(end);
     }
 
     /// println of the map in x0 in the evaluator's format: `%[k: v, k2: v2]`.
@@ -6905,6 +6963,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
+        self.emit_table_list(ITEMS, span)?;
         self.push_rooted(Reg::X0); // cursor
         self.emit_native_output(STDOUT_FD, b"%[");
         self.pop_rooted(Reg::X3);
@@ -6944,6 +7003,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_println_set(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
+        self.emit_table_list(KEYS, span)?;
         self.push_rooted(Reg::X0);
         self.emit_native_output(STDOUT_FD, b"%(");
         self.pop_rooted(Reg::X3);
@@ -7247,7 +7307,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_native_output(STDOUT_FD, variant.as_bytes());
+            self.emit_native_output(STDOUT_FD, shown_variant(variant).as_bytes());
             if *arity > 0 {
                 self.emit_native_output(STDOUT_FD, b"(");
                 let fields = payloads[tag].clone();
@@ -7259,7 +7319,7 @@ impl<M: Machine> Emitter<M> {
                     self.push_rooted(Reg::X0);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
                     match field_ty {
                         ValueType::Enum(inner) => self.emit_print_enum_inline(inner, span)?,
@@ -7368,6 +7428,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_runtime_error(&mut self, message: &str) {
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
+        self.emit_raise_text(message);
         self.emit_native_output(STDERR_FD, line.as_bytes());
         self.asm.emit_exit(1);
     }
@@ -7377,6 +7438,13 @@ impl<M: Machine> Emitter<M> {
         let call = crate::written_builtin_name(&self.error_site.call);
         let message = format!("{call} {what}");
         self.emit_runtime_error(&message);
+    }
+
+    fn emit_call_error_unless(&mut self, fine: Cond, what: &str) {
+        let ok = self.asm.new_label();
+        self.asm.branch(ok, BranchKind::Conditional(fine));
+        self.emit_call_error(what);
+        self.asm.bind(ok);
     }
 
     /// `emit_call_error` if the preceding system call failed.
@@ -7477,12 +7545,6 @@ impl<M: Machine> Emitter<M> {
             }],
             span,
         };
-        let is_map = |emitter: &mut Self| {
-            arguments
-                .first()
-                .and_then(|receiver| emitter.extension_type_key_of(receiver))
-                .is_some_and(|key| key == "Map")
-        };
         // `Map#fromPairs([[k, v], ...])`: each pair is a two-element list,
         // put into the map in order, so a later duplicate key wins.
         if matches!(name, "Map#fromPairs" | "fromPairs") && arguments.len() == 1 {
@@ -7506,10 +7568,6 @@ impl<M: Machine> Emitter<M> {
             ("Set#union" | "union", 2) => "union",
             ("Set#intersect" | "intersect", 2) => "intersect",
             ("Set#subtract" | "subtract", 2) => "subtract",
-            ("Set#remove", 2) => "set_remove",
-            // `Map#remove` has its own walk in `builtin_call`.
-            ("remove", 2) if is_map(self) => return None,
-            ("remove", 2) => "set_remove",
             _ => return None,
         };
         let filtered = |keep_when_member: bool| {
@@ -7538,18 +7596,6 @@ impl<M: Machine> Emitter<M> {
             ),
             "intersect" => filtered(true),
             "subtract" => filtered(false),
-            "set_remove" => fold(
-                crate::en_call("Set#toList", vec![ident("a")], span),
-                crate::en_call("Set#empty", vec![], span),
-                "acc",
-                "x",
-                crate::en_if(
-                    crate::en_binary(ident("x"), BinaryOp::Equal, ident("b"), span),
-                    ident("acc"),
-                    crate::en_call("Set#add", vec![ident("acc"), ident("x")], span),
-                    span,
-                ),
-            ),
             _ => unreachable!("collection op {op}"),
         };
         Some(crate::en_block(
@@ -7565,6 +7611,9 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
+        if let Some(ty) = self.table_operation(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         self.error_site = self.expansion.clone().unwrap_or_else(|| ErrorSite {
             span,
             call: match name {
@@ -7697,6 +7746,85 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(non_negative);
                 self.asm.add_reg_imm(Reg::X2, Reg::X1, 1);
                 self.emit_substring();
+                Ok(Some(ValueType::Str))
+            }
+            ("String#byteLength", 1) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                Ok(Some(ValueType::Int))
+            }
+            ("String#byteAt", 2) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.push_rooted(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
+                self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+                // Unsigned, so that a negative index is too large.
+                self.asm.cmp_reg(Reg::X1, Reg::X2);
+                self.emit_call_error_unless(Cond::Cc, "expects an index inside the string");
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                self.asm.ldrb_reg_offset(Reg::X0, Reg::X0, Reg::X1);
+                Ok(Some(ValueType::Int))
+            }
+            // The bytes from `start` up to `end`, both at a character's start.
+            ("String#byteSlice", 3) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "the bytes of a non-string"));
+                }
+                self.push_rooted(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.push(Reg::X0);
+                self.expression(&arguments[2])?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.asm.pop(Reg::X1);
+                self.pop_rooted(Reg::X9);
+                let range = "expects a range inside the string";
+                self.asm.ldr_imm(Reg::X3, Reg::X9, 0);
+                self.asm.cmp_reg(Reg::X2, Reg::X3);
+                self.emit_call_error_unless(Cond::Ls, range);
+                self.asm.cmp_reg(Reg::X1, Reg::X2);
+                self.emit_call_error_unless(Cond::Ls, range);
+                self.asm.add_reg_imm(Reg::X4, Reg::X9, 8);
+                for at in [Reg::X1, Reg::X2] {
+                    let boundary = self.asm.new_label();
+                    self.asm.cmp_reg(at, Reg::X3);
+                    self.asm.branch(boundary, BranchKind::Conditional(Cond::Eq));
+                    self.asm.ldrb_reg_offset(Reg::X5, Reg::X4, at);
+                    self.asm.lsr_imm(Reg::X5, Reg::X5, 6);
+                    self.asm.cmp_imm(Reg::X5, 0b10);
+                    self.emit_call_error_unless(Cond::Ne, "expects a range of whole characters");
+                    self.asm.bind(boundary);
+                }
+                self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
+                self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+                self.emit_copy_slice();
+                Ok(Some(ValueType::Str))
+            }
+            // A string of the `count` lowest bytes of `bytes`, lowest first.
+            ("__stringOfBytes", 2) => {
+                self.expression(&arguments[0])?;
+                self.asm.push(Reg::X0);
+                self.expression(&arguments[1])?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.emit_alloc_raw_string(Reg::X2); // x5 = the string
+                self.asm.pop(Reg::X1);
+                self.asm.str_imm(Reg::X2, Reg::X5, 0);
+                self.asm.add_reg_imm(Reg::X3, Reg::X5, 8);
+                let next = self.asm.new_label();
+                let done = self.asm.new_label();
+                self.asm.bind(next);
+                self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
+                self.asm.strb_post_increment(Reg::X1, Reg::X3);
+                self.asm.lsr_imm(Reg::X1, Reg::X1, 8);
+                self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
+                self.asm.branch(next, BranchKind::Unconditional);
+                self.asm.bind(done);
+                self.asm.mov_reg(Reg::X0, Reg::X5);
                 Ok(Some(ValueType::Str))
             }
             // `println` in expression position, which is where it lands when it
@@ -8184,274 +8312,75 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::EmptyMap))
             }
-            // `Map#put(m, key, value)`: a fresh map with that binding. An
-            // existing key keeps its position and takes the new value; a new
-            // one goes on the end, which is the evaluator's own order.
+            // `Map#put(m, key, value)`: the map with that binding. An existing
+            // key keeps its position and takes the new value; a new one goes
+            // on the end.
             ("Map#put", 3) | ("put", 3) => {
                 let mark = self.open_temp_roots();
                 let map_ty = self.present_expression(&arguments[0])?;
-                let existing = match map_ty {
-                    ValueType::Map(key, value) => Some((key, value)),
-                    ValueType::EmptyMap => None,
-                    _ => return Err(unsupported(span, "a map builtin on a non-map")),
-                };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-
-                // The key and value are rooted for the whole walk: every entry
-                // copied along the way allocates.
-                let key_ty = self.expression(&arguments[1])?;
-                let Some(key_elem) = list_elem_of(key_ty) else {
-                    return Err(unsupported(arguments[1].span(), "a map key of this type"));
-                };
-                if let Some((existing_key, _)) = existing
-                    && existing_key != key_elem
-                {
-                    return Err(unsupported(arguments[1].span(), "mixed map key types"));
+                if !matches!(map_ty, ValueType::Map(..) | ValueType::EmptyMap) {
+                    return Err(unsupported(span, "a map builtin on a non-map"));
                 }
-                if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
-                }
-                let key_slot = self.reserve_locals(16);
-                let value_slot = key_slot + 8;
-                self.store_slot(Reg::X0, key_slot);
-                self.emit_root_frame_slot(key_slot);
-                let value_ty = self.expression(&arguments[2])?;
-                // `Map#get` answers the value *or nothing*, and rebuilding a
-                // map is written as `Map#put(acc, k, Map#get(m, k))` -- so a
-                // value that may be null is a value of its own element type.
-                // It is already one boxed word either way.
-                let Some(mut value_elem) = map_value_elem(value_ty) else {
-                    return Err(unsupported(arguments[2].span(), "a map value of this type"));
-                };
-                if let Some((_, existing_value)) = existing {
-                    value_elem = self
-                        .merge_elements(existing_value, value_elem)
-                        .ok_or_else(|| unsupported(arguments[2].span(), "mixed map value types"))?;
-                }
-                if is_boxed_scalar(value_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, value_slot);
-                self.emit_root_frame_slot(value_slot);
-
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                let keep = self.asm.new_label();
-                let finish = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.push_rooted(Reg::X0);
-                self.emit_gc_load_ptr(Reg::X0, 0); // its key
-                if is_boxed_scalar(elem_value_type(key_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, key_slot);
-                self.emit_elem_eq_boxed_rhs(key_elem);
-                self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
-                self.pop_rooted(Reg::X1); // the old entry, replaced
-                self.emit_put_entry(key_slot, value_slot, chain);
-                // The entries after it are the old map's own.
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.emit_chain_link(chain);
-                self.asm.branch(finish, BranchKind::Unconditional);
-                self.asm.bind(keep);
-                self.pop_rooted(Reg::X0); // the entry, kept as it is
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                // A key that was not there goes on the end.
-                self.emit_put_entry(key_slot, value_slot, chain);
-                self.asm.bind(finish);
-                self.load_slot(Reg::X0, chain.first);
+                let map = self.reserve_locals(8);
+                self.store_slot(Reg::X0, map);
+                self.emit_root_frame_slot(map);
+                let map_ty = self.emit_put(map, map_ty, &arguments[1], &arguments[2])?;
+                self.load_slot(Reg::X0, map);
                 self.close_temp_roots(mark);
-                Ok(Some(ValueType::Map(key_elem, value_elem)))
+                Ok(Some(map_ty))
             }
-            // `Map#containsValue(m, value)`: a scan of the second half of every
-            // entry, the mirror of `Map#containsKey`'s scan of the first.
+            // `Map#containsValue(m, value)`: a scan of the values.
             ("Map#containsValue", 2) | ("containsValue", 2) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let value_elem = match map_ty {
+                let value_elem = match self.present_expression(&arguments[0])? {
                     ValueType::Map(_, value) => Some(value),
                     // An empty map holds nothing, so it contains no value.
                     ValueType::EmptyMap => None,
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                let cursor = self.reserve_locals(16);
-                let wanted = cursor + 8;
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
+                if value_elem.is_some() {
+                    self.emit_table_list(VALUES, span)?;
+                }
+                self.push_rooted(Reg::X0);
                 let candidate_ty = self.expression(&arguments[1])?;
                 let Some(candidate) = map_value_elem(candidate_ty) else {
                     return Err(unsupported(arguments[1].span(), "a map value of this type"));
                 };
-                if is_boxed_scalar(candidate_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, wanted);
-                self.emit_root_frame_slot(wanted);
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
                 let Some(value_elem) = value_elem else {
                     self.asm.mov_imm64(Reg::X0, 0);
-                    self.close_temp_roots(mark);
                     return Ok(Some(ValueType::Bool));
                 };
                 let value_elem = self
                     .merge_elements(value_elem, candidate)
                     .ok_or_else(|| unsupported(arguments[1].span(), "mixed map value types"))?;
-                let loop_start = self.asm.new_label();
-                let found = self.asm.new_label();
-                let missing = self.asm.new_label();
-                let done = self.asm.new_label();
-                if matches!(candidate_ty, ValueType::Nullable(_)) {
-                    self.load_slot(Reg::X0, wanted);
-                    self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
-                }
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(missing, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.emit_gc_load_ptr(Reg::X0, 8); // its value
-                if is_boxed_scalar(elem_value_type(value_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, wanted);
-                self.emit_elem_eq_boxed_rhs(value_elem);
-                self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(found);
-                self.asm.mov_imm64(Reg::X0, 1);
-                self.asm.branch(done, BranchKind::Unconditional);
-                self.asm.bind(missing);
-                self.asm.mov_imm64(Reg::X0, 0);
-                self.asm.bind(done);
-                self.close_temp_roots(mark);
+                self.emit_list_contains(value_elem, candidate_ty, span)?;
                 Ok(Some(ValueType::Bool))
             }
-            // `Map#remove(m, key)`: the same walk `Map#put` does, keeping every
-            // entry before the one whose key matches and sharing those after it.
-            ("Map#remove", 2) | ("remove", 2) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let existing = match map_ty {
-                    ValueType::Map(key, value) => Some((key, value)),
-                    ValueType::EmptyMap => None,
-                    _ => return Err(unsupported(span, "a map builtin on a non-map")),
-                };
-                let cursor = self.reserve_locals(16);
-                let source = cursor + 8;
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                self.store_slot(Reg::X0, source);
-                self.emit_root_frame_slot(source);
-                let chain = self.open_chain();
-                let key_ty = self.expression(&arguments[1])?;
-                let Some(key_elem) = list_elem_of(key_ty) else {
-                    return Err(unsupported(arguments[1].span(), "a map key of this type"));
-                };
-                if is_boxed_scalar(key_ty) {
-                    self.emit_box_scalar();
-                }
-                let key_slot = self.reserve_locals(8);
-                self.store_slot(Reg::X0, key_slot);
-                self.emit_root_frame_slot(key_slot);
-                let Some((existing_key, existing_value)) = existing else {
-                    // Removing from the empty map is the empty map.
-                    self.asm.mov_imm64(Reg::X0, 0);
-                    self.close_temp_roots(mark);
-                    return Ok(Some(ValueType::EmptyMap));
-                };
-                if existing_key != key_elem {
-                    return Err(unsupported(arguments[1].span(), "mixed map key types"));
-                }
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                let keep = self.asm.new_label();
-                let finish = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // this entry
-                self.push_rooted(Reg::X0);
-                self.emit_gc_load_ptr(Reg::X0, 0); // its key
-                if is_boxed_scalar(elem_value_type(key_elem)) {
-                    self.emit_unbox_scalar();
-                }
-                self.load_slot(Reg::X1, key_slot);
-                self.emit_elem_eq_boxed_rhs(key_elem);
-                self.asm.branch(keep, BranchKind::CompareZero(Reg::X0));
-                self.pop_rooted(Reg::X1); // the matching entry, dropped
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.asm.mov_reg(Reg::X1, Reg::X0); // the entries after it stay
-                self.emit_chain_link(chain);
-                self.load_slot(Reg::X0, chain.first);
-                self.asm.branch(finish, BranchKind::Unconditional);
-                self.asm.bind(keep);
-                self.pop_rooted(Reg::X0);
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                // Nothing to remove: the map is its own answer.
-                self.load_slot(Reg::X0, source);
-                self.asm.bind(finish);
-                self.close_temp_roots(mark);
-                Ok(Some(ValueType::Map(existing_key, existing_value)))
-            }
+            ("Map#remove", 2) | ("remove", 2) => Ok(Some(self.emit_table_remove(
+                &arguments[0],
+                &arguments[1],
+                "a map key of this type",
+            )?)),
+            ("Set#remove", 2) => Ok(Some(self.emit_table_remove(
+                &arguments[0],
+                &arguments[1],
+                "a set element of this type",
+            )?)),
             // `Map#keys(m)` / `Map#values(m)`: one half of every entry, in
             // insertion order.
             ("Map#keys", 1) | ("Map#values", 1) | ("keys", 1) | ("values", 1) => {
-                let mark = self.open_temp_roots();
-                let map_ty = self.present_expression(&arguments[0])?;
-                let (key_elem, value_elem) = match map_ty {
+                let (key_elem, value_elem) = match self.present_expression(&arguments[0])? {
                     ValueType::Map(key, value) => (key, value),
-                    ValueType::EmptyMap => {
-                        self.close_temp_roots(mark);
-                        self.asm.mov_imm64(Reg::X0, 0);
-                        return Ok(Some(ValueType::EmptyList));
-                    }
+                    ValueType::EmptyMap => return Ok(Some(ValueType::EmptyList)),
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
-                let wants_keys = name.ends_with("keys");
-                let field = if wants_keys { 0 } else { 8 };
-                let elem = if wants_keys { key_elem } else { value_elem };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // entry
-                self.emit_gc_load_ptr(Reg::X0, field); // its key or value
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                self.load_slot(Reg::X0, chain.first);
-                self.close_temp_roots(mark);
+                let (field, elem) = if name.ends_with("keys") {
+                    (KEYS, key_elem)
+                } else {
+                    (VALUES, value_elem)
+                };
+                self.emit_table_list(field, span)?;
                 Ok(Some(ValueType::List(elem)))
             }
             ("isEmpty", 1) | ("Map#isEmpty", 1) | ("Set#isEmpty", 1) => {
@@ -8514,15 +8443,14 @@ impl<M: Machine> Emitter<M> {
                 ) {
                     return Err(unsupported(span, "size of a non-collection"));
                 }
-                // Lists, sets and maps are all cons-cell chains, so the
-                // length walk is the same one.
-                self.emit_chain_length();
+                match ty {
+                    ValueType::Map(..) | ValueType::Set(_) => self.emit_table_size(span)?,
+                    _ => self.emit_chain_length(),
+                }
                 Ok(Some(ValueType::Int))
             }
             // The `Map#*` builtins the stdlib's `std.map` extension methods
-            // delegate to. A map is a chain of `[key][value]` entries, so
-            // looking one up is a linear scan and its size is the same walk a
-            // list's is.
+            // delegate to.
             // `m.getOrElse(key, fallback)`: the value if the key is there, the
             // fallback otherwise -- so unlike `get` this answers with the
             // value's own type. The fallback is only evaluated when it is
@@ -8943,53 +8871,35 @@ impl<M: Machine> Emitter<M> {
                     self.asm.cset(Reg::X0, Cond::Ge);
                     return Ok(Some(ValueType::Bool));
                 }
-                // A list is the same insertion-ordered chain a set is, so
-                // `xs.contains(x)` walks it with the same membership routine.
                 let elem = match set_ty {
                     ValueType::Set(elem) | ValueType::List(elem) => Some(elem),
                     ValueType::EmptySet | ValueType::EmptyList => None,
                     _ => return Err(unsupported(span, "contains on a non-set")),
                 };
-                self.push_rooted(Reg::X0); // the set survives the candidate eval
+                self.push_rooted(Reg::X0); // survives the candidate's evaluation
                 let candidate_ty = self.expression(&arguments[1])?;
                 self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
-                self.pop_rooted(Reg::X0); // set head
+                self.pop_rooted(Reg::X0);
                 match elem {
-                    Some(elem) if never_equal(candidate_ty, elem_value_type(elem)) => {
-                        self.asm.mov_imm64(Reg::X0, 0);
-                    }
-                    Some(elem) => {
+                    Some(elem) if !never_equal(candidate_ty, elem_value_type(elem)) => {
                         let mismatched = || unsupported(span, "contains with a mismatched element");
                         let candidate = map_value_elem(candidate_ty).ok_or_else(mismatched)?;
-                        let elem = self
+                        let merged = self
                             .merge_elements(elem, candidate)
                             .ok_or_else(mismatched)?;
-                        let member = self.member_label(elem);
-                        let absent = self.asm.new_label();
-                        let done = self.asm.new_label();
-                        if matches!(candidate_ty, ValueType::Nullable(_)) {
-                            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
-                            if is_boxed_scalar(elem_value_type(elem)) {
-                                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
-                            }
+                        if matches!(set_ty, ValueType::List(_)) {
+                            self.emit_list_contains(merged, candidate_ty, span)?;
+                        } else {
+                            self.emit_set_contains(elem, candidate_ty, span)?;
                         }
-                        self.asm.branch(member, BranchKind::Link);
-                        self.asm.branch(done, BranchKind::Unconditional);
-                        self.asm.bind(absent);
-                        self.asm.mov_imm64(Reg::X0, 0);
-                        self.asm.bind(done);
                     }
-                    // Nothing is a member of the empty set.
-                    None => self.asm.mov_imm64(Reg::X0, 0),
+                    // Nothing in it can equal the candidate.
+                    _ => self.asm.mov_imm64(Reg::X0, 0),
                 }
                 Ok(Some(ValueType::Bool))
             }
             // The rest of the `Set#*` family `std.set`'s extension methods
-            // delegate to. A set is an insertion-ordered chain with no
-            // duplicates, which is the same chain a list is -- so reading one
-            // as a list is a type change, and the two builders below are the
-            // set literal's own loop over a chain that is only known while
-            // running.
+            // delegate to.
             ("Set#empty", 0) => {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(Some(ValueType::EmptySet))
@@ -8997,25 +8907,26 @@ impl<M: Machine> Emitter<M> {
             ("Set#toList", 1) | ("toList", 1) => {
                 let ty = self.present_expression(&arguments[0])?;
                 match ty {
-                    ValueType::Set(elem) => Ok(Some(ValueType::List(elem))),
+                    ValueType::Set(elem) => {
+                        self.emit_table_list(KEYS, span)?;
+                        Ok(Some(ValueType::List(elem)))
+                    }
                     ValueType::EmptySet => Ok(Some(ValueType::EmptyList)),
                     ValueType::List(_) | ValueType::EmptyList => Ok(Some(ty)),
                     _ => Err(unsupported(span, "a set builtin on a non-set")),
                 }
             }
-            // `Set#add(s, x)`: the same set when `x` is already in it, and
-            // otherwise a copy of the chain with `x` appended.
+            // `Set#add(s, x)`: the same set when `x` is already in it.
             ("Set#add", 2) => {
                 let mark = self.open_temp_roots();
-                let set_ty = self.present_expression(&arguments[0])?;
-                let declared = match set_ty {
+                let declared = match self.present_expression(&arguments[0])? {
                     ValueType::Set(elem) => Some(elem),
                     ValueType::EmptySet => None,
                     _ => return Err(unsupported(span, "a set builtin on a non-set")),
                 };
-                let source = self.reserve_locals(8);
-                self.store_slot(Reg::X0, source);
-                self.emit_root_frame_slot(source);
+                let set = self.reserve_locals(8);
+                self.store_slot(Reg::X0, set);
+                self.emit_root_frame_slot(set);
                 let value_ty = self.expression(&arguments[1])?;
                 let Some(elem) = list_elem_of(value_ty) else {
                     return Err(unsupported(
@@ -9026,108 +8937,32 @@ impl<M: Machine> Emitter<M> {
                 if declared.is_some_and(|declared| declared != elem) {
                     return Err(unsupported(span, "adding an element of another type"));
                 }
-                let raw = self.reserve_locals(8);
-                self.store_slot(Reg::X0, raw);
-                if is_heap_pointer(value_ty) {
-                    self.emit_root_frame_slot(raw);
-                }
-                let boxed = self.reserve_locals(8);
-                if is_boxed_scalar(value_ty) {
-                    self.emit_box_scalar();
-                }
-                self.store_slot(Reg::X0, boxed);
-                self.emit_root_frame_slot(boxed);
-                // Already a member? Then the set is its own answer.
-                let present = self.asm.new_label();
-                let end = self.asm.new_label();
-                // The copy's two slots are rooted before the branch below, not
-                // inside it. The shadow stack is popped by a count worked out
-                // while compiling, so a root pushed on one path only leaves the
-                // other path popping one that was never pushed -- which is what
-                // `Set#add(s, x)` did when `x` was already there.
-                let chain = self.open_chain();
-                let cursor = self.reserve_locals(8);
-                self.load_slot(Reg::X0, source);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                self.load_slot(Reg::X1, raw);
-                self.load_slot(Reg::X0, source);
-                let member = self.member_label(elem);
-                self.asm.branch(member, BranchKind::Link);
-                self.asm
-                    .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                let loop_start = self.asm.new_label();
-                let copied = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // the element, already boxed
-                self.push_rooted(Reg::X0); // head for the cons below
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(copied);
-                self.load_slot(Reg::X0, boxed);
-                self.push_rooted(Reg::X0);
-                self.emit_chain_append(chain);
-                self.load_slot(Reg::X0, chain.first);
-                self.asm.branch(end, BranchKind::Unconditional);
-                self.asm.bind(present);
-                self.load_slot(Reg::X0, source);
-                self.asm.bind(end);
+                self.emit_set_add(set, value_ty, span)?;
+                self.load_slot(Reg::X0, set);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
             }
-            // `Set#fromList(xs)`: the set literal's loop, over a chain that is
-            // only known while running -- keep the first occurrence of each
-            // element, in the order they arrive.
+            // `Set#fromList(xs)`: the first occurrence of each element, in the
+            // order they arrive.
             ("Set#fromList", 1) => {
-                let mark = self.open_temp_roots();
                 let ty = self.present_expression(&arguments[0])?;
-                let elem = match ty {
-                    ValueType::List(elem) | ValueType::Set(elem) => elem,
-                    ValueType::EmptyList | ValueType::EmptySet => {
-                        self.close_temp_roots(mark);
-                        return Ok(Some(ValueType::EmptySet));
+                match ty {
+                    ValueType::List(elem) => {
+                        let slots = self.reserve_locals(16);
+                        self.store_slot(Reg::X0, slots + 8);
+                        self.asm.mov_imm64(Reg::X0, 0);
+                        self.store_slot(Reg::X0, slots);
+                        self.call_table_function(
+                            "klassicSetAddAll",
+                            &[(slots, ValueType::Ptr), (slots + 8, ty)],
+                            span,
+                        )?;
+                        Ok(Some(ValueType::Set(elem)))
                     }
-                    _ => return Err(unsupported(span, "a set builtin on a non-collection")),
-                };
-                let cursor = self.reserve_locals(8);
-                self.store_slot(Reg::X0, cursor);
-                self.emit_root_frame_slot(cursor);
-                let chain = self.open_chain();
-                let loop_start = self.asm.new_label();
-                let done = self.asm.new_label();
-                self.asm.bind(loop_start);
-                self.load_slot(Reg::X0, cursor);
-                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-                self.emit_gc_load_ptr(Reg::X0, 0); // the element, already boxed
-                self.push_rooted(Reg::X0); // survives the scan, and is the head
-                if is_boxed_scalar(elem_value_type(elem)) {
-                    self.emit_unbox_scalar();
+                    ValueType::EmptyList | ValueType::EmptySet => Ok(Some(ValueType::EmptySet)),
+                    ValueType::Set(_) => Ok(Some(ty)),
+                    _ => Err(unsupported(span, "a set builtin on a non-collection")),
                 }
-                self.asm.mov_reg(Reg::X1, Reg::X0); // candidate
-                self.load_slot(Reg::X0, chain.first);
-                let member = self.member_label(elem);
-                self.asm.branch(member, BranchKind::Link);
-                let skip = self.asm.new_label();
-                let after = self.asm.new_label();
-                self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_chain_append(chain);
-                self.asm.branch(after, BranchKind::Unconditional);
-                self.asm.bind(skip);
-                self.pop_rooted(Reg::X0); // a duplicate: drop the parked head
-                self.asm.bind(after);
-                self.load_slot(Reg::X0, cursor);
-                self.emit_gc_load_ptr(Reg::X0, 8);
-                self.store_slot(Reg::X0, cursor);
-                self.asm.branch(loop_start, BranchKind::Unconditional);
-                self.asm.bind(done);
-                self.load_slot(Reg::X0, chain.first);
-                self.close_temp_roots(mark);
-                Ok(Some(ValueType::Set(elem)))
             }
             // ---- numeric builtins ----
             // Doubles travel as their raw bits in a general register, so each
@@ -9250,19 +9085,17 @@ impl<M: Machine> Emitter<M> {
                     self.emit_runtime_error("assertResult failed");
                     return Ok(Some(ValueType::Never));
                 }
-                let prefix = self.source.error_prefix(span);
-                let labels = [
-                    format!("{prefix}assertResult failed: expected "),
-                    " but got ".to_owned(),
-                ];
-                for (argument, label) in arguments.iter().zip(labels) {
-                    self.emit_native_output(STDERR_FD, label.as_bytes());
-                    let ty = self.expression(argument)?;
-                    self.emit_value_to_str(ty, "assertResult of", span)?;
-                    self.emit_print_str_to(STDERR_FD);
+                Ok(Some(self.emit_assert_failure(arguments, span)?))
+            }
+            ("__attempt", 1) => {
+                self.emit_attempt(&arguments[0], span)?;
+                Ok(Some(ValueType::Str))
+            }
+            ("__fail", 1) => {
+                if self.present_expression(&arguments[0])? != ValueType::Str {
+                    return Err(unsupported(span, "failing with a non-string"));
                 }
-                self.emit_native_output(STDERR_FD, b"\n");
-                self.asm.emit_exit(1);
+                self.emit_fail(span);
                 Ok(Some(ValueType::Never))
             }
             ("ToDo", 0) => {
@@ -9715,7 +9548,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_append_literal(acc, variant);
+            self.emit_append_literal(acc, shown_variant(variant));
             if *arity > 0 {
                 self.emit_append_literal(acc, "(");
                 let fields = payloads[tag].clone();
@@ -9726,26 +9559,9 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, value);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_present();
                     }
-                    match field_ty {
-                        ValueType::Int => self.emit_int_to_str(),
-                        ValueType::Double => self.emit_double_to_str(),
-                        ValueType::Bool => self.emit_bool_to_str(),
-                        ValueType::Str => {}
-                        ValueType::Enum(inner) => self.emit_enum_to_str(inner, span)?,
-                        ValueType::List(elem) => self.emit_list_to_str(elem, "[", "]", span)?,
-                        ValueType::Set(elem) => self.emit_list_to_str(elem, "%(", ")", span)?,
-                        other => {
-                            return Err(unsupported(
-                                span,
-                                &format!(
-                                    "rendering an enum payload of type {}",
-                                    type_display_name(other)
-                                ),
-                            ));
-                        }
-                    }
+                    self.emit_value_to_str(field_ty, "rendering", span)?;
                     self.asm.mov_reg(Reg::X1, Reg::X0);
                     self.load_slot(Reg::X0, acc);
                     self.emit_str_concat();
@@ -10103,12 +9919,7 @@ impl<M: Machine> Emitter<M> {
             self.emit_list_eq(inner)?;
         } else if matches!(
             elem_ty,
-            ValueType::Enum(_)
-                | ValueType::Record(_)
-                | ValueType::List(_)
-                | ValueType::Set(_)
-                | ValueType::Map(..)
-                | ValueType::Ptr
+            ValueType::Enum(_) | ValueType::Record(_) | ValueType::List(_) | ValueType::Ptr
         ) {
             // A heap element compares by contents, for the same reason a
             // nested list does: two separately built `Sm(1)`s are one value.
@@ -10285,6 +10096,13 @@ impl<M: Machine> Emitter<M> {
             | Expr::Foreach { .. }
             | Expr::VarDecl { .. }
             | Expr::DefDecl { .. } => Some(ValueType::Unit),
+            Expr::ExitTarget {
+                kind: ExitKind::Return,
+                body,
+                ..
+            } => self.returned_type(body, locals, depth),
+            Expr::ExitTarget { .. } => Some(ValueType::Unit),
+            Expr::Exit { .. } => Some(ValueType::Never),
             Expr::Cleanup { body, .. } => self.static_type_under(body, locals, depth + 1),
             // `#Name(a, b)`. A generic record's fields take their types from
             // the arguments, which is the same rule compiling one uses -- so
@@ -10326,7 +10144,6 @@ impl<M: Machine> Emitter<M> {
                         self.records.push(RecordInfo {
                             name: name.clone(),
                             fields: typed,
-                            lambda_fields: Vec::new(),
                             usable: true,
                         });
                         self.records.len() - 1
@@ -10340,7 +10157,11 @@ impl<M: Machine> Emitter<M> {
             Expr::ListLiteral { elements, .. } => {
                 let mut list = ValueType::EmptyList;
                 for element in elements {
-                    let elem = list_elem_of(self.static_type_under(element, locals, depth + 1)?)?;
+                    let ty = self.static_type_under(element, locals, depth + 1)?;
+                    if ty == ValueType::Never {
+                        continue;
+                    }
+                    let elem = list_elem_of(ty)?;
                     list = self.merge_types(list, ValueType::List(elem))?;
                 }
                 Some(list)
@@ -10504,6 +10325,11 @@ impl<M: Machine> Emitter<M> {
             Expr::Call {
                 callee, arguments, ..
             } => {
+                if let Expr::Call { callee: inner, .. } = callee.as_ref()
+                    && matches!(inner.as_ref(), Expr::Identifier { name, .. } if name == "assertResult")
+                {
+                    return Some(ValueType::Unit);
+                }
                 if let Some(builtin) = self.builtin_behind_instance(expr, locals, depth) {
                     return self.static_type_under(&builtin, locals, depth + 1);
                 }
@@ -10758,7 +10584,7 @@ impl<M: Machine> Emitter<M> {
                     | "Dir#mkdirs"
                     | "Dir#delete"
                     | "Dir#move" => return Some(ValueType::Unit),
-                    "Process#exit" | "__assert_failed" => return Some(ValueType::Never),
+                    "Process#exit" | "__assert_failed" | "__fail" => return Some(ValueType::Never),
                     "Random#nextInt" | "stopwatch" | "Time#nowMillis" => {
                         return Some(ValueType::Int);
                     }
@@ -10792,8 +10618,8 @@ impl<M: Machine> Emitter<M> {
                     // evaluator's -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
                     "size" | "length" | "toInt" | "floor" | "int" | "ceil" | "Map#size"
-                    | "Set#size" | "indexOf" | "lastIndexOf" | "Math#gcd" | "Math#powInt"
-                    | "Math#sqrtInt" => {
+                    | "String#byteLength" | "String#byteAt" | "Set#size" | "indexOf"
+                    | "lastIndexOf" | "Math#gcd" | "Math#powInt" | "Math#sqrtInt" => {
                         return Some(ValueType::Int);
                     }
                     "isEmpty" | "contains" | "isEmptyString" | "matches" | "containsKey"
@@ -10805,7 +10631,9 @@ impl<M: Machine> Emitter<M> {
                     "String#parseInt" | "__parseInt64" | "__float64ToInt64" | "__doubleBits" => {
                         return Some(ValueType::Int);
                     }
-                    "__float32ToString" => return Some(ValueType::Str),
+                    "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
+                        return Some(ValueType::Str);
+                    }
                     // The set builders, so `std.set`'s extension methods can
                     // be typed: two of them answer with a set, and reading one
                     // as a list keeps the element type.
@@ -11073,6 +10901,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        let in_tail_position = self.tail.take(arguments);
         let GenericFunction {
             name,
             params,
@@ -11428,6 +11257,10 @@ impl<M: Machine> Emitter<M> {
             ));
         }
         self.settle_globals(index, global_params, span)?;
+        if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
+            self.pending.push(index);
+            return Ok(ret);
+        }
         self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
@@ -12556,6 +12389,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        let in_tail_position = self.tail.take(arguments);
         // rposition: a later (user) definition shadows an earlier
         // (prelude) one, matching evaluator scoping.
         //
@@ -12581,6 +12415,7 @@ impl<M: Machine> Emitter<M> {
             if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
                 generic.name == name && generic.params.len() == arguments.len()
             }) {
+                self.tail.restore(in_tail_position, arguments);
                 return self.emit_generic_function_call(generic, arguments, span);
             }
             return Err(unsupported(span, &format!("function `{name}`")));
@@ -12611,6 +12446,7 @@ impl<M: Machine> Emitter<M> {
                     if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
                         generic.name == name && generic.params.len() == arguments.len()
                     }) {
+                        self.tail.restore(in_tail_position, arguments);
                         return self.emit_generic_function_call(generic, arguments, span);
                     }
                     fallback
@@ -12654,6 +12490,10 @@ impl<M: Machine> Emitter<M> {
         let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
         let globals = self.push_globals([(names.as_slice(), &body)], &mut rooted);
         self.settle_globals(index, globals, span)?;
+        if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
+            self.pending.push(index);
+            return Ok(ret);
+        }
         self.emit_call_with_pushed(label, &rooted);
         self.pending.push(index);
         Ok(ret)
@@ -12679,6 +12519,7 @@ impl<M: Machine> Emitter<M> {
         self.next_frame_id += 1;
         let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
         let saved_captures = std::mem::take(&mut self.capture_slots);
+        let saved_exits = std::mem::take(&mut self.exits);
         self.asm.bind(label);
         self.asm.push_frame_record();
         self.asm.check_stack();
@@ -12688,6 +12529,7 @@ impl<M: Machine> Emitter<M> {
         let saved_cells = std::mem::take(&mut self.cell_slots);
         let saved_temps = std::mem::take(&mut self.temp_cells);
         self.push_binding_scopes();
+        let roots_below = self.scope_root_counts.iter().sum();
         self.scope_root_counts.push(0);
         for (param, lambda) in &lambda_params {
             self.lambda_bindings
@@ -12714,7 +12556,12 @@ impl<M: Machine> Emitter<M> {
         self.max_local_offset = 0;
         self.emit_receive_arguments(&params, &capture_params, &globals);
         self.emit_gen_mutator_poll();
+        let saved_tail = std::mem::replace(
+            &mut self.tail,
+            TailCalls::of_function(&body, ret, roots_below),
+        );
         let body_ty = self.expression(&body)?;
+        let tail = std::mem::replace(&mut self.tail, saved_tail);
         self.pop_binding_scopes();
         // Drop this activation's roots before returning; the result is in
         // x0, which the pop helper preserves.
@@ -12737,16 +12584,13 @@ impl<M: Machine> Emitter<M> {
         self.temp_cells = saved_temps;
         self.frame_id = saved_frame;
         self.capture_slots = saved_captures;
+        self.exits = saved_exits;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
         // shape knows lives in a table here.
         let body_ty = self.unbox_nullable_for(body_ty, ret);
-        let fits = assignable(body_ty, ret)
-            || self
-                .merge_types(body_ty, ret)
-                .is_some_and(|merged| self.same_shape(merged, ret));
-        if !fits {
+        if !self.fits(body_ty, ret) {
             return Err(unsupported(
                 body.span(),
                 "a function body of a different type than its return annotation",
@@ -12758,6 +12602,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.pop_frame_record();
         self.asm.ret();
+        self.emit_tail_exits(tail, frame_size);
         Ok(())
     }
 
@@ -12928,7 +12773,10 @@ impl<M: Machine> Emitter<M> {
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
-        let result = if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
+        let result = if matches!(
+            expr,
+            Expr::If { .. } | Expr::While { .. } | Expr::ExitTarget { .. }
+        ) {
             self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
         } else {
             self.statement_inner(expr)
@@ -12956,13 +12804,16 @@ impl<M: Machine> Emitter<M> {
         let entry = self.asm.jump_placeholder();
         let body = self.asm.new_label();
         self.asm.bind(body);
+        let id = self.tail.open_deferral();
         let outer = self.deferred_cells.replace(DeferredCells {
+            id,
             depth,
             roots: Vec::new(),
         });
         let result = emit(self);
         let cells =
             std::mem::replace(&mut self.deferred_cells, outer).expect("deferred root cells");
+        self.tail.close_deferral(cells.id, cells.roots.len());
         let result = result?;
         if !cells.roots.is_empty() {
             let init = self.asm.new_label();
@@ -13119,40 +12970,6 @@ impl<M: Machine> Emitter<M> {
                         .insert(name.clone(), mapping);
                     return Ok(());
                 }
-                // A nominal record with function-typed fields: the stored
-                // fields become the object, and the functions are remembered
-                // against this name so `s.to_string()` can find one.
-                if let Expr::RecordConstructor {
-                    name: record,
-                    arguments,
-                    ..
-                } = value.as_ref()
-                    && let Some(index) = self
-                        .records
-                        .iter()
-                        .position(|info| info.usable && info.name == *record)
-                    && !self.records[index].lambda_fields.is_empty()
-                {
-                    let lambda_fields = self.records[index].lambda_fields.clone();
-                    let mut mapping = Vec::with_capacity(lambda_fields.len());
-                    for (field, position) in lambda_fields {
-                        let Some((params, body)) = arguments
-                            .get(position)
-                            .and_then(|argument| self.lambda_argument(argument))
-                        else {
-                            return Err(unsupported(
-                                value.span(),
-                                "a function-typed field that is not a function",
-                            ));
-                        };
-                        mapping.push((field, self.intern_lambda(params, body)));
-                    }
-                    self.dict_bindings
-                        .last_mut()
-                        .expect("emitter dict scope")
-                        .insert(name.clone(), mapping);
-                    // The object itself is still a value binding.
-                }
                 // ...and so is a call that answers with one, which is how a
                 // dictionary parameterised by another is bound to a name.
                 if matches!(value.as_ref(), Expr::Call { .. })
@@ -13208,10 +13025,7 @@ impl<M: Machine> Emitter<M> {
                 // A slot typed for everything assigned to it accepts a value
                 // that is narrower than it: two shapes of one enum have the
                 // same representation, and the slot was widened to hold both.
-                let mut fits = assignable(ty, expected)
-                    || self
-                        .merge_types(ty, expected)
-                        .is_some_and(|merged| self.same_shape(merged, expected));
+                let mut fits = self.fits(ty, expected);
                 // A slot the declaration could not type for everything -- the
                 // value assigned to it mentions a name that was not in scope
                 // yet, a `foreach` binding say -- can still widen here, as long
@@ -13324,6 +13138,8 @@ impl<M: Machine> Emitter<M> {
 }
 
 struct DeferredCells {
+    /// Tells this run apart from the others of one function.
+    id: usize,
     depth: usize,
     roots: Vec<u32>,
 }
@@ -13376,7 +13192,6 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             emitter.records.push(RecordInfo {
                 name: name.clone(),
                 fields: Vec::new(),
-                lambda_fields: Vec::new(),
                 usable: true,
             });
         }
@@ -13436,18 +13251,16 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             continue;
         }
         let mut typed = Vec::with_capacity(fields.len());
-        let mut lambda_fields = Vec::new();
         let mut usable = true;
-        for (position, field) in fields.iter().enumerate() {
+        for field in fields {
             let Some(annotation) = &field.annotation else {
                 usable = false;
                 break;
             };
-            // A function-typed field is compile-time only, so the record is
-            // still perfectly usable -- that field simply is not stored.
+            // Which functions a field can hold is up to the constructors.
             if annotation.text.contains("=>") {
-                lambda_fields.push((field.name.clone(), position));
-                continue;
+                usable = false;
+                break;
             }
             let Ok(ty) = emitter.annotation_type(&annotation.text, *span) else {
                 usable = false;
@@ -13461,7 +13274,6 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             .position(|record| record.name == *name)
             .expect("registered in pass 1");
         emitter.records[index].fields = typed;
-        emitter.records[index].lambda_fields = lambda_fields;
         emitter.records[index].usable = usable;
         // A declaration whose field types cannot be written down -- `name: *`,
         // say -- has no layout of its own, but its *constructor* pins every
@@ -13746,6 +13558,10 @@ fn emit_program_boxing<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
+        uses_attempt: crate::expr_references_any_name(
+            expr,
+            &HashSet::from(["__attempt".to_owned()]),
+        ),
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box,
@@ -13818,6 +13634,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.asm.bind(thread.entry);
             emitter.asm.begin_thread(thread.frame_bytes);
             emitter.asm.push_frame_record();
+            emitter.emit_reset_recovery();
             // A thread frame mirrors the frame its lambda was written in.
             let saved_frame = std::mem::replace(
                 &mut emitter.frame_id,
@@ -13873,6 +13690,10 @@ fn emit_program_boxing<M: Machine + Default>(
     }
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
+    }
+    emitter.emit_recover_routines();
+    if let Some(label) = emitter.string_hash_label {
+        emitter.emit_string_hash_routine(label);
     }
     if let Some(label) = emitter.member_deep_label {
         emitter.emit_member_deep_routine(label);

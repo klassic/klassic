@@ -1,0 +1,40 @@
+import std.json
+import std.string
+
+def show(text: String): Unit = println(parse(text) match {
+  case Ok(json) => stringify(json)
+  case Err(message) => "error: " + message
+})
+
+show("{\"a\": [1, -2.5, 1e3, 0.1], \"b\": {\"c\": null, \"d\": [true, false, {}, [ ]]}}")
+show("[9223372036854775807, -9223372036854775808, 1E-2, 2.5e+1, -0]")
+show("\"tab\\t quote\\\" slash\\/ \\u3042\\ud83d\\ude00 lone\\ud800. \\u0001 あ\"")
+show("{\"k\": 1, \"other\": 2, \"k\": 3}")
+show(" [ 1 , 2 ] ")
+
+foreach(bad in ["" "[1, 2" "[1 2]" "[1,]" "{\"a\" 1}" "{a: 1}" "tru" "nullx" "[1] junk" "01" "1." "-" "1e" "\"open" "\"\\q\"" "\"あ\\x\"" "\"\\u12g4\"" "\"a\nb\"" "?"]) {
+  show(bad)
+}
+
+val document = parse("{\"user\": {\"name\": \"Ann\", \"scores\": [10, 2.5, \"x\"]}, \"ok\": true, \"none\": [], \"empty\": {}}").getOrElse(JNull)
+println(document.pretty())
+println(document)
+println(parse(document.pretty()).getOrElse(JNull) == document)
+
+val scores = document.field("user").flatMap((user) => user.field("scores"))
+println(scores.flatMap((xs) => xs.item(1)).flatMap((x) => x.asDouble()))
+println(scores.flatMap((xs) => xs.item(0)).flatMap((x) => x.asDouble()))
+println(scores.flatMap((xs) => xs.item(0)).flatMap((x) => x.asLong()))
+println(scores.flatMap((xs) => xs.item(3)))
+println(document.field("user").flatMap((user) => user.field("name")).flatMap((name) => name.asString()))
+println(document.field("ok").flatMap((ok) => ok.asBoolean()))
+println(document.field("missing"))
+
+// Building one.
+val squares = JArr([1L 2L 3L].map((n) => JNum(n * n)))
+println(JObj(%["squares": squares, "half": JReal(0.5), "text": JStr("a\nb")]).stringify())
+
+// The bytes behind it.
+val text = "aé😀"
+println([text.byteLength() text.byteAt(0) text.byteAt(1)])
+println(text.byteSlice(1, 3) + fromCodePoint(65) + fromCodePoint(233) + fromCodePoint(12354) + fromCodePoint(128512))

@@ -1,4 +1,5 @@
 mod cli;
+mod project;
 
 use std::fs;
 use std::io::{self, Write};
@@ -221,6 +222,17 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             )?;
             run_executable(&bytes, &command.script_args, false).and_then(exit_status)
         }
+        RunAction::CheckFiles(paths) => {
+            let Some(target) = direct_target else {
+                eprintln!("error: no native backend for this host\n  help: pass --target");
+                return Err(1);
+            };
+            project::check(&paths, native_config(target))
+        }
+        RunAction::TestFiles(paths) => {
+            let target = run_target(&command.config)?;
+            project::test(&paths, native_config(target), &command.script_args)
+        }
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
             start_repl(native_config(target), &command.script_args);
@@ -304,8 +316,26 @@ fn collect_user_modules(
     Ok(())
 }
 
+/// Where the imports of the program at `path` start from: its directory, or
+/// for a module `a.b` in `a/b.kl` the directory that holds `a`.
+fn import_base<'a>(path: &'a Path, text: &str) -> &'a Path {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let Some(module) = text.trim_start().strip_prefix("module ") else {
+        return directory;
+    };
+    let module = module.split_whitespace().next().unwrap_or("");
+    let file = format!("{}.kl", module.replace('.', "/"));
+    if path.ends_with(&file) {
+        path.ancestors()
+            .nth(module.split('.').count())
+            .unwrap_or(directory)
+    } else {
+        directory
+    }
+}
+
 fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let base_dir = import_base(path, text);
     let mut modules = Vec::new();
     let mut loading = Vec::new();
     if let Err(error) = collect_user_modules(base_dir, text, &mut loading, &mut modules) {
@@ -375,6 +405,23 @@ impl Drop for TemporaryExecutable {
     }
 }
 
+impl TemporaryExecutable {
+    fn write(bytes: &[u8]) -> Result<Self, u8> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let sequence = RUN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "klassic-run-{}-{stamp}-{sequence}{}",
+            std::process::id(),
+            std::env::consts::EXE_SUFFIX
+        ));
+        write_executable_output(&path, bytes)?;
+        Ok(Self(path))
+    }
+}
+
 /// Write `bytes` to a temporary executable and run it with `args`,
 /// inheriting stdin and stderr. With `capture_stdout` the child's stdout
 /// is returned instead of passed through.
@@ -383,18 +430,7 @@ fn run_executable(
     args: &[String],
     capture_stdout: bool,
 ) -> Result<std::process::Output, u8> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let sequence = RUN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "klassic-run-{}-{stamp}-{sequence}{}",
-        std::process::id(),
-        std::env::consts::EXE_SUFFIX
-    ));
-    write_executable_output(&path, bytes)?;
-    let executable = TemporaryExecutable(path);
+    let executable = TemporaryExecutable::write(bytes)?;
     let mut command = std::process::Command::new(&executable.0);
     command.args(args).stdin(std::process::Stdio::inherit());
     command.stderr(std::process::Stdio::inherit());

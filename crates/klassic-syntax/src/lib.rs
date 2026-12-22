@@ -144,13 +144,23 @@ pub enum NarrowKind {
     Float32,
 }
 
-/// The four arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
+/// The arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithOp {
     Add,
     Subtract,
     Multiply,
     Divide,
+    Remainder,
+}
+
+/// What a [`BinaryOp::Shift`] shifts, and which way. The count is an `Int` of
+/// at least 0 and less than `bits`; another one stops the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShiftKind {
+    pub left: bool,
+    pub bits: u8,
+    pub signed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,12 +180,44 @@ pub enum BinaryOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// The remainder of a division that rounds toward zero, over integers.
+    Remainder,
+    /// `<<` over `Int`: bits shifted out are lost.
+    ShiftLeft,
+    /// `>>` over `Int`: copies of the sign come in from the left.
+    ShiftRight,
+    /// A shift of another integer type. Never parsed: inserted by
+    /// `klassic_types::numeric`.
+    Shift(ShiftKind),
     /// Checked arithmetic over 64-bit signed operands. The plain operators
     /// above are 32-bit (`Int32`) when their operands are integers. Never
     /// parsed: inserted by `klassic_types::numeric`.
     Long(ArithOp),
     /// Checked arithmetic over 64-bit unsigned operands.
     ULong(ArithOp),
+}
+
+impl BinaryOp {
+    pub fn is_shift(self) -> bool {
+        matches!(self, Self::ShiftLeft | Self::ShiftRight | Self::Shift(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitKind {
+    Break,
+    Continue,
+    Return,
+}
+
+impl ExitKind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Break => "break",
+            Self::Continue => "continue",
+            Self::Return => "return",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +362,8 @@ pub enum Expr {
         /// `Some(message)` when the def carries `@deprecated("message")`
         /// (an empty message for a bare `@deprecated`).
         deprecated: Option<String>,
+        /// Whether the def carries `@test`, so that `klassic test` runs it.
+        test: bool,
         span: Span,
     },
     Lambda {
@@ -380,6 +424,21 @@ pub enum Expr {
         condition: Box<Expr>,
         then_branch: Box<Expr>,
         else_branch: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// Where a `Exit` of this kind inside `body` goes to: its end. The parser
+    /// puts one around a function's body for `return`, around a loop for
+    /// `break` and around a loop's body for `continue`, each only if used.
+    ExitTarget {
+        kind: ExitKind,
+        body: Box<Expr>,
+        span: Span,
+    },
+    /// Leave the innermost `ExitTarget` of this kind, which then has this
+    /// value; for a loop it is unit.
+    Exit {
+        kind: ExitKind,
+        value: Box<Expr>,
         span: Span,
     },
     While {
@@ -462,6 +521,7 @@ impl Expr {
                 arguments.iter_mut().for_each(f);
             }
             Self::FieldAccess { target, .. } => f(target),
+            Self::ExitTarget { body: value, .. } | Self::Exit { value, .. } => f(value),
             Self::Cleanup { body, cleanup, .. } => {
                 f(body);
                 f(cleanup);
@@ -605,6 +665,8 @@ impl Expr {
             | Self::Call { span, .. }
             | Self::FieldAccess { span, .. }
             | Self::Cleanup { span, .. }
+            | Self::ExitTarget { span, .. }
+            | Self::Exit { span, .. }
             | Self::RecordConstructor { span, .. }
             | Self::ListLiteral { span, .. }
             | Self::MapLiteral { span, .. }
@@ -667,6 +729,9 @@ enum TokenKind {
     In,
     Then,
     While,
+    Break,
+    Continue,
+    Return,
     Newline,
     Semicolon,
     Comma,
@@ -683,6 +748,7 @@ enum TokenKind {
     Hash,
     At,
     Percent,
+    PercentEqual,
     PlusEqual,
     MinusEqual,
     StarEqual,
@@ -946,7 +1012,12 @@ impl<'a> Lexer<'a> {
             }
             Some('%') => {
                 self.bump_char();
-                TokenKind::Percent
+                if self.peek_char() == Some('=') {
+                    self.bump_char();
+                    TokenKind::PercentEqual
+                } else {
+                    TokenKind::Percent
+                }
             }
             Some('^') => {
                 self.bump_char();
@@ -1162,6 +1233,9 @@ impl<'a> Lexer<'a> {
             "in" => TokenKind::In,
             "then" => TokenKind::Then,
             "while" => TokenKind::While,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
+            "return" => TokenKind::Return,
             _ => TokenKind::Identifier(text.to_string()),
         };
         Ok(Token {
@@ -1210,6 +1284,44 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    /// Read the rest of `\uXXXX` or `\u{X...}`, from the `u` on.
+    fn read_unicode_escape(&mut self) -> Result<char, Diagnostic> {
+        let start = self.position - 1;
+        self.bump_char(); // 'u'
+        let braced = self.peek_char() == Some('{');
+        if braced {
+            self.bump_char();
+        }
+        let mut digits = String::new();
+        while let Some(digit) = self.peek_char().filter(char::is_ascii_hexdigit) {
+            if digits.len() == if braced { 6 } else { 4 } {
+                break;
+            }
+            digits.push(digit);
+            self.bump_char();
+        }
+        let closed = !braced || self.peek_char() == Some('}');
+        if braced && closed {
+            self.bump_char();
+        }
+        let complete = closed
+            && (if braced {
+                !digits.is_empty()
+            } else {
+                digits.len() == 4
+            });
+        u32::from_str_radix(&digits, 16)
+            .ok()
+            .filter(|_| complete)
+            .and_then(char::from_u32)
+            .ok_or_else(|| {
+                Diagnostic::parse(
+                    Span::new(start, self.position),
+                    "expected the number of a character, as in `\\u3042` or `\\u{1F600}`",
+                )
+            })
+    }
+
     /// Read string content (decoding escapes) up to and consuming either a
     /// closing `"` or a `#{` hole opener. The opening `"` (or the prior
     /// hole's `}`) must already have been consumed.
@@ -1235,6 +1347,10 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') => {
                     self.bump_char();
+                    if self.peek_char() == Some('u') {
+                        value.push(self.read_unicode_escape()?);
+                        continue;
+                    }
                     let escaped = match self.peek_char() {
                         Some('n') => '\n',
                         Some('r') => '\r',
@@ -1359,6 +1475,114 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// A tuple `(a, b)` is a value of an enum the prelude declares for its size,
+/// whose one variant has the enum's name: this and the number of parts.
+const TUPLE_PREFIX: &str = "__Tuple";
+const LARGEST_TUPLE: usize = 6;
+
+/// Whether an enum or a variant stands for tuples.
+pub fn is_tuple_name(name: &str) -> bool {
+    name.starts_with(TUPLE_PREFIX)
+}
+
+fn tuple_name(parts: usize, span: Span) -> Result<String, Diagnostic> {
+    if (2..=LARGEST_TUPLE).contains(&parts) {
+        Ok(format!("{TUPLE_PREFIX}{parts}"))
+    } else {
+        Err(Diagnostic::parse(
+            span,
+            format!("a tuple has 2 to {LARGEST_TUPLE} parts"),
+        ))
+    }
+}
+
+fn is_tuple_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), Expr::Identifier { name, .. } if is_tuple_name(name)))
+}
+
+/// What a parameter or a declared variable is called, or how it is taken
+/// apart.
+enum Binding {
+    Name(String, Span),
+    Tuple(Pattern),
+}
+
+/// Declarations of the names in `pattern`, for a value kept in the variable
+/// `whole`.
+fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
+    fn only(pattern: &Pattern, wanted: &str) -> Pattern {
+        match pattern {
+            Pattern::Constructor { name, args, span } => Pattern::Constructor {
+                name: name.clone(),
+                args: args.iter().map(|arg| only(arg, wanted)).collect(),
+                span: *span,
+            },
+            Pattern::Variable { name, .. } if name == wanted => pattern.clone(),
+            other => Pattern::Wildcard { span: other.span() },
+        }
+    }
+    let mut names = Vec::new();
+    pattern_variables(pattern, &mut names);
+    names
+        .into_iter()
+        .map(|(name, span)| Expr::VarDecl {
+            mutable,
+            annotation: None,
+            value: Box::new(Expr::Match {
+                scrutinee: Box::new(Expr::Identifier {
+                    name: whole.to_string(),
+                    span,
+                }),
+                arms: vec![MatchArm {
+                    pattern: only(pattern, &name),
+                    guard: None,
+                    body: Expr::Identifier {
+                        name: name.clone(),
+                        span,
+                    },
+                    span,
+                }],
+                span,
+            }),
+            name,
+            span,
+        })
+        .collect()
+}
+
+fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
+    match pattern {
+        Pattern::Constructor { args, .. } => {
+            args.iter().for_each(|arg| pattern_variables(arg, names));
+        }
+        Pattern::Variable { name, span } => names.push((name.clone(), *span)),
+        _ => {}
+    }
+}
+
+/// `body` with the names of the taken apart parameters declared before it.
+fn with_parts(parts: Vec<(String, Pattern)>, body: Expr) -> Expr {
+    if parts.is_empty() {
+        return body;
+    }
+    let span = body.span();
+    let mut expressions: Vec<Expr> = parts
+        .iter()
+        .flat_map(|(whole, pattern)| declare_parts(whole, pattern, false))
+        .collect();
+    expressions.push(body);
+    Expr::Block { expressions, span }
+}
+
+/// The parameters of a function: their names, their annotations, and those
+/// that are taken apart under the name they are passed as.
+type Parameters = (
+    Vec<String>,
+    Vec<Option<TypeAnnotation>>,
+    Vec<(String, Pattern)>,
+);
+
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
@@ -1370,6 +1594,33 @@ struct Parser {
     /// the set is complete by the time a `#Name` is reached.
     record_names: std::collections::HashSet<String>,
     enum_variant_names: std::collections::HashSet<String>,
+    /// The loops, functions and lambdas around the current place.
+    exits: Vec<ExitScope>,
+}
+
+/// Something `break`, `continue` or `return` can leave, or in the case of a
+/// lambda cannot, and which of them are used in it.
+struct ExitScope {
+    kind: ExitScopeKind,
+    used: Vec<ExitKind>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitScopeKind {
+    Loop,
+    Function,
+    Lambda,
+}
+
+fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
+    if !used.contains(&kind) {
+        return body;
+    }
+    Expr::ExitTarget {
+        kind,
+        span: body.span(),
+        body: Box::new(body),
+    }
 }
 
 impl Parser {
@@ -1379,6 +1630,7 @@ impl Parser {
             index: 0,
             record_names: std::collections::HashSet::new(),
             enum_variant_names: std::collections::HashSet::new(),
+            exits: Vec::new(),
         }
     }
 
@@ -1410,7 +1662,16 @@ impl Parser {
         self.consume_separators();
 
         while !is_end(&self.peek().kind) {
-            expressions.push(self.parse_expression()?);
+            if matches!(self.peek().kind, TokenKind::Val | TokenKind::Mutable)
+                && matches!(
+                    self.tokens.get(self.index + 1).map(|token| &token.kind),
+                    Some(TokenKind::LParen)
+                )
+            {
+                self.parse_tuple_declaration(&mut expressions)?;
+            } else {
+                expressions.push(self.parse_expression()?);
+            }
             if is_end(&self.peek().kind) {
                 break;
             }
@@ -1466,6 +1727,7 @@ impl Parser {
             TokenKind::If => self.parse_if_expression(),
             TokenKind::Foreach => self.parse_foreach_expression(),
             TokenKind::While => self.parse_while_expression(),
+            TokenKind::Break | TokenKind::Continue | TokenKind::Return => self.parse_exit(),
             _ => self.parse_assignment(),
         }?;
         self.parse_cleanup_suffix(expr)
@@ -1690,7 +1952,7 @@ impl Parser {
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             if matches!(self.peek().kind, TokenKind::At) {
-                methods.push(self.parse_attributed_declaration()?);
+                methods.push(self.parse_attributed_method()?);
                 self.consume_separators();
                 continue;
             }
@@ -1834,7 +2096,7 @@ impl Parser {
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             if matches!(self.peek().kind, TokenKind::At) {
-                methods.push(self.parse_attributed_declaration()?);
+                methods.push(self.parse_attributed_method()?);
                 self.consume_separators();
                 continue;
             }
@@ -2189,6 +2451,32 @@ impl Parser {
                     })
                 }
             }
+            TokenKind::LParen => {
+                let start = self.bump().span;
+                let mut parts = Vec::new();
+                loop {
+                    self.consume_separators();
+                    if !parts.is_empty() && matches!(self.peek().kind, TokenKind::RParen) {
+                        break;
+                    }
+                    parts.push(self.parse_pattern()?);
+                    self.consume_separators();
+                    if !matches!(self.peek().kind, TokenKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                let span = start.merge(self.peek().span);
+                self.expect_rparen()?;
+                if parts.len() == 1 {
+                    return Ok(parts.remove(0));
+                }
+                Ok(Pattern::Constructor {
+                    name: tuple_name(parts.len(), span)?,
+                    args: parts,
+                    span,
+                })
+            }
             _ => Err(Diagnostic::parse(token.span, "expected a pattern")),
         }
     }
@@ -2468,11 +2756,79 @@ impl Parser {
         })
     }
 
+    /// `val (a, b) = value`: the value under a name nobody can write, and
+    /// each part.
+    fn parse_tuple_declaration(&mut self, into: &mut Vec<Expr>) -> Result<(), Diagnostic> {
+        let mutable = matches!(self.peek().kind, TokenKind::Mutable);
+        let start = self.bump().span;
+        let binding = self.parse_binding()?;
+        let annotation = self.parse_optional_type_annotation(&[TokenMarker::Assign])?;
+        self.expect_assign()?;
+        let value = self.parse_expression()?;
+        let mut parts = Vec::new();
+        let name = Self::bound_name(binding, &mut parts);
+        into.push(Expr::VarDecl {
+            mutable: false,
+            name,
+            annotation,
+            span: start.merge(value.span()),
+            value: Box::new(value),
+        });
+        for (whole, pattern) in &parts {
+            into.extend(declare_parts(whole, pattern, mutable));
+        }
+        Ok(())
+    }
+
+    /// A name, or a tuple of names to take a value apart with.
+    fn parse_binding(&mut self) -> Result<Binding, Diagnostic> {
+        if !matches!(self.peek().kind, TokenKind::LParen) {
+            let (name, span) = self.expect_identifier()?;
+            return Ok(Binding::Name(name, span));
+        }
+        fn check(pattern: &Pattern) -> Result<(), Diagnostic> {
+            match pattern {
+                Pattern::Constructor { name, args, .. } if is_tuple_name(name) => {
+                    args.iter().try_for_each(check)
+                }
+                Pattern::Variable { .. } | Pattern::Wildcard { .. } => Ok(()),
+                other => Err(Diagnostic::parse(
+                    other.span(),
+                    "only names and tuples of names can stand here; use `match`",
+                )),
+            }
+        }
+        let pattern = self.parse_pattern()?;
+        check(&pattern)?;
+        let mut names = Vec::new();
+        pattern_variables(&pattern, &mut names);
+        for (position, (name, span)) in names.iter().enumerate() {
+            if names[..position].iter().any(|(earlier, _)| earlier == name) {
+                return Err(Diagnostic::parse(*span, format!("`{name}` is bound twice")));
+            }
+        }
+        Ok(Binding::Tuple(pattern))
+    }
+
+    /// The name of the variable that holds what `binding` stands for. One to
+    /// take apart is added to `parts`.
+    fn bound_name(binding: Binding, parts: &mut Vec<(String, Pattern)>) -> String {
+        match binding {
+            Binding::Name(name, _) => name,
+            Binding::Tuple(pattern) => {
+                let name = format!("__whole_{}", pattern.span().start);
+                parts.push((name.clone(), pattern));
+                name
+            }
+        }
+    }
+
     fn parse_function_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
-        let (params, param_annotations) = self.parse_parameter_list()?;
+        self.expect_lparen()?;
+        let (params, param_annotations, parts) = self.parse_parameters()?;
         let return_annotation =
             self.parse_optional_type_annotation(&[TokenMarker::Assign, TokenMarker::Where])?;
         let mut constraints = self.parse_optional_constraints()?;
@@ -2482,7 +2838,8 @@ impl Parser {
             constraints.push(c);
         }
         self.expect_assign()?;
-        let body = self.parse_expression()?;
+        let (body, used) = self.parse_body(ExitScopeKind::Function, Self::parse_expression)?;
+        let body = with_parts(parts, exit_target(ExitKind::Return, &used, body));
         Ok(Expr::DefDecl {
             name,
             type_params,
@@ -2493,53 +2850,85 @@ impl Parser {
             span: start.merge(name_span).merge(body.span()),
             body: Box::new(body),
             deprecated: None,
+            test: false,
         })
     }
 
-    /// `@deprecated` or `@deprecated("message")` followed by a `def`.
+    /// Attributes, `@test` or `@deprecated` or `@deprecated("message")`,
+    /// followed by a `def`.
     fn parse_attributed_declaration(&mut self) -> Result<Expr, Diagnostic> {
-        let at = self.bump().span;
-        let (name, name_span) = self.expect_identifier()?;
-        if name != "deprecated" {
-            return Err(Diagnostic::parse(
-                at.merge(name_span),
-                format!("unknown attribute `@{name}` (only `@deprecated` is supported)"),
-            ));
-        }
-        let mut message = String::new();
-        if matches!(self.peek().kind, TokenKind::LParen) {
-            self.bump();
-            match self.peek().kind.clone() {
-                TokenKind::String(text) => {
-                    message = text;
-                    self.bump();
-                }
+        let mut message = None;
+        let mut test_at = None;
+        let mut last = String::new();
+        while matches!(self.peek().kind, TokenKind::At) {
+            let at = self.bump().span;
+            let (name, name_span) = self.expect_identifier()?;
+            match name.as_str() {
+                "test" => test_at = Some(at.merge(name_span)),
+                "deprecated" => message = Some(self.parse_deprecation_message()?),
                 _ => {
                     return Err(Diagnostic::parse(
-                        self.peek().span,
-                        "expected a string literal message in `@deprecated(...)`",
+                        at.merge(name_span),
+                        format!("unknown attribute `@{name}`: there are `@test` and `@deprecated`"),
                     ));
                 }
             }
-            match self.peek().kind {
-                TokenKind::RParen => {
-                    self.bump();
-                }
-                _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
-            }
+            self.consume_separators();
+            last = name;
         }
-        self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::Def) {
             return Err(Diagnostic::parse(
                 self.peek().span,
-                "expected `def` after `@deprecated`",
+                format!("expected `def` after `@{last}`"),
             ));
         }
         let mut decl = self.parse_function_declaration()?;
-        if let Expr::DefDecl { deprecated, .. } = &mut decl {
-            *deprecated = Some(message);
+        if let Expr::DefDecl {
+            deprecated,
+            test,
+            params,
+            ..
+        } = &mut decl
+        {
+            *deprecated = message;
+            *test = test_at.is_some();
+            if let Some(at) = test_at
+                && !params.is_empty()
+            {
+                return Err(Diagnostic::parse(at, "a `@test` takes no parameters"));
+            }
         }
         Ok(decl)
+    }
+
+    /// The `("message")` that may follow `@deprecated`.
+    fn parse_deprecation_message(&mut self) -> Result<String, Diagnostic> {
+        if !matches!(self.peek().kind, TokenKind::LParen) {
+            return Ok(String::new());
+        }
+        self.bump();
+        let TokenKind::String(message) = self.peek().kind.clone() else {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "expected a string literal message in `@deprecated(...)`",
+            ));
+        };
+        self.bump();
+        if !matches!(self.peek().kind, TokenKind::RParen) {
+            return Err(Diagnostic::parse(self.peek().span, "expected `)`"));
+        }
+        self.bump();
+        Ok(message)
+    }
+
+    /// The attributed `def` of an extension or an instance.
+    fn parse_attributed_method(&mut self) -> Result<Expr, Diagnostic> {
+        let at = self.peek().span;
+        let method = self.parse_attributed_declaration()?;
+        if matches!(method, Expr::DefDecl { test: true, .. }) {
+            return Err(Diagnostic::parse(at, "a method cannot be a `@test`"));
+        }
+        Ok(method)
     }
 
     fn parse_if_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2593,12 +2982,13 @@ impl Parser {
         )?;
         let condition = self.parse_expression()?;
         self.expect_rparen()?;
-        let body = self.parse_branch_expression()?;
-        Ok(Expr::While {
+        let (body, used) = self.parse_body(ExitScopeKind::Loop, Self::parse_branch_expression)?;
+        let whole = Expr::While {
             span: start.merge(condition.span()).merge(body.span()),
             condition: Box::new(condition),
-            body: Box::new(body),
-        })
+            body: Box::new(exit_target(ExitKind::Continue, &used, body)),
+        };
+        Ok(exit_target(ExitKind::Break, &used, whole))
     }
 
     fn parse_foreach_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2606,7 +2996,13 @@ impl Parser {
         self.expect_lparen_hinted(
             "expected `(`: Klassic wraps a `foreach` binding in parentheses — `foreach(x in xs) { ... }`",
         )?;
-        let (binding, binding_span) = self.expect_identifier()?;
+        let mut parts = Vec::new();
+        let binding = self.parse_binding()?;
+        let binding_span = match &binding {
+            Binding::Name(_, span) => *span,
+            Binding::Tuple(pattern) => pattern.span(),
+        };
+        let binding = Self::bound_name(binding, &mut parts);
         match self.peek().kind {
             TokenKind::In => {
                 self.bump();
@@ -2615,16 +3011,20 @@ impl Parser {
         }
         let iterable = self.parse_expression()?;
         self.expect_rparen()?;
-        let body = self.parse_branch_expression()?;
-        Ok(Expr::Foreach {
+        let (body, used) = self.parse_body(ExitScopeKind::Loop, Self::parse_branch_expression)?;
+        let whole = Expr::Foreach {
             binding,
             span: start
                 .merge(binding_span)
                 .merge(iterable.span())
                 .merge(body.span()),
             iterable: Box::new(iterable),
-            body: Box::new(body),
-        })
+            body: Box::new(with_parts(
+                parts,
+                exit_target(ExitKind::Continue, &used, body),
+            )),
+        };
+        Ok(exit_target(ExitKind::Break, &used, whole))
     }
 
     fn parse_branch_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2643,6 +3043,7 @@ impl Parser {
             TokenKind::MinusEqual => Some(Some(BinaryOp::Subtract)),
             TokenKind::StarEqual => Some(Some(BinaryOp::Multiply)),
             TokenKind::SlashEqual => Some(Some(BinaryOp::Divide)),
+            TokenKind::PercentEqual => Some(Some(BinaryOp::Remainder)),
             _ => None,
         };
 
@@ -2694,6 +3095,86 @@ impl Parser {
             TokenKind::Foreach => self.parse_foreach_expression(),
             _ => self.parse_assignment(),
         }
+    }
+
+    /// The body of a loop, a function or a lambda, and which exits it uses.
+    fn parse_body(
+        &mut self,
+        kind: ExitScopeKind,
+        parse: impl FnOnce(&mut Self) -> Result<Expr, Diagnostic>,
+    ) -> Result<(Expr, Vec<ExitKind>), Diagnostic> {
+        let depth = self.exits.len();
+        self.exits.push(ExitScope {
+            kind,
+            used: Vec::new(),
+        });
+        let body = parse(self);
+        // An attempt that failed inside may be parsed in another way.
+        self.exits.truncate(depth + 1);
+        let used = self.exits.pop().map_or(Vec::new(), |scope| scope.used);
+        Ok((body?, used))
+    }
+
+    fn parse_lambda_body(&mut self) -> Result<Expr, Diagnostic> {
+        let (body, _) = self.parse_body(ExitScopeKind::Lambda, Self::parse_expression)?;
+        Ok(body)
+    }
+
+    /// `break`, `continue`, `return` or `return value`.
+    fn parse_exit(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.bump().clone();
+        let (kind, wanted, outside) = match token.kind {
+            TokenKind::Break => (ExitKind::Break, ExitScopeKind::Loop, "a loop"),
+            TokenKind::Continue => (ExitKind::Continue, ExitScopeKind::Loop, "a loop"),
+            _ => (ExitKind::Return, ExitScopeKind::Function, "a `def`"),
+        };
+        let keyword = kind.keyword();
+        // `return` passes the loops around it; nothing passes a lambda.
+        let around = self
+            .exits
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.kind != ExitScopeKind::Loop || wanted == ExitScopeKind::Loop);
+        match around {
+            Some(scope) if scope.kind == wanted => {
+                if !scope.used.contains(&kind) {
+                    scope.used.push(kind);
+                }
+            }
+            Some(scope) if scope.kind == ExitScopeKind::Lambda => {
+                return Err(Diagnostic::parse(
+                    token.span,
+                    format!("`{keyword}` cannot leave a lambda"),
+                ));
+            }
+            _ => {
+                return Err(Diagnostic::parse(
+                    token.span,
+                    format!("`{keyword}` outside of {outside}"),
+                ));
+            }
+        }
+        let alone = kind != ExitKind::Return
+            || matches!(
+                self.peek().kind,
+                TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::RBrace
+                    | TokenKind::RParen
+                    | TokenKind::Else
+                    | TokenKind::Cleanup
+                    | TokenKind::Eof
+            );
+        let value = if alone {
+            Expr::Unit { span: token.span }
+        } else {
+            self.parse_expression()?
+        };
+        Ok(Expr::Exit {
+            kind,
+            span: token.span.merge(value.span()),
+            value: Box::new(value),
+        })
     }
 
     fn parse_ternary(&mut self) -> Result<Expr, Diagnostic> {
@@ -2765,13 +3246,44 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
-        self.parse_left_associative(Self::parse_additive, |kind| match kind {
+        self.parse_left_associative(Self::parse_shift, |kind| match kind {
             TokenKind::Less => Some(BinaryOp::Less),
             TokenKind::LessEqual => Some(BinaryOp::LessEqual),
             TokenKind::Greater => Some(BinaryOp::Greater),
             TokenKind::GreaterEqual => Some(BinaryOp::GreaterEqual),
             _ => None,
         })
+    }
+
+    /// `<<` and `>>`. The lexer keeps the two characters apart, because
+    /// `List<List<Int>>` closes two brackets with them.
+    fn parse_shift(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_additive()?;
+        loop {
+            let first = self.peek();
+            let op = match first.kind {
+                TokenKind::Less => BinaryOp::ShiftLeft,
+                TokenKind::Greater => BinaryOp::ShiftRight,
+                _ => return Ok(expr),
+            };
+            let doubled = self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|next| next.kind == first.kind && next.span.start == first.span.end);
+            if !doubled {
+                return Ok(expr);
+            }
+            self.bump();
+            self.bump();
+            self.consume_separators();
+            let rhs = self.parse_additive()?;
+            expr = Expr::Binary {
+                span: expr.span().merge(rhs.span()),
+                lhs: Box::new(expr),
+                op,
+                rhs: Box::new(rhs),
+            };
+        }
     }
 
     fn parse_additive(&mut self) -> Result<Expr, Diagnostic> {
@@ -2783,21 +3295,40 @@ impl Parser {
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
-        let result = self.parse_left_associative(Self::parse_unary, |kind| match kind {
-            TokenKind::Star => Some(BinaryOp::Multiply),
-            TokenKind::Slash => Some(BinaryOp::Divide),
-            _ => None,
-        })?;
-        // `%` is not a modulo operator in Klassic — it is the prefix for
-        // collection literals (`%[k: v]` maps, `%(x y)` sets). Catch the
-        // common mistake early with an actionable message.
-        if matches!(self.peek().kind, TokenKind::Percent) {
-            return Err(Diagnostic::parse(
-                self.peek().span,
-                "Klassic has no `%` operator; use `mod(a, b)` from `std.math` (`import std.math`)",
-            ));
+        let mut expr = self.parse_unary()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Star => BinaryOp::Multiply,
+                TokenKind::Slash => BinaryOp::Divide,
+                TokenKind::Percent if !self.at_percent_literal() => BinaryOp::Remainder,
+                _ => return Ok(expr),
+            };
+            let op_token = self.bump().span;
+            self.consume_separators();
+            let rhs = self.parse_unary()?;
+            expr = Expr::Binary {
+                span: expr.span().merge(rhs.span()).merge(op_token),
+                lhs: Box::new(expr),
+                op,
+                rhs: Box::new(rhs),
+            };
         }
-        Ok(result)
+    }
+
+    /// Whether the `%` ahead opens a set or map literal rather than being the
+    /// remainder operator: `[%(1 2) %(3 4)]` holds two sets, while `a % (b)`
+    /// and `a%(b)` are remainders.
+    fn at_percent_literal(&self) -> bool {
+        let percent = &self.tokens[self.index];
+        let spaced = self
+            .index
+            .checked_sub(1)
+            .is_some_and(|before| self.tokens[before].span.end < percent.span.start);
+        let opens = self.tokens.get(self.index + 1).is_some_and(|next| {
+            matches!(next.kind, TokenKind::LParen | TokenKind::LBracket)
+                && next.span.start == percent.span.end
+        });
+        spaced && opens
     }
 
     fn parse_left_associative(
@@ -2868,7 +3399,8 @@ impl Parser {
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
-            if matches!(self.peek().kind, TokenKind::LParen) {
+            // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
+            if matches!(self.peek().kind, TokenKind::LParen) && !is_tuple_literal(&expr) {
                 let start = self.bump().span;
                 let mut arguments = Vec::new();
                 self.consume_separators();
@@ -3110,7 +3642,7 @@ impl Parser {
                 }
             }
         };
-        let body = self.parse_expression()?;
+        let body = self.parse_lambda_body()?;
         let param_count = params.len();
         Ok(Expr::Lambda {
             params,
@@ -3247,6 +3779,9 @@ impl Parser {
                 }
                 let expr = self.parse_expression()?;
                 self.consume_separators();
+                if matches!(self.peek().kind, TokenKind::Comma) {
+                    return self.parse_tuple_literal(start, expr);
+                }
                 let end = match self.peek().kind {
                     TokenKind::RParen => self.bump().span,
                     TokenKind::Eof => {
@@ -3287,9 +3822,41 @@ impl Parser {
         }
     }
 
+    /// The rest of a tuple after its first part.
+    fn parse_tuple_literal(&mut self, start: Span, first: Expr) -> Result<Expr, Diagnostic> {
+        let mut parts = vec![first];
+        while matches!(self.peek().kind, TokenKind::Comma) {
+            self.bump();
+            self.consume_separators();
+            if matches!(self.peek().kind, TokenKind::RParen) {
+                break;
+            }
+            parts.push(self.parse_expression()?);
+            self.consume_separators();
+        }
+        let end = match self.peek().kind {
+            TokenKind::RParen => self.bump().span,
+            TokenKind::Eof => {
+                return Err(
+                    Diagnostic::parse(self.peek().span, "expected `)`").with_incomplete_input()
+                );
+            }
+            _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
+        };
+        let span = start.merge(end);
+        Ok(Expr::Call {
+            callee: Box::new(Expr::Identifier {
+                name: tuple_name(parts.len(), span)?,
+                span,
+            }),
+            arguments: parts,
+            span,
+        })
+    }
+
     fn parse_zero_arg_lambda(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
-        let body = self.parse_expression()?;
+        let body = self.parse_lambda_body()?;
         Ok(Expr::Lambda {
             params: Vec::new(),
             param_annotations: Vec::new(),
@@ -3459,32 +4026,9 @@ impl Parser {
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
-        let mut params = Vec::new();
-        let mut param_annotations = Vec::new();
-        self.consume_separators();
-        if !matches!(self.peek().kind, TokenKind::RParen) {
-            loop {
-                let (name, _) = self.expect_identifier()?;
-                let annotation = self
-                    .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
-                params.push(name);
-                param_annotations.push(annotation);
-                self.consume_separators();
-                if matches!(self.peek().kind, TokenKind::Comma) {
-                    self.bump();
-                    self.consume_separators();
-                    // Allow a trailing comma in the parameter list.
-                    if matches!(self.peek().kind, TokenKind::RParen) {
-                        break;
-                    }
-                    continue;
-                }
-                break;
-            }
-        }
-        self.expect_rparen()?;
+        let (params, param_annotations, parts) = self.parse_parameters()?;
         self.expect_fat_arrow()?;
-        let body = self.parse_expression()?;
+        let body = with_parts(parts, self.parse_lambda_body()?);
         Ok(Expr::Lambda {
             params,
             param_annotations,
@@ -3496,16 +4040,30 @@ impl Parser {
     fn parse_parameter_list(
         &mut self,
     ) -> Result<(Vec<String>, Vec<Option<TypeAnnotation>>), Diagnostic> {
+        let start = self.peek().span;
         self.expect_lparen()?;
+        let (params, annotations, parts) = self.parse_parameters()?;
+        match parts.first() {
+            Some((_, pattern)) => Err(Diagnostic::parse(
+                start.merge(pattern.span()),
+                "a proof cannot take its parameters apart",
+            )),
+            None => Ok((params, annotations)),
+        }
+    }
+
+    /// The parameters after the `(`, with the `)`.
+    fn parse_parameters(&mut self) -> Result<Parameters, Diagnostic> {
         let mut params = Vec::new();
         let mut annotations = Vec::new();
+        let mut parts = Vec::new();
         self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::RParen) {
             loop {
-                let (name, _) = self.expect_identifier()?;
+                let binding = self.parse_binding()?;
                 let annotation = self
                     .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
-                params.push(name);
+                params.push(Self::bound_name(binding, &mut parts));
                 annotations.push(annotation);
                 self.consume_separators();
                 if matches!(self.peek().kind, TokenKind::Comma) {
@@ -3521,7 +4079,7 @@ impl Parser {
             }
         }
         self.expect_rparen()?;
-        Ok((params, annotations))
+        Ok((params, annotations, parts))
     }
 
     fn looks_like_lambda(&self) -> bool {
@@ -3545,13 +4103,15 @@ impl Parser {
         }
 
         loop {
-            if !matches!(
-                self.tokens.get(index).map(|token| &token.kind),
-                Some(TokenKind::Identifier(_))
-            ) {
-                return false;
+            match self.tokens.get(index).map(|token| &token.kind) {
+                Some(TokenKind::Identifier(_)) => index += 1,
+                // A parameter that is taken apart.
+                Some(TokenKind::LParen) => match self.closing_paren(index) {
+                    Some(end) => index = end + 1,
+                    None => return false,
+                },
+                _ => return false,
             }
-            index += 1;
 
             if matches!(
                 self.tokens.get(index).map(|token| &token.kind),
@@ -3727,10 +4287,73 @@ impl Parser {
         }
     }
 
+    /// The `)` that belongs to the `(` at `open`.
+    fn closing_paren(&self, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The tuple type `(A, B)` that starts at `open`, if it is one and not the
+    /// parameters of a function type or a type in parentheses: where it ends,
+    /// and its number of parts.
+    fn tuple_type(&self, open: usize, end: usize) -> Option<(usize, usize)> {
+        let close = self.closing_paren(open).filter(|close| *close < end)?;
+        if matches!(self.tokens[close + 1].kind, TokenKind::FatArrow) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut parts = 1;
+        for token in &self.tokens[open + 1..close] {
+            match token.kind {
+                TokenKind::LParen | TokenKind::Less | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::Greater | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Comma if depth == 0 => parts += 1,
+                _ => {}
+            }
+        }
+        (parts > 1).then_some((close, parts))
+    }
+
+    /// The text of an annotation, in which tuple types go by the name of
+    /// their enum.
     fn render_tokens(&self, start: usize, end: usize) -> String {
         let mut rendered = String::new();
         let mut previous = None;
-        for token in &self.tokens[start..end] {
+        let mut tuple_ends = Vec::new();
+        for (index, token) in self.tokens[..end].iter().enumerate().skip(start) {
+            if matches!(token.kind, TokenKind::LParen)
+                && let Some((close, parts)) = self.tuple_type(index, end)
+            {
+                if !rendered.is_empty()
+                    && needs_spacing_between(previous, Some(&TokenKind::Identifier(String::new())))
+                {
+                    rendered.push(' ');
+                }
+                rendered.push_str(&format!("{TUPLE_PREFIX}{parts}<"));
+                previous = Some(&TokenKind::Less);
+                tuple_ends.push(close);
+                continue;
+            }
+            if tuple_ends.last() == Some(&index) {
+                tuple_ends.pop();
+                rendered.push('>');
+                previous = Some(&TokenKind::Greater);
+                continue;
+            }
             if !rendered.is_empty() && needs_spacing_between(previous, Some(&token.kind)) {
                 rendered.push(' ');
             }
@@ -4502,6 +5125,9 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::In => "in".to_string(),
         TokenKind::Then => "then".to_string(),
         TokenKind::While => "while".to_string(),
+        TokenKind::Break => "break".to_string(),
+        TokenKind::Continue => "continue".to_string(),
+        TokenKind::Return => "return".to_string(),
         TokenKind::Newline => "\n".to_string(),
         TokenKind::Semicolon => ";".to_string(),
         TokenKind::Comma => ",".to_string(),
@@ -4518,6 +5144,7 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::Hash => "#".to_string(),
         TokenKind::At => "@".to_string(),
         TokenKind::Percent => "%".to_string(),
+        TokenKind::PercentEqual => "%=".to_string(),
         TokenKind::PlusEqual => "+=".to_string(),
         TokenKind::MinusEqual => "-=".to_string(),
         TokenKind::StarEqual => "*=".to_string(),
@@ -4720,6 +5347,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -4730,6 +5358,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             ..
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -4770,6 +5399,8 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             cleanup,
             span,
         },
+        Expr::ExitTarget { kind, body, .. } => Expr::ExitTarget { kind, body, span },
+        Expr::Exit { kind, value, .. } => Expr::Exit { kind, value, span },
         Expr::RecordConstructor {
             name, arguments, ..
         } => Expr::RecordConstructor {

@@ -253,7 +253,10 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             out
         }
         Expr::VarDecl { value, .. } | Expr::Assign { value, .. } => vec![value],
-        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => vec![body],
+        Expr::DefDecl { body, .. }
+        | Expr::Lambda { body, .. }
+        | Expr::ExitTarget { body, .. }
+        | Expr::Exit { value: body, .. } => vec![body],
         Expr::Unary { expr, .. } => vec![expr],
         Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
         Expr::Call {

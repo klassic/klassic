@@ -62,12 +62,11 @@ a separator.
 
 ```klassic
 import std.list.{sort, zip, groupBy, mkString}
-import std.math.{mod}
 
 println([5, 3, 8, 1].sorted())                    // [1, 3, 5, 8]
 println(sort([5, 3, 8, 1]))                       // [1, 3, 5, 8]
 println(zip([1, 2, 3], [10, 20, 30]))             // [[1, 10], [2, 20], [3, 30]]
-println(groupBy([1, 2, 3, 4, 5, 6], (n) => mod(n, 2)))
+println(groupBy([1, 2, 3, 4, 5, 6], (n) => n % 2))
                                   // [#(1, [1, 3, 5]), #(0, [2, 4, 6])]
 println(mkString([1, 2, 3], " - "))               // 1 - 2 - 3
 ```

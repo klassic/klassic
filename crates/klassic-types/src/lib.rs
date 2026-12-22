@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
-    Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
-    TypeClassConstraint, TypeClassMethod,
+    ExitKind, Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
+    TypeClassConstraint, TypeClassMethod, is_tuple_name,
 };
 
 /// Pattern for every numeric `Type`, for matches that must stay exhaustive.
@@ -221,6 +221,11 @@ struct TypeChecker {
     mutable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
+    /// What can be left with `break`, `continue` or `return` around the
+    /// expression being inferred, with the type of the value it takes.
+    exits: Vec<(ExitKind, Type)>,
+    /// What the `def` whose body comes next returns.
+    return_type: Option<Type>,
     in_extension: bool,
     installing_builtins: bool,
     /// What the numeric lowering needs to know about each expression.
@@ -273,6 +278,9 @@ thread_local! {
     /// process/thread.
     static ENUM_DECLARATION_ORDER: Cell<u64> = const { Cell::new(0) };
 }
+
+/// How many errors one run reports at most.
+const MAX_REPORTED_ERRORS: usize = 20;
 
 /// Hand out a fresh, process-thread-monotonic sequence number for an
 /// enum declaration, used to break ties deterministically when a
@@ -1749,14 +1757,35 @@ impl TypeChecker {
                 self.predeclare_proofs(expressions);
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
+                let mut errors = Vec::new();
                 for expression in expressions {
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    last = self.infer_expr(expression)?;
+                    let scopes = self.scopes.len();
+                    let constraints = self.inferred_constraints.len();
+                    match self.infer_expr(expression) {
+                        Ok(ty) => last = ty,
+                        Err(error) => {
+                            // Each part of a tuple reports the same mistake.
+                            if errors.last() != Some(&error) {
+                                errors.push(error);
+                            }
+                            if errors.len() == MAX_REPORTED_ERRORS
+                                || !self.forget_failed(expression, scopes, constraints)
+                            {
+                                break;
+                            }
+                        }
+                    }
                 }
                 self.current_top_level_def = None;
+                if !errors.is_empty() {
+                    let mut first = errors.remove(0);
+                    first.further = errors;
+                    return Err(first);
+                }
                 self.settle_inferred_constraints(*span)?;
                 self.check_pending_literals()?;
                 Ok(last)
@@ -1767,6 +1796,40 @@ impl TypeChecker {
                 self.check_pending_literals()?;
                 Ok(ty)
             }
+        }
+    }
+
+    /// Get ready to check what follows a top-level expression that failed,
+    /// so that one run reports the mistakes of a whole file. What it defines
+    /// gets a type that fits everywhere, or the same mistake would show up
+    /// again at each use. Answers false when what follows cannot be checked.
+    fn forget_failed(&mut self, failed: &Expr, scopes: usize, constraints: usize) -> bool {
+        while self.scopes.len() > scopes {
+            self.pop_scope();
+        }
+        self.inferred_constraints.truncate(constraints);
+        self.exits.clear();
+        self.return_type = None;
+        match failed {
+            Expr::VarDecl { mutable, name, .. } => {
+                self.declare_mono(name.clone(), *mutable, Type::Dynamic);
+                true
+            }
+            Expr::DefDecl { name, .. } => {
+                self.declare_mono(name.clone(), false, Type::Dynamic);
+                true
+            }
+            Expr::ModuleHeader { .. }
+            | Expr::Import { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::InstanceDeclaration { .. }
+            | Expr::TheoremDeclaration { .. }
+            | Expr::AxiomDeclaration { .. }
+            | Expr::ExtensionDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::PegRuleBlock { .. } => false,
+            _ => true,
         }
     }
 
@@ -2340,6 +2403,7 @@ impl TypeChecker {
             }
             Expr::DefDecl {
                 deprecated: _,
+                test: _,
                 name,
                 type_params,
                 constraints,
@@ -2408,6 +2472,9 @@ impl TypeChecker {
                 }
                 self.declare_constraint_methods(&resolved_constraints, *span)?;
                 let constraints_before = self.inferred_constraints.len();
+                if matches!(body.as_ref(), Expr::ExitTarget { .. }) {
+                    self.return_type = Some(return_type.clone());
+                }
                 let body_type = self.infer_expr(body)?;
                 self.pop_scope();
 
@@ -2550,9 +2617,14 @@ impl TypeChecker {
             Expr::Binary { lhs, op, rhs, span } => {
                 let left = self.infer_expr(lhs)?;
                 let right = self.infer_expr(rhs)?;
-                let right = self.fit_sibling(rhs, right, &left)?;
-                let left = self.fit_sibling(lhs, left, &right)?;
                 use klassic_syntax::BinaryOp;
+                // How far to shift is an `Int`, whatever is shifted.
+                let (left, right) = if op.is_shift() {
+                    (left, right)
+                } else {
+                    let right = self.fit_sibling(rhs, right, &left)?;
+                    (self.fit_sibling(lhs, left, &right)?, right)
+                };
                 match op {
                     BinaryOp::Long(_) | BinaryOp::ULong(_) => self.unify(left, right, *span),
                     BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
@@ -2593,13 +2665,29 @@ impl TypeChecker {
                             )),
                         }
                     }
-                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                    BinaryOp::Shift(_) => Ok(left),
+                    BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                        let resolved = self.default_unresolved_type(left, Type::Int);
+                        if !resolved.is_integral() && !resolved.is_dynamic_like() {
+                            return Err(type_error(*span, "shift operator expects integers"));
+                        }
+                        self.unify(Type::Int, right, rhs.span())?;
+                        Ok(resolved)
+                    }
+                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Remainder => {
                         let unified = self.unify(left, right, *span)?;
                         let resolved = self.default_unresolved_type(unified, Type::Int);
                         if resolved.is_integral() || resolved.is_dynamic_like() {
                             Ok(resolved)
                         } else {
-                            Err(type_error(*span, "bitwise operator expects integers"))
+                            Err(type_error(
+                                *span,
+                                if matches!(op, BinaryOp::Remainder) {
+                                    "`%` expects integers"
+                                } else {
+                                    "bitwise operator expects integers"
+                                },
+                            ))
                         }
                     }
                     BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
@@ -2777,6 +2865,35 @@ impl TypeChecker {
                         },
                     )),
                 }
+            }
+            Expr::ExitTarget { kind, body, .. } => {
+                let target = match kind {
+                    ExitKind::Return => self.return_type.take().unwrap_or_else(|| self.fresh_var()),
+                    ExitKind::Break | ExitKind::Continue => Type::Unit,
+                };
+                self.exits.push((*kind, target.clone()));
+                let body_type = self.infer_expr(body);
+                self.exits.pop();
+                if *kind != ExitKind::Return {
+                    return Ok(Type::Unit);
+                }
+                let body_type = self.fit(body, body_type?, &target)?;
+                self.enforce_assignable(target, body_type, body.span())
+            }
+            // Nothing comes after it, so it can stand for a value of any type.
+            Expr::Exit { kind, value, .. } => {
+                let ty = self.infer_expr(value)?;
+                let target = self
+                    .exits
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| target == kind)
+                    .map(|(_, ty)| ty.clone());
+                if let Some(target) = target {
+                    let ty = self.fit(value, ty, &target)?;
+                    self.enforce_assignable(target, ty, value.span())?;
+                }
+                Ok(self.fresh_var())
             }
             Expr::Cleanup {
                 body,
@@ -3348,6 +3465,42 @@ impl TypeChecker {
                 vec![Type::Function(vec![], Box::new(Type::Dynamic))],
                 Box::new(Type::Int),
             ),
+        );
+        self.declare_poly(
+            "String#byteLength".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(Type::Int)),
+        );
+        self.declare_poly(
+            "String#byteAt".to_string(),
+            false,
+            Type::Function(vec![Type::String, Type::Int], Box::new(Type::Int)),
+        );
+        self.declare_poly(
+            "String#byteSlice".to_string(),
+            false,
+            Type::Function(
+                vec![Type::String, Type::Int, Type::Int],
+                Box::new(Type::String),
+            ),
+        );
+        self.declare_poly(
+            "__stringOfBytes".to_string(),
+            false,
+            Type::Function(vec![Type::Int64, Type::Int], Box::new(Type::String)),
+        );
+        self.declare_poly(
+            "__attempt".to_string(),
+            false,
+            Type::Function(
+                vec![Type::Function(vec![], Box::new(Type::Dynamic))],
+                Box::new(Type::String),
+            ),
+        );
+        self.declare_poly(
+            "__fail".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(any.clone())),
         );
         self.declare_poly(
             "Time#nowMillis".to_string(),
@@ -4029,7 +4182,7 @@ impl TypeChecker {
                 // not inlined by the current backend (e.g. `std.json` natively).
                 format!(
                     "module `{path}` is part of the standard library but is not yet \
-                     available in native builds (see docs/roadmap-targets-stdlib.md)."
+                     available in native builds (see docs/roadmap.md)."
                 )
             } else {
                 format!("unknown module `{path}`")
@@ -4605,7 +4758,16 @@ impl TypeChecker {
             (name == field_name).then(|| {
                 let ty = substitute_generics(ty, &substitutions);
                 match ty {
-                    Type::Function(params, result) if !params.is_empty() => {
+                    // A method: the call passes the record as `this`.
+                    Type::Function(params, result)
+                        if match params.first() {
+                            Some(Type::Dynamic) => true,
+                            Some(Type::Record(name, _) | Type::Named(name)) => {
+                                name.trim_start_matches('#') == record_name
+                            }
+                            _ => false,
+                        } =>
+                    {
                         Type::Function(params[1..].to_vec(), result)
                     }
                     other => other,
@@ -4806,135 +4968,155 @@ impl TypeChecker {
             .filter(|arm| arm.guard.is_none())
             .map(|arm| &arm.pattern)
             .collect();
-        let substitutions: HashMap<String, Type> = schema
-            .type_params
-            .iter()
-            .cloned()
-            .zip(enum_args.iter().cloned())
-            .collect();
-        // A variant is covered when it is matched and — for a single-field
-        // variant — its payload sub-patterns are themselves exhaustive, so a
-        // refutable payload (`case Wrap(1)`) or a nested constructor
-        // (`case Full(Full(x))`) that leaves part of the variant unhandled is
-        // reported as missing. Multi-field variants keep the lenient
-        // presence-covers behavior (full matrix coverage is future work).
-        let missing: Vec<&str> = schema
+        let rows: Vec<Vec<&klassic_syntax::Pattern>> =
+            patterns.iter().map(|pattern| vec![*pattern]).collect();
+        let missing: Vec<String> = schema
             .variants
             .iter()
-            .filter(|(variant, field_types)| {
-                let variant_args: Vec<&[klassic_syntax::Pattern]> = patterns
-                    .iter()
-                    .filter_map(|pattern| match pattern {
-                        klassic_syntax::Pattern::Constructor { name, args, .. }
-                            if name == variant =>
-                        {
-                            Some(args.as_slice())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if variant_args.is_empty() {
-                    return true; // variant never matched
-                }
-                if field_types.is_empty() {
-                    return false; // nullary variant: presence covers it
-                }
-                if variant_args
-                    .iter()
-                    .any(|args| args.iter().all(pattern_is_irrefutable))
-                {
-                    return false; // an irrefutable-payload arm fully covers it
-                }
-                if field_types.len() == 1 {
-                    let field_type = substitute_generics(&field_types[0], &substitutions);
-                    let field_patterns: Vec<&klassic_syntax::Pattern> =
-                        variant_args.iter().map(|args| &args[0]).collect();
-                    return !self.patterns_cover(&field_patterns, &field_type);
-                }
-                false // multi-field: leniently considered covered
+            .filter_map(|(variant, fields)| {
+                let example =
+                    self.uncovered_variant(&rows, variant, &schema, fields, &enum_args, &[])?;
+                let mentioned = patterns.iter().any(|pattern| {
+                    matches!(pattern, klassic_syntax::Pattern::Constructor { name, .. }
+                        if name == variant)
+                });
+                Some(if mentioned {
+                    example.join("")
+                } else {
+                    variant.clone()
+                })
             })
-            .map(|(variant, _)| variant.as_str())
             .collect();
         if missing.is_empty() {
             Ok(())
         } else {
+            let shown = if is_tuple_name(&enum_name) {
+                "a tuple".to_string()
+            } else {
+                format!("`{enum_name}`")
+            };
             Err(type_error(
                 span,
                 format!(
-                    "match on `{enum_name}` is not exhaustive: missing {}",
+                    "match on {shown} is not exhaustive: missing {}",
                     missing.join(", ")
                 ),
             ))
         }
     }
 
-    /// Whether `patterns` exhaustively cover every value of `ty`, used to
-    /// check a constructor variant's payload sub-patterns recursively. A
-    /// wildcard or variable covers everything; a `Bool` needs both `true` and
-    /// `false`; an enum needs every variant covered (recursing into
-    /// single-field payloads); any other type (`Int`, `String`, ...) is only
-    /// covered by a wildcard/variable.
+    /// Whether `patterns` cover every value of `ty`.
     fn patterns_cover(&self, patterns: &[&klassic_syntax::Pattern], ty: &Type) -> bool {
+        let rows: Vec<Vec<&klassic_syntax::Pattern>> =
+            patterns.iter().map(|pattern| vec![*pattern]).collect();
+        self.uncovered(&rows, std::slice::from_ref(ty)).is_none()
+    }
+
+    /// Values of `types`, as patterns, that none of `rows` matches, each row
+    /// having one pattern for each type. `None` when every value is matched.
+    fn uncovered(
+        &self,
+        rows: &[Vec<&klassic_syntax::Pattern>],
+        types: &[Type],
+    ) -> Option<Vec<String>> {
         use klassic_syntax::Pattern;
-        if patterns
-            .iter()
-            .any(|p| matches!(p, Pattern::Wildcard { .. } | Pattern::Variable { .. }))
-        {
-            return true;
+        let Some((first, rest)) = types.split_first() else {
+            return rows.is_empty().then(Vec::new);
+        };
+        // The rows left for a first value that no pattern but a name matches.
+        let open_rows = || -> Vec<Vec<&Pattern>> {
+            rows.iter()
+                .filter(|row| pattern_is_irrefutable(row[0]))
+                .map(|row| row[1..].to_vec())
+                .collect()
+        };
+        let starting_with = |value: &str, others: Vec<String>| {
+            let mut example = vec![value.to_string()];
+            example.extend(others);
+            example
+        };
+        if rows.iter().all(|row| pattern_is_irrefutable(row[0])) {
+            let others = self.uncovered(&open_rows(), rest)?;
+            return Some(starting_with("_", others));
         }
-        match self.resolve(ty) {
-            Type::Bool => {
-                let has_true = patterns
+        match self.resolve(first) {
+            Type::Bool => [true, false].into_iter().find_map(|wanted| {
+                let left: Vec<Vec<&Pattern>> = rows
                     .iter()
-                    .any(|p| matches!(p, Pattern::LiteralBool { value: true, .. }));
-                let has_false = patterns
-                    .iter()
-                    .any(|p| matches!(p, Pattern::LiteralBool { value: false, .. }));
-                has_true && has_false
-            }
-            Type::Enum(enum_name, enum_args) => {
-                let Some(schema) = self.enum_schemas.get(&enum_name).cloned() else {
-                    return false;
-                };
-                let substitutions: HashMap<String, Type> = schema
-                    .type_params
-                    .iter()
-                    .cloned()
-                    .zip(enum_args.iter().cloned())
+                    .filter(|row| match row[0] {
+                        Pattern::LiteralBool { value, .. } => *value == wanted,
+                        other => pattern_is_irrefutable(other),
+                    })
+                    .map(|row| row[1..].to_vec())
                     .collect();
-                schema.variants.iter().all(|(variant, field_types)| {
-                    let variant_args: Vec<&[Pattern]> = patterns
-                        .iter()
-                        .filter_map(|pattern| match pattern {
-                            Pattern::Constructor { name, args, .. } if name == variant => {
-                                Some(args.as_slice())
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    if variant_args.is_empty() {
-                        return false;
-                    }
-                    if field_types.is_empty() {
-                        return true;
-                    }
-                    if variant_args
-                        .iter()
-                        .any(|args| args.iter().all(pattern_is_irrefutable))
-                    {
-                        return true;
-                    }
-                    if field_types.len() == 1 {
-                        let field_type = substitute_generics(&field_types[0], &substitutions);
-                        let field_patterns: Vec<&Pattern> =
-                            variant_args.iter().map(|args| &args[0]).collect();
-                        return self.patterns_cover(&field_patterns, &field_type);
-                    }
-                    true
+                let others = self.uncovered(&left, rest)?;
+                Some(starting_with(&wanted.to_string(), others))
+            }),
+            Type::Enum(enum_name, enum_args) if self.enum_schemas.contains_key(&enum_name) => {
+                let schema = &self.enum_schemas[&enum_name];
+                schema.variants.iter().find_map(|(variant, fields)| {
+                    self.uncovered_variant(rows, variant, schema, fields, &enum_args, rest)
                 })
             }
-            _ => false,
+            _ => {
+                let others = self.uncovered(&open_rows(), rest)?;
+                Some(starting_with("_", others))
+            }
         }
+    }
+
+    /// `uncovered` for first values that are of one variant.
+    fn uncovered_variant(
+        &self,
+        rows: &[Vec<&klassic_syntax::Pattern>],
+        variant: &str,
+        schema: &EnumSchema,
+        fields: &[Type],
+        enum_args: &[Type],
+        rest: &[Type],
+    ) -> Option<Vec<String>> {
+        use klassic_syntax::Pattern;
+        let anything = Pattern::Wildcard {
+            span: Span::new(0, 0),
+        };
+        let left: Vec<Vec<&Pattern>> = rows
+            .iter()
+            .filter_map(|row| {
+                let mut patterns: Vec<&Pattern> = match row[0] {
+                    Pattern::Constructor { name, args, .. } if name == variant => {
+                        args.iter().collect()
+                    }
+                    Pattern::Variable { .. } | Pattern::Wildcard { .. } => {
+                        vec![&anything; fields.len()]
+                    }
+                    _ => return None,
+                };
+                patterns.extend(&row[1..]);
+                Some(patterns)
+            })
+            .collect();
+        let substitutions: HashMap<String, Type> = schema
+            .type_params
+            .iter()
+            .cloned()
+            .zip(enum_args.iter().cloned())
+            .collect();
+        let mut types: Vec<Type> = fields
+            .iter()
+            .map(|field| substitute_generics(field, &substitutions))
+            .collect();
+        types.extend_from_slice(rest);
+        let mut example = self.uncovered(&left, &types)?;
+        let others = example.split_off(fields.len());
+        let shown = if is_tuple_name(variant) { "" } else { variant };
+        let whole = if fields.is_empty() {
+            shown.to_string()
+        } else {
+            format!("{shown}({})", example.join(", "))
+        };
+        let mut result = vec![whole];
+        result.extend(others);
+        Some(result)
     }
 
     /// Look up the enum owning `variant`, returning the enum name, its
@@ -6552,10 +6734,13 @@ fn collect_free_vars(ty: &Type, vars: &mut Vec<GenericVar>) {
 
 /// Whether a pattern matches every value of its scrutinee type.
 fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
-    matches!(
-        pattern,
-        klassic_syntax::Pattern::Wildcard { .. } | klassic_syntax::Pattern::Variable { .. }
-    )
+    match pattern {
+        klassic_syntax::Pattern::Wildcard { .. } | klassic_syntax::Pattern::Variable { .. } => true,
+        klassic_syntax::Pattern::Constructor { name, args, .. } => {
+            is_tuple_name(name) && args.iter().all(pattern_is_irrefutable)
+        }
+        _ => false,
+    }
 }
 
 /// A user-facing, type-distinct key for a literal pattern, used to detect a
@@ -6711,6 +6896,13 @@ fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
                 .join(", ")
         ),
         Type::Enum(name, args) if args.is_empty() => name.clone(),
+        Type::Enum(name, args) if is_tuple_name(name) => format!(
+            "({})",
+            args.iter()
+                .map(|t| display_type_named(t, namer))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Type::Enum(name, args) => format!(
             "{}<{}>",
             name,
@@ -6872,6 +7064,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -6882,6 +7075,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span,
         } => Expr::DefDecl {
             deprecated: deprecated.clone(),
+            test: *test,
             name: name.clone(),
             type_params: type_params.clone(),
             constraints: constraints.clone(),
@@ -6937,6 +7131,16 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         } => Expr::FieldAccess {
             target: Box::new(substitute_expr_identifiers(target, substitutions)),
             field: field.clone(),
+            span: *span,
+        },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind: *kind,
+            body: Box::new(substitute_expr_identifiers(body, substitutions)),
+            span: *span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind: *kind,
+            value: Box::new(substitute_expr_identifiers(value, substitutions)),
             span: *span,
         },
         Expr::Cleanup {
@@ -7296,6 +7500,26 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
             },
         ) => lf == rf && expr_equivalent_ignoring_spans(lt, rt),
         (
+            Expr::ExitTarget {
+                kind: lk, body: lv, ..
+            },
+            Expr::ExitTarget {
+                kind: rk, body: rv, ..
+            },
+        )
+        | (
+            Expr::Exit {
+                kind: lk,
+                value: lv,
+                ..
+            },
+            Expr::Exit {
+                kind: rk,
+                value: rv,
+                ..
+            },
+        ) => lk == rk && expr_equivalent_ignoring_spans(lv, rv),
+        (
             Expr::Cleanup {
                 body: lb,
                 cleanup: lc,
@@ -7412,6 +7636,7 @@ fn type_error(span: Span, message: impl Into<String>) -> Diagnostic {
         incomplete_input: false,
         source: None,
         call_name: None,
+        further: Vec::new(),
     }
 }
 

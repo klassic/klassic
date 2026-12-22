@@ -30,6 +30,8 @@ cargo run -- -e "1 + 2"                              # compile + run an expressi
 cargo run -- path/to/program.kl                      # compile + run a file (also: -f path)
 cargo run                                            # REPL (`:history`, `:exit`), native per entry
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
+cargo run -- check path/to/dir                       # report the errors of files / directories
+cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -62,7 +64,8 @@ compiler: the C code is test-only.
 6. `klassic-native`: native code generation (one generator, three targets — see
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
-   executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`)
+   executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
+   `klassic check` / `klassic test` (`src/project.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -87,6 +90,9 @@ external toolchain. One generator serves all targets
 - `generator.rs` — the code generator, `Emitter<M: Machine>`. Parts of it: `generator_calls.rs` (what a
   function reads besides its arguments), `generator_closures.rs` (functions as
   run-time values), `generator_system.rs` (directories, processes),
+  `generator_tables.rs` + `tables.kl` (maps and sets),
+  `generator_recover.rs` (`attempt`: receiving run-time errors),
+  `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -135,6 +141,7 @@ program.
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
+  - `tests/project_commands.rs` — `klassic check` and `klassic test`.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
@@ -149,9 +156,8 @@ program.
   the description when the design changes; it is not a log.
 - `docs/native-coverage.md`, `docs/native-backend-strategy.md` — native scope.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
-- `docs/roadmap-targets-stdlib.md` — long-term multi-target + shared-stdlib
-  direction. Read it before touching the native target abstraction, the stdlib
-  module layout, or the builtin registry.
+- `docs/roadmap.md` — what is missing for practical use, in the order it is being
+  done. Remove an item when it is done.
 - `docs/book/` — the user-facing Klassic Book.
 
 ## Native Compiler Development Pattern
@@ -201,16 +207,26 @@ When adding syntax or semantics:
   `Double`=`Float64` (there is no `Short`). Literal suffixes `BY` / `U` / `UL` /
   `L` / `F`; an unsuffixed literal adapts to the type its context expects.
   Integer arithmetic is overflow-checked in every width; conversions are explicit
-  calls (`long(x)`, `uint8(x)`) that fail when the value does not fit.
+  calls (`long(x)`, `uint8(x)`) that fail when the value does not fit. `%` is the
+  remainder, `<<` / `>>` shift; all three take integers only.
+- A call in tail position reuses the frame, so recursion can stand for a loop.
+- `break` and `continue` act on the innermost loop, `return` on the `def`; none
+  of them can leave a lambda. `cleanup` clauses in between run.
 - `def f(x) = ...` and `(x) => ...` lambdas; placeholders like `_ + 1`. Top-level
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.
 - Space- / comma- / newline-separated collection literals: `[1 2 3]`,
   `%["a":1 "b":2]`, `%(1 2 3)`.
 - String interpolation: `"Hello #{name}"`.
+- `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
+  at each use. `attempt(() => ...)` in `std.result` turns a run-time error into
+  an `Err(message)`.
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased.
+- Tuples `(1, "a")` of two to six parts, typed `(Int, String)`. The parser turns
+  them into the prelude's `__TupleN` enums. `val (a, b) = t`,
+  `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and

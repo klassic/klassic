@@ -89,9 +89,8 @@ struct Scratch {
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
 pub(super) const TH_REMEMBERED_EPOCH: i32 = 208;
-/// Unused (formerly the AArch64 shadow-stack top); kept so the record
-/// layout does not move.
-const TH_SHADOW_TOP: i32 = 216;
+/// Where a failure comes back to (`generator_recover.rs`), or zero.
+const TH_RECOVER: i32 = 216;
 const TH_ARM_ENTRY: i32 = 224;
 const TH_ARM_ARGC: i32 = 232;
 const TH_ARM_ARGV: i32 = 240;
@@ -129,8 +128,8 @@ pub(super) const TH_FIELD_COLOR: i32 = TH_ROOT_WMARK + 8;
 const TH_PAGE_METADATA: i32 = TH_FIELD_COLOR + 8;
 const TH_PAGE: i32 = (SCRATCH_BASE + offset_of!(Scratch, tlab_page)) as i32;
 const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH as usize);
-const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_SHADOW_TOP as usize);
-const _: () = assert!(TH_SHADOW_TOP as usize + size_of::<u64>() <= TH_CONTEXT);
+const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_RECOVER as usize);
+const _: () = assert!(TH_RECOVER as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
 const _: () = assert!(TH_PAGE_METADATA + 8 <= 1 << RECORD_SHIFT);
 
@@ -327,6 +326,9 @@ pub(crate) struct ThreadOffsets {
     pub self_ptr: i32,
     pub running: i32,
     pub random: i32,
+    pub recover: i32,
+    /// Where a Windows program without threads keeps `top`.
+    pub runtime_top: i32,
     pub pause_requested: i32,
     pub context_abi: i32,
     pub context_id: i32,
@@ -372,6 +374,8 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         self_ptr: TH_SELF,
         running: TH_RUNNING,
         random: TH_RANDOM,
+        recover: TH_RECOVER,
+        runtime_top: d(super::RT_CELL_TOP),
         pause_requested: d(RT_PAUSE_REQUESTED),
         context_abi: d(TH_CONTEXT + offset_of!(MutatorContext, abi_version)),
         context_id: d(TH_CONTEXT + offset_of!(MutatorContext, thread_id)),

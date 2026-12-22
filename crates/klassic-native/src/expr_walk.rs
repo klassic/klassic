@@ -242,7 +242,9 @@ pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::VarDecl { value, .. }
         | Expr::Assign { value, .. }
         | Expr::Lambda { body: value, .. }
-        | Expr::DefDecl { body: value, .. } => vec![value.as_ref()],
+        | Expr::DefDecl { body: value, .. }
+        | Expr::ExitTarget { body: value, .. }
+        | Expr::Exit { value, .. } => vec![value.as_ref()],
         Expr::Cleanup { body, cleanup, .. } => vec![body.as_ref(), cleanup.as_ref()],
         Expr::Match {
             scrutinee, arms, ..
@@ -359,6 +361,16 @@ pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr
         },
         Expr::Assign { name, value, span } => Expr::Assign {
             name,
+            value: Box::new(f(*value)),
+            span,
+        },
+        Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
+            kind,
+            body: Box::new(f(*body)),
+            span,
+        },
+        Expr::Exit { kind, value, span } => Expr::Exit {
+            kind,
             value: Box::new(f(*value)),
             span,
         },

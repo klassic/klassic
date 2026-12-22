@@ -825,6 +825,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn mov_fp_sp(&mut self) {
         self.asm().mov_reg_reg(R::Rbp, R::Rsp);
     }
+    fn mov_sp_reg(&mut self, src: Reg) {
+        self.asm().mov_reg_reg(R::Rsp, r(src));
+    }
     fn push_frame_record(&mut self) {
         // The call already pushed the return address.
         self.asm().push_reg(R::Rbp);
@@ -1227,7 +1230,14 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             let cell = runtime.data.runtime;
             self.asm().mov_data_addr(r(dst), cell);
             self.ldr_imm(dst, dst, 0);
-            self.add_reg_imm(dst, dst, thread_offsets().threads as u32 + offset);
+            let offsets = thread_offsets();
+            // There the top of the roots is a word outside the record.
+            let at = if offset == offsets.top as u32 {
+                offsets.runtime_top as u32
+            } else {
+                offsets.threads as u32 + offset
+            };
+            self.add_reg_imm(dst, dst, at);
             return;
         }
         self.asm()

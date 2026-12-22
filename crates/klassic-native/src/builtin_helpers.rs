@@ -26,7 +26,9 @@ use crate::expr_walk::map_children;
 /// `replaceAll` whose pattern is, or may be, the one that is not literal, and
 /// `klassicBuiltinSortNames` for `Dir#list`.
 pub const HELPERS: &str = r#"
-def klassicBuiltinTake(xs, n) = if((n <= 0)) [] else if(isEmpty(xs)) [] else cons(head(xs))(klassicBuiltinTake(tail(xs), n - 1))
+def klassicBuiltinTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else klassicBuiltinTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
+
+def klassicBuiltinTake(xs, n) = foldLeft(klassicBuiltinTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
 
 def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
 
@@ -474,6 +476,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
         },
         Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,
@@ -484,6 +487,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             span,
         } => Expr::DefDecl {
             deprecated,
+            test,
             name,
             type_params,
             constraints,

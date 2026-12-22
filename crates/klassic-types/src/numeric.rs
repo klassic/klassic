@@ -24,7 +24,7 @@
 //! these types must be resolved to plain functions ([`resolve_dispatch`]).
 
 use super::*;
-use klassic_syntax::{ArithOp, BinaryOp, NarrowKind, UnaryOp};
+use klassic_syntax::{ArithOp, BinaryOp, NarrowKind, ShiftKind, UnaryOp};
 
 /// Every spelling of a numeric type. The first one listed for a type is the
 /// one diagnostics use.
@@ -399,7 +399,12 @@ impl TypeChecker {
                     BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
                         target.is_numeric()
                     }
-                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => target.is_integral(),
+                    BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Remainder => {
+                        target.is_integral()
+                    }
+                    op if op.is_shift() => {
+                        return target.is_integral() && self.can_adapt(lhs, target);
+                    }
                     _ => false,
                 };
                 allowed && self.can_adapt(lhs, target) && self.can_adapt(rhs, target)
@@ -408,6 +413,8 @@ impl TypeChecker {
                 .last()
                 .is_some_and(|last| self.can_adapt(last, target)),
             Expr::Cleanup { body, .. } => self.can_adapt(body, target),
+            // Its own type is that of whatever comes instead of it.
+            Expr::Exit { .. } => true,
             Expr::If {
                 then_branch,
                 else_branch: Some(else_branch),
@@ -503,6 +510,7 @@ impl TypeChecker {
                 ))
             }
             Expr::Unary { expr, .. } => self.adapt(expr, target),
+            Expr::Binary { lhs, op, .. } if op.is_shift() => self.adapt(lhs, target),
             Expr::Binary { lhs, rhs, .. } => {
                 self.adapt(lhs, target)?;
                 self.adapt(rhs, target)
@@ -512,6 +520,7 @@ impl TypeChecker {
                 None => Ok(()),
             },
             Expr::Cleanup { body, .. } => self.adapt(body, target),
+            Expr::Exit { .. } => Ok(()),
             Expr::If {
                 then_branch,
                 else_branch,
@@ -828,6 +837,12 @@ fn range_check(ty: &Type) -> NarrowKind {
         },
         None => NarrowKind::Float32,
     }
+}
+
+/// How many bits an integer type has and whether it has negative values.
+fn integer_width(ty: &Type) -> Option<(u8, bool)> {
+    let (min, max) = int_range(ty)?;
+    Some(((max - min + 1).ilog2() as u8, min < 0))
 }
 
 fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
@@ -1302,6 +1317,21 @@ impl Lowering<'_> {
             BinaryOp::Subtract => ArithOp::Subtract,
             BinaryOp::Multiply => ArithOp::Multiply,
             BinaryOp::Divide => ArithOp::Divide,
+            // Not longer than its operands, so there is nothing to narrow.
+            BinaryOp::Remainder => {
+                match ty {
+                    Type::UInt64 => *op = BinaryOp::ULong(ArithOp::Remainder),
+                    _ => *op = BinaryOp::Long(ArithOp::Remainder),
+                }
+                return None;
+            }
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                if let Some((bits, signed)) = integer_width(&ty) {
+                    let left = *op == BinaryOp::ShiftLeft;
+                    *op = BinaryOp::Shift(ShiftKind { left, bits, signed });
+                }
+                return None;
+            }
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
                 if self.ty(lhs) == Type::UInt64 {
                     // Flipping the top bit turns unsigned order into signed.
@@ -1378,7 +1408,7 @@ impl Lowering<'_> {
         };
         match name.as_str() {
             // It never returns, but the branch it stands in has a value.
-            "ToDo" => {
+            "ToDo" | "__fail" => {
                 let value = match result {
                     Type::Double | Type::Float32 => Expr::Double {
                         value: 0.0,

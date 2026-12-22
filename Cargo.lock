@@ -7,6 +7,8 @@ name = "klassic"
 version = "0.10.0"
 dependencies = [
  "klassic-native",
+ "klassic-span",
+ "klassic-syntax",
 ]
 
 [[package]]

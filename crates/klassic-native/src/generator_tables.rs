@@ -1,0 +1,644 @@
+//! Maps and sets.
+//!
+//! The data structure is written in Klassic, in `tables.kl`. This module
+//! compiles it into the program, provides the `__` operations it is written
+//! on, and compares values that contain tables: two equal tables may differ in
+//! structure, so the structural `gc_deep_equal` cannot compare them.
+
+use klassic_span::{Diagnostic, SourceFile, Span};
+use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source};
+
+use super::{
+    Emitter, GenericFunction, ListElem, ValueType, elem_value_type, is_boxed_scalar,
+    is_heap_pointer, list_elem_of, never_equal, unsupported,
+};
+use crate::gc_shape::BuiltinShape;
+use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
+
+const SOURCE: &str = include_str!("tables.kl");
+
+/// The fields of a tree node.
+const NODE_FIELDS: usize = 8;
+
+/// `klassicTableList`'s `field` for the items themselves.
+pub(super) const ITEMS: i64 = -1;
+pub(super) const KEYS: i64 = 0;
+pub(super) const VALUES: i64 = 1;
+
+/// The functions of `tables.kl`. Its integers are 64 bits wide.
+fn parse_functions() -> Vec<GenericFunction> {
+    fn widen(expr: &mut Expr) {
+        if let Expr::Binary { op, .. } = expr {
+            *op = match *op {
+                BinaryOp::Add => BinaryOp::Long(ArithOp::Add),
+                BinaryOp::Subtract => BinaryOp::Long(ArithOp::Subtract),
+                BinaryOp::Multiply => BinaryOp::Long(ArithOp::Multiply),
+                op @ (BinaryOp::ShiftLeft | BinaryOp::ShiftRight) => BinaryOp::Shift(ShiftKind {
+                    left: op == BinaryOp::ShiftLeft,
+                    bits: 64,
+                    signed: true,
+                }),
+                op => op,
+            };
+        }
+        expr.for_each_child_mut(&mut widen);
+    }
+    let program = parse_source(&SourceFile::new("tables.kl", SOURCE)).expect("tables.kl parses");
+    let Expr::Block { expressions, .. } = program else {
+        panic!("tables.kl is a list of definitions");
+    };
+    expressions
+        .into_iter()
+        .map(|definition| {
+            let Expr::DefDecl {
+                name,
+                params,
+                return_annotation,
+                mut body,
+                ..
+            } = definition
+            else {
+                panic!("tables.kl holds definitions only");
+            };
+            widen(&mut body);
+            let declared_return =
+                return_annotation.map(|annotation| match annotation.text.trim() {
+                    "Ref" => ValueType::Ptr,
+                    "Int" => ValueType::Int,
+                    "Boolean" => ValueType::Bool,
+                    other => panic!("tables.kl: result type {other}"),
+                });
+            GenericFunction {
+                name,
+                param_annotations: vec![None; params.len()],
+                params,
+                body: *body,
+                declared_return,
+                return_annotation: None,
+            }
+        })
+        .collect()
+}
+
+impl<M: Machine> Emitter<M> {
+    /// Call a function of `tables.kl` on the values in these frame slots. The
+    /// result is in x0.
+    pub(super) fn call_table_function(
+        &mut self,
+        name: &str,
+        arguments: &[(u32, ValueType)],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if !self.table_functions {
+            self.table_functions = true;
+            self.generic_functions.extend(parse_functions());
+        }
+        let function = self
+            .generic_functions
+            .iter()
+            .position(|function| function.name == name)
+            .expect("a function of tables.kl");
+        self.push_binding_scopes();
+        let names: Vec<Expr> = arguments
+            .iter()
+            .enumerate()
+            .map(|(at, (slot, ty))| {
+                let name = format!("$table{at}");
+                self.bind_local(&name, *ty, *slot);
+                crate::en_ident(&name, span)
+            })
+            .collect();
+        let result = self.emit_generic_function_call(function, &names, span);
+        self.pop_binding_scopes();
+        result.map(|_| ())
+    }
+
+    /// x0 = the list of what the table in x0 holds.
+    pub(super) fn emit_table_list(&mut self, field: i64, span: Span) -> Result<(), Diagnostic> {
+        let table = self.reserve_locals(16);
+        self.store_slot(Reg::X0, table);
+        self.asm.mov_imm64(Reg::X0, field as u64);
+        self.store_slot(Reg::X0, table + 8);
+        self.call_table_function(
+            "klassicTableList",
+            &[(table, ValueType::Ptr), (table + 8, ValueType::Int)],
+            span,
+        )
+    }
+
+    /// x0 = how many items the table in x0 holds.
+    pub(super) fn emit_table_size(&mut self, span: Span) -> Result<(), Diagnostic> {
+        let table = self.reserve_locals(8);
+        self.store_slot(Reg::X0, table);
+        self.call_table_function("klassicTableLive", &[(table, ValueType::Ptr)], span)
+    }
+
+    /// x0 = the item of `key` in the table in slot `table`, or null.
+    fn emit_table_find(
+        &mut self,
+        table: u32,
+        key: (u32, ValueType),
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.call_table_function("klassicTableFind", &[(table, ValueType::Ptr), key], span)
+    }
+
+    /// x0 = the entry for `key` in the map pushed as a root, or null. Keys of
+    /// another type than the map's equal none of them.
+    pub(super) fn emit_map_entry(
+        &mut self,
+        key: &Expr,
+        key_elem: ListElem,
+    ) -> Result<(), Diagnostic> {
+        let key_ty = self.expression(key)?;
+        if list_elem_of(key_ty) != Some(key_elem) {
+            if !never_equal(key_ty, elem_value_type(key_elem)) {
+                return Err(unsupported(
+                    key.span(),
+                    "a key of a different type than the map's keys",
+                ));
+            }
+            self.pop_rooted(Reg::X0);
+            self.asm.mov_imm64(Reg::X0, 0);
+            return Ok(());
+        }
+        let table = self.reserve_locals(16);
+        self.store_slot(Reg::X0, table + 8);
+        self.pop_rooted(Reg::X0);
+        self.store_slot(Reg::X0, table);
+        self.emit_table_find(table, (table + 8, key_ty), key.span())
+    }
+
+    /// Put the entry of these slots into the map in slot `map`, a root. The
+    /// value is a reference: a scalar's box.
+    pub(super) fn emit_map_put(
+        &mut self,
+        map: u32,
+        key: (u32, ValueType),
+        value: u32,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.call_table_function(
+            "klassicMapPut",
+            &[(map, ValueType::Ptr), key, (value, ValueType::Ptr)],
+            span,
+        )?;
+        self.store_slot(Reg::X0, map);
+        Ok(())
+    }
+
+    /// Add the element in x0 to the set in slot `set`, a root.
+    pub(super) fn emit_set_add(
+        &mut self,
+        set: u32,
+        ty: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let element = self.reserve_locals(8);
+        self.store_slot(Reg::X0, element);
+        self.call_table_function(
+            "klassicSetAdd",
+            &[(set, ValueType::Ptr), (element, ty)],
+            span,
+        )?;
+        self.store_slot(Reg::X0, set);
+        Ok(())
+    }
+
+    /// x0 = whether the set of `elem` in x0 holds the candidate in x1.
+    pub(super) fn emit_set_contains(
+        &mut self,
+        elem: ListElem,
+        candidate: ValueType,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let absent = self.asm.new_label();
+        let done = self.asm.new_label();
+        let mut wanted = candidate;
+        if let ValueType::Nullable(inner) = candidate
+            && elem_value_type(elem) != candidate
+        {
+            wanted = elem_value_type(inner);
+            self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
+            if is_boxed_scalar(wanted) {
+                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            }
+        }
+        let table = self.reserve_locals(16);
+        self.store_slot(Reg::X0, table);
+        self.store_slot(Reg::X1, table + 8);
+        self.emit_table_find(table, (table + 8, wanted), span)?;
+        self.asm.cmp_imm(Reg::X0, 0);
+        self.asm.cset(Reg::X0, Cond::Ne);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(absent);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// `Map#remove` and `Set#remove`, but for the empty table.
+    pub(super) fn emit_table_remove(
+        &mut self,
+        table: &Expr,
+        key: &Expr,
+        what: &str,
+    ) -> Result<ValueType, Diagnostic> {
+        let table_ty = self.present_expression(table)?;
+        let held = match table_ty {
+            ValueType::Map(held, _) | ValueType::Set(held) => Some(held),
+            ValueType::EmptyMap | ValueType::EmptySet => None,
+            _ => return Err(unsupported(table.span(), "removing from this value")),
+        };
+        self.push_rooted(Reg::X0);
+        let key_ty = self.expression(key)?;
+        let Some(key_elem) = list_elem_of(key_ty) else {
+            return Err(unsupported(key.span(), what));
+        };
+        let slots = self.reserve_locals(16);
+        self.store_slot(Reg::X0, slots + 8);
+        self.pop_rooted(Reg::X0);
+        match held {
+            Some(held) if held == key_elem => {
+                self.store_slot(Reg::X0, slots);
+                self.call_table_function(
+                    "klassicTableRemove",
+                    &[(slots, ValueType::Ptr), (slots + 8, key_ty)],
+                    key.span(),
+                )?;
+            }
+            // Nothing the table holds can equal it.
+            Some(held) if !never_equal(key_ty, elem_value_type(held)) => {
+                return Err(unsupported(key.span(), "a key of another type"));
+            }
+            _ => {}
+        }
+        Ok(table_ty)
+    }
+
+    /// The operations `tables.kl` is written on.
+    pub(super) fn table_operation(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Option<ValueType>, Diagnostic> {
+        Ok(Some(match (name, arguments) {
+            ("__none", []) => {
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Ptr
+            }
+            ("__absent", [reference]) => {
+                self.expression(reference)?;
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.asm.cset(Reg::X0, Cond::Eq);
+                ValueType::Bool
+            }
+            ("__ref", [value]) => {
+                let ty = self.expression(value)?;
+                if is_boxed_scalar(ty) {
+                    self.emit_box_scalar();
+                }
+                ValueType::Ptr
+            }
+            ("__int", [boxed]) => {
+                self.expression(boxed)?;
+                self.emit_unbox_scalar();
+                ValueType::Int
+            }
+            // An object of these fields, each a reference or a scalar's box.
+            ("__object", fields) => {
+                for field in fields {
+                    let ty = self.expression(field)?;
+                    if is_boxed_scalar(ty) {
+                        self.emit_box_scalar();
+                    }
+                    self.push_rooted(Reg::X0);
+                }
+                self.emit_record_object(fields.len());
+                ValueType::Ptr
+            }
+            ("__field", [object, Expr::Int { value, .. }]) => {
+                self.expression(object)?;
+                self.emit_gc_load_ptr(Reg::X0, *value as u32 * 8);
+                ValueType::Ptr
+            }
+            ("__field", [object, at]) => {
+                self.expression(object)?;
+                self.push_rooted(Reg::X0);
+                self.expression(at)?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
+                self.asm.lsl_imm(Reg::X1, Reg::X1, 3);
+                self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.emit_gc_load_ptr(Reg::X0, 0);
+                ValueType::Ptr
+            }
+            // A copy of a tree node, or of an empty one for null, in which
+            // field `at` is `value`.
+            ("__withField", [node, at, value]) => {
+                self.expression(node)?;
+                self.push_rooted(Reg::X0);
+                self.expression(at)?;
+                let at = self.reserve_locals(8);
+                self.store_slot(Reg::X0, at);
+                self.expression(value)?;
+                self.push_rooted(Reg::X0);
+                self.emit_gc_alloc_object(NODE_FIELDS, BuiltinShape::PointerRecord);
+                self.asm.mov_reg(Reg::X3, Reg::X0);
+                self.pop_rooted(Reg::X2);
+                self.pop_rooted(Reg::X1);
+                self.load_slot(Reg::X4, at);
+                for field in 0..NODE_FIELDS as u32 {
+                    let kept = self.asm.new_label();
+                    let ready = self.asm.new_label();
+                    self.asm.cmp_imm(Reg::X4, field);
+                    self.asm.branch(kept, BranchKind::Conditional(Cond::Ne));
+                    self.asm.mov_reg(Reg::X0, Reg::X2);
+                    self.asm.branch(ready, BranchKind::Unconditional);
+                    self.asm.bind(kept);
+                    self.asm.mov_imm64(Reg::X0, 0);
+                    self.asm.branch(ready, BranchKind::CompareZero(Reg::X1));
+                    self.emit_gc_load_ptr(Reg::X1, field * 8);
+                    self.asm.bind(ready);
+                    self.emit_gc_init_field(Reg::X3, field * 8, Reg::X0);
+                }
+                self.asm.mov_reg(Reg::X0, Reg::X3);
+                ValueType::Ptr
+            }
+            ("__hash", [key]) => {
+                let ty = self.expression(key)?;
+                self.emit_hash(ty, span)?;
+                ValueType::Int
+            }
+            // Whether a value equals the one a reference holds.
+            ("__same", [value, reference]) => {
+                let ty = self.expression(value)?;
+                let rooted = is_heap_pointer(ty);
+                self.push_value(rooted);
+                self.expression(reference)?;
+                if is_boxed_scalar(ty) {
+                    self.emit_unbox_scalar();
+                }
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_value(rooted, Reg::X0);
+                self.emit_values_same(ty, span)?;
+                ValueType::Bool
+            }
+            ("__samePart", [left, right]) => {
+                let ty = self.expression(left)?;
+                self.push_rooted(Reg::X0);
+                self.expression(right)?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
+                self.emit_parts_same(ty, span)?;
+                ValueType::Bool
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Keep the value in x0 on the machine stack, as a root if it is one.
+    pub(super) fn push_value(&mut self, rooted: bool) {
+        if rooted {
+            self.push_rooted(Reg::X0);
+        } else {
+            self.asm.push(Reg::X0);
+        }
+    }
+
+    pub(super) fn pop_value(&mut self, rooted: bool, reg: Reg) {
+        if rooted {
+            self.pop_rooted(reg);
+        } else {
+            self.asm.pop(reg);
+        }
+    }
+
+    /// x0 = a hash of 30 bits of the value in x0. Values that `emit_values_same`
+    /// calls the same have the same hash.
+    fn emit_hash(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+        if !is_boxed_scalar(ty) {
+            // Equal values have equal texts.
+            if ty != ValueType::Str {
+                self.emit_value_to_str(ty, "hashing", span)?;
+            }
+            let label = *self
+                .string_hash_label
+                .get_or_insert_with(|| self.asm.new_label());
+            self.asm.branch(label, BranchKind::Link);
+        }
+        self.asm.mov_imm64(Reg::X1, 0x9e37_79b9_7f4a_7c15);
+        self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.asm.lsr_imm(Reg::X0, Reg::X0, 34);
+        Ok(())
+    }
+
+    /// `bl`-called: x0 = a hash of the string in x0 (FNV-1a), 0 for null.
+    pub(super) fn emit_string_hash_routine(&mut self, label: Label) {
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(label);
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X1));
+        self.asm.ldr_imm(Reg::X2, Reg::X1, 0); // the length
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
+        self.asm.mov_imm64(Reg::X0, 0xcbf2_9ce4_8422_2325);
+        self.asm.mov_imm64(Reg::X4, 0x100_0000_01b3);
+        self.asm.bind(next);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
+        self.asm.ldrb_post_increment(Reg::X3, Reg::X1);
+        self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X3);
+        self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X4);
+        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.ret();
+    }
+
+    /// Whether a value of this type may have a map or a set inside.
+    pub(super) fn holds_table(&self, ty: ValueType) -> bool {
+        self.holds_table_within(ty, &mut Vec::new())
+    }
+
+    fn holds_table_within(&self, ty: ValueType, seen: &mut Vec<ValueType>) -> bool {
+        if seen.contains(&ty) {
+            return false;
+        }
+        match ty {
+            ValueType::Map(..) | ValueType::Set(_) => true,
+            ValueType::List(elem) | ValueType::Nullable(elem) => {
+                self.holds_table_within(elem_value_type(elem), seen)
+            }
+            ValueType::Record(index) => {
+                seen.push(ty);
+                self.records[index as usize]
+                    .fields
+                    .iter()
+                    .any(|(_, field)| self.holds_table_within(*field, seen))
+            }
+            ValueType::Enum(shape) => {
+                seen.push(ty);
+                self.enum_shapes[shape as usize]
+                    .1
+                    .iter()
+                    .flatten()
+                    .any(|field| self.holds_table_within(*field, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// x0 = whether x0 and x1, both of type `ty`, are the same value. Doubles
+    /// compare by their bits, so that a NaN can be found again.
+    pub(super) fn emit_values_same(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+        if ty == ValueType::Str {
+            self.emit_nullable_str_eq();
+        } else if self.holds_table(ty) {
+            let slots = self.reserve_locals(16);
+            self.store_slot(Reg::X0, slots);
+            self.store_slot(Reg::X1, slots + 8);
+            self.call_table_function("klassicValuesSame", &[(slots, ty), (slots + 8, ty)], span)?;
+        } else if is_heap_pointer(ty) && !matches!(ty, ValueType::Closure(_)) {
+            let deep_equal = self.gc_deep_equal_label();
+            self.asm.mov_reg(Reg::X5, Reg::X0);
+            self.asm.mov_reg(Reg::X4, Reg::X1);
+            self.asm.branch(deep_equal, BranchKind::Link);
+        } else {
+            self.asm.cmp_reg(Reg::X0, Reg::X1);
+            self.asm.cset(Reg::X0, Cond::Eq);
+        }
+        Ok(())
+    }
+
+    /// The same for a type that holds tables, by comparing its parts.
+    fn emit_parts_same(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+        let mark = self.open_temp_roots();
+        let left = self.reserve_locals(16);
+        let right = left + 8;
+        self.store_slot(Reg::X0, left);
+        self.emit_root_frame_slot(left);
+        self.store_slot(Reg::X1, right);
+        self.emit_root_frame_slot(right);
+        let different = self.asm.new_label();
+        let same = self.asm.new_label();
+        let done = self.asm.new_label();
+        // Null is the empty list, map or set, or an absent value.
+        let present = self.asm.new_label();
+        self.load_slot(Reg::X0, left);
+        self.load_slot(Reg::X1, right);
+        self.asm
+            .branch(present, BranchKind::CompareNonZero(Reg::X0));
+        self.asm.branch(same, BranchKind::CompareZero(Reg::X1));
+        self.asm.branch(different, BranchKind::Unconditional);
+        self.asm.bind(present);
+        self.asm.branch(different, BranchKind::CompareZero(Reg::X1));
+        match ty {
+            ValueType::Set(elem) => {
+                self.emit_items_same(left, KEYS, elem, span)?;
+                self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+            }
+            ValueType::Map(key, value) => {
+                for (field, elem) in [(KEYS, key), (VALUES, value)] {
+                    self.emit_items_same(left, field, elem, span)?;
+                    self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+                }
+            }
+            ValueType::List(_) => {
+                self.call_table_function("klassicListsSame", &[(left, ty), (right, ty)], span)?;
+                self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+            }
+            ValueType::Nullable(elem) => {
+                self.emit_values_same(elem_value_type(elem), span)?;
+                self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+            }
+            ValueType::Record(index) => {
+                let fields: Vec<ValueType> = self.records[index as usize]
+                    .fields
+                    .iter()
+                    .map(|(_, ty)| *ty)
+                    .collect();
+                self.emit_fields_same(left, 0, &fields, different, span)?;
+            }
+            ValueType::Enum(shape) => {
+                let variants = self.enum_shapes[shape as usize].1.clone();
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm
+                    .branch(different, BranchKind::Conditional(Cond::Ne));
+                for (tag, fields) in variants.iter().enumerate() {
+                    if fields.contains(&ValueType::Never) {
+                        continue;
+                    }
+                    let next = self.asm.new_label();
+                    self.load_slot(Reg::X0, left);
+                    self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                    self.asm.cmp_imm(Reg::X0, tag as u32);
+                    self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
+                    self.emit_fields_same(left, 1, fields, different, span)?;
+                    self.asm.branch(same, BranchKind::Unconditional);
+                    self.asm.bind(next);
+                }
+            }
+            _ => unreachable!("a value that holds a table"),
+        }
+        self.asm.bind(same);
+        self.asm.mov_imm64(Reg::X0, 1);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(different);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(done);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// x0 = whether the tables in slot `left` and the one behind it have the
+    /// same keys or values, in order.
+    fn emit_items_same(
+        &mut self,
+        left: u32,
+        field: i64,
+        elem: ListElem,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.load_slot(Reg::X0, left);
+        self.emit_table_list(field, span)?;
+        self.push_rooted(Reg::X0);
+        self.load_slot(Reg::X0, left + 8);
+        self.emit_table_list(field, span)?;
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.pop_rooted(Reg::X0);
+        self.emit_values_same(ValueType::List(elem), span)
+    }
+
+    /// Compare fields of the objects in slot `left` and the one behind it.
+    fn emit_fields_same(
+        &mut self,
+        left: u32,
+        first: u32,
+        fields: &[ValueType],
+        different: Label,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        for (at, ty) in fields.iter().enumerate() {
+            let offset = (first + at as u32) * 8;
+            // The second read leaves x1 to x7 alone.
+            self.load_slot(Reg::X0, left);
+            self.emit_gc_load_ptr(Reg::X0, offset);
+            self.asm.mov_reg(Reg::X2, Reg::X0);
+            self.load_slot(Reg::X0, left + 8);
+            self.emit_gc_load_ptr(Reg::X0, offset);
+            self.asm.mov_reg(Reg::X1, Reg::X0);
+            self.asm.mov_reg(Reg::X0, Reg::X2);
+            if is_boxed_scalar(*ty) {
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            }
+            self.emit_values_same(*ty, span)?;
+            self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+        }
+        Ok(())
+    }
+}

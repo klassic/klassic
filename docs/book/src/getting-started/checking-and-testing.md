@@ -1,0 +1,66 @@
+# Checking and Testing
+
+## Finding mistakes without running
+
+```bash
+klassic check program.kl
+klassic check src examples/demo.kl
+```
+
+`check` compiles the files, and every `.kl` file in the directories,
+without running or writing anything. It prints one line for each
+mistake, with its place, and exits with status 1 if there was one:
+
+```text
+program.kl:1:14: type mismatch: Int is not compatible with String
+program.kl:5:9: undefined variable `nope`
+```
+
+Type errors are reported for the whole file at once, also by
+`klassic build` and `klassic program.kl`. A syntax error ends the
+reading of its file.
+
+## Writing tests
+
+Put `@test` in front of a function without parameters:
+
+```klassic
+def fizz(n: Int): String = if(n % 3 == 0) "Fizz" else toString(n)
+
+@test
+def multiples_of_three_are_fizz() = {
+  assertResult("Fizz")(fizz(9))
+  assertResult("Fizz")(fizz(0))
+}
+
+@test
+def others_are_numbers() = assertResult("4")(fizz(4))
+```
+
+`klassic test` runs the tests of the files and directories it is given,
+or of the current directory:
+
+```text
+$ klassic test
+fizz.kl
+  ok    multiples_of_three_are_fizz
+  ok    others_are_numbers
+2 passed, 0 failed
+```
+
+A test fails when an error stops it, such as an `assert` or
+`assertResult` that does not hold. Its value does not matter, so a test
+has to assert what it expects. The `expect...` functions of
+[`std.test`](../reference/stdlib-modules.md#stdtest) report a failure and
+go on, so one test can show several. What a failed test printed is shown
+below its name. The exit status is 1 if a test failed, a file did not
+compile, or there were no tests.
+
+To test that something fails, use
+[`attempt`](../reference/stdlib-modules.md#recovering-from-errors).
+
+Every test runs in a process of its own, after the top-level code of its
+file. Tests therefore cannot disturb each other's variables, but they do
+share the files they write. Tests can stand next to the functions of a
+module, or in files of their own that import it. In a program that is
+run or built in the usual way, a test is a function that nobody calls.

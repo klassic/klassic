@@ -207,12 +207,96 @@ impl<M: Machine> Emitter<M> {
     /// `emit_read_fd_to_string` under the flag (x0 = fd -> x0 = string).
     /// The kernel reads into a native mapping rather than a heap object --
     /// a megabyte buffer is larger than a generational page, and no managed
-    /// address should reach the kernel -- then only the bytes read are
-    /// copied into the result string and the mapping is released.
-    pub(super) fn emit_generational_read_fd_to_string(&mut self, cap: u64, close_fd: bool) {
-        let map = self.gen_labels().map;
+    /// address should reach the kernel -- which doubles whenever it is full.
+    /// Then only the bytes read are copied into the result string and the
+    /// mapping is released.
+    pub(super) fn emit_generational_read_fd_to_string(&mut self, first_cap: u64, close_fd: bool) {
+        // Offsets from sp while reading.
+        const DONE: u32 = 0;
+        const FD: u32 = 16;
+        const BUFFER: u32 = 32;
+        const CAP: u32 = 48;
+        const OLD_BUFFER: u32 = 64;
+        self.asm.push(Reg::X0); // old buffer; only its place matters now
+        self.asm.mov_imm64(Reg::X1, first_cap);
+        self.asm.push(Reg::X1); // cap
+        self.asm.push(Reg::X0); // buffer
         self.asm.push(Reg::X0); // fd
-        self.asm.mov_imm64(Reg::X5, cap);
+        self.asm.mov_imm64(Reg::X1, 0);
+        self.asm.push(Reg::X1); // bytes read so far
+        self.emit_map_read_buffer(CAP, BUFFER);
+        let read = self.asm.new_label();
+        let full = self.asm.new_label();
+        let read_done = self.asm.new_label();
+        self.asm.bind(read);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
+        self.asm.branch(full, BranchKind::CompareZero(Reg::X2));
+        self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+        self.asm.ldr_imm(Reg::X1, Reg::X4, BUFFER);
+        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
+        self.emit_os_call(OsCall::Read);
+        self.emit_abort_if_os_failed("failed to read file");
+        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
+        self.asm.str_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(full);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, BUFFER);
+        self.asm.str_imm(Reg::X0, Reg::X4, OLD_BUFFER);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, CAP);
+        self.asm.lsl_imm(Reg::X0, Reg::X0, 1);
+        self.asm.str_imm(Reg::X0, Reg::X4, CAP);
+        self.emit_map_read_buffer(CAP, BUFFER);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X6, Reg::X4, OLD_BUFFER);
+        self.asm.ldr_imm(Reg::X7, Reg::X4, BUFFER);
+        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, OLD_BUFFER);
+        self.asm.ldr_imm(Reg::X1, Reg::X4, DONE); // it was full
+        self.asm.os_call(OsCall::Unmap);
+        self.asm.branch(read, BranchKind::Unconditional);
+
+        self.asm.bind(read_done);
+        if close_fd {
+            self.asm.add_reg_sp_imm(Reg::X4, 0);
+            self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+            self.emit_os_call(OsCall::Close);
+            self.emit_abort_if_os_failed("failed to close file");
+        }
+        self.emit_gen_finish_ready();
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
+        self.emit_alloc_raw_string(Reg::X2); // x5 = result
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X6, Reg::X4, BUFFER);
+        self.asm.str_imm(Reg::X2, Reg::X5, 0);
+        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, BUFFER);
+        self.asm.ldr_imm(Reg::X1, Reg::X4, CAP);
+        self.asm.push(Reg::X5);
+        self.asm.os_call(OsCall::Unmap);
+        self.asm.pop(Reg::X0);
+        self.asm.add_sp_imm(OLD_BUFFER + 16);
+    }
+
+    /// Map as many bytes as the stack slot at `cap` says and put the address
+    /// in the slot at `buffer`.
+    fn emit_map_read_buffer(&mut self, cap: u32, buffer: u32) {
+        let map = self.gen_labels().map;
+        self.asm.add_reg_sp_imm(Reg::X4, 0);
+        self.asm.ldr_imm(Reg::X5, Reg::X4, cap);
         self.asm.shared().call_label(map);
         let mapped = self.asm.new_label();
         self.asm.branch(mapped, BranchKind::CompareNonZero(Reg::X0));
@@ -220,53 +304,8 @@ impl<M: Machine> Emitter<M> {
             .emit_write_rodata(STDERR_FD, b"klassic gc: mmap failed\n");
         self.asm.emit_exit(1);
         self.asm.bind(mapped);
-        self.asm.pop(Reg::X3); // fd
-        self.asm.push(Reg::X0); // buffer
-        self.asm.push(Reg::X3);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.push(Reg::X0); // bytes read so far
-        let read = self.asm.new_label();
-        let read_done = self.asm.new_label();
-        self.asm.bind(read);
         self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
-        self.asm.mov_imm64(Reg::X2, cap);
-        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
-        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldr_imm(Reg::X0, Reg::X4, 16);
-        self.asm.ldr_imm(Reg::X1, Reg::X4, 32);
-        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
-        self.emit_os_call(OsCall::Read);
-        self.emit_abort_if_os_failed("failed to read file");
-        self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
-        self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, 0);
-        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
-        self.asm.str_imm(Reg::X3, Reg::X4, 0);
-        self.asm.branch(read, BranchKind::Unconditional);
-        self.asm.bind(read_done);
-        self.asm.pop(Reg::X0); // bytes read
-        self.asm.pop(Reg::X3); // fd
-        self.asm.push(Reg::X0); // bytes read
-        if close_fd {
-            self.asm.mov_reg(Reg::X0, Reg::X3);
-            self.emit_os_call(OsCall::Close);
-            self.emit_abort_if_os_failed("failed to close file");
-        }
-        self.emit_gen_finish_ready();
-        self.asm.pop(Reg::X2);
-        self.asm.push(Reg::X2);
-        self.emit_alloc_raw_string(Reg::X2); // x5 = result, x2 kept
-        self.asm.pop(Reg::X2); // bytes read
-        self.asm.pop(Reg::X6); // buffer
-        self.asm.push(Reg::X6);
-        self.asm.str_imm(Reg::X2, Reg::X5, 0);
-        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
-        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
-        self.asm.pop(Reg::X0); // buffer
-        self.asm.mov_imm64(Reg::X1, cap);
-        self.asm.os_call(OsCall::Unmap);
-        self.asm.mov_reg(Reg::X0, Reg::X5);
+        self.asm.str_imm(Reg::X0, Reg::X4, buffer);
     }
 
     /// Verification and statistics before a normal exit, as the flags ask.

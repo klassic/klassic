@@ -1,0 +1,209 @@
+//! `klassic check` and `klassic test`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A directory with these files, removed when the test is done.
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("klassic-project-{}-{name}", std::process::id()));
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("file in the project"))
+                .expect("directory should be created");
+            fs::write(path, text).expect("source should write");
+        }
+        Self(root)
+    }
+
+    /// The exit code, standard output and standard error of `klassic args`.
+    fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .expect("klassic should run");
+        let text = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .replace("\r\n", "\n")
+                .replace('\\', "/")
+        };
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const TEXT_MODULE: &str = "module util.text\nimport util.mark\n\
+     def shout(s: String): String = marked(s) + \"!\"\n\
+     @test def shouts() = assertResult(\"a?!\")(shout(\"a\"))\n";
+const MARK_MODULE: &str = "module util.mark\ndef marked(s: String): String = s + \"?\"\n";
+
+#[test]
+fn check_reports_every_mistake_at_once() {
+    let project = Project::new(
+        "check",
+        &[
+            (
+                "bad.kl",
+                "val x: Int = \"s\"\n\
+                 def f(n: Int): Int = n + true\n\
+                 def g(n) = f(n) + undefined\n\
+                 println(x + 1)\n\
+                 println(nope)\n\
+                 println(f(1))\n",
+            ),
+            ("syntax.kl", "def f( = 1\n"),
+            (
+                "good.kl",
+                "import util.text\nprintln(\"not run\")\nprintln(shout(\"a\"))\n",
+            ),
+            ("util/text.kl", TEXT_MODULE),
+            ("util/mark.kl", MARK_MODULE),
+            (".hidden/broken.kl", "(\n"),
+        ],
+    );
+    let (code, out, errors) = project.run(&["check", "."]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert_eq!(
+        errors,
+        "bad.kl:1:14: type mismatch: Int is not compatible with String\n\
+         bad.kl:2:22: type mismatch: Int is not compatible with Boolean\n\
+         bad.kl:3:19: undefined variable `undefined`\n\
+         bad.kl:5:9: undefined variable `nope`\n\
+         syntax.kl:1:8: expected an identifier\n"
+    );
+    assert_eq!(
+        project.run(&["check", "good.kl", "util"]),
+        (Some(0), String::new(), String::new())
+    );
+    let (code, _, errors) = project.run(&["check", "missing.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.starts_with("missing.kl: "), "{errors}");
+    let files = fs::read_dir(project.path()).expect("project").count();
+    assert_eq!(files, 5, "check should leave no files behind");
+}
+
+/// What a mistake defines is used without further complaints, and nothing is
+/// reported after a declaration that others build on.
+#[test]
+fn one_mistake_is_reported_once() {
+    let project = Project::new(
+        "once",
+        &[
+            (
+                "uses.kl",
+                "val xs = [1 2].nope()\nprintln(size(xs) + 1)\nprintln(xs)\n\
+                 def f(x) = missing(x)\nprintln(f(1) + f(\"a\"))\n",
+            ),
+            (
+                "module.kl",
+                "import no.such.module\nprintln(something(1))\n",
+            ),
+        ],
+    );
+    let (_, _, errors) = project.run(&["check", "uses.kl"]);
+    assert_eq!(errors.lines().count(), 2, "{errors}");
+    let (_, _, errors) = project.run(&["check", "module.kl"]);
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+}
+
+#[test]
+fn test_runs_each_test_on_its_own() {
+    let project = Project::new(
+        "test",
+        &[
+            (
+                "calc.kl",
+                "import std.test\n\
+                 mutable runs = 0\n\
+                 def add(x: Int, y: Int): Int = x + y\n\
+                 @test def adds() = { runs += 1; assertResult(3)(add(1, 2)); assertResult(1)(runs) }\n\
+                 @test\n\
+                 def once() = { runs += 1; assertResult(1)(runs) }\n\
+                 @test def wrong() = { println(\"adding\"); assertResult(4)(add(1, 2)) }\n\
+                 @test def goes_on() = { expectEqualsInt(\"one\", 1, 2); expectTrue(\"two\", true) }\n\
+                 @test @deprecated(\"old\") def stops() = { val xs: List<Int> = []; println(head(xs)) }\n\
+                 // no newline at the end",
+            ),
+            ("broken.kl", "@test def x() = nope\n"),
+            ("other.kl", "println(\"not a test\")\n"),
+            ("util/text.kl", TEXT_MODULE),
+            ("util/mark.kl", MARK_MODULE),
+        ],
+    );
+    let (code, out, errors) = project.run(&["test"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        out,
+        "broken.kl\n\
+         \x20 FAIL  does not compile\n\
+         calc.kl\n\
+         \x20 ok    adds\n\
+         \x20 ok    once\n\
+         \x20 FAIL  wrong\n\
+         \x20       adding\n\
+         \x20       calc.kl:7:42: wrong: assertResult failed: expected 4 but got 3\n\
+         \x20 FAIL  goes_on\n\
+         \x20       [ OK ] two\n\
+         \x20       [FAIL] one: expected 1 but got 2\n\
+         \x20 FAIL  stops\n\
+         \x20       calc.kl:9:74: stops: head expects a non-empty list\n\
+         util/text.kl\n\
+         \x20 ok    shouts\n\
+         3 passed, 3 failed, 1 file does not compile\n"
+    );
+    assert!(
+        errors.contains("broken.kl:1:17: undefined variable `nope`"),
+        "{errors}"
+    );
+
+    let (code, out, _) = project.run(&["test", "util"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "util/text.kl\n  ok    shouts\n1 passed, 0 failed\n");
+
+    let (code, _, errors) = project.run(&["test", "other.kl"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(errors, "error: no `@test` functions found\n");
+
+    // Outside `klassic test` a test is a function that nobody calls.
+    let (code, out, _) = project.run(&["calc.kl"]);
+    assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn a_test_is_a_function_without_parameters() {
+    let project = Project::new(
+        "attribute",
+        &[
+            ("parameter.kl", "@test def f(x: Int) = x\n"),
+            (
+                "method.kl",
+                "extension (this: Int) {\n  @test def f() = this\n}\n",
+            ),
+        ],
+    );
+    let (_, _, errors) = project.run(&["check", "parameter.kl", "method.kl"]);
+    assert_eq!(
+        errors,
+        "parameter.kl:1:1: a `@test` takes no parameters\n\
+         method.kl:2:3: a method cannot be a `@test`\n"
+    );
+}

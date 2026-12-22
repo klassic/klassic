@@ -12,8 +12,7 @@ while (i < 10) {
 }
 ```
 
-The cleanup body runs once, after the `while` loop exits — by normal
-termination or otherwise.
+The cleanup body runs once, after the `while` loop exits.
 
 ## Why use it?
 
@@ -29,3 +28,9 @@ val content = {
 }
 println(content)
 ```
+
+It also runs when `break`, `continue` or `return` leaves the expression.
+
+A runtime error normally ends the program on the spot. Inside
+[`attempt`](../reference/stdlib-modules.md#recovering-from-errors), the
+cleanup bodies between the error and the `attempt` run first.

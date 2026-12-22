@@ -184,6 +184,7 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     let body = std::mem::replace(innermost, call);
     let companion = Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: format!("{name}{UNCURRIED}"),
         type_params: type_params.clone(),
         constraints: constraints.clone(),
@@ -738,7 +739,9 @@ fn contains_null(expr: &Expr) -> bool {
                 || else_branch.as_deref().is_some_and(contains_null)
         }
         Expr::Match { arms, .. } => arms.iter().any(|arm| contains_null(&arm.body)),
-        Expr::Cleanup { body, .. } => contains_null(body),
+        Expr::Cleanup { body, .. }
+        | Expr::ExitTarget { body, .. }
+        | Expr::Exit { value: body, .. } => contains_null(body),
         _ => false,
     }
 }
@@ -818,6 +821,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     drop_generic_annotations(&mut body, type_params);
     Some(Expr::DefDecl {
         deprecated: None,
+        test: false,
         name: name.to_string(),
         type_params: Vec::new(),
         constraints: Vec::new(),
@@ -1080,7 +1084,9 @@ fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &
             );
             walk(value, locals, f);
         }
-        Expr::Assign { value, .. } => walk(value, locals, f),
+        Expr::Assign { value, .. }
+        | Expr::ExitTarget { body: value, .. }
+        | Expr::Exit { value, .. } => walk(value, locals, f),
         Expr::Cleanup { body, cleanup, .. } => {
             walk(body, locals, f);
             walk(cleanup, locals, f);

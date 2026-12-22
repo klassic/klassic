@@ -32,8 +32,8 @@ Plain-Klassic list helpers.
 | `at(xs, i)` | `at([10, 20, 30], 1)` → `20` (out-of-range raises the head-on-empty error) |
 | `foldRight(xs, init, f)` | `foldRight([1, 2, 3], 0, (x, acc) => x + acc)` → `6` |
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
-| `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[[1, 3], [2, 4]]` |
-| `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `[[3, 4], [1, 2]]` (not yet in native builds) |
+| `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
+| `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
 | `groupBy(xs, key)` | groups into `{key, items}` records |
 | `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `1-2-3` |
 
@@ -60,7 +60,7 @@ The higher-order helpers have matching method twins:
 import std.list
 
 println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
-println([1, 2, 3].zip([10, 20, 30]))  // [[1, 10], [2, 20], [3, 30]]
+println([1, 2, 3].zip([10, 20, 30]))  // [(1, 10), (2, 20), (3, 30)]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```
 
@@ -115,6 +115,23 @@ println("hello".reverseChars())           // olleh
 println("hello".takeChars(3))             // hel
 println("hello".dropChars(2))             // llo
 println("hello".sliceFromTo(1, 4))        // ell
+```
+
+`substring` and `at` count characters from the start of the text, so
+their cost grows with the position. Code that scans a long text should go
+by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
+`byteAt(i)` and `byteSlice(start, end)`. `byteSlice` refuses to cut a
+character in two. `fromCodePoint(n)` is the character with a Unicode
+number.
+
+```klassic
+import std.string
+
+val text = "x=あ"
+println(text.byteLength())          // 5
+println(text.byteAt(1))             // 61
+println(text.byteSlice(2, 5))       // あ
+println(fromCodePoint(12354))       // あ
 ```
 
 ## std.math
@@ -290,6 +307,38 @@ println(ok(5).exists((x) => x > 3))    // true
 println(ok(5).contains(5))             // true
 println(err("e").contains(5))          // false
 ```
+
+### Recovering from errors
+
+A runtime error, such as a missing file, text that is not a number, an
+overflow or a failed assertion, stops the program. `attempt` runs a block
+and answers `Err(message)` instead:
+
+```klassic
+import std.result.{attempt, fail, unwrap}
+
+attempt(() => FileInput#all("no-such-file.txt")) match {
+  case Ok(text)     => println(text)
+  case Err(message) => println("using defaults: " + message)
+}
+
+def port(text: String): Int = {
+  val n = String#parseInt(text)
+  if(n < 1 || n > 65535) fail("no such port: " + n) else n
+}
+println(attempt(() => port("80")))       // Ok(80)
+println(attempt(() => port("70000")))    // Err(no such port: 70000)
+println(unwrap(attempt(() => port("80"))))   // 80
+```
+
+`fail(message)` raises an error of your own, and `unwrap(r)` takes the
+value out of an `Ok` or fails with the message of an `Err`. `cleanup`
+clauses inside the block run when an error passes them, and what the
+block had already done, such as assignments and written files, stays
+done. Running out of memory or stack and `Process#exit` end the program
+all the same.
+
+### Chaining
 
 The chaining surface is `map(r, f)` / `flatMap(r, f)` / `andThen(r, f)`,
 `mapErr(r, g)`, `orElse(r, h)`, `filter(r, p, errVal)`,
@@ -528,18 +577,20 @@ script can run a whole suite and aggregate results.
 
 ## std.json
 
-JSON parsing and rendering, written in pure Klassic on top of the ADT
-stack. `parse` returns `Result<Json, String>` with a character
-position in every error message; `stringify` renders compact JSON.
+`parse` reads JSON and answers a `Result<Json, String>` whose error
+message says at which character the text went wrong. `stringify` renders
+compact JSON, `pretty` puts each item on its own line:
 
 ```klassic
-import std.json.{parse, stringify}
+import std.json.{parse, stringify, pretty}
 
-val rendered = parse("{\"a\": [1, 2, null], \"b\": \"hi\"}") match {
-  case Ok(j)  => stringify(j)   // {"a":[1,2,null],"b":"hi"}
-  case Err(e) => "ERR: " + e
+parse("{\"a\": [1, 2.5, null], \"b\": \"hi\"}") match {
+  case Ok(j) => {
+    println(stringify(j))       // {"a":[1,2.5,null],"b":"hi"}
+    println(pretty(j))
+  }
+  case Err(e) => println(e)
 }
-println(rendered)
 
 parse("[1, 2") match {
   case Ok(_)  => println("unreachable")
@@ -547,25 +598,36 @@ parse("[1, 2") match {
 }
 ```
 
-The value ADT:
+A value is one of these; arrays and objects are ordinary lists and maps:
 
-```klassic
+```klassic,norun
 enum Json {
   case JNull
   case JBool(b: Bool)
-  case JNum(n: Long)
+  case JNum(n: Long)      // a number written without a fraction or exponent
+  case JReal(x: Double)   // any other, or one too large for a Long
   case JStr(s: String)
-  case JArr(items: JsonValues)
-  case JObj(entries: JsonMembers)
+  case JArr(items: List<Json>)
+  case JObj(members: Map<String, Json>)
 }
 ```
 
-Arrays and objects hold their elements in cons-style enums
-(`JsonValues` / `JsonMembers`) rather than `List<Json>` so that the
-module compiles natively on every target.
+`field` and `item` reach into an object and an array, and `asString`,
+`asLong`, `asDouble` and `asBoolean` take a value out. Each answers an
+`Option`:
 
-v1 boundaries: numbers are integers in the `Long` range, and `\uXXXX` escapes report an
-error rather than decoding.
+```klassic
+import std.json
+
+val config = parse("{\"server\": {\"port\": 8080}}").getOrElse(JNull)
+val port = config.field("server").flatMap((s) => s.field("port")).flatMap((p) => p.asLong())
+println(port)                                    // Some(8080)
+println(JObj(%["port": JNum(80L)]).stringify())  // {"port":80}
+```
+
+An object keeps the order its members were written in. If a key is
+repeated, its last value counts. `JReal` infinities and NaN, which JSON
+cannot write, render as `null`.
 
 ## std.time
 

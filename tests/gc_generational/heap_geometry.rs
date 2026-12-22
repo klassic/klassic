@@ -7,7 +7,7 @@ use super::*;
 
 /// Every string the recursion builds stays live until it returns: about
 /// 110 MB of live data. That fits a 256 MiB heap (Young 2 x 32 MiB, Old
-/// 2 x 96 MiB), but neither the default 192 MiB heap (Old halves of 64 MiB)
+/// 2 x 96 MiB), but neither the 192 MiB heap (Old halves of 64 MiB)
 /// nor a 32 MiB one.
 const LIVE_110MB: &str = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
 mutable k = 0\n\

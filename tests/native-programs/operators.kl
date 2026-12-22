@@ -1,0 +1,29 @@
+// The remainder operator, shifts, and characters written by number.
+println(7 % 3)
+println(-7 % 3)
+println(17L % 5)
+println(2 + 7 % 4 * 3)
+mutable k = 10
+k %= 4
+println(k)
+println([%(1 2) %(3 4)])
+println(7%(2+1))
+def rest(a, b) = a % b
+println(rest(9, 4))
+println(1 << 31)
+println(1 << 4 >> 2)
+println(-16 >> 2)
+val wide: Long = 1 << 40
+println(wide)
+val byte: UInt8 = 200
+println(byte << 1)
+println(byte >> 3)
+val small: Int8 = 64
+println(small << 1)
+println(-1L >> 63)
+val huge = 18446744073709551615UL
+println(huge >> 63)
+println(huge % 10UL)
+val word: UInt32 = 1
+println(word << 31)
+println("\u3042\u{1F600}\u0041")

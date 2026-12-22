@@ -24,6 +24,14 @@ val x = 9
 println("outer #{ "inner #{x}" }")   // outer inner 9
 ```
 
+A character can be written by its number, `\uXXXX` with four
+hexadecimal digits or `\u{X}` with up to six. The other escapes are
+`\n`, `\r`, `\t`, `\b`, `\f`, `\"` and `\\`.
+
+```klassic
+println("\u3042 \u{1F600}")   // あ 😀
+```
+
 ## Concatenation
 
 ```klassic

@@ -97,15 +97,25 @@ with an error instead of producing a different number.
 
 ## Operators
 
-Standard arithmetic operators (`+`, `-`, `*`, `/`), comparison
+Standard arithmetic operators (`+`, `-`, `*`, `/`, `%`), comparison
 (`==`, `!=`, `<`, `<=`, `>`, `>=`), and the boolean `&&` / `||` /
-`!` work as you would expect. `&&` and `||` short-circuit. There is no
-`%` operator — `%` introduces map and set literals; use `std.math`'s
-`mod(a, b)` for the remainder.
+`!` work as you would expect. `&&` and `||` short-circuit. `%` is the
+remainder of an integer division that rounds toward zero, so `-7 % 3`
+is `-1`.
 
 ```klassic
 val ok = (1 + 2) * 3 == 9 && true
 println(ok)   // true
+```
+
+Integers also have the bitwise `&`, `|`, `^` and the shifts `<<` and
+`>>`. A shift keeps the type of its left side: bits shifted out are
+lost, and `>>` of a negative number stays negative. A count that is
+negative or not smaller than the width of the type stops the program.
+
+```klassic
+println(17 % 5)        // 2
+println(1 << 10 | 3)   // 1027
 ```
 
 Integer arithmetic is checked in every width. A result that does not

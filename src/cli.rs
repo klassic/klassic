@@ -70,18 +70,25 @@ impl ExecutionConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunAction {
-    BuildFile { input: PathBuf, output: PathBuf },
+    BuildFile {
+        input: PathBuf,
+        output: PathBuf,
+    },
     EvaluateExpression(String),
     EvaluateFile(PathBuf),
+    /// `check`: report the errors of these files and directories.
+    CheckFiles(Vec<PathBuf>),
+    /// `test`: run the `@test` functions of these files and directories.
+    TestFiles(Vec<PathBuf>),
     StartRepl,
     ListTargets,
     ShowVersion,
 }
 
 impl RunAction {
-    /// Every action except `targets` / `--version` compiles the program
-    /// natively: `build` writes the executable, the others build a
-    /// temporary one and run it.
+    /// Every action except `targets` / `--version` compiles programs
+    /// natively: `build` writes the executable, `check` drops it, the others
+    /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
         !matches!(self, RunAction::ListTargets | RunAction::ShowVersion)
     }
@@ -309,6 +316,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [flag, file_name] if flag == "-f" => RunAction::EvaluateFile(PathBuf::from(file_name)),
         [flag, expression] if flag == "-e" => RunAction::EvaluateExpression(expression.clone()),
+        [command, paths @ ..] if command == "check" && !paths.is_empty() => {
+            RunAction::CheckFiles(paths.iter().map(PathBuf::from).collect())
+        }
+        [command, paths @ ..] if command == "test" => RunAction::TestFiles(if paths.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            paths.iter().map(PathBuf::from).collect()
+        }),
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
@@ -338,7 +353,7 @@ pub fn usage() -> String {
     format!(
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
-         build <fileName> -o <output> | targets) [-- <script args>...]\n\
+         build <fileName> -o <output> | check <path>... | test [<path>...] | targets) [-- <script args>...]\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
@@ -352,7 +367,7 @@ pub fn usage() -> String {
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
        --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
-                          to 2147483648 (2 GiB) and default to 192 MiB\n\
+                          to 2147483648 (2 GiB) and default to 1 GiB\n\
        --gc-soft-max=<bytes> : start concurrent marking earlier to stay below this size\n\
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
@@ -366,6 +381,10 @@ pub fn usage() -> String {
        build <fileName> -o <output>: compile <fileName> to a native executable \
 for the detected host (or for an explicit --target), written directly by \
 klassic with no external compiler, assembler, or linker\n\
+       check <path>...    : report the errors of these files, and of every .kl file \
+in these directories, without running anything\n\
+       test [<path>...]   : run the @test functions of these files and directories \
+(default: the current directory)\n\
        targets            : list known native targets and their support status\n\
        --                 : separates klassic flags from arguments visible to \
 the user script via CommandLine#args()\n",
@@ -434,6 +453,24 @@ mod tests {
             RunAction::EvaluateFile(path) => assert_eq!(path.to_string_lossy(), "sample.kl"),
             other => panic!("unexpected action: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_check_and_test() {
+        let parse = |args: &[&str]| {
+            parse_command_line(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
+                .map(|command| command.action)
+        };
+        assert_eq!(
+            parse(&["check", "a.kl", "lib"]),
+            Ok(RunAction::CheckFiles(vec!["a.kl".into(), "lib".into()]))
+        );
+        assert_eq!(parse(&["check"]), Err(CommandLineError::Usage));
+        assert_eq!(parse(&["test"]), Ok(RunAction::TestFiles(vec![".".into()])));
+        assert_eq!(
+            parse(&["test", "a.kl"]),
+            Ok(RunAction::TestFiles(vec!["a.kl".into()]))
+        );
     }
 
     #[test]

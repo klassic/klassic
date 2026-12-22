@@ -589,7 +589,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:30:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list"
     );
 }
 
@@ -627,7 +627,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:30:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list"
     );
 }
 
@@ -5014,6 +5014,54 @@ fn build_and_run(
     run
 }
 
+/// Lists, recursion and input of a size that real data has: nothing may use
+/// stack in proportion to it, and no input may be cut off.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn programs_handle_large_input() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-large-{unique}.kl"));
+    fs::write(
+        &source_path,
+        r#"import std.list
+val text = stdin()
+println(length(text))
+FileOutput#write("copy.txt", text)
+println(size(FileInput#readLines("copy.txt")))
+val xs = range(0, 100000)
+println(size(xs.map((x) => x + 1).filter((x) => x % 2 == 0)))
+println(sort(xs.reverse()).last())
+def count(n: Int, acc: Int): Int = if (n == 0) acc else count(n - 1, acc + 1)
+println(count(2000000, 0))
+def fill(i: Int, m: Map<String, Int>): Map<String, Int> =
+  if (i == 15000) m else fill(i + 1, Map#put(m, "key#{i % 10000}", i))
+val m = fill(0, %["": 0])
+println(Map#size(m))
+println(Map#get(m, "key4999"))
+println(Set#size(Set#fromList(range(0, 10000))))
+"#,
+    )
+    .expect("source should be writable");
+    let line = "0123456789abcde\n";
+    let input = line.repeat(3 * 65536);
+    for flags in [&[][..], &["--gc=legacy"]] {
+        let run = build_and_run(&source_path, flags, &[], &input);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "3145728\n196608\n50000\n99999\n2000000\n10001\n14999\n10000\n",
+            "{flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = fs::remove_file(&source_path);
+}
+
 /// The programs in `tests/native-programs`: functions kept in variables,
 /// lists, maps and records, values of types put together at run time, and
 /// calls to the operating system.
@@ -5031,6 +5079,15 @@ fn native_programs_give_the_expected_output() {
         "redefined_names",
         "assigned_by_functions",
         "shared_chains",
+        "tail_calls",
+        "operators",
+        "list_module",
+        "tables",
+        "recover",
+        "exits",
+        "tuples",
+        "recover_threads",
+        "json",
     ] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -5044,7 +5101,9 @@ fn native_programs_give_the_expected_output() {
         ] {
             // The legacy collector starts a thread only when the main program
             // is done, and this one waits for its thread.
-            if matches!(name, "system" | "redefined_names") && flags.contains(&"--gc=legacy") {
+            if matches!(name, "system" | "redefined_names" | "recover_threads")
+                && flags.contains(&"--gc=legacy")
+            {
                 continue;
             }
             let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
@@ -5061,11 +5120,11 @@ fn native_programs_give_the_expected_output() {
 
 /// Run `source` as a program file and compare what it prints.
 fn assert_program_prints(source: &str, expected: &str) {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("klassic-prints-{unique}.kl"));
+    // Tests run at the same time, and a clock can give two of them one name.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("klassic-prints-{}-{unique}.kl", std::process::id()));
     fs::write(&path, source).expect("source should write");
     let output = Command::new(klassic_bin())
         .arg(&path)
@@ -23560,8 +23619,8 @@ fn native_recursive_functions_take_functions() {
             "println(sortBy(ys, (y) => 0 - y))\n",
             "println(any(ys, (y) => y == n))\n",
         ),
-        "[k1/4, k2/4, k3/4]\n[1, 2, 3]\n[[3, 4], [1, 2]]\n\
-         [[1, 4], [2, 3], [3, 2], [4, 1]]\n[4, 3, 2, 1]\ntrue\n",
+        "[k1/4, k2/4, k3/4]\n[1, 2, 3]\n([3, 4], [1, 2])\n\
+         [(1, 4), (2, 3), (3, 2), (4, 1)]\n[4, 3, 2, 1]\ntrue\n",
     );
 }
 
@@ -24350,7 +24409,7 @@ fn build_target_aarch64_apple_darwin_enums_run() {
          println(s match { case Tag(label, n) => label + \"=\" + toString(n); case Empty => \"none\" })\n\
          println(Empty match { case Tag(label, n) => label; case Empty => \"none\" })\n\
          val t = Branch(Leaf(7), Leaf(2))\n\
-         println(t match { case Leaf(v) => v; case Branch(Leaf(a), r) => a * 100 + total(r) })\n\
+         println(t match { case Leaf(v) => v; case Branch(Leaf(a), r) => a * 100 + total(r); case Branch(_, r) => total(r) })\n\
          println(Leaf(5) match { case Leaf(v) if v > 3 => \"big\"; case Leaf(v) => \"small\"; case Branch(l, r) => \"branch\" })\n",
     )
     .expect("temp source file should write");
@@ -26484,9 +26543,9 @@ fn std_list_sort_zip_partition_group_mkstring() {
          [1, 3, 4, 5, 8]\n\
          [1, 2, 3]\n\
          [3, 2, 1]\n\
-         [[1, 4], [2, 5], [3, 6]]\n\
-         [[1, 10], [2, 20]]\n\
-         [[4, 5], [1, 2, 3]]\n\
+         [(1, 4), (2, 5), (3, 6)]\n\
+         [(1, 10), (2, 20)]\n\
+         ([4, 5], [1, 2, 3])\n\
          1-2-3\n\
          \n\
          a, b, c\n\
@@ -26495,8 +26554,8 @@ fn std_list_sort_zip_partition_group_mkstring() {
          [1, 2, 3]\n\
          [1.2, 2.7, 3.5]\n\
          [1, 2, 3]\n\
-         [[1, 10], [2, 20]]\n\
-         [[3, 4], [1, 2]]\n\
+         [(1, 10), (2, 20)]\n\
+         ([3, 4], [1, 2])\n\
          1-2-3\n\
          ()\n"
     );
@@ -29184,7 +29243,7 @@ fn native_list_methods_take_run_time_lists() {
             "println(xs.sum() + xs.max())\n",
             "println([1.5, 0.5].sorted())\n",
         ),
-        "[2]\n[[3, 2], [1, 1]]\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
+        "[2]\n([3, 2], [1, 1])\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
          [#(3, 0), #(1, 1), #(2, 2), #(1, 3)]\n10\n[0.5, 1.5]\n",
     );
 }
@@ -29921,6 +29980,7 @@ fn native_enum_collection_element_survives_evacuation() {
     let build = Command::new(klassic_bin())
         .args([
             "--gc-log",
+            "--gc-hard-max=201326592",
             "build",
             source_path.to_str().expect("path should be utf-8"),
             "-o",

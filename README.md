@@ -90,6 +90,8 @@ klassic -e '1 + 2'                 # build and run an expression, print 3
 klassic                            # typed REPL (3: Int), native per entry
 klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
+klassic check src                  # report mistakes without running anything
+klassic test                       # run the @test functions in this directory
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 klassic --gc=legacy build program.kl -o out   # opt out of the generational GC

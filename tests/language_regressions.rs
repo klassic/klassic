@@ -508,12 +508,12 @@ fn exhaustiveness_checks_refutable_payload_subpatterns() {
         },
         Case {
             source: "enum W { case Wrap(n: Int); case End }\ndef f(w: W): Int = w match { case Wrap(1) => 11; case End => 99 }\nf(Wrap(42))",
-            expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap"),
+            expect: Expect::Error(":2:20: match on `W` is not exhaustive: missing Wrap(_)"),
             ..Case::DEFAULT
         },
         Case {
             source: "enum Box { case Full(c: Box); case Empty }\ndef f(b: Box): Int = b match { case Full(Full(x)) => 1; case Empty => 2 }\nf(Full(Empty))",
-            expect: Expect::Error(":2:22: match on `Box` is not exhaustive: missing Full"),
+            expect: Expect::Error(":2:22: match on `Box` is not exhaustive: missing Full(Empty)"),
             ..Case::DEFAULT
         },
         Case {
@@ -1791,15 +1791,145 @@ fn enum_name_conflicts_with_builtin_collection_type_gives_clear_diagnostic() {
 }
 
 #[test]
-fn percent_as_infix_operator_gives_actionable_diagnostic() {
-    // `%` is a collection-literal prefix, not a modulo operator; the parser
-    // points to `mod(a, b)` from `std.math`.
-    for source in ["4 % 2", "val p = (x) => x % 2; p(4)", "10 % 3 == 1"] {
+fn percent_is_the_remainder_operator_and_opens_collection_literals() {
+    for (source, expected) in [
+        ("4 % 2", "0"),
+        ("val p = (x) => x % 2; p(5)", "1"),
+        ("10 % 3 == 1", "true"),
+        ("[%(1 2) %(3 4)]", "[%(1, 2), %(3, 4)]"),
+        ("[%[1: 2] %[3: 4]]", "[%[1: 2], %[3: 4]]"),
+        ("7 % (1 + 2)", "1"),
+        ("7%(1 + 2)", "1"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("5.0 % 2.0", "`%` expects integers"),
+        ("5 % 0", "division by zero"),
+        ("1 << 32", "shift count out of range"),
+        ("1 << -1", "shift count out of range"),
+        ("1.5 << 1", "shift operator expects integers"),
+        ("\"\\u12\"", "expected the number of a character"),
+        ("\"\\u{D800}\"", "expected the number of a character"),
+    ] {
         let output = run_expression(source, false);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !output.status.success() && stderr.contains("mod(a, b)") && stderr.contains("std.math"),
-            "expected modulo hint in error for {source:?}, got: {stderr}"
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn exits_are_checked() {
+    for (source, expected) in [
+        ("def f(n: Int): Int = return n + 1; f(1)", "2"),
+        (
+            "def f(n) = { if(n <= 0) return n; f(n - 1) }; f(1000000)",
+            "0",
+        ),
+        (
+            "def f(n: Int): Long = { if(n > 0) return 5000000000; 1 }; f(1)",
+            "5000000000",
+        ),
+        ("{ while(true) { break }; 3 }", "3"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("break", "`break` outside of a loop"),
+        ("continue", "`continue` outside of a loop"),
+        ("return 1", "`return` outside of a `def`"),
+        (
+            "while(true) { def f() = break; f() }",
+            "`break` outside of a loop",
+        ),
+        (
+            "while(true) { val f = () => { break; 1 } }",
+            "`break` cannot leave a lambda",
+        ),
+        (
+            "def f(xs) = map(xs)((x) => { return x })",
+            "`return` cannot leave a lambda",
+        ),
+        (
+            "def f(n: Int): Int = { if(n == 0) return \"a\"; n }",
+            "type mismatch",
+        ),
+        (
+            "def f(n: Int): Int = { if(n == 0) return; n }",
+            "type mismatch",
+        ),
+        ("val return = 1", "expected"),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn tuples_are_checked() {
+    for (source, expected) in [
+        ("val (a, b) = (1, \"x\"); b + a", "x1"),
+        ("(2.5, (true, null))", "(2.5, (true, null))"),
+        (
+            "val f: ((Int, Int)) => Int = ((x, y)) => x * y; f((2, 3))",
+            "6",
+        ),
+        ("val f: (Int, Int) => Int = (x, y) => x + y; f(2, 3)", "5"),
+        ("[(1, 2) (3, 4)]", "[(1, 2), (3, 4)]"),
+        ("map([1 2])((_, 0))", "[(1, 0), (2, 0)]"),
+        (
+            "extension (this: (Int, Int)) { def total() = { val (a, b) = this; a + b } }; (1, 2).total()",
+            "3",
+        ),
+        (
+            "record P { f: (Int) => Int }; val p = #P((a) => a - 1); p.f(3)",
+            "2",
+        ),
+        (
+            "record P { x: Int; f: (#P, Int) => Int }; val p = #P(1, (this, n) => this.x + n); p.f(3)",
+            "4",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("val x: (Int, String) = (1, 2)", "type mismatch"),
+        ("val (a, b) = 3", "Int is not compatible with ('a, 'b)"),
+        ("val (a, a) = (1, 2)", "`a` is bound twice"),
+        (
+            "val (a, Some(b)) = (1, Some(2))",
+            "only names and tuples of names can stand here",
+        ),
+        ("(1, 2, 3, 4, 5, 6, 7)", "a tuple has 2 to 6 parts"),
+        (
+            "(1, true) match { case (0, _) => 1; case (_, true) => 2 }",
+            "missing (_, false)",
+        ),
+        (
+            "(1, 2) match { case (a, b) => a; case _ => 3 }",
+            "unreachable match arm",
+        ),
+        (
+            "def f(o: Option<Int>, b: Boolean) = (o, b) match { case (Some(_), true) => 1; case (None, _) => 2 }",
+            "match on a tuple is not exhaustive: missing (Some(_), false)",
+        ),
+        (
+            "enum S { case C; case R(w: Int, h: Int) }; def f(s: S) = s match { case C => 1; case R(0, _) => 2 }",
+            "match on `S` is not exhaustive: missing R(_, _)",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
         );
     }
 }
