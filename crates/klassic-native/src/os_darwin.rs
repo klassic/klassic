@@ -20,10 +20,15 @@ impl OsCall {
             OsCall::Exit => 1,
             OsCall::Read => 3,
             OsCall::Write => 4,
-            OsCall::Open => 5,
-            OsCall::Close => 6,
+            OsCall::Open | OsCall::OpenDirectory => 5,
+            OsCall::Close | OsCall::CloseDirectory => 6,
             OsCall::Unlink => 10,
             OsCall::Access => 33,
+            OsCall::WaitProcess => 7, // `wait4`
+            OsCall::Execute => 59,
+            OsCall::Duplicate => 90,
+            OsCall::Poll => 230,
+            OsCall::DirectoryEntries => 344, // `getdirentries64`
             OsCall::Unmap => 73,
             OsCall::Advise => 75,
             OsCall::TimeOfDay => 116,
@@ -40,6 +45,10 @@ impl OsCall {
 
 /// Bytes `OsCall::Stat` fills in.
 pub(super) const STAT_BUFFER_BYTES: u32 = 144;
+
+/// `struct dirent`'s `d_name`, after a file number and a position of 8 bytes
+/// each, two lengths of 2 and a type of 1.
+pub(super) const DIRECTORY_NAME_OFFSET: u32 = 21;
 
 /// Longest path the kernel accepts, final NUL included (XNU's
 /// `MAXLONGPATHLEN`).
@@ -67,9 +76,62 @@ impl Assembler {
         let number = match error {
             OsError::NotFound => 2,       // ENOENT
             OsError::AlreadyExists => 17, // EEXIST
+            OsError::Interrupted => 4,    // EINTR
         };
         self.cmp_imm(Reg::X0, number);
         self.branch(target, BranchKind::Conditional(Cond::Eq));
+    }
+
+    /// A failed call leaves the number in x0 already.
+    pub(super) fn os_error_number(&mut self) {}
+
+    /// Darwin tells the two processes apart in x1, which is 1 in the copy;
+    /// x0 is the other one's number in both.
+    pub(super) fn os_fork(&mut self) {
+        const FORK: u64 = 2;
+        let done = self.new_label();
+        self.mov_imm64(Reg::X16, FORK);
+        self.svc_0x80();
+        let ok = self.new_label();
+        self.os_branch_if_ok(ok);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(ok);
+        self.branch(done, BranchKind::CompareZero(Reg::X1));
+        self.mov_imm64(Reg::X0, 0);
+        self.bind(done);
+    }
+
+    /// The call returns both ends in registers. There is no flag to close
+    /// them in a new program, so each is marked after the fact; a process
+    /// another thread starts in between keeps them open until it ends.
+    pub(super) fn os_pipe(&mut self) {
+        const PIPE: u64 = 42;
+        const FCNTL: u64 = 92;
+        const F_SETFD: u64 = 2;
+        const FD_CLOEXEC: u64 = 1;
+        let done = self.new_label();
+        self.mov_imm64(Reg::X16, PIPE);
+        self.svc_0x80();
+        let ok = self.new_label();
+        self.os_branch_if_ok(ok);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(ok);
+        self.mov_reg(Reg::X6, Reg::X0);
+        self.mov_reg(Reg::X7, Reg::X1);
+        for end in [Reg::X6, Reg::X7] {
+            self.mov_reg(Reg::X0, end);
+            self.mov_imm64(Reg::X1, F_SETFD);
+            self.mov_imm64(Reg::X2, FD_CLOEXEC);
+            self.mov_imm64(Reg::X16, FCNTL);
+            self.svc_0x80();
+            let ok = self.new_label();
+            self.os_branch_if_ok(ok);
+            self.branch(done, BranchKind::Unconditional);
+            self.bind(ok);
+        }
+        self.mov_reg(Reg::X0, Reg::X6);
+        self.mov_reg(Reg::X1, Reg::X7);
+        self.bind(done);
     }
 
     /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
@@ -93,8 +155,10 @@ impl Assembler {
         const O_APPEND: u64 = 0x8;
         const O_CREAT: u64 = 0x200;
         const O_TRUNC: u64 = 0x400;
+        const O_DIRECTORY: u64 = 0x10_0000;
         let (flags, mode) = match purpose {
             OpenFor::Reading => (O_RDONLY, 0),
+            OpenFor::Listing => (O_RDONLY | O_DIRECTORY, 0),
             OpenFor::Writing => (O_WRONLY | O_CREAT | O_TRUNC, 0o644),
             OpenFor::Appending => (O_WRONLY | O_CREAT | O_APPEND, 0o644),
         };

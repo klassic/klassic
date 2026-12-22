@@ -171,6 +171,20 @@ pub(crate) enum OsCall {
     Rmdir,
     /// (path, mode); see `os_mkdir_arguments`
     Mkdir,
+    /// (path, flags, mode) -> directory; `os_open_arguments` for a listing
+    OpenDirectory,
+    /// (directory, buffer, length, position cell) -> bytes of records
+    DirectoryEntries,
+    /// (directory)
+    CloseDirectory,
+    /// (fd, new fd)
+    Duplicate,
+    /// (path, argument vector, environment)
+    Execute,
+    /// (poll records, their number, milliseconds) -> records with an event
+    Poll,
+    /// (process, status cell, options, resource usage)
+    WaitProcess,
     /// See `os_stat_arguments`
     Stat,
     /// (fd, buffer)
@@ -191,6 +205,8 @@ pub(crate) enum OsCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenFor {
     Reading,
+    /// Read the names in a directory.
+    Listing,
     /// Create the file, or empty an existing one.
     Writing,
     /// Create the file, or write after what it already holds.
@@ -202,6 +218,7 @@ pub(crate) enum OpenFor {
 pub(crate) enum OsError {
     NotFound,
     AlreadyExists,
+    Interrupted,
 }
 
 /// The type a path stats to.
@@ -274,6 +291,12 @@ pub(crate) trait Machine: Sized {
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
+    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
+    const DIRECTORY_NAME_OFFSET: u32;
+    /// Whether `os_fork` starts processes. Otherwise `os_start_program` does.
+    const COPIES_PROCESSES: bool = true;
+    /// Whether `\` separates the parts of a path, as `/` does.
+    const BACKSLASH_SEPARATES: bool = false;
     /// Whether `Path` and `PATH` name the same environment variable.
     const ENVIRONMENT_IGNORES_CASE: bool = false;
     /// The environment variable that names the user's directory.
@@ -433,6 +456,21 @@ pub(crate) trait Machine: Sized {
     /// Branch when the preceding call, known to have failed, did so with
     /// `error`.
     fn os_branch_if_error(&mut self, error: OsError, target: Label);
+    /// `x0` = the number of the error the preceding call failed with.
+    fn os_error_number(&mut self);
+    /// Copy this process: x0 = the copy's number, or 0 in the copy. Fails
+    /// like a system call. Registers other than x0 and x1 are kept.
+    fn os_fork(&mut self);
+    /// Start the program that the command line x0, ended by a zero byte,
+    /// names, with the writing ends of the pipes x1 and x2 as its output and
+    /// error streams, and close them. The pipes have the form of
+    /// `__openPipe`. x0 = the process, or fails like a system call.
+    fn os_start_program(&mut self) {
+        unreachable!("a copy of the process becomes the program")
+    }
+    /// Create a pipe: x0 = its reading end and x1 = its writing end, neither
+    /// of them open in a program this one starts. Fails like a system call.
+    fn os_pipe(&mut self);
     /// `x0 = 1` if the preceding call succeeded, `0` otherwise.
     fn cset_syscall_succeeded(&mut self);
     /// Leave the state a call given an overlong path would have left.

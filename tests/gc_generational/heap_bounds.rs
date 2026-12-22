@@ -150,16 +150,18 @@ fn uncommit_recommits_released_pages_before_reuse() {
     // Keep every prefix live until the recursion unwinds. Dead Old extents
     // can absorb the previous fixture's short-lived large strings, so that
     // allocation volume alone no longer forces a Full collection.
+    // The depth is between the least that forces one, about 9000 depending
+    // on timing, and the most an Old half holds, about 9850.
     let full_source = "def churn(s: String, n: Int): Int =\n\
                          if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                        sleep(500)\n\
-                       println(churn(\"\", 9300))\n\
+                       println(churn(\"\", 9600))\n\
                        sleep(200)\n";
     let full = run_stats(
         "uncommit_old_reuse",
         &["--gc-uncommit-delay-ms=0", "--gc-verify"],
         full_source,
-        "18600\n",
+        "19200\n",
     );
     assert!(full["full_promotion_bound"] > 0, "{full:?}");
     assert!(full["old_recommitted_pages"] > 0, "{full:?}");

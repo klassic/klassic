@@ -1353,7 +1353,6 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
         Case {
             source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
             expect: Expect::Error(":1:25: fact: not implemented yet"),
-            aarch64_gap: true,
             ..Case::DEFAULT
         },
     ]);

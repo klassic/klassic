@@ -338,9 +338,14 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Exit => (60, 1),
             OsCall::Read => (0, 3),
             OsCall::Write => (1, 3),
-            OsCall::Open => (2, 3),
-            OsCall::Close => (3, 1),
+            OsCall::Open | OsCall::OpenDirectory => (2, 3),
+            OsCall::Close | OsCall::CloseDirectory => (3, 1),
             OsCall::StatDescriptor => (5, 2),
+            OsCall::Poll => (7, 3),
+            OsCall::Duplicate => (33, 2),
+            OsCall::Execute => (59, 3),
+            OsCall::WaitProcess => (61, 4),
+            OsCall::DirectoryEntries => (217, 3), // getdents64
             OsCall::Map => (9, 6),
             OsCall::Unmap => (11, 2),
             OsCall::Access => (21, 2),
@@ -371,7 +376,17 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Mkdir => (windows.win_mkdir, 1),
             OsCall::Rmdir => (windows.win_rmdir, 1),
             OsCall::Unlink => (windows.win_delete_file, 1),
-            OsCall::StatDescriptor | OsCall::Map | OsCall::Advise | OsCall::TimeOfDay => {
+            OsCall::OpenDirectory => (windows.system.open_directory, 1),
+            OsCall::DirectoryEntries => (windows.system.directory_entries, 3),
+            OsCall::CloseDirectory => (windows.system.close_directory, 1),
+            OsCall::Poll => (windows.system.poll, 1),
+            OsCall::WaitProcess => (windows.system.wait_process, 2),
+            OsCall::StatDescriptor
+            | OsCall::Map
+            | OsCall::Advise
+            | OsCall::TimeOfDay
+            | OsCall::Duplicate
+            | OsCall::Execute => {
                 unreachable!("{call:?} is not made on Windows")
             }
         }
@@ -433,6 +448,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
+    /// `struct linux_dirent64`'s `d_name`.
+    const DIRECTORY_NAME_OFFSET: u32 = 19;
+    const COPIES_PROCESSES: bool = !WINDOWS;
+    const BACKSLASH_SEPARATES: bool = WINDOWS;
     const ENVIRONMENT_IGNORES_CASE: bool = WINDOWS;
     const HOME_VARIABLE: &'static str = if WINDOWS { "USERPROFILE" } else { "HOME" };
     const TEMPORARY_VARIABLE: Option<&'static str> = if WINDOWS { None } else { Some("TMPDIR") };
@@ -879,9 +898,56 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         let number = match error {
             OsError::NotFound => 2,       // ENOENT
             OsError::AlreadyExists => 17, // EEXIST
+            OsError::Interrupted => 4,    // EINTR
         };
         self.asm().cmp_reg_imm8(R::Rax, -number);
         self.asm().jcc_label(Condition::Equal, target);
+    }
+    fn os_error_number(&mut self) {
+        self.neg_x0();
+    }
+    fn os_fork(&mut self) {
+        assert!(!WINDOWS, "Windows cannot copy a process");
+        self.system_call(57, 0);
+        self.compare_os_result();
+    }
+    fn os_start_program(&mut self) {
+        assert!(
+            WINDOWS,
+            "elsewhere a copy of the process becomes the program"
+        );
+        let routine = self.generator.windows_runtime().system.start_program;
+        self.with_system_arguments(3, |machine| machine.asm().call_label(routine));
+        self.compare_os_result();
+    }
+    fn os_pipe(&mut self) {
+        if WINDOWS {
+            let routine = self.generator.windows_runtime().system.pipe;
+            self.with_system_arguments(0, |machine| machine.asm().call_label(routine));
+            // Without a pipe both halves are ones, which is a failure still.
+            self.asm().mov_reg_reg(R::Rcx, R::Rax);
+            self.asm().shr_reg_imm8(R::Rcx, 32);
+            self.compare_os_result();
+            let failed = self.new_label();
+            self.asm().jcc_label(Condition::AboveOrEqual, failed);
+            self.asm().mov_u32_reg_reg(R::Rax, R::Rax);
+            self.compare_os_result();
+            self.bind(failed);
+            return;
+        }
+        const O_CLOEXEC: u64 = 0o2_000_000;
+        let done = self.new_label();
+        self.sub_sp_imm(16);
+        self.add_reg_sp_imm(Reg::X0, 0);
+        self.mov_imm64(Reg::X1, O_CLOEXEC);
+        self.system_call(293, 2); // pipe2
+        self.asm().load_u32_ptr_disp32(R::Rcx, R::Rsp, 4);
+        self.asm().load_u32_ptr_disp32(SCRATCH, R::Rsp, 0);
+        self.add_sp_imm(16);
+        self.compare_os_result();
+        self.asm().jcc_label(Condition::AboveOrEqual, done);
+        self.mov(R::Rax, SCRATCH);
+        self.bind(done);
     }
     fn cset_syscall_succeeded(&mut self) {
         self.set_byte(R::Rax, Condition::Below.setcc_opcode());
@@ -895,6 +961,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         let platform = self.generator.platform;
         let (flags, mode) = match purpose {
             OpenFor::Reading => (platform.open_read_flags(), 0),
+            OpenFor::Listing => (platform.open_directory_flags(), 0),
             OpenFor::Writing => (platform.open_write_flags(false), 0o644),
             OpenFor::Appending => (platform.open_write_flags(true), 0o644),
         };

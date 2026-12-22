@@ -37,6 +37,8 @@ mod generator_calls;
 mod generator_closures;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_system.rs"]
+mod generator_system;
 #[path = "os_darwin.rs"]
 mod os;
 
@@ -1055,6 +1057,10 @@ struct Emitter<M: Machine> {
     overflow_sites: Vec<(Span, Label)>,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
+    /// Functions whose body can only stop the program, such as `head([])`.
+    diverging_functions: HashSet<usize>,
+    /// The call of the builtin whose own program is being emitted.
+    expansion: Option<ErrorSite>,
     source: crate::ProgramSource,
     member_string_label: Option<Label>,
     /// Membership for elements that are heap values (a lowered enum, a
@@ -2489,7 +2495,8 @@ impl<M: Machine> Emitter<M> {
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
-        let outer = std::mem::replace(&mut self.error_site, ErrorSite::at(expr.span()));
+        let site = self.error_site_at(expr.span());
+        let outer = std::mem::replace(&mut self.error_site, site);
         let value = self.expression_with_cells(expr);
         self.error_site = outer;
         value
@@ -2523,10 +2530,14 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
             }
-            // An assignment in expression position: done for its effect, so
-            // it yields unit. Two `match` arms that both end in one therefore
-            // agree, which is what lets a `match` be written for effect.
-            Expr::Assign { .. } => {
+            // An assignment or a loop in expression position: done for its
+            // effect, so it yields unit. Two `match` arms that both end in one
+            // therefore agree, which is what lets a `match` be written for
+            // effect.
+            Expr::Assign { .. }
+            | Expr::While { .. }
+            | Expr::Foreach { .. }
+            | Expr::PegRuleBlock { .. } => {
                 self.statement(expr)?;
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
@@ -2633,7 +2644,13 @@ impl<M: Machine> Emitter<M> {
                         self.asm.mov_reg(Reg::X1, Reg::X0);
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
-                        self.emit_int_range_check();
+                        // The one Int whose negation is not an Int is -2^31.
+                        let ok = self.asm.new_label();
+                        self.asm.sxtw_reg(Reg::X2, Reg::X0);
+                        self.asm.cmp_reg(Reg::X2, Reg::X0);
+                        self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
+                        self.emit_runtime_error("integer overflow in unary negation");
+                        self.asm.bind(ok);
                         Ok(ValueType::Int)
                     }
                     (UnaryOp::Narrow(NarrowKind::Range { min, max }), ValueType::Int) => {
@@ -3292,9 +3309,7 @@ impl<M: Machine> Emitter<M> {
             }
             Expr::Lambda { .. } => self.emit_function_value(expr),
 
-            Expr::While { .. }
-            | Expr::Foreach { .. }
-            | Expr::VarDecl { .. }
+            Expr::VarDecl { .. }
             | Expr::DefDecl { .. }
             | Expr::RecordDeclaration { .. }
             | Expr::EnumDeclaration { .. } => {
@@ -3454,22 +3469,25 @@ impl<M: Machine> Emitter<M> {
         self.emit_path_call(OsCall::Open, &[Reg::X0]);
         self.emit_abort_if_os_failed("failed to open file");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
-        self.pop_rooted(Reg::X4); // content object
-
-        self.asm.mov_reg(Reg::X0, Reg::X4);
-        if !self.emit_gen_string_write(Reg::X3) {
-            self.asm.ldr_imm(Reg::X2, Reg::X4, 0); // content len
-            self.asm.add_reg_imm(Reg::X1, Reg::X4, 8); // content bytes
-            self.asm.mov_reg(Reg::X0, Reg::X3); // fd
-            self.asm.os_call(OsCall::Write);
-        }
-        self.emit_abort_if_os_failed("failed to write file");
+        self.pop_rooted(Reg::X0); // content object
+        self.emit_string_write("failed to write file");
 
         self.asm.mov_reg(Reg::X0, Reg::X3); // fd
         self.emit_os_call(OsCall::Close);
         self.emit_abort_if_os_failed("failed to close file");
 
         self.asm.mov_imm64(Reg::X0, 0); // Unit
+    }
+
+    /// Write the string object in x0 to the descriptor in x3, which is kept.
+    fn emit_string_write(&mut self, failure: &str) {
+        if !self.emit_gen_string_write(Reg::X3) {
+            self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
+            self.asm.add_reg_imm(Reg::X1, Reg::X0, 8); // bytes
+            self.asm.mov_reg(Reg::X0, Reg::X3);
+            self.asm.os_call(OsCall::Write);
+        }
+        self.emit_abort_if_os_failed(failure);
     }
 
     /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
@@ -5679,12 +5697,8 @@ impl<M: Machine> Emitter<M> {
         // holds all three as rooted slots, which is both what keeps them
         // alive across the result allocation and what keeps the payload
         // pointers derived from them current if the collector moves them.
+        // The pattern is not empty: `klassicBuiltinReplaceAll` takes that one.
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0); // pattern_len
-        let pattern_ok = self.asm.new_label();
-        self.asm
-            .branch(pattern_ok, BranchKind::CompareNonZero(Reg::X3));
-        self.emit_runtime_error("replaceAll pattern must not be empty");
-        self.asm.bind(pattern_ok);
 
         // The scratch struct lives on the machine stack rather than the GC
         // heap: the collector's sweep walks each region block by block
@@ -6281,6 +6295,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         match ty {
+            ValueType::Never => {} // the program has stopped
             ValueType::Str => self.emit_null_string_as_text(),
             ValueType::Int => self.emit_int_to_str(),
             ValueType::Double => self.emit_double_to_str(),
@@ -6312,8 +6327,6 @@ impl<M: Machine> Emitter<M> {
                 self.emit_interned_string("null");
                 self.asm.bind(end);
             }
-            // There is no value to convert.
-            ValueType::Never => {}
             ValueType::Ptr => {
                 return Err(unsupported(
                     span,
@@ -7559,7 +7572,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<Option<ValueType>, Diagnostic> {
         let name = Self::canonical_builtin_name(name);
-        self.error_site = ErrorSite {
+        self.error_site = self.expansion.clone().unwrap_or_else(|| ErrorSite {
             span,
             call: match name {
                 "FileInput#readAll" => "FileInput#all",
@@ -7567,7 +7580,10 @@ impl<M: Machine> Emitter<M> {
                 other => other,
             }
             .to_owned(),
-        };
+        });
+        if let Some(ty) = self.system_builtin(name, arguments, span)? {
+            return Ok(Some(ty));
+        }
         if let Some(desugared) = self.desugar_collection_op(name, arguments, span) {
             return self.expression(&desugared).map(Some);
         }
@@ -8090,7 +8106,7 @@ impl<M: Machine> Emitter<M> {
             ("replaceAll", 3)
                 if self
                     .literal_string(&arguments[1])
-                    .is_none_or(|pattern| pattern == "[0-9]") =>
+                    .is_none_or(|pattern| pattern.is_empty() || pattern == "[0-9]") =>
             {
                 let helper = Expr::Call {
                     callee: Box::new(Expr::Identifier {
@@ -9421,6 +9437,10 @@ impl<M: Machine> Emitter<M> {
                 self.asm.emit_exit(1);
                 Ok(Some(ValueType::Never))
             }
+            ("ToDo", 0) => {
+                self.emit_runtime_error("not implemented yet");
+                Ok(Some(ValueType::Never))
+            }
             ("__match_fail", 0) => {
                 self.emit_runtime_error("match: no pattern matched");
                 Ok(Some(ValueType::Never))
@@ -9583,36 +9603,6 @@ impl<M: Machine> Emitter<M> {
                 self.emit_dir_delete();
                 Ok(Some(ValueType::Unit))
             }
-            ("Dir#mkdirs", 1) => {
-                // Each parent directory is created in turn, so this one needs
-                // the path's text here rather than at run time -- a `val`
-                // holding a literal counts.
-                let Some(path) = self.literal_string(&arguments[0]) else {
-                    return Err(unsupported(
-                        arguments[0].span(),
-                        "mkdirs of a path that is not a literal",
-                    ));
-                };
-                // An empty path is a no-op, matching the evaluator's
-                // `fs::create_dir_all("")` (which succeeds); `mkdir("")`
-                // itself would fail with ENOENT, not EEXIST, and abort.
-                let mut prefixes = Vec::new();
-                if !path.is_empty() {
-                    for (index, ch) in path.char_indices() {
-                        if ch == '/' && index > 0 {
-                            prefixes.push(path[..index].to_string());
-                        }
-                    }
-                    prefixes.push(path.clone());
-                }
-                for prefix in prefixes {
-                    let prefix_offset = self.asm.intern_nul_terminated(&prefix);
-                    self.asm.load_rodata_address(Reg::X0, prefix_offset);
-                    self.emit_dir_mkdir_tolerating_eexist();
-                }
-                self.asm.mov_imm64(Reg::X0, 0); // Unit
-                Ok(Some(ValueType::Unit))
-            }
             ("Dir#isDirectory", 1) => {
                 self.emit_path_cstring(&arguments[0])?;
                 self.emit_dir_stat_kind_is(FileKind::Directory);
@@ -9698,7 +9688,7 @@ impl<M: Machine> Emitter<M> {
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error("failed to read environment variable");
+                self.emit_call_error("missing environment variable");
                 self.asm.bind(present);
                 self.emit_heap_string_from_cstring();
                 Ok(Some(ValueType::Str))
@@ -10484,7 +10474,12 @@ impl<M: Machine> Emitter<M> {
             // Typed the way the emitter types it, so an `if` with a `null`
             // branch predicts the nullable join rather than the other branch.
             Expr::Null { .. } => Some(ValueType::Null),
-            Expr::Unit { .. } => Some(ValueType::Unit),
+            Expr::Unit { .. }
+            | Expr::Assign { .. }
+            | Expr::While { .. }
+            | Expr::Foreach { .. }
+            | Expr::VarDecl { .. }
+            | Expr::DefDecl { .. } => Some(ValueType::Unit),
             Expr::Cleanup { body, .. } => self.static_type_under(body, locals, depth + 1),
             // `#Name(a, b)`. A generic record's fields take their types from
             // the arguments, which is the same rule compiling one uses -- so
@@ -10925,10 +10920,10 @@ impl<M: Machine> Emitter<M> {
                                 self.static_type_under(argument, locals, depth + 1)
                             })
                             .and_then(|ty| match ty {
+                                ValueType::EmptyList => Some(ValueType::Never),
                                 ValueType::List(elem) | ValueType::Set(elem) => {
                                     Some(elem_value_type(elem))
                                 }
-                                ValueType::EmptyList => Some(ValueType::Never),
                                 _ => None,
                             });
                     }
@@ -11064,6 +11059,9 @@ impl<M: Machine> Emitter<M> {
                     // `words` start, so the inference has to get through it to
                     // type them at all.
                     "split" => return Some(ValueType::List(ListElem::Str)),
+                    "Dir#list" | "Dir#listFull" | "Process#run" => {
+                        return self.system_builtin_type(name);
+                    }
                     // `map(list, f)`, the spelling the evaluator's own builtin
                     // takes.
                     "map" if arguments.len() == 2 => {
@@ -11555,6 +11553,9 @@ impl<M: Machine> Emitter<M> {
                 // poisoning the merge -- and the fixpoint below settles it. If
                 // it is still `Never` afterwards, the call really cannot be
                 // typed and that is reported there.
+                if inferred == Some(ValueType::Never) {
+                    self.diverging_functions.insert(self.functions.len());
+                }
                 let ret = inferred.unwrap_or(ValueType::Never);
                 let label = self.asm.new_label();
                 // Registered *before* its body is emitted, so a recursive
@@ -11626,7 +11627,7 @@ impl<M: Machine> Emitter<M> {
             let info = &self.functions[index].1;
             (info.label, info.ret)
         };
-        if ret == ValueType::Never {
+        if ret == ValueType::Never && !self.diverging_functions.contains(&index) {
             return Err(unsupported(
                 span,
                 &format!("a call to `{name}`, whose result type cannot be determined"),
@@ -12883,6 +12884,7 @@ impl<M: Machine> Emitter<M> {
             return Ok(());
         }
         match self.expression(argument)? {
+            ValueType::Never => Ok(()), // the program has stopped
             ValueType::Int => {
                 self.emit_print_int_line();
                 Ok(())
@@ -13005,8 +13007,6 @@ impl<M: Machine> Emitter<M> {
                 self.emit_native_output(STDOUT_FD, b"\n");
                 Ok(())
             }
-            // The argument stops the program, so there is nothing to print.
-            ValueType::Never => Ok(()),
             other => Err(unsupported(
                 argument.span(),
                 &format!("printing {}", type_display_name(other)),
@@ -13015,7 +13015,8 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
-        let outer = std::mem::replace(&mut self.error_site, ErrorSite::at(expr.span()));
+        let site = self.error_site_at(expr.span());
+        let outer = std::mem::replace(&mut self.error_site, site);
         let result = if matches!(expr, Expr::If { .. } | Expr::While { .. }) {
             self.with_deferred_cells(|emitter| emitter.statement_inner(expr))
         } else {
@@ -13696,7 +13697,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let expr = &resolve_builtin_module_aliases(expr);
+    let expr = &rename_redefined_builtins(resolve_builtin_module_aliases(expr));
     let mut must_box = HashSet::new();
     loop {
         let mut wants_box = HashSet::new();
@@ -13749,6 +13750,62 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
     } else {
         rename(program.clone(), &aliases)
     }
+}
+
+/// Give the top-level names of a program that are also a builtin's names of
+/// their own. The generator knows a builtin by its name, and writes calls of
+/// builtins itself, so it could not tell the two apart.
+fn rename_redefined_builtins(mut program: Expr) -> Expr {
+    let Expr::Block { expressions, .. } = &mut program else {
+        return program;
+    };
+    let builtins = klassic_types::builtin_names();
+    let mut methods = HashSet::new();
+    for expression in expressions.iter_mut() {
+        if let Expr::InstanceDeclaration { methods: own, .. } = expression {
+            for method in own {
+                if let Expr::DefDecl { name, .. } = method
+                    && builtins.contains(name)
+                {
+                    methods.insert(name.clone());
+                    *name = format!("{name}$own");
+                }
+            }
+        }
+    }
+    for from in methods {
+        for expression in expressions.iter_mut() {
+            let to = format!("{from}$own");
+            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
+        }
+    }
+    for index in 0..expressions.len() {
+        let (from, in_scope_from) = match &expressions[index] {
+            // An extension method kept under its plain name is found by it.
+            Expr::DefDecl { name, params, .. }
+                if params.first().is_none_or(|param| param != "this") =>
+            {
+                (name.clone(), 0)
+            }
+            Expr::VarDecl {
+                name,
+                mutable: false,
+                ..
+            } => (name.clone(), index + 1),
+            _ => continue,
+        };
+        if !builtins.contains(&from) {
+            continue;
+        }
+        let to = format!("{from}$own{index}");
+        if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &mut expressions[index] {
+            name.clone_from(&to);
+        }
+        for expression in &mut expressions[in_scope_from..] {
+            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
+        }
+    }
+    program
 }
 
 /// Compile the program with the `mutable` bindings named in `must_box` boxed,

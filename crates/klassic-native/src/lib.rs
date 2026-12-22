@@ -590,6 +590,7 @@ mod macho;
 mod pe;
 mod portable_asm;
 mod source_view;
+mod windows_system;
 use source_view::UserSourceView;
 mod x64_machine;
 
@@ -4825,6 +4826,8 @@ struct WindowsRuntime {
     /// shim instead of that scan. `Environment#vars` (full enumeration,
     /// where case doesn't matter) still walks `environment_base`.
     win_get_env_var: TextLabel,
+    /// Directory listings and child processes.
+    system: windows_system::WindowsSystem,
 }
 
 /// Test-only machine-code program run in place of the source (the GC
@@ -5233,6 +5236,7 @@ impl NativeCodeGenerator {
                 // 4096 entries + 1 NULL terminator slot.
                 argv_pointer_array: asm.data_label_with_i64s(&vec![0; 4097]),
                 win_get_env_var: asm.create_text_label(),
+                system: windows_system::WindowsSystem::new(&mut asm),
             })
         } else {
             None
@@ -6226,6 +6230,7 @@ impl NativeCodeGenerator {
         self.emit_win_close_handle_runtime();
         self.emit_win_delete_file_runtime();
         self.emit_win_get_env_var_runtime();
+        self.emit_windows_system_runtime();
     }
 
     /// Start the generational collector, if the program has it, and make the
@@ -6380,13 +6385,13 @@ impl NativeCodeGenerator {
     /// `argv_token_buffer` (NUL-separated bytes) and
     /// `argv_pointer_array` (pointers into that buffer), then stores
     /// `command_line_argc`/`command_line_argv1_base`. Two-state FSA
-    /// (in-quotes / not), one pass, byte-at-a-time -- see design doc
-    /// A.4 for the exact rules and their deliberate deviations from
-    /// `CommandLineToArgvW`/CRT semantics:
-    ///   1. No `""`-unescaping inside a quoted run.
-    ///   2. Backslash is always literal, never an escape character.
-    ///   3. `argv[0]` is tokenized with the same rule as every other
-    ///      token (no CRT-style special case).
+    /// (in-quotes / not), byte-at-a-time, by the rules of the C run-time
+    /// library, which every program that starts another writes for:
+    ///   1. Before a quote, two backslashes stand for one and a single one
+    ///      makes the quote an ordinary character. Elsewhere a backslash is
+    ///      an ordinary character.
+    ///   2. `""` inside a quoted run is a quote.
+    ///   3. Neither holds in `argv[0]`, which is a path.
     fn emit_win_tokenize_command_line(&mut self) {
         const ARGV_ARRAY_CAP: i32 = 4096; // usable slots; array[4096] is reserved for the NULL terminator
         const ARGV_BUFFER_CAP: i32 = 65_536;
@@ -6417,6 +6422,48 @@ impl NativeCodeGenerator {
         self.asm.cmp_reg_imm8(Reg::Rax, 0);
         self.asm.jcc_label(Condition::Equal, tok_end);
 
+        // `argv[0]` lasts while no token or an unfinished first one was seen.
+        let tok_plain = self.asm.create_text_label();
+        let tok_not_backslash = self.asm.create_text_label();
+        let tok_run = self.asm.create_text_label();
+        let tok_literal_backslash = self.asm.create_text_label();
+        self.asm.mov_reg_reg(Reg::R11, Reg::R10);
+        self.asm.sub_reg_reg(Reg::R11, Reg::Rdx);
+        self.asm.cmp_reg_imm8(Reg::R11, 0);
+        self.asm.jcc_label(Condition::Equal, tok_plain);
+
+        self.asm.cmp_reg_imm8(Reg::Rax, b'\\' as i8);
+        self.asm.jcc_label(Condition::NotEqual, tok_not_backslash);
+        self.asm.mov_reg_reg(Reg::R11, Reg::R8);
+        self.asm.bind_text_label(tok_run);
+        self.asm.inc_reg(Reg::R11);
+        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R11);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'\\' as i8);
+        self.asm.jcc_label(Condition::Equal, tok_run);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'"' as i8);
+        self.asm
+            .jcc_label(Condition::NotEqual, tok_literal_backslash);
+        self.asm.inc_reg(Reg::R8); // two characters become one
+        self.asm.cmp_reg_reg(Reg::R11, Reg::R8);
+        self.asm.jcc_label(Condition::Equal, tok_regular_char); // the quote
+        self.asm.bind_text_label(tok_literal_backslash);
+        self.asm.mov_imm64(Reg::Rax, u64::from(b'\\'));
+        self.asm.jmp_label(tok_regular_char);
+
+        self.asm.bind_text_label(tok_not_backslash);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'"' as i8);
+        self.asm.jcc_label(Condition::NotEqual, tok_plain);
+        self.asm.cmp_reg_imm8(Reg::Rcx, 0);
+        self.asm.jcc_label(Condition::Equal, tok_quote_char);
+        self.asm.mov_reg_reg(Reg::R11, Reg::R8);
+        self.asm.inc_reg(Reg::R11);
+        self.asm.movzx_byte_indexed(Reg::Rax, Reg::Rsi, Reg::R11);
+        self.asm.cmp_reg_imm8(Reg::Rax, b'"' as i8);
+        self.asm.jcc_label(Condition::NotEqual, tok_quote_char);
+        self.asm.inc_reg(Reg::R8);
+        self.asm.jmp_label(tok_regular_char);
+
+        self.asm.bind_text_label(tok_plain);
         self.asm.cmp_reg_imm8(Reg::Rax, b'"' as i8);
         self.asm.jcc_label(Condition::Equal, tok_quote_char);
 
@@ -25277,8 +25324,8 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         self.expect_static_arity("Dir#copy", arguments, 2, span)?;
-        if self.expr_may_yield_runtime_string(&arguments[0])
-            || self.expr_may_yield_runtime_string(&arguments[1])
+        if self.expr_yields_runtime_or_heap_string(&arguments[0])
+            || self.expr_yields_runtime_or_heap_string(&arguments[1])
         {
             let (source_label, _source) =
                 self.compile_path_argument_to_label(&arguments[0], span, "Dir#copy")?;
@@ -25377,8 +25424,8 @@ impl NativeCodeGenerator {
         span: Span,
     ) -> Result<NativeValue, Diagnostic> {
         self.expect_static_arity("Dir#move", arguments, 2, span)?;
-        if self.expr_may_yield_runtime_string(&arguments[0])
-            || self.expr_may_yield_runtime_string(&arguments[1])
+        if self.expr_yields_runtime_or_heap_string(&arguments[0])
+            || self.expr_yields_runtime_or_heap_string(&arguments[1])
         {
             let (source_label, source) =
                 self.compile_path_argument_to_label(&arguments[0], span, "Dir#move")?;
@@ -29944,7 +29991,7 @@ impl NativeCodeGenerator {
         span: Span,
         name: &str,
     ) -> Result<(DataLabel, Option<String>), Diagnostic> {
-        if self.expr_may_yield_runtime_string(expr) {
+        if self.expr_yields_runtime_or_heap_string(expr) {
             return self
                 .compile_runtime_path_argument(expr, span, name)
                 .map(|label| (label, None));
@@ -35377,7 +35424,7 @@ impl NativeCodeGenerator {
                 unreachable!("file input print call matched only call expressions");
             };
             self.expect_static_arity(&name, arguments, 1, span)?;
-            if self.expr_may_yield_runtime_string(&arguments[0]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[0]) {
                 let path_label = self.compile_runtime_path_argument(&arguments[0], span, &name)?;
                 self.emit_file_stream_to_fd_path_label(path_label, fd, span, &name);
                 return Ok(false);
@@ -35401,7 +35448,7 @@ impl NativeCodeGenerator {
                 unreachable!("file input lines print call matched only call expressions");
             };
             self.expect_static_arity(&name, arguments, 1, span)?;
-            if self.expr_may_yield_runtime_string(&arguments[0]) {
+            if self.expr_yields_runtime_or_heap_string(&arguments[0]) {
                 let path_label = self.compile_runtime_path_argument(&arguments[0], span, &name)?;
                 let value =
                     self.emit_file_read_to_runtime_string_from_path_label(path_label, span, &name);
@@ -46652,10 +46699,17 @@ enum ImportSymbol {
     GetFileType,
     GetCurrentProcess,
     GetProcessAffinityMask,
+    CreatePipe,
+    SetHandleInformation,
+    CreateProcessA,
+    GetExitCodeProcess,
+    PeekNamedPipe,
+    AcquireSRWLockExclusive,
+    ReleaseSRWLockExclusive,
 }
 
 impl ImportSymbol {
-    const ALL: [ImportSymbol; 40] = [
+    const ALL: [ImportSymbol; 47] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -46693,6 +46747,13 @@ impl ImportSymbol {
         ImportSymbol::TlsGetValue,
         ImportSymbol::CreateEventA,
         ImportSymbol::SetEvent,
+        ImportSymbol::CreatePipe,
+        ImportSymbol::SetHandleInformation,
+        ImportSymbol::CreateProcessA,
+        ImportSymbol::GetExitCodeProcess,
+        ImportSymbol::PeekNamedPipe,
+        ImportSymbol::AcquireSRWLockExclusive,
+        ImportSymbol::ReleaseSRWLockExclusive,
         ImportSymbol::GetFileType,
         ImportSymbol::GetCurrentProcess,
         ImportSymbol::GetProcessAffinityMask,
@@ -46741,6 +46802,13 @@ impl ImportSymbol {
             ImportSymbol::TlsGetValue => "TlsGetValue",
             ImportSymbol::CreateEventA => "CreateEventA",
             ImportSymbol::SetEvent => "SetEvent",
+            ImportSymbol::CreatePipe => "CreatePipe",
+            ImportSymbol::SetHandleInformation => "SetHandleInformation",
+            ImportSymbol::CreateProcessA => "CreateProcessA",
+            ImportSymbol::GetExitCodeProcess => "GetExitCodeProcess",
+            ImportSymbol::PeekNamedPipe => "PeekNamedPipe",
+            ImportSymbol::AcquireSRWLockExclusive => "AcquireSRWLockExclusive",
+            ImportSymbol::ReleaseSRWLockExclusive => "ReleaseSRWLockExclusive",
         }
     }
 

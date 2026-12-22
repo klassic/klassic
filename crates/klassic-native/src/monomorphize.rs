@@ -871,7 +871,7 @@ fn strip_suffix(name: &str) -> &str {
 }
 
 /// Rename free (not locally rebound) references to `from` as `to`.
-fn rename_free(expr: &mut Expr, from: &str, to: &str, locals: &HashSet<String>) {
+pub(crate) fn rename_free(expr: &mut Expr, from: &str, to: &str, locals: &HashSet<String>) {
     walk(expr, locals, &mut |site, locals| {
         if let Site::Reference { name, .. } = site
             && name == from

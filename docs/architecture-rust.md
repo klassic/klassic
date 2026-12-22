@@ -994,16 +994,7 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   `Dir#isDirectory` (`fstatat64`=470 with `AT_FDCWD`=-2, testing
   `stat64.st_mode`'s file-type nibble against `S_IFDIR` -- Darwin
   places `st_mode` as a 2-byte halfword at offset 4, not 8 bytes at
-  offset 24 like Linux), and `Dir#move` (`rename`=128). `Dir#mkdirs`
-  cannot mutate the path's `/` bytes at runtime to walk prefixes the
-  way the x86_64 backend does, because aarch64's rodata lives in the
-  Mach-O `__TEXT` segment (read-only, unlike ELF's writable `.data`);
-  since the path is already constrained to a compile-time literal,
-  the backend instead computes every `/`-separated prefix in Rust and
-  emits one `mkdir` (tolerating `EEXIST`, errno 17) per prefix. An
-  empty path emits no prefixes at all (a no-op), matching the
-  evaluator's `fs::create_dir_all("")` (which succeeds) rather than
-  `mkdir("")`'s own `ENOENT` failure.
+  offset 24 like Linux), and `Dir#move` (`rename`=128).
   `Dir#isDirectory` reads its 144-byte stat buffer from a fresh
   bump-heap allocation -- safe today because this backend has no
   collector yet to mistake the raw stat bytes for a pointer -- and
@@ -1166,11 +1157,8 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   heap's own "never free" policy), and `GetCommandLineA`'s single ANSI
   string is hand-tokenized by a two-state (in-quotes / not) FSA into a
   NUL-separated buffer plus a matching pointer array
-  (`command_line_argc`/`command_line_argv1_base`). The tokenizer
-  deliberately does not implement `CommandLineToArgvW`'s
-  `""`-unescaping or backslash-escaping rules — backslash is always
-  literal — so a quoted Windows path ending in a backslash before its
-  closing quote does not tokenize identically to the real CRT. Both
+  (`command_line_argc`/`command_line_argv1_base`). It follows the C
+  run-time library's rules for quotes and backslashes. Both
   slots keep the exact shape every existing
   `emit_command_line_args`/`emit_environment_*`/
   `emit_find_environment_*` consumer already assumed, so
@@ -1221,9 +1209,9 @@ A Double produced at compile time by a folded expression or `String#parseDouble`
   `thread { ... }` needs no gate of its own: a queued thread body is
   compiled into the tail of `main` via the same `compile_expr`
   dispatch as any other call site (no real OS thread, no syscall of
-  its own). `Process#run` (process spawning) is built for Linux x86-64 only
-  (fork + execve, see the note at the end); Windows refuses it at build
-  time.
+  its own). `Process#run` (process spawning) is built for Linux x86-64 and
+  AArch64 (fork + execve, see the notes at the end); on Windows the shared
+  generator builds it, and the generator in `lib.rs` refuses it.
 
   The native runtime owns a dedicated GC heap, a ZGC-style incremental,
   region-based, moving collector (the earlier stop-the-world segment/free-list
@@ -3337,7 +3325,7 @@ The x86-64 backend accepts the function spellings `Map#remove`, `Set#remove`,
 static lowering, and builds `Map#fromPairs` from a static list of pairs (a later
 pair replaces an earlier one with the same key in place).
 
-`Process#run` is built for Linux x86-64. The parent makes three close-on-exec
+`Process#run` in the x86-64 generator: the parent makes three close-on-exec
 pipes (stdout, stderr, exec status) and forks. The child dup2s the first two
 onto fds 1 and 2 and execs the program: directly when the name holds a `/`,
 otherwise from each `PATH` directory (default `/usr/local/bin:/usr/bin:/bin`).
@@ -3441,6 +3429,8 @@ A run-time error of the shared generator names its place, `file:line:column: mes
 
 The shared generator compiles functions out of line, so `generator_calls.rs` passes what a function reads besides its arguments as hidden trailing ones: the program's own bindings (`GlobalUses` finds which, through every call) and what lambda arguments closed over. A `mutable` binding that a function uses lives in a box both sides share, so a recursive function assigns the real variable. More than eight arguments stay on the machine stack, with their address in x7. A builtin or an alias can be passed where a function is expected.
 
+`generator_system.rs` holds the shared generator's operating-system builtins: `Dir#list`, `Dir#listFull`, `Dir#copy`, `Dir#mkdirs` and `Process#run`. Each is a short Klassic program, parsed when a call needs it, over primitives that wrap one or two system calls (`__directoryNames`, `__readPart`, `__startProcess`, ...). The primitives name their calls through `OsCall`, `Machine::os_fork` and `Machine::os_pipe`, so Darwin and Linux differ only in the machine files. An error inside such a program is reported at the user's call (`Emitter::expansion`). Between `fork` and `execve` the child makes system calls only. Run-time errors of this generator also name the function they were raised in, through `ProgramSource::error_prefix`.
+
 A function is a value in the shared generator (`generator_closures.rs`). Its type is the set of lambdas it can be, and at run time it is a managed object holding the lambda's number and what it captured, so functions can be list elements, map values, record fields and `if` results. A call compares the number and calls that lambda's body, compiled once as an ordinary function; a set of one needs no comparison. A `mutable` binding that such a function captures lives in a box: the program is generated again when that turns out to be needed after the binding was compiled.
 
 `ListElem::Other` lets lists, sets and maps hold any type. Elements of different but compatible types merge, a lookup that may be null can be used as an operand or argument (null stops the program with a message), and a type that contains itself prints through a function compiled for it. The programs in `tests/shared-generator/` run on Linux, macOS and Windows, also under `--gc-stress` and `--gc-verify`.
@@ -3450,6 +3440,10 @@ A function is a value in the shared generator (`generator_closures.rs`). Its typ
 `--gc=legacy` works in the shared generator on x86-64 too. That collector keeps its colours in r13-r15, which are ordinary registers there, so `LegacyGc::emit_with_colors` loads them around each of its routines and the load barrier reads its mask from memory (`Machine::HAS_COLOR_REGISTERS`).
 
 The shared generator compiles enums and `match` itself, on any type, with literal patterns and guards; `desugar_enums` now runs only for the generator in `lib.rs`. A lookup in a map or set whose keys are lists, records or enums compares them by content. On macOS such a lookup used to answer null for a key it did not share by reference.
+
+`windows_system.rs` holds the Windows side of `generator_system.rs`: listings read through `FindFirstFileA` and handed out as the records `getdents64` would write, pipes, a `poll` over `PeekNamedPipe`, and `CreateProcessA`. A pipe is inheritable only while a lock is held, so no other child keeps its writing end open. Windows takes one command line rather than words: each is quoted the way the C run-time library reads them, the `argv` tokenizer of our own executables now follows the same rules, and arguments to a batch file are refused because its interpreter reads them differently.
+
+The shared generator knows a builtin by its name and writes calls of builtins itself, so `rename_redefined_builtins` first gives a top-level function, value or instance method that is named like a builtin (`klassic_types::builtin_names`) a name of its own. Without that, `def length(s: String) = 100` was ignored and the builtin called.
 
 What a call has to save is a property of the machine: `Machine::push_group` lays saved registers out as it likes, and `ATOMIC_TEMPORARIES` names those that only AArch64's atomic sequences use. A concatenation chain or an interpolation evaluates all its pieces first and allocates one string (`emit_joined_text`), a `match` with several arms reads the tag once, and `pop_rooted` right after `push_rooted` removes both, so a call's last argument costs no root.
 
