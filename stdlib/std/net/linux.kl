@@ -163,15 +163,12 @@ def netAsk(server: #NetAddress, name: String, kind: Int): Option<List<#NetAddres
 
 // A number that is hard to guess, so that nobody else can answer.
 def netRandom16(): Int = {
-  val path = "/proc/sys/kernel/random/uuid"
-  if(!FileOutput#exists(path)) return int(Time#nowMillis() % 65536L)
-  val text = FileInput#all(path)
-  mutable value = 0
-  mutable i = 0
-  while(i < 4) {
-    value = value * 16 + netHexDigit(String#byteAt(text, i))
-    i += 1
-  }
+  val memory = netAllocate(8)
+  __pokeWord(memory, 0L)
+  val error = __net("random", memory, 2L)
+  val value = int(__peekWord(memory) & 65535L)
+  netRelease(memory, 8)
+  if(error < 0L) __fail("the system has no random bytes")
   value
 }
 

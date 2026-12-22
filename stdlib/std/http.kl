@@ -3,9 +3,10 @@ module std.http
 import std.bytes.{bytesOf, rawText}
 import std.net.{connect, listen}
 import std.result.{attempt}
+import std.tls.{connectTls}
 
-// HTTP/1.1, as a client and as a server, one request to a connection. There
-// is no encryption, so `https` addresses are refused.
+// HTTP/1.1, as a client and as a server, one request to a connection.
+// The client speaks `https` as well, by std.tls; the server does not.
 //
 // A body is a `String` that holds the bytes as they are: UTF-8 text can be
 // used at once, and `bytes()` returns anything else.
@@ -14,7 +15,8 @@ import std.result.{attempt}
 record Request { method: String; path: String; query: String; headers: Map<String, String>; body: String }
 record Response { status: Int; headers: Map<String, String>; body: String }
 
-record HttpUrl { host: String; port: Int; target: String }
+// `secure` is for `https`.
+record HttpUrl { secure: Boolean; host: String; port: Int; target: String }
 
 val httpLineBytes: Int = 65536
 val httpMostHeaders: Int = 200
@@ -131,9 +133,9 @@ def httpReadBody(c: #Connection, headers: Map<String, String>, toEnd: Boolean, m
 
 def httpUrl(url: String): #HttpUrl = {
   val lower = toLowerCase(url)
-  if(startsWith(lower, "https://")) __fail("`#{url}` needs encryption, which std.http does not have")
-  if(!startsWith(lower, "http://")) __fail("`#{url}` does not start with http://")
-  val (whole, _) = httpSplit(httpSlice(url, 7, String#byteLength(url)), "#")
+  val secure = startsWith(lower, "https://")
+  if(!secure && !startsWith(lower, "http://")) __fail("`#{url}` does not start with http:// or https://")
+  val (whole, _) = httpSplit(httpSlice(url, if(secure) 8 else 7, String#byteLength(url)), "#")
   mutable at = 0
   val n = String#byteLength(whole)
   while(at < n && String#byteAt(whole, at) != 47 && String#byteAt(whole, at) != 63) { at += 1 }
@@ -155,7 +157,7 @@ def httpUrl(url: String): #HttpUrl = {
     name
   }
   if(host == "" || contains(authority, "@")) __fail("`#{url}` has no usable host")
-  #HttpUrl(host, if(port == "") 80 else httpNumber(port, 10), target)
+  #HttpUrl(secure, host, if(port != "") httpNumber(port, 10) else if(secure) 443 else 80, target)
 }
 
 def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
@@ -168,7 +170,7 @@ def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<Str
   }
   if(!Set#contains(given, "host")) {
     val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
-    parts.push(httpHeader("Host", if(url.port == 80) host else "#{host}:#{url.port}"))
+    parts.push(httpHeader("Host", if(url.port == (if(url.secure) 443 else 80)) host else "#{host}:#{url.port}"))
   }
   if(!Set#contains(given, "content-length") && (body != "" || method == "POST" || method == "PUT")) {
     parts.push("Content-Length: #{String#byteLength(body)}\r\n")
@@ -203,7 +205,7 @@ def httpEntries(headers: Map<String, String>): List<(String, String)> = {
 def request(method: String, url: String, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000): #Response = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
-  val c = connect(target.host, target.port)
+  val c = if(target.secure) connectTls(target.host, target.port, timeout = timeout) else connect(target.host, target.port)
   c.timeout(timeout)
   val answer = attempt(() => httpExchange(c, method, target, headers, body))
   c.close()
@@ -222,7 +224,7 @@ def httpFollow(url: String, location: String): String =
     val from = String#byteIndexOf(path, "://") + 3
     val slash = String#byteIndexOf(httpSlice(path, from, String#byteLength(path)), "/")
     val root = if(slash < 0) path else httpSlice(path, 0, from + slash)
-    if(startsWith(location, "//")) "http:" + location
+    if(startsWith(location, "//")) httpSlice(path, 0, from - 2) + location
     else if(startsWith(location, "/")) root + location
     else if(startsWith(location, "?")) path + location
     else if(slash < 0) root + "/" + location
@@ -244,15 +246,36 @@ def httpTidy(root: String, target: String): String = {
   root + "/" + join(kept.toList(), "/") + httpSlice(target, end, String#byteLength(target))
 }
 
+def httpSameServer(a: String, b: String): Boolean = {
+  val one = httpUrl(a)
+  val other = httpUrl(b)
+  one.secure == other.secure && toLowerCase(one.host) == toLowerCase(other.host) && one.port == other.port
+}
+
+// `headers` without what only the server they were written for may see.
+def httpPublic(headers: Map<String, String>): Map<String, String> = {
+  mutable public: Map<String, String> = %[]
+  foreach((name, value) in httpEntries(headers)) {
+    val lower = toLowerCase(name)
+    if(lower != "authorization" && lower != "cookie" && lower != "proxy-authorization" && lower != "host") {
+      public = Map#put(public, name, value)
+    }
+  }
+  public
+}
+
 // GET `url`, following up to ten redirections.
 def get(url: String, headers: Map<String, String> = %[]): #Response = {
   mutable at = url
   mutable left = 10
+  mutable sent = headers
   mutable answer = request("GET", at, headers)
   while(left > 0 && httpRedirects(answer)) {
     left -= 1
-    at = httpFollow(at, Map#get(answer.headers, "location"))
-    answer = request("GET", at, headers)
+    val next = httpFollow(at, Map#get(answer.headers, "location"))
+    if(!httpSameServer(at, next)) { sent = httpPublic(sent) }
+    at = next
+    answer = request("GET", at, sent)
   }
   answer
 }

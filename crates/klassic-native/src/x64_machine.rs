@@ -398,6 +398,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::SocketName => (51, 3),
             OsCall::SocketOption => (54, 5),
             OsCall::Accept => (288, 4), // accept4
+            OsCall::Random => (318, 3), // getrandom
         }
     }
 
@@ -438,7 +439,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::ReceiveFrom
             | OsCall::SocketName
             | OsCall::SocketOption
-            | OsCall::Shutdown => {
+            | OsCall::Shutdown
+            | OsCall::Random => {
                 unreachable!("{call:?} is not made on Windows")
             }
         }
@@ -499,6 +501,14 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         const SOCKETS: &str = "ws2_32.dll";
         let symbol = match call {
             NetCall::Allocate | NetCall::Release => return self.windows_memory(call),
+            NetCall::Random => return self.windows_random(),
+            NetCall::OpenStore => "CertOpenStore",
+            NetCall::AddCertificate => "CertAddEncodedCertificateToStore",
+            NetCall::BuildChain => "CertGetCertificateChain",
+            NetCall::CheckChain => "CertVerifyCertificateChainPolicy",
+            NetCall::FreeChain => "CertFreeCertificateChain",
+            NetCall::FreeCertificate => "CertFreeCertificateContext",
+            NetCall::CloseStore => "CertCloseStore",
             NetCall::Start => "WSAStartup",
             NetCall::Socket => "socket",
             NetCall::Connect => "connect",
@@ -514,11 +524,15 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Lookup => "getaddrinfo",
             NetCall::Forget => "freeaddrinfo",
         };
+        let certificates = symbol.starts_with("Cert");
         self.foreign_call(&ForeignFunction {
-            library: SOCKETS,
+            library: if certificates { "crypt32.dll" } else { SOCKETS },
             symbol,
-            arguments: &[ForeignArg::Word; 6][..count],
+            arguments: &[ForeignArg::Word; 8][..count],
         });
+        if certificates {
+            return;
+        }
         // An `int`, or a socket, whose number fits one.
         self.sxtw_reg(Reg::X0, Reg::X0);
         if matches!(call, NetCall::Start | NetCall::Lookup | NetCall::Forget) {
@@ -535,6 +549,29 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.sxtw_reg(Reg::X0, Reg::X0);
         self.neg_x0();
         self.bind(ok);
+    }
+
+    /// `NetCall::Random`.
+    fn windows_random(&mut self) {
+        const SYSTEM_PREFERRED: u64 = 2;
+        self.add_reg_sp_imm(Reg::X9, 0);
+        self.ldr_imm(Reg::X1, Reg::X9, 0);
+        self.ldr_imm(Reg::X0, Reg::X9, 16);
+        // No algorithm of one's own.
+        self.mov_imm64(Reg::X2, 0);
+        self.push(Reg::X2);
+        self.push(Reg::X0);
+        self.push(Reg::X1);
+        self.mov_imm64(Reg::X2, SYSTEM_PREFERRED);
+        self.push(Reg::X2);
+        self.foreign_call(&ForeignFunction {
+            library: "bcrypt.dll",
+            symbol: "BCryptGenRandom",
+            arguments: &[ForeignArg::Word; 4],
+        });
+        self.add_sp_imm(64);
+        // Zero, or an `NTSTATUS` that is negative.
+        self.sxtw_reg(Reg::X0, Reg::X0);
     }
 
     /// `NetCall::Allocate` and `NetCall::Release`.

@@ -1,0 +1,76 @@
+
+// ---------- Windows ----------------------------------------------------------------------------
+
+import std.net.{netAllocate, netPokeBytes, netRelease}
+import std.x509.{certificateIsFor}
+
+// The PEM file that SSL_CERT_FILE names, or "" to have Windows judge.
+def tlsSystemRoots(): String = {
+  val given = if(Environment#exists("SSL_CERT_FILE")) Environment#get("SSL_CERT_FILE") else ""
+  if(given == "") "" else FileInput#all(given) + "\n"
+}
+
+// Windows knows more authorities than its list says and fetches them when a
+// chain leads there, so that it has to look at the chain itself.
+def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Unit = {
+  // Windows would settle for the common name, which this library does not.
+  if(!certificateIsFor(parseCertificate(chain[0]), name, address)) {
+    __fail("the certificate of the server is not for `#{name}`")
+  }
+  mutable total = 0
+  mutable i = 0
+  while(i < chain.size()) {
+    if(chain[i].size() > total) { total = chain[i].size() }
+    i += 1
+  }
+  val room = 4096 + total
+  val memory = netAllocate(room)
+  val places = memory
+  // CERT_STORE_PROV_MEMORY
+  val store = __net("openStore", 2L, 0L, 0L, 0L, 0L)
+  mutable good = store != 0L
+  i = 0
+  while(good && i < chain.size()) {
+    netPokeBytes(memory + 4096L, chain[i])
+    // Keep a hold on the first one. CERT_STORE_ADD_ALWAYS
+    val added = __net("addCertificate", store, 1L, memory + 4096L, long(chain[i].size()), 4L, if(i == 0) places else 0L)
+    if(i == 0 && (added & 4294967295L) == 0L) { good = false }
+    i += 1
+  }
+  mutable problem = 0L
+  if(good) {
+    // CERT_CHAIN_PARA at 64: for a server.
+    val purpose = "1.3.6.1.5.5.7.3.1"
+    __pokeText(memory + 512L, purpose, 0, String#byteLength(purpose))
+    __pokeWord(memory + 128L, memory + 512L)
+    __pokeWord(memory + 64L, 32L)
+    __pokeWord(memory + 80L, 1L)
+    __pokeWord(memory + 88L, memory + 128L)
+    val built = __net("buildChain", 0L, __peekWord(places), 0L, store, memory + 64L, 0L, 0L, memory + 8L)
+    if((built & 4294967295L) == 0L) { good = false }
+    else {
+      // The policy for TLS, CERT_CHAIN_POLICY_SSL, with the name in UTF-16.
+      mutable at = 0
+      while(at < String#byteLength(name) && at < 255) {
+        __pokeByte(memory + 1024L + long(2 * at), String#byteAt(name, at))
+        at += 1
+      }
+      __pokeWord(memory + 192L, 16L)
+      __pokeWord(memory + 200L, memory + 224L)
+      __pokeWord(memory + 224L, 24L | (2L << 32))
+      __pokeWord(memory + 240L, if(address == "") memory + 1024L else 0L)
+      __pokeWord(memory + 256L, 24L)
+      val checked = __net("checkChain", 4L, __peekWord(memory + 8L), memory + 192L, memory + 256L)
+      if((checked & 4294967295L) == 0L) { good = false }
+      problem = (__peekWord(memory + 256L) >> 32) & 4294967295L
+      __net("freeChain", __peekWord(memory + 8L))
+    }
+    __net("freeCertificate", __peekWord(places))
+  }
+  if(store != 0L) { __net("closeStore", store, 0L) }
+  netRelease(memory, room)
+  if(!good) tlsFail("Windows cannot read the certificate of the server")
+  if(problem == 2148204815L) __fail("the certificate of the server is not for `#{name}`")
+  if(problem == 2148204801L) __fail("the certificate of the server has expired or is not valid yet")
+  if(problem != 0L) __fail("this system does not trust the certificate of the server: error #{problem}")
+}

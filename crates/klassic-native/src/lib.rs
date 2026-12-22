@@ -20,7 +20,8 @@ use std::fmt;
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::{
     STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STD_NET_LINUX_SOURCE,
-    STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STDLIB_MODULES,
+    STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_TLS_UNIX_SOURCE, STD_TLS_WINDOWS_SOURCE,
+    STDLIB_MODULES,
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
@@ -1825,7 +1826,7 @@ fn inline_module_imports(
         if parsed_by_path.contains_key(&path) {
             continue;
         }
-        // `std.gui` and `std.net` are written per system.
+        // `std.gui`, `std.net` and `std.tls` are written per system.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
@@ -1837,6 +1838,8 @@ fn inline_module_imports(
             }
             ("std.net", NativeTarget::WindowsX86_64) => STD_NET_WINDOWS_SOURCE,
             ("std.net", NativeTarget::MacosAarch64) => STD_NET_MACOS_SOURCE,
+            ("std.tls", NativeTarget::WindowsX86_64) => STD_TLS_WINDOWS_SOURCE,
+            ("std.tls", _) => STD_TLS_UNIX_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
         };
         let parsed = parse_module(format!("<stdlib {path}>"), source.to_string())?;
@@ -2020,7 +2023,32 @@ fn en_if(condition: Expr, then_branch: Expr, else_branch: Expr, span: Span) -> E
 fn desugar_extensions(expr: Expr) -> Expr {
     let mut registry: HashMap<String, Vec<String>> = HashMap::new();
     collect_extension_methods(&expr, &mut registry);
+    note_function_fields(&expr, &mut registry);
     desugar_extensions_with(expr, &registry)
+}
+
+/// `x.stop()` can also call a function in a field `stop` of a record. Such a
+/// method gets another owner, so that the generator decides by the type of `x`.
+fn note_function_fields(expr: &Expr, registry: &mut HashMap<String, Vec<String>>) {
+    match expr {
+        Expr::Block { expressions, .. } => {
+            for sub in expressions {
+                note_function_fields(sub, registry);
+            }
+        }
+        Expr::RecordDeclaration { fields, .. } => {
+            for field in fields {
+                let holds_function = field
+                    .annotation
+                    .as_ref()
+                    .is_some_and(|annotation| annotation.text.contains("=>"));
+                if holds_function && let Some(owners) = registry.get_mut(&field.name) {
+                    owners.push(String::new());
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn collect_extension_methods(expr: &Expr, registry: &mut HashMap<String, Vec<String>>) {

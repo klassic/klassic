@@ -84,6 +84,25 @@ const STD_NET_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_NET_LINUX_SOURCE
 };
+/// `std.tls` ends in how one system says whom it trusts.
+macro_rules! tls_source {
+    ($system:literal) => {
+        concat!(
+            "module std.tls\n",
+            include_str!("../../../stdlib/std/tls/common.kl"),
+            include_str!(concat!("../../../stdlib/std/tls/", $system))
+        )
+    };
+}
+pub const STD_TLS_UNIX_SOURCE: &str = tls_source!("unix.kl");
+pub const STD_TLS_WINDOWS_SOURCE: &str = tls_source!("windows.kl");
+const STD_TLS_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_TLS_WINDOWS_SOURCE
+} else {
+    STD_TLS_UNIX_SOURCE
+};
+const STD_CRYPTO_SOURCE: &str = include_str!("../../../stdlib/std/crypto.kl");
+const STD_X509_SOURCE: &str = include_str!("../../../stdlib/std/x509.kl");
 const STD_HTTP_SOURCE: &str = include_str!("../../../stdlib/std/http.kl");
 
 const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
@@ -171,6 +190,21 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.net",
         diagnostic_name: "<stdlib std.net>",
         source: STD_NET_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.crypto",
+        diagnostic_name: "<stdlib std.crypto>",
+        source: STD_CRYPTO_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.x509",
+        diagnostic_name: "<stdlib std.x509>",
+        source: STD_X509_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.tls",
+        diagnostic_name: "<stdlib std.tls>",
+        source: STD_TLS_SOURCE,
     },
     EmbeddedModule {
         path: "std.http",
