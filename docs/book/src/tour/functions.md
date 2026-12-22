@@ -39,24 +39,45 @@ println(sumTo(1000000, 0))   // 500000500000
 Other recursion uses stack for every step, and stops with
 `klassic: stack overflow` when it runs out.
 
-## Default arguments
+## Default and named arguments
 
-A parameter of a `def` can have a default value. A call may leave out the last
-arguments that have one:
+A parameter of a `def` can have a default value. A call may leave out the
+arguments that have one, and may name arguments, in any order:
 
 ```klassic
 def pad(text: String, width: Int = 6, fill: String = "."): String =
   if (length(text) >= width) text
   else pad(fill + text, width, fill)
 
-println(pad("ab"))           // ....ab
-println(pad("ab", 4, "-"))   // --ab
+println(pad("ab"))                       // ....ab
+println(pad("ab", 4, "-"))               // --ab
+println(pad("ab", fill = "*"))           // ****ab
+println(pad(width = 3, text = "ab"))     // .ab
 ```
 
-The value is computed for each call that needs it. It can use whatever is in
-scope where the function is declared, but not the other parameters. Passed as
-a value, a function takes all of its arguments. Lambdas and methods of
-extensions and instances have no default arguments.
+Once an argument is named, those after it need names too. Arguments are
+evaluated in the order they are written in, then the default values. A default
+value is computed for each call that needs it. It can use whatever is in scope
+where the function is declared, but not the other parameters.
+
+Methods of extensions work the same way, and their default values can use
+`this`. The arguments of a constructor can be named as well:
+
+```klassic
+record Point { x: Int; y: Int }
+
+extension (this: Point) {
+  def show(sep: String = ", ", y: Int = this.y): String = this.x + sep + y
+}
+
+val p = #Point(y = 2, x = 1)
+println(p.show())            // 1, 2
+println(p.show(y = 5))       // 1, 5
+```
+
+Passed as a value, a function takes all of its arguments, without names.
+Builtin functions, lambdas and methods of instances have neither default
+values nor names for their parameters.
 
 ## Lambda expressions
 

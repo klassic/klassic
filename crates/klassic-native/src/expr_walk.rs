@@ -241,6 +241,7 @@ pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::Foreach { iterable, body, .. } => vec![iterable.as_ref(), body.as_ref()],
         Expr::VarDecl { value, .. }
         | Expr::Assign { value, .. }
+        | Expr::NamedArgument { value, .. }
         | Expr::Lambda { body: value, .. }
         | Expr::DefDecl { body: value, .. }
         | Expr::ExitTarget { body: value, .. }
@@ -360,6 +361,11 @@ pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr
             span,
         },
         Expr::Assign { name, value, span } => Expr::Assign {
+            name,
+            value: Box::new(f(*value)),
+            span,
+        },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
             name,
             value: Box::new(f(*value)),
             span,

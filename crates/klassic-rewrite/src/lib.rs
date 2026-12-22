@@ -142,6 +142,11 @@ fn rewrite(expr: Expr) -> Expr {
             value: Box::new(finalize(*value)),
             span,
         },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
+            name,
+            value: Box::new(rewrite(*value)),
+            span,
+        },
         Expr::Unary { op, expr, span } => wrap_placeholders(
             Expr::Unary {
                 op,
@@ -417,6 +422,11 @@ fn replace_placeholders(expr: Expr, counter: &mut usize) -> Expr {
             span,
         },
         Expr::Assign { name, value, span } => Expr::Assign {
+            name,
+            value: Box::new(replace_placeholders(*value, counter)),
+            span,
+        },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
             name,
             value: Box::new(replace_placeholders(*value, counter)),
             span,

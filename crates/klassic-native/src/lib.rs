@@ -24,7 +24,7 @@ use klassic_syntax::{
     Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
-use klassic_types::{typecheck_program, typecheck_program_isolated_typed};
+use klassic_types::{arrange_method_calls, typecheck_program, typecheck_program_isolated_typed};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeCompilerConfig {
@@ -570,8 +570,8 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
+mod arguments;
 mod builtin_helpers;
-mod default_arguments;
 mod deprecation;
 mod double_format;
 mod double_parse;
@@ -585,6 +585,7 @@ mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
+mod own_names;
 
 #[allow(clippy::result_large_err)]
 mod generator;
@@ -873,7 +874,12 @@ fn compile_internal(
     let expr = inlined.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    let expr = default_arguments::fill_in_default_arguments(expr);
+    let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
+    let expr = arguments::arrange_arguments(expr)
+        .and_then(arrange_method_calls)
+        .map_err(|diagnostic| {
+            NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
+        })?;
     let mut final_type = None;
     let expr = if config.print_final_value {
         final_type = Some(
@@ -1415,6 +1421,11 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             span,
         },
         Expr::Assign { name, value, span } => Expr::Assign {
+            name,
+            value: Box::new(rename_scope_expr(*value, scope, locals)),
+            span,
+        },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
             name,
             value: Box::new(rename_scope_expr(*value, scope, locals)),
             span,
@@ -2254,6 +2265,11 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             value: Box::new(desugar_extensions_with(*value, registry)),
             span,
         },
+        Expr::NamedArgument { name, value, span } => Expr::NamedArgument {
+            name,
+            value: Box::new(desugar_extensions_with(*value, registry)),
+            span,
+        },
         Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
             kind,
             body: Box::new(desugar_extensions_with(*body, registry)),
@@ -2444,7 +2460,9 @@ fn expr_references_any_name_with_shadowing(
             (names.contains(name) && !shadowed.contains(name))
                 || expr_references_any_name_with_shadowing(value, names, shadowed)
         }
-        Expr::ExitTarget { body: value, .. } | Expr::Exit { value, .. } => {
+        Expr::NamedArgument { value, .. }
+        | Expr::ExitTarget { body: value, .. }
+        | Expr::Exit { value, .. } => {
             expr_references_any_name_with_shadowing(value, names, shadowed)
         }
         Expr::Cleanup { body, cleanup, .. } => {

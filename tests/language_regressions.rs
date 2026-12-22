@@ -2012,8 +2012,8 @@ fn default_arguments_are_checked() {
             "undefined variable `n`",
         ),
         (
-            "extension (this: Int) { def p(n: Int = 1) = n }",
-            "a method cannot have default arguments",
+            "typeclass P<a> where { p: (a) => a }; instance P<Int> where { def p(n: Int = 1) = n }",
+            "a method of an instance cannot have default arguments",
         ),
         (
             "def f(n: Int = head([])): Int = n; f()",
@@ -2030,5 +2030,135 @@ fn default_arguments_are_checked() {
             !output.status.success() && stderr.contains(message),
             "{source}: {stderr}"
         );
+    }
+}
+
+#[test]
+fn named_arguments_are_checked() {
+    for (source, expected) in [
+        (
+            "def f(n: Int, m: Int = 2): Int = n - m; f(m = 1, n = 4)",
+            "3",
+        ),
+        ("record P { x: Int; y: Int }; #P(y = 1, x = 2).x", "2"),
+        (
+            "extension (this: Int) { def p(n: Int = 1): Int = this + n }; [3.p() 3.p(n = 5)]",
+            "[4, 8]",
+        ),
+        (
+            "def f(n: Int, m: Int): Int = n - m; map([1 2])(f(m = 1, n = _))",
+            "[0, 1]",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    let f = "def f(a: Int, b: Int = 1): Int = a + b; ";
+    let p = "extension (this: Int) { def p(k: Int, n: Int = 1): Int = this + n }; ";
+    for (before, call, message) in [
+        (f, "f(c = 1)", "there is no parameter `c`; it has `a`, `b`"),
+        (f, "f(1, a = 1)", "the parameter `a` gets two values"),
+        (f, "f(b = 1)", "no argument for the parameter `a`"),
+        (
+            f,
+            "f(a = 1, 2)",
+            "an argument after a named one needs a name too",
+        ),
+        (
+            f,
+            "f(1, 2, 3, a = 2)",
+            "there are 2 parameters but 3 arguments",
+        ),
+        (f, "println(x = 1)", "an assignment goes in braces"),
+        (p, "3.p()", "function expects 2 arguments but got 0"),
+        (p, "3.p(n = 1)", "no argument for the parameter `k`"),
+        (p, "3.p(1, m = 1)", "there is no parameter `m`"),
+        (p, "3.p(1, n = \"a\")", "type mismatch"),
+    ] {
+        let source = format!("{before}{call}");
+        let output = run_expression(&source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+/// `map(xs)(f)` and the functions of `Map` and `Set` know the types of the
+/// elements, as the methods do.
+#[test]
+fn functions_of_collections_are_checked() {
+    for source in [
+        "map([1 2])((x) => x.nosuch())",
+        "val names: List<String> = map([1 2])((x) => x + 1); names",
+        "Map#get(%[\"a\": 1], 1)",
+        "Map#put(%[\"a\": 1], \"b\", \"c\")",
+        "Set#add(%(1 2), \"a\")",
+        "val s: Set<String> = Set#fromList([1 2]); s",
+        "foreach(x in %(1 2)) { println(length(x)) }",
+    ] {
+        let output = run_expression(source, false);
+        assert!(!output.status.success(), "{source} was accepted");
+    }
+    for (source, expected) in [
+        (
+            "Map#getOrElse(Map#put(Map#empty(), \"a\", 1), \"a\", 0) + 1",
+            "2",
+        ),
+        ("Set#size(Set#add(Set#empty(), 1))", "1"),
+        ("size(%(1 2)) + size([1]) + size(%[1: 2])", "4"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}
+
+/// Where a generic function is declared does not matter to those who use it.
+#[test]
+fn generic_functions_are_generic_above_their_declaration() {
+    for (source, expected) in [
+        (
+            "def f() = [\"#{same(1)}\" same(\"a\")]; def same(x) = twice(x); def twice(x) = { val g = (y) => y; g(g(x)) }; f()",
+            "[1, a]",
+        ),
+        (
+            "def f() = \"#{add(1, 2)}\" + add(\"a\", \"b\"); def add(x, y) = x + y; f()",
+            "3ab",
+        ),
+        (
+            "def f() = { def g() = \"#{h(1)}\" + h(\"s\"); def h(x) = x; g() }; f()",
+            "1s",
+        ),
+        (
+            "def even(n: Int): Boolean = if(n == 0) true else odd(n - 1); def odd(n: Int): Boolean = if(n == 0) false else even(n - 1); even(10)",
+            "true",
+        ),
+        // A program's own function of a builtin's name, which its library
+        // functions go on using.
+        (
+            "def f(): Int = size(\"abc\") + put(1); def size(s: String): Int = 40; def put(a: Int, by: Int = 10): Int = a + by; [f() [1 2].size()]",
+            "[51, 2]",
+        ),
+        // A name keeps what it means at each place.
+        (
+            "val x = 1; def f() = x; val a = f(); val x = \"s\"; def g() = x; \"#{a}\" + g()",
+            "1s",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn very_large_and_very_small_doubles_have_an_exponent() {
+    for (source, expected) in [
+        ("1.0e16", "1.0e16"),
+        ("9999999999999998.0", "9999999999999998.0"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1.0e-5"),
+        ("-1.5e300 * 1.0", "-1.5e300"),
+        ("val x = [1.0e20 2.5e-7]; toString(x)", "[1.0e20, 2.5e-7]"),
+        ("1.0e20F", "1.0e20"),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
     }
 }
