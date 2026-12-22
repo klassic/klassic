@@ -95,12 +95,15 @@ extension (this: String) {
   def withoutPrefix(prefix) = stripPrefix(this, prefix)
   // Strip a trailing suffix; return `this` unchanged when absent.
   def withoutSuffix(suffix) = stripSuffix(this, suffix)
-  // The UTF-8 bytes of the text. Reading one takes the same time at any
-  // position, where `at` counts characters from the start: a scanner should
-  // go by bytes. `byteSlice` takes whole characters only.
+  // Everything else here counts characters. These go by the UTF-8 bytes of the
+  // text: reading one takes the same time at any position, where `at` counts
+  // characters from the start, so a scanner of long text should use them.
+  // `byteSlice` takes whole characters only.
   def byteLength() = String#byteLength(this)
   def byteAt(i) = String#byteAt(this, i)
   def byteSlice(start, end) = String#byteSlice(this, start, end)
+  def byteIndexOf(needle) = String#byteIndexOf(this, needle)
+  def byteLastIndexOf(needle) = String#byteLastIndexOf(this, needle)
 }
 
 // ---------- characters by number --------------------------------------------
